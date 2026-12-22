@@ -31,6 +31,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+#submit .row+.row{margin-top:10px}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
 @media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
@@ -90,6 +91,9 @@ button:disabled{opacity:.55;cursor:default}
 <li>Click Start if paused and answer questions in Needs Your Input.</li></ol></article>
 <section id="submit"><article><h2>New work</h2>
 <textarea id="spec" placeholder="Paste Markdown, a spec URL or a JSON array of tasks"></textarea>
+<div class="row"><label>Depends on <input id="dependsOn" list="taskIds" placeholder="Task IDs, comma-separated" size="26"></label>
+<datalist id="taskIds"></datalist>
+<label><input type="checkbox" id="serial"> Run JSON tasks in order</label></div>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
 <small id="target">Current checkout</small><button id="send" class="primary" disabled>Queue work</button>
 <span id="queueStatus" role="status"></span></div></article></section>
@@ -677,6 +681,8 @@ async function refresh(){
     }
   }
   if(page>2)return
+  const fleet=new Map(s.jobs.filter(j=>j.id).map(j=>[j.id,j]))
+  if(!page)$('taskIds').replaceChildren(...Array.from(fleet,([id,j])=>new Option(j.prompt.slice(0,60),id)))
   if(page===2)return renderInbox()
   const jobs=s.jobs.filter(j=>!j.review?.trashed&&(!page||j.status==='needs_human'))
   $('jobs').replaceChildren()
@@ -686,6 +692,10 @@ async function refresh(){
     showJobTitle(b,j,j.node_id||j.provider||j.stream)
     if(j.task_id===selected)b.className='selected'
     const badge=add(b,'span',statusText(j));badge.className='badge';badge.dataset.status=j.status
+    if(j.id&&j.status==='waiting'){
+      const unmet=j.depends_on?.filter(id=>!['review','completed'].includes(fleet.get(id)?.status))
+      if(unmet?.length)add(b,'div','Waiting for '+unmet.join(', '))
+    }
     b.onclick=()=>inspect(j.task_id)
   }
   await inspect(selected)
@@ -712,7 +722,21 @@ send.onclick=async()=>{
   if(send.disabled||!spec)return
   let body={spec,kind:$('kind').value,repo}
   if(spec.startsWith('[')||spec.startsWith('{')){
-    try{const v=JSON.parse(spec);body={tasks:Array.isArray(v)?v:v.tasks||[v],repo}}catch{}
+    try{
+      const v=JSON.parse(spec)
+      body=v.tasks
+        ? {tasks:v.tasks,serial:v.serial,depends_on:v.depends_on,repo}
+        : {tasks:Array.isArray(v)?v:[v],repo}
+    }catch{}
+  }
+  const ids=list($('dependsOn').value)
+  if(ids.length){
+    if(body.depends_on!==undefined&&!Array.isArray(body.depends_on))throw Error('Expected an array of task IDs in depends_on.')
+    body.depends_on=[...new Set([...(body.depends_on||[]),...ids])]
+  }
+  if($('serial').checked){
+    if(!body.tasks)throw Error('Paste a JSON task array to run tasks in order.')
+    body.serial=true
   }
   draft.readOnly=$('kind').disabled=true
   updateQueueButton()
@@ -721,7 +745,8 @@ send.onclick=async()=>{
     const {task_ids}=await api('tasks/submit',body)
     queueStatus.className='plus'
     queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued')
-    draft.value=''
+    draft.value=$('dependsOn').value=''
+    $('serial').checked=false
   }catch(error){
     queueStatus.className='minus'
     const messages={
