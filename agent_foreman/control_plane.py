@@ -8,14 +8,29 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from socket import gethostname
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import USER_AGENT
 from .connections import redact
 from .events import event_sink
 from .human import answer, append, now
 from .sources import digest
+from .system_context import BASE, SystemContextStore, failure
 from .ui import artifacts, control, snapshot
+
+
+def system_context_route(root, method, path, query, data):
+    action = unquote(path[len(BASE):].removeprefix("/"))
+    try:
+        return SystemContextStore(root).request(method, action, data, dict(parse_qsl(query)))
+    except KeyError:
+        return 400, failure("invalid_request", "Missing context field"), ""
+    except LookupError:
+        return 404, failure("not_found", "Context entry or endpoint not found"), ""
+    except (TypeError, ValueError):
+        return 400, failure("invalid_request", "Invalid system context request"), ""
+    except OSError:
+        return 500, failure("storage_error", "Cannot access system context"), ""
 
 
 def fetch_node_secrets(api, job):

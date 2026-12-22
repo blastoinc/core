@@ -1,3 +1,4 @@
+import { contextError, contextPath, systemContext } from "./system_context"
 import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -218,6 +219,7 @@ export class ForemanState extends DurableObject<Env> {
   async fetch(request: Request) {
     const url = new URL(request.url)
     const path = url.pathname
+    const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
@@ -237,13 +239,14 @@ export class ForemanState extends DurableObject<Env> {
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
-        return new Response(null, { status: 403 })
+        return context ? contextError(403, "forbidden", "Invalid origin") : new Response(null, { status: 403 })
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
       if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
-        return new Response(null, { status: 401 })
+        return context ? contextError(401, "unauthorized", "Authentication required") : new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
+      if (context) return systemContext(this.fleet, request.method, url, body)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
@@ -289,6 +292,7 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
     } catch {
+      if (context) return contextError(400, "invalid_request", "Invalid system context request")
       return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
     }
   }

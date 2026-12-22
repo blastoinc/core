@@ -31,6 +31,7 @@ from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
+from .system_context import BASE, failure, record_job
 
 DEFAULT = {
     "providers": {
@@ -332,9 +333,16 @@ class Fleet:
             if not owner:
                 return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
+        context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
-            return 403, {}, ""
+            return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         privileged = bearer or signed
+        if context:
+            from .control_plane import system_context_route
+
+            if not privileged:
+                return 401, failure("unauthorized", "Authentication required"), ""
+            return system_context_route(self.root, method, path, query, data)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
@@ -736,6 +744,7 @@ class Fleet:
         )
         # What ran, kept apart from the job's own pick so that a retry still honors the pick.
         j.update(result_provider=data.get("provider"), result_model=data.get("model"))
+        record_job(self.root, j)
         release(j)
         return {"ok": True}
 
