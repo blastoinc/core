@@ -25,6 +25,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
+.preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
@@ -105,6 +106,7 @@ button:disabled{opacity:.55;cursor:default}
 <div id="jobs"></div><small id="shortcuts" hidden>J / K to navigate · X to select</small></aside>
 <article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
+<small id="routing"></small>
 <div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
 <button data-action="approve" data-icon="check" class="approve" title="Mark as cleared in this dashboard">Approve</button>
@@ -138,8 +140,12 @@ button:disabled{opacity:.55;cursor:default}
 <label>Prefer <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> Subscription CLI only</label>
 <label><input type="checkbox" id="paid"> Allow paid fallback</label>
+<label><input type="checkbox" id="autoPick"> Auto-pick model &amp; family by difficulty and usage</label>
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
-<p>Add provider preset</p><div class="row" id="presets"></div>
+<p><small>Auto-pick ranks the providers a task may use and sets the model per job. Routes and Prefer still limit the choice. Update every worker before turning it on.</small></p>
+<details id="catalog"><summary>Popular Provider Presets</summary><div class="row">
+<select id="presetGroup" aria-label="Preset category"><option value="">All</option><option value="subscription_cli">Subscription CLI</option><option value="cloud_api">Cloud API</option><option value="self_hosted">Self-hosted</option></select>
+<input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
 </div></div>
@@ -247,6 +253,7 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
+  $('routing').textContent=j.routing_reason||''
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
   $('appendForm').hidden=j.status!=='waiting'
@@ -706,32 +713,80 @@ $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=()=>$('command').textContent=''
 const presets=[
-  ['Codex CLI','codex',{options:{stream_json:true}}],
-  ['Claude Code CLI','claude',{options:{stream_json:true}}],
-  ['Gemini CLI','gemini_cli',{}],
-  ['OpenRouter Free','openrouter_free',{type:'openrouter',model:'qwen/qwen3-coder:free',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['OpenRouter Paid','openrouter_paid',{type:'openrouter',model:'openai/gpt-4o-mini',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['Ollama Local','ollama',{model:'qwen2.5-coder:7b'}],
-  ['OpenAI-Compatible','openai_compatible',{model:'gpt-4o-mini',options:{base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}}]
+{"id":"claude","label":"Claude Code CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"haiku","medium":"sonnet","high":"opus"},"env":null,"local":false,"config":{"options":{"stream_json":true}}},
+{"id":"codex","label":"Codex CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.2-sol"},"env":null,"local":false,"config":{"options":{"stream_json":true}}},
+{"id":"gemini_cli","label":"Gemini CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"flash-lite","medium":"flash","high":"pro"},"env":null,"local":false,"config":{}},
+{"id":"aider","label":"Aider","category":"subscription_cli","auth":"api_key","cost":"paid","models":{"low":"haiku","medium":"sonnet","high":"opus"},"env":"ANTHROPIC_API_KEY","local":true,"config":{"type":"command","model":"sonnet","cost":"paid","command":["aider","--model","{model}","--yes","--message","{prompt}"],"options":{"tier_models":{"low":"haiku","medium":"sonnet","high":"opus"}}}},
+{"id":"opencode","label":"OpenCode","category":"subscription_cli","auth":"subscription_cli","cost":"paid","models":{"low":"anthropic/claude-haiku-5-5","medium":"anthropic/claude-sonnet-5-6","high":"anthropic/claude-opus-5-6"},"env":null,"local":true,"config":{"type":"command","model":"anthropic/claude-sonnet-5-6","cost":"paid","command":["opencode","run","--model","{model}","{prompt}"],"options":{"tier_models":{"low":"anthropic/claude-haiku-5-5","medium":"anthropic/claude-sonnet-5-6","high":"anthropic/claude-opus-5-6"}}}},
+{"id":"anthropic","label":"Anthropic API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"},"env":"ANTHROPIC_API_KEY","local":false,"config":{"type":"openai_compatible","model":"claude-sonnet-5-6","cost":"paid","options":{"base_url":"https://api.anthropic.com/v1","api_key_env":"ANTHROPIC_API_KEY","tier_models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"}}}},
+{"id":"openai","label":"OpenAI API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"},"env":"OPENAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gpt-6.2-sol","cost":"paid","options":{"base_url":"https://api.openai.com/v1","api_key_env":"OPENAI_API_KEY","tier_models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"}}}},
+{"id":"xai","label":"xAI Grok API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"},"env":"XAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"grok-4.3","cost":"paid","options":{"base_url":"https://api.x.ai/v1","api_key_env":"XAI_API_KEY","tier_models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"}}}},
+{"id":"gemini_api","label":"Google Gemini API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"},"env":"GEMINI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gemini-4-neon","cost":"paid","options":{"base_url":"https://generativelanguage.googleapis.com/v1beta/openai","api_key_env":"GEMINI_API_KEY","tier_models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"}}}},
+{"id":"workers_ai","label":"Cloudflare Workers AI","category":"cloud_api","auth":"cloudflare_ai","cost":"paid","models":{"low":"@cf/zai-org/glm-4.7-flash","medium":"@cf/openai/gpt-oss-120b","high":"@cf/zai-org/glm-5.3"},"env":"CLOUDFLARE_API_TOKEN","local":false,"config":{"type":"openai_compatible","model":"@cf/openai/gpt-oss-120b","cost":"paid","options":{"base_url":"https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1","api_key_env":"CLOUDFLARE_API_TOKEN","tier_models":{"low":"@cf/zai-org/glm-4.7-flash","medium":"@cf/openai/gpt-oss-120b","high":"@cf/zai-org/glm-5.3"}}}},
+{"id":"openrouter_free","label":"OpenRouter Free","category":"cloud_api","auth":"api_key","cost":"free","models":{"low":"google/gemma-4-31b-it:free","medium":"google/gemma-4-31b-it:free","high":"nvidia/nemotron-3-ultra-550b-a55b:free"},"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"google/gemma-4-31b-it:free","cost":"free","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"google/gemma-4-31b-it:free","medium":"google/gemma-4-31b-it:free","high":"nvidia/nemotron-3-ultra-550b-a55b:free"}}}},
+{"id":"openrouter_paid","label":"OpenRouter Paid","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"},"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"anthropic/claude-sonnet-5.6","cost":"paid","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"}}}},
+{"id":"deepseek","label":"DeepSeek API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek-flash","medium":"deepseek-flash","high":"deepseek-v4-pro"},"env":"DEEPSEEK_API_KEY","local":false,"config":{"type":"openai_compatible","model":"deepseek-flash","cost":"paid","options":{"base_url":"https://api.deepseek.com","api_key_env":"DEEPSEEK_API_KEY","tier_models":{"low":"deepseek-flash","medium":"deepseek-flash","high":"deepseek-v4-pro"}}}},
+{"id":"groq","label":"Groq","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"openai/gpt-oss-20b","medium":"openai/gpt-oss-120b","high":"openai/gpt-oss-120b"},"env":"GROQ_API_KEY","local":false,"config":{"type":"openai_compatible","model":"openai/gpt-oss-120b","cost":"paid","options":{"base_url":"https://api.groq.com/openai/v1","api_key_env":"GROQ_API_KEY","tier_models":{"low":"openai/gpt-oss-20b","medium":"openai/gpt-oss-120b","high":"openai/gpt-oss-120b"}}}},
+{"id":"fireworks","label":"Fireworks AI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"accounts/fireworks/models/glm-5p3-flash","medium":"accounts/fireworks/models/glm-5p3","high":"accounts/fireworks/models/kimi-k3p1-pro"},"env":"FIREWORKS_API_KEY","local":false,"config":{"type":"openai_compatible","model":"accounts/fireworks/models/glm-5p3","cost":"paid","options":{"base_url":"https://api.fireworks.ai/inference/v1","api_key_env":"FIREWORKS_API_KEY","tier_models":{"low":"accounts/fireworks/models/glm-5p3-flash","medium":"accounts/fireworks/models/glm-5p3","high":"accounts/fireworks/models/kimi-k3p1-pro"}}}},
+{"id":"together","label":"Together AI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"zai-org/GLM-5.3-Flash","medium":"zai-org/GLM-5.3","high":"moonshotai/Kimi-K3.1-Pro"},"env":"TOGETHER_API_KEY","local":false,"config":{"type":"openai_compatible","model":"zai-org/GLM-5.3","cost":"paid","options":{"base_url":"https://api.together.ai/v1","api_key_env":"TOGETHER_API_KEY","tier_models":{"low":"zai-org/GLM-5.3-Flash","medium":"zai-org/GLM-5.3","high":"moonshotai/Kimi-K3.1-Pro"}}}},
+{"id":"mistral","label":"Mistral (Codestral / Devstral)","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"mistral-small-latest","medium":"mistral-medium-latest","high":"mistral-large-latest"},"env":"MISTRAL_API_KEY","local":false,"config":{"type":"openai_compatible","model":"mistral-medium-latest","cost":"paid","options":{"base_url":"https://api.mistral.ai/v1","api_key_env":"MISTRAL_API_KEY","tier_models":{"low":"mistral-small-latest","medium":"mistral-medium-latest","high":"mistral-large-latest"}}}},
+{"id":"bedrock","label":"Amazon Bedrock","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"us.openai.gpt-6-luna","medium":"us.openai.gpt-6.2-sol","high":"us.openai.gpt-6.3-astra"},"env":"AWS_BEARER_TOKEN_BEDROCK","local":false,"config":{"type":"openai_compatible","model":"us.openai.gpt-6.2-sol","cost":"paid","options":{"base_url":"https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1","api_key_env":"AWS_BEARER_TOKEN_BEDROCK","tier_models":{"low":"us.openai.gpt-6-luna","medium":"us.openai.gpt-6.2-sol","high":"us.openai.gpt-6.3-astra"}}}},
+{"id":"azure_openai","label":"Azure OpenAI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"},"env":"AZURE_OPENAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gpt-6.2-sol","cost":"paid","options":{"base_url":"https://YOUR-RESOURCE.openai.azure.com/openai/v1","api_key_env":"AZURE_OPENAI_API_KEY","tier_models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"}}}},
+{"id":"ollama","label":"Ollama Local","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"qwen2.5-coder:7b","medium":"gpt-oss:20b","high":"qwen3-coder:30b"},"env":null,"local":false,"config":{"model":"qwen2.5-coder:7b","cost":"free","options":{"base_url":"http://127.0.0.1:11434"}}},
+{"id":"vllm","label":"vLLM","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"Qwen/Qwen3-Coder-30B-A3B-Instruct","medium":"Qwen/Qwen3-Coder-30B-A3B-Instruct","high":"Qwen/Qwen3-Coder-30B-A3B-Instruct"},"env":null,"local":false,"config":{"type":"openai_compatible","model":"Qwen/Qwen3-Coder-30B-A3B-Instruct","cost":"free","options":{"base_url":"http://127.0.0.1:8000/v1"}}},
+{"id":"llama_cpp","label":"llama.cpp","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"default","medium":"default","high":"default"},"env":null,"local":false,"config":{"type":"openai_compatible","model":"default","cost":"free","options":{"base_url":"http://127.0.0.1:8080/v1"}}},
+{"id":"lm_studio","label":"LM Studio","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"qwen/qwen3-coder-30b","medium":"qwen/qwen3-coder-30b","high":"qwen/qwen3-coder-30b"},"env":null,"local":false,"config":{"type":"openai_compatible","model":"qwen/qwen3-coder-30b","cost":"free","options":{"base_url":"http://127.0.0.1:1234/v1"}}},
+{"id":"openai_compatible","label":"Generic OpenAI-Compatible Server","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"your-model","medium":"your-model","high":"your-model"},"env":null,"local":false,"config":{"model":"your-model","cost":"free","options":{"base_url":"http://127.0.0.1:8000/v1"}}}
 ]
-for(const [label,name,spec] of presets){
-  add($('presets'),'button',label).onclick=()=>{
-    if($('advanced').open)cfg=JSON.parse($('json').value)
-    if(!cfg.providers[name]){
-      cfg.providers[name]=structuredClone(spec)
-      $('preferred').add(new Option(name,name))
-      if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(name)
-    }
-    $('json').value=JSON.stringify(cfg,null,2)
-    $('saved').textContent=name+' configured · Save settings to apply'
+const presetGroups={subscription_cli:'Subscription CLI',cloud_api:'Cloud API',self_hosted:'Self-hosted'}
+function showPresets(){
+  const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
+  $('presets').replaceChildren()
+  for(const p of presets){
+    const models=[...new Set(Object.values(p.models))].join(' → ')
+    const details=[presetGroups[p.category],p.cost,p.env,models].filter(Boolean).join(' · ')
+    if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
+    const row=add($('presets'),'div','');row.className='row preset'
+    const text=add(row,'span',p.label);add(text,'small',details)
+    const button=add(row,'button',p.local?'Local config':cfg?.providers[p.id]?'Added':'Add')
+    button.setAttribute('aria-label',button.textContent+' '+p.label)
+    button.disabled=!p.local&&!!cfg?.providers[p.id]
+    button.onclick=()=>p.local?showLocalPreset(row,p):addPreset(p)
   }
+  if(!$('presets').childElementCount)add($('presets'),'p','No matching presets')
 }
+function showLocalPreset(row,p){
+  const shown=row.querySelector('pre')
+  if(shown)return shown.remove()
+  add(row,'pre','Runs a command, so add it to the machine\'s --local-config file:\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
+}
+function addPreset(p){
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  if(!cfg.providers[p.id]){
+    cfg.providers[p.id]=structuredClone(p.config)
+    $('preferred').add(new Option(p.id,p.id))
+    if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
+  }
+  $('json').value=JSON.stringify(cfg,null,2)
+  const notes=[p.id+' configured']
+  if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push('Replace the placeholders in Advanced JSON')
+  if(p.env)notes.push('Set '+p.env+' on the worker')
+  if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push('Needs Allow paid fallback')
+  $('saved').textContent=[...notes,'Save settings to apply'].join(' · ')
+  showPresets()
+}
+$('presetGroup').onchange=$('presetSearch').oninput=showPresets
 function cliProviders(){
   return Object.entries(cfg.providers).filter(([n,p])=>['codex','claude','gemini_cli','grok'].includes(p.type||n)).map(([,p])=>p)
 }
 $('paid').onchange=()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
   cfg.allow_paid_fallback=$('paid').checked
+  $('json').value=JSON.stringify(cfg,null,2)
+}
+$('autoPick').onchange=()=>{
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  cfg.router={...cfg.router,auto_model_selection:$('autoPick').checked}
   $('json').value=JSON.stringify(cfg,null,2)
 }
 $('saveProject').onclick=async()=>{
@@ -751,6 +806,8 @@ async function settings(){
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
+  $('autoPick').checked=!!cfg.router?.auto_model_selection
+  showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
   const status=await api('openrouter/status')
   $('orStatus').textContent=status.connected?'Connected · '+status.key_masked:''

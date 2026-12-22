@@ -62,12 +62,18 @@ function validate(c: Data) {
   })
   valid(
     Object.keys(c).every((k) =>
-      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s"
+      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router"
         .split(" ")
         .includes(k),
     ),
   )
   valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
+  const router = c.router ?? {}
+  valid(typeof router === "object" && !Array.isArray(router) &&
+    Object.keys(router).every((k) => ["auto_model_selection", "quota_reserve_pct"].includes(k)))
+  valid(typeof (router.auto_model_selection ?? false) === "boolean")
+  const reserve = router.quota_reserve_pct ?? 10
+  valid(typeof reserve === "number" && reserve >= 0 && reserve <= 100)
   valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
   valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
   valid(
@@ -103,8 +109,11 @@ function validate(c: Data) {
     valid(
       typeof (p.model ?? "") === "string" &&
         typeof (p.options ?? {}) === "object" &&
-        Object.keys(p.options ?? {}).every((k) => options[p.type ?? name].includes(k)),
+        Object.keys(p.options ?? {}).every((k) => k === "tier_models" || options[p.type ?? name].includes(k)),
     )
+    const tiers = p.options?.tier_models ?? {}
+    valid(typeof tiers === "object" && !Array.isArray(tiers) && Object.entries(tiers).every(([k, v]) =>
+      ["low", "medium", "high"].includes(k) && typeof v === "string" && v.trim()))
     valid(
       Object.keys(p).every((k) =>
         "cost priority fallback_order type model options included_only proxy_passthrough max_concurrency weight".split(" ").includes(k),
@@ -660,7 +669,7 @@ export class Fleet {
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
       const task_ids = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -668,6 +677,7 @@ export class Fleet {
           stream = "DEFAULT",
           tags = [],
           role = null,
+          difficulty = "auto",
         } = raw
         valid(
           safe(id) &&
@@ -675,6 +685,7 @@ export class Fleet {
             (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
+            ["auto", "low", "medium", "high"].includes(difficulty) &&
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
@@ -692,6 +703,7 @@ export class Fleet {
           stream,
           tags,
           role,
+          difficulty,
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
@@ -794,7 +806,8 @@ export class Fleet {
           if (!pool.some((name) => {
             const p = c.providers[name], type = p.type ?? name
             const paid = p.cost ? p.cost === "paid" : type === "openai_compatible" ||
-              (type === "openrouter" && !p.model?.endsWith(":free"))
+              (type === "openrouter" && ![p.model ?? "", ...Object.values<string>(p.options?.tier_models ?? {})]
+                .every((m) => m.endsWith(":free")))
             return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
               n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
           }))
@@ -815,7 +828,7 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
-    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s model".split(
+    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s model routing_reason".split(
       " ",
     ))
       if (k in d) job[k] = d[k]

@@ -1,5 +1,6 @@
 """Queue execution in isolated git worktrees with persistent JSON state."""
 
+import copy
 import fcntl
 import json
 import os
@@ -130,14 +131,7 @@ class QueueRunner:
     ) -> list[JobRecord]:
         """Run pending tasks. Without execute=True, only return the planned records."""
         if not execute:
-            return [
-                JobRecord.from_task(
-                    task,
-                    provider=chain[0] if chain else None,
-                    model=self.config.providers[chain[0]].model if chain else None,
-                )
-                for task, chain in self.plan(tasks, limit)
-            ]
+            return [self._planned(task, chain) for task, chain in self.plan(tasks, limit)]
 
         if (self.state.root / "STOP").exists():
             return []
@@ -164,6 +158,15 @@ class QueueRunner:
             except BaseException:  # e.g. Ctrl-C: stop agents, leave their tasks waiting
                 cancel.set()
                 raise
+
+    def _planned(self, task: Task, chain: list[str]) -> JobRecord:
+        if not chain:
+            return JobRecord.from_task(task)
+        record = JobRecord.from_task(task, provider=chain[0], model=self.config.providers[chain[0]].model)
+        if route := self.router.route(task, chain[0]):
+            record.model, record.difficulty = route.config.model, route.difficulty
+            record.routing_reason = route.reason
+        return record
 
     def run_task(
         self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None, *, provider: str | None = None
@@ -229,10 +232,17 @@ class QueueRunner:
         provider = self.providers[name]
         job_dir = self.state.job_dir(task.id)
         record.provider = name
+        if route := self.router.route(task, name):
+            provider = copy.copy(provider)  # concurrent jobs share the original
+            provider.config = route.config
+            record.model, record.difficulty = route.config.model, route.difficulty
+            record.routing_reason = route.reason
         record.status = "running"
         self._save(record)  # from here on, append() is refused
         emit = events.event_sink(job_dir, task.id, name)
         emit("status", "running")
+        if route:
+            emit("status", route.reason)
         prompt = with_additions(task.prompt, record.additions)
         if task.kind == "plan":
             prompt = planner.planning_prompt(prompt)
@@ -268,6 +278,7 @@ class QueueRunner:
                     "exit_code": result.exit_code,
                     "duration_s": result.duration_s,
                     "error": result.error,
+                    **({"difficulty": route.difficulty, "routing_reason": route.reason} if route else {}),
                 }
             )
             log = f"{result.stdout}\n--- stderr ---\n{result.stderr}"

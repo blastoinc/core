@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
+from . import auto
 from .models import ProviderConfig, ProviderResult, QueueConfig, RouteRule, Task
 
 QuotaGate = Callable[[ProviderConfig, Task], bool]
@@ -59,6 +60,7 @@ class TaskRouter:
 
     A route's pool is load balanced; its fallback list is tried in order only once
     no pool member is eligible. Busy providers are waited for, not skipped.
+    With router.auto_model_selection the pool and fallback list compete on score instead.
     """
 
     def __init__(self, config: QueueConfig, quota_gate: QuotaGate | None = None) -> None:
@@ -67,6 +69,7 @@ class TaskRouter:
         if quota_gate is None and config.quota_gate:
             quota_gate = command_gate(config.quota_gate)
         self._gate = quota_gate
+        self.quota: dict[str, dict] = {}  # provider_metrics readings, supplied by fleet workers
         self._cond = threading.Condition()
         self._streams: Counter[str] = Counter()  # running tasks per stream
         self._last: dict[tuple[str, ...], str] = {}  # round_robin position per pool
@@ -96,13 +99,40 @@ class TaskRouter:
             groups.setdefault(key, []).append(name)
         return [groups[k] for k in sorted(groups)]
 
+    def _order(self, rule: RouteRule, task: Task) -> list[list[str]]:
+        """Return the groups to try in turn, regrouped by quota when selection is automatic."""
+        tiers = self._tiers(rule)
+        if not self.config.router.auto_model_selection:
+            return tiers
+        groups: dict[tuple[bool, bool], list[str]] = {}
+        for name in (n for tier in tiers for n in tier):
+            left = auto.read_quota(self.quota.get(name)).remaining
+            low = left is not None and left <= self.config.router.quota_reserve_pct
+            groups.setdefault((low, self.config.providers[name].cost == "paid"), []).append(name)
+        difficulty = auto.classify(task)
+        return [sorted(groups[k], key=lambda n: self._rank(n, difficulty)) for k in sorted(groups)]
+
+    def _rank(self, name: str, difficulty: str) -> tuple:
+        """Sort key for automatic selection, best first."""
+        spec, state = self.config.providers[name], self.states[name]
+        score = auto.score(spec, difficulty, auto.read_quota(self.quota.get(name)), state.active)
+        return -round(score, 3), spec.priority, state.assigned / spec.weight
+
+    def route(self, task: Task, name: str) -> auto.Route | None:
+        """Return the model and reason for running task on name, or None in manual mode."""
+        if not self.config.router.auto_model_selection:
+            return None
+        with self._cond:
+            active = self.states[name].active
+        return auto.route(self.config.providers[name], task, auto.read_quota(self.quota.get(name)), active)
+
     def preview(self, task: Task) -> list[str]:
         """Return the expected provider order, ignoring caps, cooldowns and the gate."""
         rule = self.match(task)
-        tiers = self._tiers(rule)
-        if not tiers:
-            return []
         with self._cond:
+            tiers = self._order(rule, task)
+            if not tiers:
+                return []
             first = self._choose(rule, tiers[0], tiers[0])
         return [first, *(n for tier in tiers for n in tier if n != first)]
 
@@ -129,7 +159,7 @@ class TaskRouter:
                 while name is None:
                     if cancel is not None and cancel.is_set():
                         return None
-                    tier = self._eligible_tier(rule, skip)
+                    tier = self._eligible_tier(rule, skip, task)
                     if not tier:
                         return None
                     name = self._take(rule, tier, task.stream)
@@ -149,7 +179,7 @@ class TaskRouter:
         """Take a slot that is free right now, without waiting or asking the gate."""
         rule = self.match(task)
         with self._cond:
-            return self._take(rule, self._eligible_tier(rule, set()), task.stream)
+            return self._take(rule, self._eligible_tier(rule, set(), task), task.stream)
 
     def cooldown(self, task: Task) -> float:
         """Return the seconds until some provider for task is out of cooldown."""
@@ -185,9 +215,9 @@ class TaskRouter:
                 state.unavailable_until = max(state.unavailable_until, time.monotonic() + delay)
             self._cond.notify_all()
 
-    def _eligible_tier(self, rule: RouteRule, skip: set[str]) -> list[str]:
+    def _eligible_tier(self, rule: RouteRule, skip: set[str], task: Task) -> list[str]:
         now = time.monotonic()
-        for tier in self._tiers(rule):
+        for tier in self._order(rule, task):
             if names := [p for p in tier if p not in skip and self.states[p].unavailable_until <= now]:
                 return names
         return []
@@ -209,7 +239,8 @@ class TaskRouter:
         if self._gate is None:
             return True
         try:
-            return bool(self._gate(self.config.providers[name], task))
+            route = self.route(task, name)
+            return bool(self._gate(route.config if route else self.config.providers[name], task))
         except Exception:  # noqa: BLE001 - custom gates must fail closed
             return False
 
@@ -217,7 +248,9 @@ class TaskRouter:
         """Apply the balancing policy to the free members of a tier."""
         pool = tuple(rule.providers)
         policy = rule.policy or self.config.policy
-        if tier[0] not in pool:  # a single fallback provider, nothing to balance
+        if self.config.router.auto_model_selection:  # tiers are already sorted best first
+            name = free[0]
+        elif tier[0] not in pool:  # a single fallback provider, nothing to balance
             name = free[0]
         elif policy == "round_robin":
             start = pool.index(self._last[pool]) + 1 if pool in self._last else 0

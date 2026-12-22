@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human, reviews
+from . import __version__, auth, human, presets, reviews
 from .events import recent
 from .fleet import Conflict, Denied, Fleet, LocalJob
 
@@ -323,6 +323,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
+.preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
@@ -403,6 +404,7 @@ button:disabled{opacity:.55;cursor:default}
 <div id="jobs"></div><small id="shortcuts" hidden>J / K to navigate · X to select</small></aside>
 <article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
+<small id="routing"></small>
 <div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
 <button data-action="approve" data-icon="check" class="approve" title="Mark as cleared in this dashboard">Approve</button>
@@ -436,8 +438,12 @@ button:disabled{opacity:.55;cursor:default}
 <label>Prefer <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> Subscription CLI only</label>
 <label><input type="checkbox" id="paid"> Allow paid fallback</label>
+<label><input type="checkbox" id="autoPick"> Auto-pick model &amp; family by difficulty and usage</label>
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
-<p>Add provider preset</p><div class="row" id="presets"></div>
+<p><small>Auto-pick ranks the providers a task may use and sets the model per job. Routes and Prefer still limit the choice. Update every worker before turning it on.</small></p>
+<details id="catalog"><summary>Popular Provider Presets</summary><div class="row">
+<select id="presetGroup" aria-label="Preset category"><option value="">All</option><option value="subscription_cli">Subscription CLI</option><option value="cloud_api">Cloud API</option><option value="self_hosted">Self-hosted</option></select>
+<input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
 </div></div>
@@ -545,6 +551,7 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
+  $('routing').textContent=j.routing_reason||''
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
   $('appendForm').hidden=j.status!=='waiting'
@@ -1003,33 +1010,56 @@ $('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{
 $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=()=>$('command').textContent=''
-const presets=[
-  ['Codex CLI','codex',{options:{stream_json:true}}],
-  ['Claude Code CLI','claude',{options:{stream_json:true}}],
-  ['Gemini CLI','gemini_cli',{}],
-  ['OpenRouter Free','openrouter_free',{type:'openrouter',model:'qwen/qwen3-coder:free',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['OpenRouter Paid','openrouter_paid',{type:'openrouter',model:'openai/gpt-4o-mini',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['Ollama Local','ollama',{model:'qwen2.5-coder:7b'}],
-  ['OpenAI-Compatible','openai_compatible',{model:'gpt-4o-mini',options:{base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}}]
-]
-for(const [label,name,spec] of presets){
-  add($('presets'),'button',label).onclick=()=>{
-    if($('advanced').open)cfg=JSON.parse($('json').value)
-    if(!cfg.providers[name]){
-      cfg.providers[name]=structuredClone(spec)
-      $('preferred').add(new Option(name,name))
-      if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(name)
-    }
-    $('json').value=JSON.stringify(cfg,null,2)
-    $('saved').textContent=name+' configured · Save settings to apply'
+const presets=__PRESETS__
+const presetGroups={subscription_cli:'Subscription CLI',cloud_api:'Cloud API',self_hosted:'Self-hosted'}
+function showPresets(){
+  const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
+  $('presets').replaceChildren()
+  for(const p of presets){
+    const models=[...new Set(Object.values(p.models))].join(' → ')
+    const details=[presetGroups[p.category],p.cost,p.env,models].filter(Boolean).join(' · ')
+    if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
+    const row=add($('presets'),'div','');row.className='row preset'
+    const text=add(row,'span',p.label);add(text,'small',details)
+    const button=add(row,'button',p.local?'Local config':cfg?.providers[p.id]?'Added':'Add')
+    button.setAttribute('aria-label',button.textContent+' '+p.label)
+    button.disabled=!p.local&&!!cfg?.providers[p.id]
+    button.onclick=()=>p.local?showLocalPreset(row,p):addPreset(p)
   }
+  if(!$('presets').childElementCount)add($('presets'),'p','No matching presets')
 }
+function showLocalPreset(row,p){
+  const shown=row.querySelector('pre')
+  if(shown)return shown.remove()
+  add(row,'pre','Runs a command, so add it to the machine\'s --local-config file:\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
+}
+function addPreset(p){
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  if(!cfg.providers[p.id]){
+    cfg.providers[p.id]=structuredClone(p.config)
+    $('preferred').add(new Option(p.id,p.id))
+    if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
+  }
+  $('json').value=JSON.stringify(cfg,null,2)
+  const notes=[p.id+' configured']
+  if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push('Replace the placeholders in Advanced JSON')
+  if(p.env)notes.push('Set '+p.env+' on the worker')
+  if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push('Needs Allow paid fallback')
+  $('saved').textContent=[...notes,'Save settings to apply'].join(' · ')
+  showPresets()
+}
+$('presetGroup').onchange=$('presetSearch').oninput=showPresets
 function cliProviders(){
   return Object.entries(cfg.providers).filter(([n,p])=>['codex','claude','gemini_cli','grok'].includes(p.type||n)).map(([,p])=>p)
 }
 $('paid').onchange=()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
   cfg.allow_paid_fallback=$('paid').checked
+  $('json').value=JSON.stringify(cfg,null,2)
+}
+$('autoPick').onchange=()=>{
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  cfg.router={...cfg.router,auto_model_selection:$('autoPick').checked}
   $('json').value=JSON.stringify(cfg,null,2)
 }
 $('saveProject').onclick=async()=>{
@@ -1049,6 +1079,8 @@ async function settings(){
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
+  $('autoPick').checked=!!cfg.router?.auto_model_selection
+  showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
   const status=await api('openrouter/status')
   $('orStatus').textContent=status.connected?'Connected · '+status.key_masked:''
@@ -1111,4 +1143,4 @@ async function live(){
 setInterval(()=>{if(Date.now()-lastRefresh>5000)refresh()},5000)
 start().finally(live)
 </script></html>
-"""
+""".replace("__PRESETS__", presets.ui_json())

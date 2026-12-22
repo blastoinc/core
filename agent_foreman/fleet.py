@@ -91,6 +91,7 @@ def validate(cfg):
         "planner_provider",
         "quota_cooldown_s",
         "rate_limit_cooldown_s",
+        "router",
     }:
         raise ValueError("unsupported global setting")
     for name, spec in cfg["providers"].items():
@@ -439,6 +440,7 @@ class Fleet:
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
                         "title": data.get("title"),
                         "kind": data.get("kind", "code"),
+                        "difficulty": data.get("difficulty", "auto"),
                     }
                 ],
             ):
@@ -589,6 +591,7 @@ class Fleet:
                     "attempts",
                     "duration_s",
                     "model",
+                    "routing_reason",
                 )
                 if k in data
             }
@@ -636,6 +639,7 @@ class Worker:
         available = [n for n, p in runner.providers.items() if p.check_available()]
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
+        runner.router.quota = self.quota
         gate = runner.router._gate
         runner.router._gate = lambda p, t: p.name in available and (not gate or gate(p, t))
         repo = None
@@ -689,6 +693,7 @@ class Worker:
             provider=record.provider,
             model=record.model,
             attempts=record.attempts,
+            routing_reason=record.routing_reason,
             duration_s=record.duration_s,
             error=record.error,
             human_question=record.human_question,
