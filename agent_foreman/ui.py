@@ -83,7 +83,8 @@ def snapshot(runner, exclude=()):
         "max_jobs": runner.config.max_jobs,
         "paused": (runner.state.root / "STOP").exists(),
         "jobs": [asdict(j) for j in visible],
-        "counts": {key: counts[key] for key in ("waiting", "running", "review", "needs_human", "blocked")},
+        "counts": {key: counts[key] for key in (
+            "waiting", "running", "review", "needs_human", "blocked", "paused", "stopped")},
     }
 
 
@@ -145,7 +146,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     return True
                 if isinstance(result, LocalJob):
                     record = runner.state.load(result.task_id)
-                    if not record:
+                    if not record or record.status == "deleted":
                         return False
                     directory = runner.state.job_dir(record.task_id)
                     job = reviews.present(asdict(record), "default", result.reviews, runner.state)
@@ -217,6 +218,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     control(runner, data["action"])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/answer", path):
                     human.answer(runner.state, match[1], data.get("answer"))
+                elif match := re.fullmatch(r"/api/jobs/([^/]+)/(pause|resume|stop|delete)", path):
+                    runner.state.control(match[1], match[2])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/append", path):
                     human.append(runner.state, match[1], data.get("text"))
                 else:
@@ -413,6 +416,7 @@ button:disabled{opacity:.55;cursor:default}
 <div id="jobs"></div><small id="shortcuts" hidden>J / K to navigate · X to select</small></aside>
 <article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
+<div class="row" id="actions"></div>
 <div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
 <button data-action="approve" data-icon="check" class="approve" title="Mark as cleared in this dashboard">Approve</button>
@@ -482,7 +486,8 @@ const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
-const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
+const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
+const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function showJobTitle(el,j,...details){
   const title=j.title||j.task_id
@@ -529,13 +534,21 @@ Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   if(i===5)await settings()
   await refresh()
 })
+async function control(id,action,status){
+  const warning=action==='delete'?'Delete '+id+' and its saved output? Tasks that depend on it will stay queued.':
+    status==='running'?'Interrupt '+id+'? The current attempt will be lost.':''
+  if(warning&&!confirm(warning))return
+  await api('jobs/'+id+'/'+action,{})
+  if(action==='delete'&&selected===id)selected=''
+  await refresh()
+}
 async function inspect(id){
   const request=++inspectId
   if(id!==selected||!id){
     inspected=null
     $('single').hidden=$('reviewMeta').hidden=$('reviewStatus').hidden=true
     lastJob=''
-    for(const key of ['activity','artifact','promptText'])$(key).replaceChildren()
+    for(const key of ['actions','activity','artifact','promptText'])$(key).replaceChildren()
     $('title').textContent=id||'No jobs here yet'
     form.hidden=$('appendForm').hidden=$('thinking').hidden=$('activityTitle').hidden=true
   }
@@ -559,6 +572,9 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
+  $('actions').replaceChildren()
+  for(const action of [...taskActions[j.status]||[],'delete'])
+    add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
   $('appendForm').hidden=j.status!=='waiting'

@@ -141,6 +141,12 @@ class Daemon:
             return False
         self.runner.state.enqueue(queue)
         self._hold = not (synced and self._preflight())
+        # Keep paused and stopped tasks at hand, so resuming one works while others run.
+        queue += [
+            task for task in tasks
+            if task.id not in active and task not in queue
+            and (record := self.runner.state.load(task.id)) and record.status in ("paused", "stopped")
+        ]
         finished = self._drain(queue, schedule)
         if self.coordinator and not self._hold and not self._stopping():
             self.coordinator.advance(tasks)
@@ -174,7 +180,7 @@ class Daemon:
                     continue
                 task = self._jobs.pop(future)
                 status = self._finish(task, future)
-                if status == "waiting":
+                if status in ("waiting", "paused", "stopped"):
                     retry.append(task)
                     continue
                 finished = True
@@ -190,6 +196,8 @@ class Daemon:
         for task in list(queue):
             if (self.root / "STOP").exists() or self._hold or len(self._jobs) >= self.config.max_jobs:
                 return
+            if not self.runner.pending([task]):  # paused, stopped or deleted since it was queued
+                continue
             if name := self.runner.router.reserve(task):
                 queue.remove(task)
                 sha = self._meta["base_sha"]
@@ -299,7 +307,7 @@ class Daemon:
             return "adopt"
         if tasks == self._tasks:
             return "adopt"
-        held = {"pr", "needs_human", "running", "waiting"}
+        held = {"pr", "needs_human", "running", "waiting", "paused"}
         if any(j.status in held for j in self.runner.state.all()):
             return "keep"
         active = self.coordinator.expand(self._tasks) if self.coordinator else self._tasks
