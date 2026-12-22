@@ -1,0 +1,13 @@
+[
+  ["BLASTO", "Add input validation to the signup form and cover it with unit tests."],
+  ["SPEC", "Write docs/export.md specifying a CSV export feature, including edge cases."],
+  ["AI", "Add a retry with exponential backoff around the text summarization call."],
+  ["BLASTO", "Fix the off-by-one error in the pagination helper and add a regression test."],
+  {
+    "id": "DOCS-README",
+    "stream": "DOCS",
+    "role": "writer",
+    "tags": ["docs"],
+    "prompt": "Add a troubleshooting section to the README."
+  }
+]

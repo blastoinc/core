@@ -1,0 +1,23 @@
+import json
+
+from .base import CodingProvider
+
+
+class CodexProvider(CodingProvider):
+    """Wraps `codex exec`."""
+
+    api_key_vars = ("OPENAI_API_KEY", "CODEX_API_KEY")
+    option_names = frozenset({"reasoning_effort", "service_tier", "sandbox"})
+
+    def build_command(self, prompt: str) -> list[str]:
+        config, options = self.config, self.config.options
+        cmd = [*(config.command or ["codex"]), "exec"]
+        # `codex exec` is read-only by default, which could never produce a patch.
+        cmd += ["--sandbox", options.get("sandbox", "workspace-write")]
+        if config.model:
+            cmd += ["--model", config.model]
+        if effort := options.get("reasoning_effort"):
+            cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
+        if tier := options.get("service_tier"):
+            cmd += ["-c", f"service_tier={json.dumps(tier)}"]
+        return [*cmd, *config.extra_args, "--", prompt]

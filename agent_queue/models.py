@@ -1,0 +1,214 @@
+"""Configuration, task and state dataclasses, plus their JSON loaders."""
+
+import json
+import re
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+POLICIES = ("round_robin", "weighted", "least_busy")
+
+# Task IDs and provider names become file names inside the state directory.
+_SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _check_name(kind: str, value: Any) -> None:
+    if not isinstance(value, str) or not _SAFE_NAME.fullmatch(value):
+        raise ValueError(f"{kind} {value!r} must contain only letters, digits, '.', '_' and '-'")
+
+
+def _build(cls: type, data: Any, where: str) -> Any:
+    """Instantiate a dataclass from JSON, rejecting unknown and missing keys."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{where}: expected an object, got {type(data).__name__}")
+    if unknown := data.keys() - {f.name for f in fields(cls)}:
+        raise ValueError(f"{where}: unknown keys: {', '.join(sorted(unknown))}")
+    try:
+        return cls(**data)
+    except TypeError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
+@dataclass(slots=True)
+class Task:
+    id: str
+    prompt: str
+    stream: str = "DEFAULT"
+    role: str | None = None
+    tags: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        _check_name("task id", self.id)
+        if not isinstance(self.prompt, str) or not self.prompt.strip():
+            raise ValueError(f"task {self.id}: prompt must be a non-empty string")
+        if isinstance(self.tags, str):
+            self.tags = [self.tags]
+
+
+@dataclass(slots=True)
+class ProviderConfig:
+    name: str
+    type: str = ""  # built-in type or "module.path:ClassName"; defaults to name
+    model: str | None = None
+    command: list[str] | None = None  # executable prefix, or template for grok/command
+    extra_args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    options: dict[str, Any] = field(default_factory=dict)  # provider-specific settings
+    included_only: bool = True  # strip API keys so subscription usage is used
+    proxy_passthrough: bool = True
+    max_concurrency: int = 1
+    weight: float = 1
+
+    def __post_init__(self) -> None:
+        _check_name("provider name", self.name)
+        self.type = self.type or self.name
+        if isinstance(self.command, str):
+            raise ValueError(f"provider {self.name}: command must be a list of arguments")
+        if self.max_concurrency < 1 or self.weight <= 0:
+            raise ValueError(f"provider {self.name}: max_concurrency and weight must be positive")
+
+
+@dataclass(slots=True)
+class ProviderResult:
+    ok: bool
+    exit_code: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+    quota_exceeded: bool = False
+    rate_limited: bool = False
+    duration_s: float = 0.0
+    error: str | None = None
+
+    @property
+    def outcome(self) -> str:
+        if self.ok:
+            return "ok"
+        if self.quota_exceeded:
+            return "quota_exceeded"
+        return "rate_limited" if self.rate_limited else "error"
+
+
+@dataclass(slots=True)
+class RouteRule:
+    """Matches when every criterion that is set matches; tags match on any overlap."""
+
+    providers: list[str]
+    stream: str | None = None
+    role: str | None = None
+    tags: list[str] = field(default_factory=list)
+    fallback: list[str] = field(default_factory=list)
+    policy: str | None = None  # defaults to QueueConfig.policy
+
+    def matches(self, task: Task) -> bool:
+        return (
+            (self.stream is None or self.stream == task.stream)
+            and (self.role is None or self.role == task.role)
+            and (not self.tags or not set(self.tags).isdisjoint(task.tags))
+        )
+
+
+@dataclass(slots=True)
+class QueueConfig:
+    providers: dict[str, ProviderConfig]
+    routes: list[RouteRule] = field(default_factory=list)
+    default_providers: list[str] = field(default_factory=list)  # defaults to all providers
+    default_fallback: list[str] = field(default_factory=list)
+    policy: str = "round_robin"
+    repo: str = "."
+    ref: str = "HEAD"
+    state_dir: str = ".agent-queue"  # relative paths are resolved against repo
+    max_jobs: int = 4
+    timeout_s: float = 1800
+    rate_limit_cooldown_s: float = 300
+    quota_cooldown_s: float = 3600
+    quota_gate: str | list[str] | None = None  # shell string or argv; exit 0 allows
+
+    def __post_init__(self) -> None:
+        if not self.providers:
+            raise ValueError("config: at least one provider is required")
+        self.default_providers = self.default_providers or list(self.providers)
+        if self.max_jobs < 1 or self.timeout_s <= 0:
+            raise ValueError("config: max_jobs and timeout_s must be positive")
+        for rule in [*self.routes, self.default_rule]:
+            if not rule.providers:
+                raise ValueError("config: every route needs at least one provider")
+            if unknown := {*rule.providers, *rule.fallback} - self.providers.keys():
+                raise ValueError(f"config: unknown providers: {', '.join(sorted(unknown))}")
+            if (rule.policy or self.policy) not in POLICIES:
+                raise ValueError(f"config: policy must be one of {', '.join(POLICIES)}")
+
+    @property
+    def default_rule(self) -> RouteRule:
+        return RouteRule(self.default_providers, fallback=self.default_fallback)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "QueueConfig":
+        if not isinstance(data, dict) or not isinstance(data.get("providers"), dict):
+            raise ValueError("config: expected an object with a 'providers' object")
+        providers = {
+            name: _build(ProviderConfig, {"name": name, **spec}, f"provider {name}")
+            for name, spec in data["providers"].items()
+        }
+        routes = [
+            _build(RouteRule, rule, f"route {i}")
+            for i, rule in enumerate(data.get("routes", []), 1)
+        ]
+        return _build(cls, {**data, "providers": providers, "routes": routes}, "config")
+
+
+@dataclass(slots=True)
+class JobRecord:
+    """Persisted state of one task.
+
+    waiting: not finished, picked up by the next run; review: succeeded, output is
+    ready for a human; blocked: failed on every provider tried.
+    """
+
+    task_id: str
+    stream: str
+    prompt: str
+    status: str = "waiting"
+    provider: str | None = None
+    model: str | None = None
+    attempts: list[dict[str, Any]] = field(default_factory=list)  # fallback history
+    duration_s: float = 0.0
+    changed_files: list[str] = field(default_factory=list)
+    patch_path: str | None = None
+    error: str | None = None
+    updated_at: str | None = None
+
+
+def parse_tasks(data: Any) -> list[Task]:
+    """Parse a task list (or {"tasks": [...]}) of objects and/or [stream, prompt] pairs.
+
+    Entries without an ID get "<STREAM>-<position>", e.g. BLASTO-001, SPEC-002.
+    """
+    if isinstance(data, dict):
+        data = data.get("tasks")
+    if not isinstance(data, list):
+        raise ValueError("tasks: expected a list or an object with a 'tasks' list")
+
+    tasks: list[Task] = []
+    seen: set[str] = set()
+    for i, item in enumerate(data, 1):
+        if isinstance(item, (list, tuple)):
+            if len(item) != 2 or not all(isinstance(part, str) for part in item):
+                raise ValueError(f"task {i}: expected a [stream, prompt] pair of strings")
+            item = {"stream": item[0], "prompt": item[1]}
+        if isinstance(item, dict) and "id" not in item:
+            slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(item.get("stream", "DEFAULT")))
+            item = {"id": f"{slug}-{i:03d}", **item}
+        task = _build(Task, item, f"task {i}")
+        if task.id in seen:
+            raise ValueError(f"task {i}: duplicate id {task.id}")
+        seen.add(task.id)
+        tasks.append(task)
+    return tasks
+
+
+def load_tasks(path: str | Path) -> list[Task]:
+    return parse_tasks(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def load_config(path: str | Path) -> QueueConfig:
+    return QueueConfig.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))

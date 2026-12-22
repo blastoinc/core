@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-queue"
+version = "0.1.0"
+description = "Route coding tasks across agent CLIs and collect reviewable patches"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Chris Muench" }]
+dependencies = []
+
+[project.scripts]
+agent-queue = "agent_queue.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_queue*"]

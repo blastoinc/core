@@ -1,0 +1,169 @@
+"""Provider selection: route rules, load balancing, concurrency caps and fallback."""
+
+import os
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+
+from .models import ProviderConfig, ProviderResult, QueueConfig, RouteRule, Task
+
+QuotaGate = Callable[[ProviderConfig, Task], bool]
+
+_GATE_TIMEOUT_S = 60
+
+
+@dataclass(slots=True)
+class ProviderState:
+    active: int = 0
+    assigned: int = 0
+    status: str = "ok"  # outcome of the most recent run
+    unavailable_until: float = 0.0
+
+
+def command_gate(command: str | list[str]) -> QuotaGate:
+    """Build a quota gate from a command; the provider and task are passed via env."""
+
+    def gate(provider: ProviderConfig, task: Task) -> bool:
+        env = {
+            **os.environ,
+            "AGENT_QUEUE_PROVIDER": provider.name,
+            "AGENT_QUEUE_MODEL": provider.model or "",
+            "AGENT_QUEUE_TASK_ID": task.id,
+            "AGENT_QUEUE_STREAM": task.stream,
+        }
+        result = subprocess.run(
+            command,
+            shell=isinstance(command, str),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_GATE_TIMEOUT_S,
+        )
+        return result.returncode == 0
+
+    return gate
+
+
+class TaskRouter:
+    """Thread-safe provider selection for a queue.
+
+    A route's pool is load balanced; its fallback list is tried in order only once
+    no pool member is eligible. Busy providers are waited for, not skipped.
+    """
+
+    def __init__(self, config: QueueConfig, quota_gate: QuotaGate | None = None) -> None:
+        self.config = config
+        self.states = {name: ProviderState() for name in config.providers}
+        if quota_gate is None and config.quota_gate:
+            quota_gate = command_gate(config.quota_gate)
+        self._gate = quota_gate
+        self._cond = threading.Condition()
+        self._last: dict[tuple[str, ...], str] = {}  # round_robin position per pool
+        self._credit: dict[tuple[str, ...], dict[str, float]] = {}  # weighted state per pool
+
+    def match(self, task: Task) -> RouteRule:
+        return next((r for r in self.config.routes if r.matches(task)), self.config.default_rule)
+
+    def preview(self, task: Task) -> list[str]:
+        """Return the expected provider order, ignoring caps, cooldowns and the gate."""
+        rule = self.match(task)
+        with self._cond:
+            first = self._choose(rule, rule.providers, rule.providers)
+        return list(dict.fromkeys([first, *rule.providers, *rule.fallback]))
+
+    def acquire(
+        self,
+        task: Task,
+        exclude: Collection[str] = (),
+        cancel: threading.Event | None = None,
+    ) -> str | None:
+        """Reserve a slot on the next eligible provider, waiting while it is busy.
+
+        Returns None when no provider is eligible or cancel is set. Every returned
+        name must be passed to release().
+        """
+        rule = self.match(task)
+        skip = set(exclude)
+        while True:
+            with self._cond:
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        return None
+                    tier = self._eligible_tier(rule, skip)
+                    if not tier:
+                        return None
+                    if free := [p for p in tier if self._has_slot(p)]:
+                        break
+                    self._cond.wait(timeout=0.2)
+                name = self._choose(rule, tier, free)
+                self.states[name].active += 1
+            # The gate may be slow, so it runs outside the lock on the reserved slot.
+            if self._allowed(name, task):
+                return name
+            self.release(name)
+            skip.add(name)
+
+    def release(self, name: str) -> None:
+        with self._cond:
+            if self.states[name].active < 1:
+                raise RuntimeError(f"provider {name} released more often than acquired")
+            self.states[name].active -= 1
+            self._cond.notify_all()
+
+    def report(self, name: str, result: ProviderResult) -> None:
+        """Record a run's outcome; quota and rate-limit failures start a cooldown."""
+        cooldown = {
+            "quota_exceeded": self.config.quota_cooldown_s,
+            "rate_limited": self.config.rate_limit_cooldown_s,
+        }.get(result.outcome)
+        with self._cond:
+            state = self.states[name]
+            state.status = result.outcome
+            if cooldown is not None:
+                state.unavailable_until = time.monotonic() + cooldown
+            self._cond.notify_all()
+
+    def _eligible_tier(self, rule: RouteRule, skip: set[str]) -> list[str]:
+        now = time.monotonic()
+        for tier in (rule.providers, *([name] for name in rule.fallback)):
+            if names := [
+                p for p in tier if p not in skip and self.states[p].unavailable_until <= now
+            ]:
+                return names
+        return []
+
+    def _has_slot(self, name: str) -> bool:
+        return self.states[name].active < self.config.providers[name].max_concurrency
+
+    def _allowed(self, name: str, task: Task) -> bool:
+        if self._gate is None:
+            return True
+        try:
+            return bool(self._gate(self.config.providers[name], task))
+        except Exception:  # a broken gate must not let work through
+            return False
+
+    def _choose(self, rule: RouteRule, tier: list[str], free: list[str]) -> str:
+        """Apply the balancing policy to the free members of a tier."""
+        pool = tuple(rule.providers)
+        policy = rule.policy or self.config.policy
+        if tier[0] not in pool:  # a single fallback provider, nothing to balance
+            name = free[0]
+        elif policy == "round_robin":
+            start = pool.index(self._last[pool]) + 1 if pool in self._last else 0
+            name = next(p for p in pool[start:] + pool[:start] if p in free)
+            self._last[pool] = name
+        elif policy == "weighted":  # smooth weighted round robin
+            credit = self._credit.setdefault(pool, dict.fromkeys(pool, 0.0))
+            weights = {p: self.config.providers[p].weight for p in free}
+            for p, weight in weights.items():
+                credit[p] += weight
+            name = max(free, key=credit.__getitem__)
+            credit[name] -= sum(weights.values())
+        else:  # least_busy, ties broken by fewest assignments so far
+            name = min(free, key=lambda p: (self.states[p].active, self.states[p].assigned))
+        self.states[name].assigned += 1
+        return name
