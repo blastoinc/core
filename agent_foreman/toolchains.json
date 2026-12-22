@@ -1,0 +1,8 @@
+[
+  {"id":"python","label":"Python","binaries":["python3"],"version_cmd":["python3","--version"],"default_image":"python:3.12","capabilities":["python"]},
+  {"id":"node","label":"Node.js","binaries":["node","npm"],"version_cmd":["node","--version"],"default_image":"node:22","capabilities":["node","npm"]},
+  {"id":"flutter","label":"Flutter + Dart","binaries":["flutter","dart"],"version_cmd":["flutter","--version"],"default_image":"ghcr.io/blastoinc/worker-flutter:latest","capabilities":["flutter","dart","python"]},
+  {"id":"rust","label":"Rust","binaries":["rustc","cargo"],"version_cmd":["rustc","--version"],"default_image":"rust:latest","capabilities":["rust","cargo"]},
+  {"id":"go","label":"Go","binaries":["go"],"version_cmd":["go","version"],"default_image":"golang:latest","capabilities":["go"]},
+  {"id":"docker","label":"Docker","binaries":["docker"],"version_cmd":["docker","--version"],"default_image":"docker:cli","capabilities":["docker"]}
+]

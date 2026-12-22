@@ -26,6 +26,7 @@ from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import tier_models
 from .human import now as timestamp
+from .toolchains import advertisement, discover_toolchains, matches, registry
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
@@ -446,7 +447,7 @@ class Fleet:
                 raise Conflict()
             s.setdefault("reviews", {})[pid] = entries
             return {"ok": True, "count": len(updated), "items": updated}
-        if method == "GET" and path in ("/api/state", "/api/nodes"):
+        if method == "GET" and path in ("/api/state", "/api/nodes", "/api/toolchains"):
             listing = []
             metrics = {}
             for name, node in nodes.items():
@@ -470,6 +471,12 @@ class Fleet:
                     metrics[name + "/" + p] = dict(
                         m, cooldown_remaining_s=max(0, m.get("cooldown_remaining_s", 0) - age)
                     )
+            if path == "/api/toolchains":
+                required = parse_qs(query).get("required", [""])[0].split(",")
+                required = [v.strip() for v in required if v.strip()]
+                capable = [n for n in listing if matches(n, required)]
+                return dict(toolchains=list(registry.profiles.values()), workers=listing, matches=capable,
+                            fallback_image=None if capable else registry.fallback_image(required))
             if path == "/api/nodes":
                 return {"nodes": listing}
             return {
@@ -563,7 +570,7 @@ class Fleet:
                     }
                 ],
             ):
-                fields = {"id": secrets.token_hex(8)} | raw
+                fields = {"id": secrets.token_hex(8), "required_toolchains": data.get("required_toolchains", [])} | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
                 fields["provider"], fields["model"] = resolve_pick(raw, data, project)
@@ -632,6 +639,7 @@ class Fleet:
                 )
                 if k in data
             }
+            node.update(advertisement(data))
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
             nodes[node_id] = dict(node, node_id=node_id, last_heartbeat=now)
@@ -644,6 +652,7 @@ class Fleet:
             node["provider_metrics"] = data["provider_metrics"]
         own = [j for j in running if j["node_id"] == node_id]
         if worker[2] == "heartbeat":
+            node.update(advertisement(data))
             for j in own:
                 if j["lease_id"] in data.get("lease_ids", [data.get("lease_id")]):
                     j["lease_expires_at"] = now + self.ttl
@@ -668,6 +677,10 @@ class Fleet:
                     if j.get("project", "default") in full:
                         continue
                     if j["status"] != "waiting" or not set(j["labels"]) <= set(node.get("labels", [])):
+                        continue
+                    if j.get("required_toolchains") and (
+                        not matches(node, j["required_toolchains"]) or len(own) >= node.get("workspace_slots", 1)
+                    ):
                         continue
                     queue = queues[j.get("project", "default")]
                     if any(queue.get(dep, {}).get("status") not in ("review", "completed")
@@ -816,9 +829,11 @@ class Worker:
         repo = None
         with contextlib.suppress(GitError, OSError):
             repo = github_repo(runner.repo)
+        self.capabilities = discover_toolchains(cfg.max_jobs, len(self.active))
         self.api(
             "nodes/register",
             {
+                **self.capabilities,
                 "node_id": self.name,
                 "hostname": socket.gethostname(),
                 "repo": repo,
@@ -902,7 +917,8 @@ class Worker:
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
         hb = self.api(
             self.prefix + "heartbeat",
-            {"lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
+            {**self.capabilities, "active_workspaces": len(self.active),
+             "lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
         )
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:

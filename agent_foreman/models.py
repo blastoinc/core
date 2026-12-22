@@ -168,6 +168,7 @@ class Task:
     difficulty: str = "auto"  # auto, low, medium or high; used by router.auto_model_selection
     provider: str | None = None  # overrides the routes
     model: str | None = None  # overrides the provider's configured model
+    required_toolchains: list[str] = field(default_factory=list)
 
     @property
     def pick(self) -> str | None:
@@ -177,6 +178,10 @@ class Task:
         check_pick(self.provider, self.model)
         if self.repo is not None:
             check_repo(self.repo)
+        if not isinstance(self.required_toolchains, list):
+            raise ValueError("expected toolchain list")
+        for name in self.required_toolchains:
+            _check_name("toolchain", name)
         _check_dependencies(self.depends_on)
         if self.id in self.depends_on:
             raise ValueError(f"task {self.id} cannot depend on itself")
