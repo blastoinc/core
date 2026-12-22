@@ -18,3 +18,7 @@ For both runtimes and the OAuth broker, follow the [connector rules](AGENTS.md#c
 ## Blasto SSO
 
 Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
+
+## Help & Docs
+
+Follow [the help rules](AGENTS.md#help--docs). Update the frozen English and Spanish guides with product changes. Cover both the authenticated provider path and the offline excerpt path in Python and Worker tests.

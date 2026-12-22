@@ -1203,3 +1203,11 @@ python -m unittest discover -s tests -v
 ```
 
 The tests are offline and use fake agents. Licensed under [MIT](LICENSE).
+
+### Help & Docs
+
+Open **Help & Docs** on the dashboard to search the bundled guides or ask a question. The assistant sends recent messages and selected articles to your configured provider. Citations open the sources in the reader. Without live AI, the same search returns excerpts. Chat history stays in the browser tab.
+
+To enable live answers, get the opaque `user_id` from authenticated `GET /api/help/docs` and encode that exact string as lowercase UTF-8 hex. Set a private environment secret (a Worker secret on Cloudflare) named `BLASTO_AI_` followed by the hex value. The dashboard owner uses `BLASTO_AI_6f776e6572`. Service tokens have a separate service scope. Use individual Core user tokens for individual settings. A delegated user header cannot select a provider.
+
+Store a JSON object with `provider`, `model` and `api_key`. Choose `anthropic`, `openai` (optional full HTTPS chat completions `endpoint`), `workers_ai` (also set `account_id`) or `local` (full OpenAI-compatible `endpoint`, optional key). Use a trusted address reachable from Core. Reserve plain HTTP for private local connections. Reload the deployment after changes and remove the secret when deprovisioning an account. Keep secret values out of source control.

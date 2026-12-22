@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 3,
+  "revision": 4,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -171,7 +171,9 @@
         "event_stream",
         "review_inbox",
         "model_servers",
-        "workers_ai"
+        "workers_ai",
+        "in_app_docs",
+        "help_assistant"
       ],
       "envelope": {
         "success_fields": [
@@ -192,6 +194,52 @@
         "min_supported_version": "v1"
       },
       "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/help/docs",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "lang": { "type": "string", "required": false, "description": "en or es, after the saved preference." }
+          },
+          "response_fields": {
+            "ok": { "type": "boolean" },
+            "api_version": { "type": "string" },
+            "service": { "type": "string" },
+            "app_version": { "type": "string" },
+            "user_id": { "type": "string", "description": "Opaque help scope of the authenticated principal." },
+            "language": { "type": "string" },
+            "categories": { "type": "array" },
+            "articles": { "type": "array" }
+          },
+          "notes": "Frozen articles with stable id, title, category, summary and body for this release."
+        },
+        {
+          "method": "POST",
+          "path": "/api/help/ask",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "messages": { "type": "array", "required": true, "description": "1–24 user or assistant turns with 1–4000 trimmed characters each, ending with a user question." },
+            "product": { "type": "string", "required": false, "description": "core (default), vibe, pulse or bots." },
+            "language": { "type": "string", "required": false },
+            "platform": { "type": "string", "required": false },
+            "page": { "type": "string", "required": false },
+            "expected_user": { "type": "string", "required": false, "description": "Reject a changed help scope. Never selects an identity." },
+            "docs": { "type": "array", "required": false, "description": "For other products, 1–256 frozen articles with unique id, title, body and optional category and summary replace the Core corpus." }
+          },
+          "response_fields": {
+            "ok": { "type": "boolean" },
+            "api_version": { "type": "string" },
+            "service": { "type": "string" },
+            "product": { "type": "string" },
+            "language": { "type": "string" },
+            "answer": { "type": "string" },
+            "citations": { "type": "array", "description": "Retrieved article IDs, titles and categories." },
+            "ai_configured": { "type": "boolean" },
+            "provider": { "type": "string", "description": "Null on fallback." },
+            "model": { "type": "string", "description": "Null on fallback." }
+          },
+          "notes": "Only the authenticated principal’s private provider can receive the question. Never use a delegated user header, fleet credentials or another account. Return localized excerpts with ai_configured false if unavailable."
+        },
         {
           "method": "GET",
           "path": "/api/health",

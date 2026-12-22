@@ -148,6 +148,9 @@ class SSOTests(unittest.TestCase):
             self.assertEqual(request("GET", callback, cookie=binding.split(";")[0])[1], "/?sso=error")
             exchange.assert_called_once()
         cookie = header.split(";")[0]
+        personal = request("POST", "/api/users/sam/token", cookie=owner)["token"]
+        scope = fleet.handle("GET", "/api/help/docs", {}, "Bearer " + personal, base)["user_id"]
+        self.assertEqual(request("GET", "/api/help/docs", cookie=cookie)["user_id"], scope)
         with patch("agent_foreman.sso.fetch", side_effect=OSError()):
             self.assertEqual(request("GET", "/api/tenants/me", cookie=cookie)["user"]["id"], "sam")
             with self.assertRaises(Refused):

@@ -1,3 +1,4 @@
+import { ask, docs } from "./help_docs"
 import { Hub, meta } from "./connectors"
 import { render, t } from "./i18n"
 import { normalizeLanguage, resolveLanguage } from "./languages"
@@ -359,6 +360,23 @@ export class ForemanState extends DurableObject<Env> {
       const pid = url.searchParams.get("project") || body.project || "default"
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
+        if (path === "/api/help/docs" || path === "/api/help/ask") {
+          let identity = caller.kind === "service" ? "service:owner" : caller.user.id
+          if (caller.kind !== "service" && caller.user.created_at) identity += ":" + caller.user.created_at
+          if ("expected_user" in body && body.expected_user !== identity) return refuse(403)
+          const language = normalizeLanguage(this.fleet.get("preferred_language")) ??
+            resolveLanguage(get ? url.searchParams.get("lang") : body.language, request.headers.get("Accept-Language"))
+          const headers = { "Cache-Control": "no-store" }
+          if (get && path === "/api/help/docs") return Response.json(docs(language, identity), { headers })
+          if (post && path === "/api/help/ask") {
+            try {
+              return Response.json(await ask(this.env, identity, language, body), { headers })
+            } catch {
+              return failure(400, t("invalid_request", language))
+            }
+          }
+          return refuse(405)
+        }
         if (context) return systemContext(this.fleet, request.method, url, body)
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))

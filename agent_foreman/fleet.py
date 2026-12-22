@@ -633,6 +633,10 @@ class Fleet:
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None):
         path = self.root / "fleet.json"
+        # Help reads an atomic snapshot and never loads the fleet credential store.
+        if url.partition("?")[0] in ("/api/help/docs", "/api/help/ask"):
+            state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
+            return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id, lang)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
             (sso.PREFIX, "/api/updates/status", "/auth/github/", "/api/connectors/",
@@ -728,6 +732,26 @@ class Fleet:
             access.authorize(s, caller, method, path, pid, verified, now)
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
+        if path in ("/api/help/docs", "/api/help/ask"):
+            from . import help_docs
+
+            if not caller:
+                raise Denied()
+            identity = "service:owner" if caller.kind == "service" else caller.user["id"]
+            if caller.kind != "service" and caller.user.get("created_at"):
+                identity += ":" + caller.user["created_at"]
+            if data.get("expected_user", identity) != identity:
+                raise Denied()
+            requested = parse_qs(query).get("lang", [None])[0] if method == "GET" else data.get("language")
+            language = normalize_language(s.get("preferred_language")) or normalize_language(requested) or lang or "en"
+            if method == "GET" and path == "/api/help/docs":
+                return help_docs.docs(language, identity)
+            if method == "POST" and path == "/api/help/ask":
+                try:
+                    return help_docs.ask(data, language, identity)
+                except ValueError:
+                    return 400, {"ok": False, "error": t("invalid_request", language)}, ""
+            return 405, {}, ""
         privileged = bool(caller)
         if context:
             from .control_plane import system_context_route
