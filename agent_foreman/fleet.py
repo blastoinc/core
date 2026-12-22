@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -283,7 +284,8 @@ class Fleet:
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if path == "/api/projects" and method == "POST":
             project = Project(
-                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url")
+                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
+                max_active_tasks=data.get("max_active_tasks"),
             )
             if project.id in projects:
                 raise Conflict()
@@ -292,7 +294,7 @@ class Fleet:
             return projects[project.id]
         if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
             key = update[1]
-            if data.keys() - {"name", "repos", "primary_repo", "tasks_url"}:
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks"}:
                 raise ValueError()
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
@@ -502,7 +504,14 @@ class Fleet:
         if worker[2] == "claim":
             if not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
+                active = Counter(j.get("project", "default") for j in running)
+                full = {
+                    key for key, p in projects.items()
+                    if p.get("max_active_tasks") and active[key] >= p["max_active_tasks"]
+                }
                 for j in all_jobs:
+                    if j.get("project", "default") in full:
+                        continue
                     queue = queues[j.get("project", "default")]
                     if any(queue.get(dep, {}).get("status") != "review" for dep in j.get("depends_on", [])):
                         continue

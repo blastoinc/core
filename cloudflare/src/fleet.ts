@@ -31,7 +31,11 @@ const safe = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
 const repository = (v: unknown) => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v) &&
   !v.includes("..") && !v.split("/").includes(".")
-function project({ id, name, repos, primary_repo, tasks_url = null }: Data, created_at = new Date().toISOString()) {
+function project(
+  { id, name, repos, primary_repo, tasks_url = null, max_active_tasks = null }: Data,
+  created_at = new Date().toISOString(),
+) {
+  valid(max_active_tasks === null || positive(max_active_tasks))
   valid(safe(id) && typeof name === "string" && name.trim() && Array.isArray(repos) && repos.every(repository))
   primary_repo ??= repos[0] ?? null
   valid(repos.includes(primary_repo) || (id === "default" && !repos.length && primary_repo === null))
@@ -39,7 +43,7 @@ function project({ id, name, repos, primary_repo, tasks_url = null }: Data, crea
     const url = new URL(tasks_url)
     valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
   }
-  return { id, name, repos, primary_repo, tasks_url, created_at }
+  return { id, name, repos, primary_repo, tasks_url, max_active_tasks, created_at }
 }
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0
 const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
@@ -418,7 +422,8 @@ export class Fleet {
     if (id === "default") return
     const { s } = this.read()
     if (!s.projects?.[id]) {
-      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null }
+      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
+        max_active_tasks: null }
       s.queues[id] = {}
       this.write(JSON.stringify(s))
     }
@@ -484,7 +489,8 @@ export class Fleet {
     const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
     if (update && method === "PUT") {
       const id = update[1]
-      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url"].includes(k)))
+      valid(safe(id) && projects[id] && Object.keys(d).every(k =>
+        ["name","repos","primary_repo","tasks_url","max_active_tasks"].includes(k)))
       return json(projects[id] = project({ ...projects[id], ...d }, projects[id].created_at))
     }
     valid(safe(pid) && projects[pid])
@@ -683,8 +689,11 @@ export class Fleet {
       })
     }
     if (worker[2] === "claim") {
+      const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
+        running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       if (!s.paused && own.length < n.max_concurrency)
         for (const j of all) {
+          if (full.has(j.project ?? "default")) continue
           if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
           const queue = queues[j.project ?? "default"]
           if (j.depends_on?.some((id: string) => queue[id]?.status !== "review")) continue

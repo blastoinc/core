@@ -350,6 +350,9 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
+<article><h2>Project</h2><div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
+<button id="saveProject">Save project</button> <small id="projectSaved"></small></div>
+<p>Limits how many of this project's fleet tasks run at once across all machines. Leave blank for no limit.</p></article>
 <article><h2>Global AI Config</h2><div class="row">
 <label>Routing <select id="policy"><option value="round_robin">Take turns</option><option value="least_busy">Least busy</option><option value="weighted">Weighted</option></select></label>
 <label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
@@ -367,6 +370,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
 <label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
 <label>Tasks URL (optional)<input id="tasksUrl" type="url"></label>
+<label>Max active tasks (optional)<input id="newProjectCap" type="number" min="1" step="1" placeholder="No limit"></label>
 <div class="row"><button class="primary">Create project</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
 <dialog id="cloud"><h2>Add Cloudflare Container Worker</h2>
 <p class="caution">Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.</p>
@@ -484,6 +488,10 @@ function meter(parent,pct,color){
   fill.style.background=color
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
+function optionalNumber(el){
+  if(!el.reportValidity())throw Error('Enter a whole number of at least 1, or leave it blank')
+  return el.value?Number(el.value):null
+}
 function switchProject(id){
   location.assign('/?project='+encodeURIComponent(id))
 }
@@ -492,7 +500,8 @@ $('create').onclick=()=>$('newProject').showModal()
 $('projectForm').onsubmit=async e=>{
   e.preventDefault()
   const repos=list($('repos').value)
-  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null})
+  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null,
+    max_active_tasks:optionalNumber($('newProjectCap'))})
   switchProject(p.id)
 }
 $('container').onclick=async()=>{
@@ -625,7 +634,14 @@ $('paid').onchange=()=>{
   cfg.allow_paid_fallback=$('paid').checked
   $('json').value=JSON.stringify(cfg,null,2)
 }
+$('saveProject').onclick=async()=>{
+  current=await api('projects/'+project,{max_active_tasks:optionalNumber($('projectCap'))},'PUT')
+  $('projectSaved').textContent='Saved'
+}
 async function settings(){
+  const {projects}=await api('projects')
+  current=projects.find(p=>p.id===project)
+  $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''
   const doc=await api('config');cfg=doc.config
   $('json').value=JSON.stringify(cfg,null,2);$('advanced').open=false
   $('policy').value=cfg.policy||'round_robin';$('cap').value=cfg.max_jobs||4

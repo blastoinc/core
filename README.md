@@ -73,8 +73,10 @@ Use **+ New Project** in the header. Enter a stable ID, a display name and comma
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
 ```json
-{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api"}
+{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api","max_active_tasks":3}
 ```
+
+`max_active_tasks` caps how many of the project's fleet tasks run at once across all machines. Set it when creating the project, under **Settings → Project**, or with `PUT /api/projects/<id>`. Omit it, leave it blank or send `null` for no cap. Tasks over the cap stay queued while other projects keep claiming work. Tasks waiting for an answer or review do not count. Lowering the cap lets running tasks finish. Machine and provider limits still apply. The cap covers submitted fleet tasks, not local `run`/`watch` queues, which use `max_jobs`.
 
 Use `?project=store` on state, events, submissions, job details and answers, or include `project` in a submission or answer. Without a selection, existing jobs and the standalone dashboard use `default`. Connect a worker in each checkout. Paste this array into New work to queue a change across repositories.
 

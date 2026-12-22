@@ -83,6 +83,54 @@ class ProjectTests(RepoTestCase):
         self.assertEqual(state["provider_metrics"]["api/codex"]["quota_remaining_pct"], 50)
         self.assertEqual(self.api("config"), self.api("config?project=demo"))
 
+    def test_project_active_cap(self):
+        self.assertIsNone(self.project()["max_active_tasks"])
+        for cap in (0, -1, 1.5, "2", True):
+            self.rejected(400, "projects/demo", {"max_active_tasks": cap}, "offline-test", "PUT")
+        self.rejected(400, "projects", dict(id="bad", name="Bad", repos=["org/api"], max_active_tasks=0))
+        created = self.api("projects", dict(id="other", name="Other", repos=["org/api"], max_active_tasks=4))
+        self.assertEqual(created["max_active_tasks"], 4)
+
+        def set_cap(cap):
+            self.api("projects/demo", {"max_active_tasks": cap}, method="PUT")
+
+        tokens = {}
+        for name in ("one", "two"):
+            tokens[name] = self.api("nodes/tokens", {})["token"]
+            self.api("nodes/register", dict(node_id=name, repo="org/api", providers=["codex"],
+                                            max_concurrency=9), tokens[name])
+
+        def claim(name):
+            return self.api(f"nodes/{name}/claim", {}, tokens[name])
+
+        def finish(name, lease, **result):
+            self.api(f"nodes/{name}/complete", dict(lease_id=lease["lease_id"], **result), tokens[name])
+
+        set_cap(1)
+        self.api("tasks/submit?project=demo", dict(tasks=[dict(id=f"d{i}", prompt="x") for i in range(5)]))
+        self.api("tasks/submit?project=other", dict(id="o", prompt="x"))
+        first = claim("one")
+        self.assertEqual(first["task"]["project"], "demo")
+        # The cap spans nodes, and a full project does not block the others.
+        self.assertEqual(claim("two")["task"]["project"], "other")
+        self.assertIsNone(claim("two")["task"])
+        # A task waiting for an answer frees its slot.
+        finish("one", first, status="needs_human", human_question="Which?")
+        second = claim("two")
+        self.assertEqual(second["task"]["project"], "demo")
+        self.assertIsNone(claim("one")["task"])
+        set_cap(2)
+        self.assertIsNotNone(claim("one")["task"])
+        self.assertIsNone(claim("one")["task"])
+        # Lowering the cap keeps running tasks and only blocks new claims.
+        set_cap(1)
+        self.assertEqual(self.api("state?project=demo")["counts"]["running"], 2)
+        finish("two", second, status="review")
+        self.assertIsNone(claim("two")["task"])
+        set_cap(None)
+        self.assertIsNotNone(claim("two")["task"])
+        self.assertIsNotNone(claim("two")["task"])
+
     def test_upgrade_preserves_default_jobs(self):
         root = self.local.state.root
         root.mkdir(exist_ok=True)
