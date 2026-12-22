@@ -283,7 +283,10 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return refuse(401)
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
-      if (!get) this.initialize()
+      if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
+        throw new TypeError()
+      const readOnly = get && path !== "/api/updates/status"
+      if (!readOnly) this.initialize()
       const pid = url.searchParams.get("project") || body.project || "default"
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
@@ -367,9 +370,9 @@ export class ForemanState extends DurableObject<Env> {
             path === "/api/workers" ? { workers: [...this.synced.values()] } : {},
           caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
         )
-      // No schema, housekeeping or state writes on GET, including a cold start.
-      const res = get ? execute() : this.ctx.storage.transactionSync(execute)
-      const database = res?.ok && !get && this.fleet.get("storage")?.database
+      // Worker status reads advance timers and may schedule the next batch.
+      const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
+      const database = res?.ok && !readOnly && this.fleet.get("storage")?.database
       if (database && database !== "durable_object" && await this.ctx.storage.getAlarm() === null)
         await this.ctx.storage.setAlarm(Date.now() + 1000)
       if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.env.FOREMAN_WORKSPACE_EXECUTOR)
@@ -386,6 +389,9 @@ export class ForemanState extends DurableObject<Env> {
       return this.legacy(prefix, path, get, post, body)
     } catch (e) {
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
+      if (path.startsWith("/api/updates/"))
+        return Response.json({ ok: false, api_version: "1", error: {
+          code: "invalid_request", message: "Invalid request body" } }, { status: 400 })
       const error = "Invalid request or upstream failure"
       return contract ? reply({ error }, 400) : failure(400, error)
     }

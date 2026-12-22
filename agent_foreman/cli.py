@@ -48,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--node-id")
     worker.add_argument("--labels", default="")
     worker.add_argument("--local-config")
+    worker.add_argument("--update-adapter", help="local executable for inventory and worker update directives")
     worker.add_argument("--poll-interval", type=_positive_float, default=5)
     worker.add_argument("--execute", action="store_true")
     worker.add_argument("--auto-pr", action="store_true")
