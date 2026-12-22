@@ -149,7 +149,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             if self.command != "GET" and cookies and self.headers.get("Sec-Fetch-Site") == "cross-site":
                 self.send({}, code=403)
                 return True
-            base = os.getenv("FOREMAN_PUBLIC_URL")
+            base = os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL")
             if base:
                 # Browsers serialize origins with a lowercase host and no default port.
                 base = base.rstrip("/").lower()
@@ -532,6 +532,24 @@ button:disabled{opacity:.55;cursor:default}
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
+<article id="blastoHub">
+<div class="row"><h2 data-i18n="connectors">Connectors &amp; Custom Connections</h2>
+<button id="hubNew" data-i18n="custom">Add Custom Connection</button></div>
+<small>Blasto Core · blasto.dev</small>
+<div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
+<input id="hubFilter" type="search" aria-label="Search providers" placeholder="Search providers">
+<div id="hubProviders"></div>
+<dialog id="hubDialog"><form id="hubForm" autocomplete="off">
+<h3 id="hubTitle"></h3>
+<p><input required id="hubName" aria-label="Account label" placeholder="Account label"></p>
+<p><select id="hubType" aria-label="Connection type"><option value="mcp">MCP</option><option value="rest">REST / OpenAPI</option><option value="mail_dav">IMAP / SMTP / DAV</option><option value="webhook">Webhook</option></select></p>
+<p><input id="hubUrl" placeholder="https://example.com" aria-label="Endpoint"></p>
+<p><input id="hubEmail" type="email" placeholder="Email" aria-label="Email"></p>
+<p><select id="hubPreset" aria-label="Mail preset"></select></p>
+<p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="Token / App password" aria-label="Token or app password"></p>
+<p><button class="primary" id="hubSave">Connect</button> <button type="button" id="hubCancel">Cancel</button></p>
+</form></dialog>
+</article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
 <button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
@@ -1492,7 +1510,84 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function loadHub(){
+ const es=(localStorage.lang||navigator.language).startsWith('es')
+ const tr=(en,spanish)=>es?spanish:en
+ const status=$('hubStatus')
+ const run=fn=>async e=>{e.preventDefault();try{await fn()}catch(err){status.textContent=err.message}}
+ const button=(parent,text,fn)=>{const b=add(parent,'button',text);b.onclick=run(fn);return b}
+ const request=(path,...args)=>api('connectors/'+path,...args)
+ const {providers,categories}=await request('providers')
+ $('hubFilter').placeholder=tr('Search providers','Buscar proveedores')
+ $('hubNew').textContent=tr('Add Custom Connection','Añadir conexión personalizada')
+ $('blastoHub').querySelector('h2').textContent=tr('Connectors & Custom Connections','Conectores y conexiones personalizadas')
+ $('hubSave').textContent=tr('Connect','Conectar')
+ $('hubCancel').textContent=tr('Cancel','Cancelar')
+ const manual=p=>{
+  const mail=p&&['apple','imap_smtp'].includes(p.provider)
+  const dialog=$('hubDialog'),form=$('hubForm')
+  form.reset()
+  $('hubTitle').textContent=p?p.display_name:$('hubNew').textContent
+  $('hubName').value=p?p.display_name:''
+  $('hubType').hidden=!!p
+  $('hubEmail').hidden=!!p&&!mail
+  $('hubPassword').required=!!p
+  $('hubPreset').hidden=!p?.presets
+  $('hubPreset').replaceChildren(...Object.keys(p?.presets||{}).map(k=>new Option(k,k)))
+  const change=()=>{$('hubUrl').hidden=!!p&&$('hubPreset').value!=='custom';$('hubUrl').required=!$('hubUrl').hidden}
+  $('hubPreset').onchange=change;change()
+  $('hubCancel').onclick=()=>dialog.close()
+  dialog.onclose=()=>form.reset()
+  form.onsubmit=run(async()=>{
+   const type=$('hubType').value,url=$('hubUrl').value,secret=$('hubPassword').value
+   const d={account_label:$('hubName').value,email:$('hubEmail').value}
+   if(p){
+    d.provider=p.provider
+    if(p.presets){d.preset=$('hubPreset').value;if(d.preset==='custom')d.imap=url}
+   }else{d.type=type;if(type==='mail_dav')d.imap=url;else d.url=url}
+   if(secret)d.credentials=mail||(!p&&type==='mail_dav')?{app_password:secret}:!p&&type==='webhook'?{hmac_secret:secret}:{token:secret}
+   dialog.close()
+   await request(p?'accounts':'custom',d);await accounts()
+  })
+  dialog.showModal()
+ }
+ $('hubNew').onclick=()=>manual()
+ async function accounts(){
+  const parent=$('hubAccounts'); parent.replaceChildren()
+  for(const kind of ['accounts','custom']){
+   for(const a of (await request(kind))[kind]){
+    const row=add(parent,'div','');row.className='row'
+    add(row,'b',a.account_label);add(row,'small',a.provider+' · '+a.health)
+    const path=kind+'/'+a.id
+    button(row,tr('Test Connection','Probar conexión'),async()=>{await request(path+'/test',{});status.textContent=tr('Connected','Conectado');await accounts()})
+    button(row,tr('Disconnect','Desconectar'),async()=>{await request(path,undefined,'DELETE');await accounts()})
+   }
+  }
+ }
+ function render(){
+  const parent=$('hubProviders'),term=$('hubFilter').value.toLowerCase()
+  parent.replaceChildren()
+  for(const group of categories){
+   const matches=providers.filter(p=>p.category===group&&p.provider!=='custom'&&(p.display_name+' '+p.provider+' '+group).toLowerCase().includes(term))
+   if(!matches.length)continue
+   const section=add(parent,'details','');section.open=!!term||group==='Email & Productivity'
+   add(section,'summary',group+' · '+matches.length)
+   for(const p of matches){
+    const row=add(section,'div','');row.className='row';row.style.marginBlock='10px'
+    add(row,'b',p.display_name).style.marginRight='auto'
+    if(p.auth_modes.includes('oauth')){
+     add(row,'small',p.oauth_mode)
+     const b=button(row,tr('Connect with OAuth','Conectar con OAuth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)})
+     b.className='primary';b.disabled=!p.oauth_available
+    }
+    button(row,tr('Manual Token / App Password','Token manual / Contraseña de aplicación'),()=>manual(p))
+   }
+  }
+ }
+ $('hubFilter').oninput=render;render();await accounts()
+}
 async function settings(){
+  loadHub().catch(e=>$('hubStatus').textContent=e.message)
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)

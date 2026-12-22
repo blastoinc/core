@@ -10,6 +10,8 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string
   FOREMAN_PUBLIC_URL?: string
   [name: `FOREMAN_OAUTH_${string}`]: string | undefined
+  [name: `BLASTO_${string}`]: string | undefined
+  MAIL_ADAPTER?: Fetcher
   LEASE_TTL?: string
   FOREMAN_UPDATE_REPO?: string
   FOREMAN_UPDATE_WORKFLOW?: string

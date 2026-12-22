@@ -33,9 +33,15 @@ export const NON_SECRET_FIELDS = new Set(["AWS_DEFAULT_REGION", "CLOUDFLARE_ACCO
   "TWILIO_ACCOUNT_SID"])
 
 export function oauthClient(env: Env, origin: string, provider: string, app?: Data) {
-  const oauth = definition(provider).oauth
-  const base = (env.FOREMAN_PUBLIC_URL || origin).replace(/\/+$/, "")
-  if (!oauth || !base.startsWith("https://")) return
+  const config = definition(provider).oauth
+  const tenant = env[`BLASTO_OAUTH_${provider.toUpperCase()}_TENANT`]
+  if (config?.authorize.includes("{tenant}") && !/^[a-z0-9-]+$/.test(tenant || "")) return
+  const oauth = config && {...config, authorize: config.authorize.replace("{tenant}",tenant || ""),
+    token: config.token.replace("{tenant}",tenant || "")}
+  const broker = env.BLASTO_OAUTH_MODE === "broker" ? (env.BLASTO_OAUTH_BROKER_URL || "https://oauth.blasto.dev").replace(/\/+$/, "") : ""
+
+  const base = (env.BLASTO_PUBLIC_URL || env.FOREMAN_PUBLIC_URL || origin).replace(/\/+$/, "")
+  if (!oauth || !base.startsWith("https://") && !(broker && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base))) return
   try {
     if (new URL(base).origin !== base) return
   } catch {
@@ -43,18 +49,27 @@ export function oauthClient(env: Env, origin: string, provider: string, app?: Da
   }
   const prefix = `FOREMAN_OAUTH_${provider.toUpperCase()}` as const
   let id = env[`${prefix}_CLIENT_ID`], secret = env[`${prefix}_CLIENT_SECRET`]
+  const blasto = `BLASTO_OAUTH_${provider.toUpperCase()}` as const
+  if (env[`${blasto}_CLIENT_ID`]) {
+    id = env[`${blasto}_CLIENT_ID`]
+    secret = env[`${blasto}_CLIENT_SECRET`]
+  }
   if (provider === "github" && !(id && secret)) {
     const fromEnv = env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
     id = fromEnv ? env.GITHUB_CLIENT_ID : app?.id
     secret = fromEnv ? env.GITHUB_CLIENT_SECRET : app?.secret
   }
-  if (typeof id !== "string" || !id.trim() || typeof secret !== "string" || !secret.trim()) return
-  return { id, secret, oauth, redirect_uri: base + "/api/connections/oauth/" + provider + "/callback" }
+  if (typeof id !== "string" || !id.trim() || !broker && (typeof secret !== "string" || !secret.trim())) return
+  const callback = base + "/api/connections/oauth/" + provider + "/callback"
+  return { id, secret:secret || "", oauth, provider, broker, callback,
+    redirect_uri: broker ? broker + "/callback/" + provider : callback }
 }
 
 export function publicCatalog(env: Env, origin: string, app?: Data) {
-  return catalog.map(({ oauth, ...entry }) => {
-    const oauth_available = !!oauthClient(env, origin, entry.provider, app)
+  return catalog.filter(p=>p.legacy_auth_modes).map(({ oauth, legacy_auth_modes, group, operations, ...entry }) => {
+    entry.auth_modes = legacy_auth_modes!
+    if (!entry.auth_modes.includes("oauth")) oauth = undefined
+    const oauth_available = !!oauth && !!oauthClient(env, origin, entry.provider, app)
     const oauth_reason = oauth_available ? null : oauth
       ? "OAuth requires a stable HTTPS callback URL and OAuth client credentials. API Key / Token works anywhere immediately."
       : "This provider uses API Key / Token."

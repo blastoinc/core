@@ -1,0 +1,122 @@
+import catalog from "../../../agent_foreman/catalog.json"
+
+const providers = catalog.filter((p) => p.oauth)
+const meta = { api_version: "2026-12-22", capabilities: ["S256"] }
+const base = "https://oauth.blasto.dev/callback/"
+const bytes = new TextEncoder()
+type Env = Record<string, string>
+
+function target(value: string, env: Env) {
+  const u = new URL(value)
+  const local = u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname)
+  const hosted = u.protocol === "https:" && u.hostname.endsWith(".blasto.dev") && !u.port
+  const allowed =
+    u.protocol === "https:" && env.ALLOWED_RETURN_ORIGINS?.split(",").some((s) => s.trim() === u.origin)
+  if (!(local || hosted || allowed) || u.username || u.password || u.hash) throw Error()
+  return u
+}
+function encode(data: Uint8Array) {
+  return btoa(String.fromCharCode(...data))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "")
+}
+function decode(s: string) {
+  return Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0))
+}
+function redirect(u: URL) {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: u.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+  })
+}
+export default {
+  async fetch(req: Request, env: Env) {
+    try {
+      const { pathname, searchParams: q } = new URL(req.url)
+      if (req.method !== "GET") throw Error()
+      if (pathname === "/health")
+        return Response.json({
+          ...meta,
+          ok: true,
+          service: "blasto-oauth-broker",
+          providers_count: providers.length,
+        })
+      if (pathname === "/providers")
+        return Response.json({
+          ...meta,
+          providers: providers.map(({ provider }) => ({ provider, callback_url: base + provider })),
+        })
+      const [, action, provider] = pathname.match(/^\/(start|callback)\/(\w+)$/)!
+      const oauth = providers.find((p) => p.provider === provider)?.oauth
+      if (!oauth || !env.BROKER_STATE_SECRET) throw Error()
+      const key = await crypto.subtle.importKey(
+        "raw",
+        bytes.encode(env.BROKER_STATE_SECRET),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign", "verify"],
+      )
+      const now = Math.floor(Date.now() / 1000)
+      if (action === "start") {
+        const return_url = target(q.get("return_url")!, env).href
+        const client_state = q.get("client_state") || q.get("state")
+        const code_challenge = q.get("code_challenge") || ""
+        const prefix = "BLASTO_OAUTH_" + provider.toUpperCase()
+        const client_id = env[prefix + "_CLIENT_ID"] || env[provider.toUpperCase() + "_CLIENT_ID"]
+        if (
+          !client_id ||
+          !client_state ||
+          !/^[\w-]{43}$/.test(code_challenge) ||
+          q.get("code_challenge_method") !== "S256"
+        )
+          throw Error()
+        const body = encode(
+          bytes.encode(
+            JSON.stringify({
+              return_url,
+              client_state,
+              provider,
+              exp: now + 600,
+              nonce: crypto.randomUUID(),
+              code_challenge_method: "S256",
+            }),
+          ),
+        )
+        const state =
+          body + "." + encode(new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(body))))
+        const tenant = env[prefix + "_TENANT"]
+        if (oauth.authorize.includes("{tenant}") && !/^[a-z0-9-]+$/.test(tenant || "")) throw Error()
+        const u = new URL(oauth.authorize.replace("{tenant}", tenant))
+        u.search = new URLSearchParams({
+          response_type: "code",
+          client_id,
+          state,
+          redirect_uri: base + provider,
+          code_challenge,
+          code_challenge_method: "S256",
+        }).toString()
+        for (const [k, v] of Object.entries(oauth.params || {})) if (v) u.searchParams.set(k, v)
+        if (oauth.scope) u.searchParams.set("scope", oauth.scope)
+        return redirect(u)
+      }
+      const [body, sig, ...rest] = q.get("state")!.split(".")
+      if (
+        rest.length ||
+        !sig ||
+        encode(decode(sig)) !== sig ||
+        !(await crypto.subtle.verify("HMAC", key, decode(sig), bytes.encode(body)))
+      )
+        throw Error()
+      const s = JSON.parse(new TextDecoder().decode(decode(body)))
+      if (s.exp <= now || s.provider !== provider || !q.get("code")) throw Error()
+      const u = target(s.return_url, env)
+      u.searchParams.set("state", s.client_state)
+      u.searchParams.set("provider", provider)
+      u.searchParams.set("code", q.get("code")!)
+      return redirect(u)
+    } catch {
+      return Response.json({ ...meta, error: "Invalid authorization request" }, { status: 400 })
+    }
+  },
+}

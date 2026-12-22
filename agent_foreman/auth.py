@@ -12,7 +12,7 @@ import urllib.request
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlencode
 
-from .connections import CATALOG, OAUTH_REASON, account_options, oauth_client, oauth_tokens
+from .connections import CATALOG, broker_url, OAUTH_REASON, account_options, oauth_client, oauth_tokens
 from .models import _check_name
 
 
@@ -281,28 +281,35 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
         if style == "basic":
             params["owner"] = "user"
         verifier = None
-        if style == "pkce":
+        if oauth.get("pkce"):
             verifier = secrets.token_urlsafe(48)
             params.update(code_challenge=challenge(verifier), code_challenge_method="S256")
         options = account_options(data, spec["display_name"])
         project = parse_qs(query).get("project", [data.get("project", "default")])[0]
         _check_name("project", project)
         params["state"], header = begin(s, flow, options=options, verifier=verifier, project=project)
+        params.update(oauth.get("params", {}))
+        if os.getenv("BLASTO_OAUTH_MODE") == "broker":
+            params = dict(client_state=params["state"], return_url=callback,
+                          code_challenge=params["code_challenge"], code_challenge_method="S256")
+            return 200, {"url": broker_url() + "/start/" + provider + "?" + urlencode(params)}, header
         return 200, {"url": oauth["authorize"] + "?" + urlencode(params)}, header
 
     done = finish(s, flow, query, cookies)
     if not done:
         return 403, {}, ""
     pending, code = done
+    if os.getenv("BLASTO_OAUTH_MODE") == "broker":
+        callback = broker_url() + "/callback/" + provider
     payload = dict(code=code, redirect_uri=callback, grant_type="authorization_code")
-    if style != "basic":
+    if style not in ("basic", "basic_form"):
         payload.update(client_id=client_id, client_secret=secret)
     if pending["verifier"]:
         payload["code_verifier"] = pending["verifier"]
     clear = cookie(flow, "", 0)
     try:
         result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
-                          basic=f"{client_id}:{secret}" if style == "basic" else None)
+                          basic=f"{client_id}:{secret}" if style in ("basic", "basic_form") else None)
         store.create(dict(provider=provider, auth_mode="oauth", **pending["options"],
                           env={oauth["env_var"]: result["access_token"]}, oauth=oauth_tokens(result)))
     except (OSError, ValueError, KeyError, TypeError):

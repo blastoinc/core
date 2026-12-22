@@ -1,5 +1,7 @@
 # Agent Foreman
 
+[Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
+
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
 **[Website & Live Demo](https://foreman.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://foreman.blasto.dev/agent-foreman-demo.mp4)**

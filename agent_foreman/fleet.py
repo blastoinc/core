@@ -280,7 +280,7 @@ class Fleet:
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
-            ("/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
+            ("/auth/github/", "/api/connectors/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
@@ -337,7 +337,13 @@ class Fleet:
         privileged = bearer or signed
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
-        if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
+        if path.startswith("/api/connectors/") or path == "/api/connections/providers":
+            from .connectors import Hub, META
+            if not privileged:
+                return 401, META | {"error": "Authentication required"}, ""
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            return Hub(self.root, store.app).handle(method, path.split("/", 3)[3], params | data)
+        if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path):
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
             )

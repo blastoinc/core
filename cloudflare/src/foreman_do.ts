@@ -1,3 +1,4 @@
+import { Hub, meta } from "./connectors"
 import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -40,6 +41,7 @@ interface Heartbeat {
 }
 
 export class ForemanState extends DurableObject<Env> {
+  private hub: Hub
   private fleet: Fleet
   private updater: Updater
   private sql = this.ctx.storage.sql
@@ -48,7 +50,9 @@ export class ForemanState extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    this.fleet = new Fleet(this.sql, env)
+    this.fleet = new Fleet(this.sql, env, ctx)
+    ctx.blockConcurrencyWhile(() => this.fleet.loadConnections())
+    this.hub = new Hub(this.fleet, env)
     this.updater = new Updater(env, this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
@@ -236,6 +240,10 @@ export class ForemanState extends DurableObject<Env> {
         return new Response(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
+      const connector = path.startsWith("/api/connectors/") || path === "/api/connections/providers"
+      if (connector && !admin) return Response.json({...meta,error:"Authentication required"},{status:401})
+      if (connector && !get && signed && request.headers.get("Origin") !== url.origin)
+        return Response.json({...meta,error:"Invalid origin"},{status:403})
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
         return new Response(null, { status: 403 })
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
@@ -243,6 +251,8 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
+      if (connector)
+        return await this.hub.handle(url, request.method as "GET"|"POST"|"PATCH"|"DELETE", body)
       if (!get) this.initialize()
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
