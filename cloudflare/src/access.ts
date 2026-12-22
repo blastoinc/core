@@ -15,7 +15,7 @@ const CHALLENGE_S = 300, SESSION_S = 43200, MAX_FAILURES = 5, LOCK_S = 300
 
 export interface Caller {
   user: User
-  kind: "service" | "session" | "token" // an owner's API token, a signed-in owner, or a user's own API token
+  kind: "service" | "session" | "token" // installation bearer, browser or SSO session, or personal bearer
 }
 interface Challenge {
   user: string
@@ -115,6 +115,8 @@ export class Access {
           (path === own && (status.verified || !user.mfa.length)))
     if (kind !== "service" && !status.permitted && !open) throw new Refused("MFA required", 403, { mfa: status })
     if (path === "/api/users" || path.startsWith("/api/users/")) return // handle() decides per user
+    if ((method === "GET" && path === "/api/help/docs") ||
+        (method === "POST" && (path === "/api/help/ask" || path === "/api/auth/sso/link/confirm"))) return
     const [project, needed] = needs(method, path, pid)
     if (!needed && user.core_role !== "owner") throw new Refused("Only an owner can do this")
     for (const permission of needed ?? []) requirePermission(user, permission, project)
@@ -175,7 +177,7 @@ export class Access {
       if (method === "DELETE") {
         deleteUser(users, id)
         this.save(users)
-        for (const name of ["mfa_sessions", "mfa_challenges"]) {
+        for (const name of ["mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"]) {
           const items: Record<string, { user: string }> = this.fleet.get(name) ?? {}
           this.fleet.put(name, Object.fromEntries(Object.entries(items).filter(([, v]) => v.user !== id)))
         }

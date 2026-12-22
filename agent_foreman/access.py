@@ -47,7 +47,7 @@ def public_user(user):
 @dataclass
 class Caller:
     user: dict
-    kind: str  # service (an owner's API token), session (a signed-in owner) or token (a user's own API token)
+    kind: str  # service (installation bearer), session (browser or SSO) or token (personal bearer)
 
 
 def identify(s, auth, service, session):
@@ -123,6 +123,10 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
+    if (method, path) in (
+        ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
+    ):
+        return
     project, needed = _needs(method, path, pid)
     if needed is None and caller.user["core_role"] != "owner":
         raise Refused("Only an owner can do this")
@@ -193,7 +197,7 @@ def _users(s, users, caller, method, parts, data, base, token, now):
         if method == "DELETE":
             delete_user(users, key)
             s["users"].pop(key, None)
-            for name in ("mfa_sessions", "mfa_challenges"):
+            for name in ("mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"):
                 s[name] = {k: v for k, v in s.get(name, {}).items() if v["user"] != key}
             return {"ok": True}
     if (method, rest) == ("POST", ["token"]):

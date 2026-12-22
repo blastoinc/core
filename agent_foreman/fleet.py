@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, tenants, voice, worker_updates
+from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, sso, tenants, voice, worker_updates
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, tier_models
@@ -630,7 +630,8 @@ class Fleet:
         if owner and owner.get("token") and auth.startswith("Bearer "):
             service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
-        return access.identify(state, auth, service, session)
+        token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
+        return access.identify(state, auth, service, session) or sso.identify(state, token)
 
     def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id=""):
         state = self.peek()
@@ -662,9 +663,14 @@ class Fleet:
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None):
         path = self.root / "fleet.json"
+        # Help reads an atomic snapshot and never loads the fleet credential store.
+        if url.partition("?")[0] in ("/api/help/docs", "/api/help/ask"):
+            state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
+            return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id, lang)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
-            ("/api/updates/status", "/auth/github/", "/api/connectors/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
+            (sso.PREFIX, "/api/updates/status", "/auth/github/", "/api/connectors/",
+             "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
@@ -715,8 +721,14 @@ class Fleet:
         owner = s.get("owner")
         if owner and owner.get("token") and auth.startswith("Bearer "):
             bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
-        api_client = auth.startswith("Bearer ") and path.startswith("/api/") and not path.startswith("/api/auth/")
+        api_client = auth.startswith("Bearer ") and path.startswith("/api/")
         signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
+        local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
+        local = sso.identify(s, local_token) if not signed and not bearer else None
+        if local and local.user["id"] == "owner" and not auth.startswith("Bearer "):
+            signed = True
+        if path == "/" and local:
+            return "dashboard"
         if path in ("/", "/security"):
             if signed:
                 return "settings" if path == "/security" else "dashboard"
@@ -724,21 +736,54 @@ class Fleet:
                 return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
         context = path == BASE or path.startswith(BASE + "/")
-        if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
+        if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
-        caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
-        current = store.request_user_id = current_user(caller, user_id)
-        lang = user_language(s, current) or lang
+        caller = None if path.startswith("/auth/") else (access.identify(s, auth, bearer, signed) or local)
+        current = current_user(caller, user_id)
+        if store is not None:
+            store.request_user_id = current
+            lang = user_language(s, current) or lang
+        if path == "/auth/login" and not sso.password_allowed(s, data):
+            raise Denied()
+        if path == "/auth/logout" and method == "POST":
+            s.get("sso_sessions", {}).pop(sso.digest(browser_auth.read_cookie(cookies, "foreman")), None)
+        if path == sso.ADMIN or path.startswith(sso.PREFIX):
+            if path in (sso.ADMIN, sso.PREFIX + "link/confirm"):
+                if not caller:
+                    raise Denied()
+                access.authorize(s, caller, method, path, pid, access.session_token(mfa, cookies), now)
+            return sso.route(s, method, path, query, base, cookies, caller, data, local_token)
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
             verified = access.session_token(mfa, cookies)
             access.authorize(s, caller, method, path, pid, verified, now)
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
+        if path in ("/api/help/docs", "/api/help/ask"):
+            from . import help_docs
+
+            if not caller:
+                raise Denied()
+            identity = "service:owner" if caller.kind == "service" else caller.user["id"]
+            if caller.kind != "service" and caller.user.get("created_at"):
+                identity += ":" + caller.user["created_at"]
+            if data.get("expected_user", identity) != identity:
+                raise Denied()
+            requested = parse_qs(query).get("lang", [None])[0] if method == "GET" else data.get("language")
+            saved = user_language(s, caller.user["id"])
+            language = normalize_language(saved) or normalize_language(requested) or lang or "en"
+            if method == "GET" and path == "/api/help/docs":
+                return help_docs.docs(language, identity)
+            if method == "POST" and path == "/api/help/ask":
+                try:
+                    return help_docs.ask(data, language, identity)
+                except ValueError:
+                    return 400, {"ok": False, "error": t("invalid_request", language)}, ""
+            return 405, {}, ""
         privileged = bool(caller)
         if context:
             from .control_plane import system_context_route

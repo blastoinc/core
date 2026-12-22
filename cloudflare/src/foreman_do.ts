@@ -1,3 +1,4 @@
+import { ask, docs } from "./help_docs"
 import { Hub, meta } from "./connectors"
 import { render, t } from "./i18n"
 import { normalizeLanguage, resolveLanguage } from "./languages"
@@ -9,6 +10,7 @@ import { metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
+import * as sso from "./sso"
 import { Access, MFA_COOKIE } from "./access"
 import { account, cookie, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { Refused, hasPermission } from "./rbac"
@@ -323,34 +325,46 @@ export class ForemanState extends DurableObject<Env> {
       const owner: Owner | null = this.fleet.get("owner")
       const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
         || (!!owner?.token && equal(digest, owner.token))
-      const apiClient = token && path.startsWith("/api/") && !path.startsWith("/api/auth/")
-      const signed = !apiClient && await signedIn(owner, request)
+      const apiClient = token && path.startsWith("/api/")
+      const existing = !apiClient && await signedIn(owner, request)
+      const local = existing || bearer ? null : await sso.identify(this.fleet,this.access,token || cookie(request,"foreman"))
+      const signed = existing || (!token && local?.user.id === "owner")
       const mfaToken = request.headers.get("X-Foreman-MFA") || cookie(request, MFA_COOKIE)
       const verified = mfaToken ? await hash(mfaToken) : ""
-      const caller = this.access.identify(token && digest, bearer, signed)
-      const current = validateUserId(caller?.kind === "token" ? caller.user.id :
-        bearer && request.headers.has("X-Blasto-User-Id") ? request.headers.get("X-Blasto-User-Id") : "owner")
+      const caller = this.access.identify(token && digest, bearer, signed) ?? local
+      const current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
+        ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")
       if (get && path === "/api/capabilities") return reply(metadata)
+      const help = path === "/api/help/docs" || path === "/api/help/ask"
+      const preferenceUser = help && caller ? caller.user.id : current
       const preferences = this.fleet.get("user_preferences") ?? {}
-      const saved = Object.hasOwn(preferences, current) ? preferences[current].preferred_language :
-        current === "owner" ? this.fleet.get("preferred_language") : undefined
+      const saved = Object.hasOwn(preferences, preferenceUser) ? preferences[preferenceUser].preferred_language :
+        preferenceUser === "owner" ? this.fleet.get("preferred_language") : undefined
       lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
       // authorize() below limits what each caller may do.
       const admin = !!caller
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
-        return new Response(render(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
-          signed ? lang : browser ?? lang),
+        return new Response(render((signed || local) && path === "/" ? html : loginPage.replace("__MODE__", mode),
+          signed || local ? lang : browser ?? lang),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
       const connector = path === "/api/connections/providers" ||
         (path.startsWith("/api/connectors/") && !/^\/api\/connectors\/1password(\/|$)/.test(path))
       if (connector && !admin) return Response.json({ ...meta, error: t("hub_auth", lang) }, { status: 401 })
-      if (connector && !get && signed && request.headers.get("Origin") !== url.origin)
-        return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
-      if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
+      if (!get && (signed || (local && !token) || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin) {
+        if (connector) return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
         return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
+      }
+      if (post && path === "/auth/logout") await sso.clear(this.fleet,request)
+      if (path === sso.adminPath || path.startsWith(sso.prefix)) {
+        if (path === sso.adminPath || path === sso.prefix+"link/confirm") {
+          if (!caller) return refuse(401)
+          this.access.authorize(caller, request.method, path, "default", verified)
+        }
+        return await sso.route(this.fleet,this.access,request,caller,t("sso_error",lang))
+      }
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
       const recovery = post && publicMail.includes(path)
@@ -369,6 +383,23 @@ export class ForemanState extends DurableObject<Env> {
       const pid = url.searchParams.get("project") || body.project || "default"
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
+        if (help) {
+          let identity = caller.kind === "service" ? "service:owner" : caller.user.id
+          if (caller.kind !== "service" && caller.user.created_at) identity += ":" + caller.user.created_at
+          if ("expected_user" in body && body.expected_user !== identity) return refuse(403)
+          const language = normalizeLanguage(saved) ??
+            resolveLanguage(get ? url.searchParams.get("lang") : body.language, request.headers.get("Accept-Language"))
+          const headers = { "Cache-Control": "no-store" }
+          if (get && path === "/api/help/docs") return Response.json(docs(language, identity), { headers })
+          if (post && path === "/api/help/ask") {
+            try {
+              return Response.json(await ask(this.env, identity, language, body), { headers })
+            } catch {
+              return failure(400, t("invalid_request", language))
+            }
+          }
+          return refuse(405)
+        }
         if (context) return systemContext(this.fleet, request.method, url, body, current)
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))
@@ -385,6 +416,7 @@ export class ForemanState extends DurableObject<Env> {
         if (current === "owner") this.fleet.put("preferred_language", preferred_language)
         return Response.json({ preferred_language })
       }
+      if (path === "/auth/login" && !await sso.passwordAllowed(this.fleet.get("sso"),body)) return refuse(401)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env), notify)

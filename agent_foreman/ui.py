@@ -201,8 +201,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if "X-Blasto-User-Id" in self.headers and not uid:
                     uid = None  # distinguish an invalid empty header from an omitted argument
                 self.current = "owner"
-                if self.headers.get("Authorization", "").startswith("Bearer "):
-                    caller = fleet.identify(fleet.peek(), self.headers["Authorization"], cookies, "")
+                authorization = self.headers.get("Authorization", "")
+                assertion = self.headers.get("Cf-Access-Jwt-Assertion", "")
+                if not path.startswith("/api/help/") and (
+                        authorization.startswith("Bearer ") or auth.read_cookie(cookies, "foreman").startswith("sso.")):
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     self.current = current_user(caller, uid)
                 worker_rollout = path == "/api/updates/rollout" and any(
                     key in (data or {}) for key in ("scope", "worker_ids", "force", "dry_run"))
@@ -212,9 +215,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.send(result, code=code)
                     return True
                 if path.startswith("/api/license/"):
-                    authorization = self.headers.get("Authorization", "")
-                    fleet.authorize(authorization, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""),
-                                    self.command, path, self.headers.get("X-Foreman-MFA", ""))
+                    fleet.authorize(authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""))
                     if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
                         self.send({}, code=403)
                         return True
@@ -226,8 +227,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 if path.startswith("/api/browser/"):
                     code, body = browser_api(
-                        fleet, sessions, self.command, self.path, data or {}, self.headers.get("Authorization", ""),
-                        base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
+                        fleet, sessions, self.command, self.path, data or {}, authorization,
+                        base, cookies, assertion, self.headers.get("Origin"),
                         self.headers.get("X-Foreman-MFA", ""), uid,
                     )
                     if isinstance(body, dict):
@@ -237,25 +238,28 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
                     current = fleet.authorize(
-                        self.headers.get("Authorization", ""), cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""),
-                        self.command, path, self.headers.get("X-Foreman-MFA", ""), uid,
+                        authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""), uid,
                     )
-                    if (self.command != "GET" and not self.headers.get("Authorization", "").startswith("Bearer ")
-                            and self.headers.get("Origin") != base.rstrip("/")):
+                    if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
                         self.send({}, code=403)
                         return True
                     code, body = workspace_request(workspaces, self.command, self.path, data or {}, current)
                     self.send(body, code=code)
                     return True
+                lang = None
+                if path.startswith("/api/help/"):
+                    lang = resolve_language(header=self.headers.get("Accept-Language"))
+                elif path.startswith("/api/connectors/") or path == "/api/connections/providers":
+                    lang = self.language()
                 result = fleet.handle(
                     self.command,
                     self.path,
                     data or {},
-                    self.headers.get("Authorization", ""),
-                    base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
+                    authorization,
+                    base, cookies, assertion, self.headers.get("Origin"),
                     self.headers.get("X-Foreman-MFA", ""),
                     uid,
-                    lang=self.language() if path.startswith("/api/connectors/") or path == "/api/connections/providers" else None,
+                    lang=lang,
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
@@ -264,6 +268,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 if isinstance(result, tuple):
                     code, body, cookie = result
+                    if isinstance(body, dict) and body.get("code") == "sso_error":
+                        body["error"] = t("sso_error", self.language())
                     if code == 400 and path.startswith("/api/connections/oauth/") and isinstance(body, dict) and "error" in body:
                         key = "oauth_reason" if body["error"] == OAUTH_REASON else "connect_failed"
                         body = dict(body, error=t(key, self.language()))
@@ -331,6 +337,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def do_POST(self):
             try:
                 size = int(self.headers.get("Content-Length", 0))
+                if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
+                        and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
+                    from urllib.parse import parse_qs
+                    form = parse_qs(self.rfile.read(size).decode())
+                    return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
                 if not 0 <= size <= 16000000 or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
@@ -384,7 +395,10 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1><p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
+<a hidden id="ssoSign">[[sso_sign]]</a>
+<button hidden id="emergency">[[sso_emergency]]</button>
 <form id="account" method="post">
+<label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
 <label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
@@ -409,7 +423,27 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
 <button id="resetPassword">[[reset_password]]</button></details>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
-<div id="security" hidden><form id="providers" method="post"><button>[[save_sign_in_options]]</button></form>
+<div id="security" hidden>
+<section><h2>[[sso_title]]</h2>
+<button hidden id="linkSso">[[sso_link]]</button> <button hidden id="logoutSso">[[sso_logout]]</button>
+<form id="ssoConfig" hidden>
+<label><input type="checkbox" id="sso_broker_enabled"> [[sso_enabled]]</label>
+<label>[[client_id]]<input id="client_id"></label>
+<label>[[client_secret]]<input type="password" autocomplete="off" id="client_secret"></label>
+<label>[[sso_org]]<input id="org_id"></label>
+<label>[[sso_instance]]<input id="instance_id"></label>
+<fieldset id="ssoProviders"><legend>[[sso_providers]]</legend></fieldset>
+<label>[[sso_custom]]<input id="customProviders"></label>
+<label>[[sso_domains]]<input id="domains"></label>
+<label>[[sso_matching]] <select id="matching"><option value="strict_link_only">[[sso_strict]]</option><option value="verified_email">[[sso_auto]]</option></select></label>
+<label>[[sso_provision]] <select id="provisioning"><option value="invited_only">[[sso_invited]]</option><option value="jit">[[sso_jit]]</option></select></label>
+<label>[[sso_role]] <select id="default_role"><option value="viewer">[[sso_viewer]]</option><option value="member">[[sso_member]]</option><option value="admin">[[sso_admin]]</option></select></label>
+<label><input type="checkbox" id="require_mfa"> [[sso_require]]</label>
+<label><input type="checkbox" id="sso_only"> [[sso_only]]</label>
+<label>[[sso_recovery]]<input type="password" autocomplete="off" id="break_glass"></label>
+<label>[[sso_policy]]<textarea rows="8" id="advancedPolicy"></textarea></label>
+<label>[[sso_apps]]<textarea rows="5" autocomplete="off" id="ssoApps"></textarea></label>
+<button>[[sso_save]]</button></form></section><form id="providers" method="post"><button>[[save_sign_in_options]]</button></form>
 <section><h2>[[programmatic_api_token]]</h2>[[for_cli_clients_and_automation]]
 <button id="rotate">[[generate_token]]</button><button hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
 <script>
@@ -479,6 +513,63 @@ function action(element,fn){
     finally{button.disabled=false}
   }
 }
+const ssoPath='/api/auth/sso/', configPath='/api/admin/sso/config'
+const langParam='ui_locales='+document.documentElement.lang
+const ssoStatus=new URLSearchParams(location.search).get('sso')
+if(ssoStatus==='error')$('message').textContent=t('sso_error')
+if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
+  if(!c.sso_broker_enabled)return
+  $('ssoSign').hidden=false
+  $('ssoSign').href=ssoPath+'start?'+langParam
+  if(ssoStatus==='silent')location.replace($('ssoSign').href+'&prompt=none')
+  if(c.sso_only){
+    $('account').hidden=true
+    $('emergency').hidden=false
+    $('emergency').onclick=()=>{$('account').hidden=$('emergencyKey').hidden=false}
+  }
+}).catch(()=>{})
+if(settings){
+  const fields=['client_id','instance_id','org_id','matching','provisioning','default_role']
+  const flags=['sso_broker_enabled','require_mfa','sso_only']
+  const names=Object.keys(messages).filter(k=>k.startsWith('sso_provider_')).map(k=>k.slice('sso_provider_'.length))
+  const split=id=>$(id).value.split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
+  const buttons=enabled=>{$('linkSso').hidden=$('logoutSso').hidden=!enabled}
+  request(configPath).then(c=>{
+    buttons(c.sso_broker_enabled)
+    for(const key of fields)$(key).value=c[key]
+    for(const key of flags)$(key).checked=c[key]
+    for(const name of names){
+      const label=document.createElement('label'),box=document.createElement('input')
+      box.type='checkbox'
+      box.value=name
+      box.checked=c.providers.includes(box.value)
+      label.append(box,' '+t('sso_provider_'+name))
+      $('ssoProviders').append(label)
+    }
+    $('customProviders').value=c.providers.filter(v=>!names.includes(v)).join(', ')
+    $('domains').value=c.domains.join(', ')
+    const {provider_domains,members,group_role_mapping,native_redirects}=c
+    $('advancedPolicy').value=JSON.stringify({provider_domains,members,group_role_mapping,native_redirects},null,2)
+    $('ssoConfig').hidden=false
+  }).catch(()=>{$('message').textContent=t('sso_error')})
+  action($('ssoConfig'),async()=>{
+    try{
+      const data=JSON.parse($('advancedPolicy').value)
+      for(const key of [...fields,'client_secret','break_glass'])data[key]=$(key).value
+      for(const key of flags)data[key]=$(key).checked
+      data.domains=split('domains')
+      data.providers=[...$('ssoProviders').querySelectorAll('input:checked')].map(v=>v.value).concat(split('customProviders'))
+      if($('ssoApps').value.trim())data.connections=JSON.parse($('ssoApps').value)
+      const res=await fetch(configPath,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+      if(!res.ok)throw Error()
+      buttons(data.sso_broker_enabled)
+      $('client_secret').value=$('break_glass').value=$('ssoApps').value=''
+      $('message').textContent=t('sso_saved')
+    }catch{throw Error(t('sso_error'))}
+  })
+  action($('linkSso'),async()=>location.assign((await request(ssoPath+'link/confirm?'+langParam,{})).url))
+  action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
+}
 $('signupAddress').hidden=!setup
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 $('recovery').hidden=setup
@@ -499,6 +590,7 @@ action($('resetPassword'),async()=>{
 })
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
+  if($('recoveryKey').value)data.break_glass=$('recoveryKey').value
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
   if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
@@ -565,6 +657,15 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics,#nodes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 #metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
+#helpPanel{width:min(760px,95vw);background:var(--bg);max-height:90vh}
+#helpPanel .row{margin-bottom:14px}#helpSearch{flex:1;min-width:160px}
+#helpList,#helpLog{max-height:36vh;overflow:auto;margin:12px 0}
+#helpList button{display:block;width:100%;text-align:left;margin-bottom:6px;font-weight:600}
+#helpList small{display:block;font-weight:400}
+#helpPanel p{white-space:pre-wrap;margin:8px 0}
+#helpLog article{padding:10px 14px;margin:6px 0 6px 0}
+#helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
+#helpLog button{border-radius:24px;font-size:13px;margin:3px;color:var(--accent)}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #browserDialog{width:min(1000px,94vw)}#browserFrame{display:block;width:100%;border:1px solid var(--line)}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
@@ -637,7 +738,23 @@ button:disabled{opacity:.55;cursor:default}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
-<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<dialog id="helpPanel" aria-labelledby="helpHeading">
+<div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
+<div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
+<div id="helpReader">
+<div class="row"><input type="search" id="helpSearch" placeholder="[[help_search]]" aria-label="[[help_search]]">
+<select id="helpFilter" aria-label="[[help_all]]"></select></div>
+<div id="helpList"></div><article hidden id="helpArticle" tabindex="-1"></article>
+</div>
+<div hidden id="helpConversation">
+<small>[[help_notice]]</small><div id="helpLog" role="log"></div>
+<form id="helpForm"><textarea id="helpQuestion" required maxlength="4000" placeholder="[[help_ask]]" aria-label="[[help_ask]]"></textarea>
+<button class="primary" id="helpSend">[[help_send]]</button></form>
+</div>
+<div id="helpStatus" role="status"></div>
+</dialog>
+
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">[[workers]]</button><button>[[needs_your_input]] <span class="badge" id="badge">0</span></button>
@@ -649,6 +766,7 @@ button:disabled{opacity:.55;cursor:default}
 <p>[[optional_remote_control_requires_a_trusted]]</p>
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
+<p>[[sso_guide]]</p>
 <button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
@@ -1086,6 +1204,110 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!r.ok)throw Object.assign(Error(t('request_failed',{status:r.status})),{status:r.status})
   $('error').textContent=''
   return path==='events'?r.body:r.json()
+}
+{
+  const panel=$('helpPanel'), list=$('helpList'), reader=$('helpArticle'), log=$('helpLog')
+  const search=$('helpSearch'), filter=$('helpFilter'), question=$('helpQuestion'), status=$('helpStatus')
+  const prefix='blasto.help.', fold=value=>value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+  let bundle, key, history=[]
+  function mode(chat){
+    $('helpReader').hidden=chat
+    $('helpConversation').hidden=!chat
+    for(const [id,active] of [['helpChat',chat],['helpBrowse',!chat]]){
+      $(id).classList.toggle('selected',active)
+      $(id).setAttribute('aria-pressed',String(active))
+    }
+    if(chat){log.scrollTop=log.scrollHeight;question.focus()}
+  }
+  function read(id){
+    const article=bundle.articles.find(a=>a.id===id)
+    if(!article)return
+    mode(false)
+    reader.replaceChildren()
+    add(reader,'h2',article.title)
+    add(reader,'p',article.body)
+    reader.hidden=false
+    reader.focus()
+  }
+  function browse(){
+    reader.hidden=true
+    list.replaceChildren()
+    const terms=fold(search.value.trim()).split(/\s+/)
+    for(const a of bundle.articles){
+      const text=fold([a.title,a.summary,a.body].join(' '))
+      if((filter.value&&filter.value!==a.category)||!terms.every(w=>text.includes(w)))continue
+      const button=add(list,'button',a.title)
+      add(button,'small',a.summary)
+      button.onclick=()=>read(a.id)
+    }
+    if(!list.children.length)list.textContent=t('help_empty')
+  }
+  function renderChat(){
+    log.replaceChildren()
+    for(const message of history){
+      const box=add(log,'article','')
+      if(message.role==='user')box.className='question'
+      add(box,'p',message.content)
+      for(const citation of message.citations||[]){
+        add(box,'button',citation.title).onclick=()=>{
+          search.value=filter.value=''
+          browse()
+          read(citation.id)
+        }
+      }
+    }
+    log.scrollTop=log.scrollHeight
+  }
+  $('helpOpen').onclick=async()=>{
+    try{
+      bundle=await api('help/docs?lang='+document.documentElement.lang)
+      const next=prefix+bundle.user_id+'.'+bundle.language+'.'+bundle.app_version
+      if(key!==next)question.value=''
+      key=next
+      history=[]
+      try{
+        for(const name of Object.keys(sessionStorage))if(name.startsWith(prefix)&&name!==key)sessionStorage.removeItem(name)
+        const saved=JSON.parse(sessionStorage.getItem(key)||'[]')
+        if(Array.isArray(saved))history=saved.slice(-24)
+      }catch{}
+      $('helpVersion').textContent='v'+bundle.app_version
+      filter.replaceChildren(new Option(t('help_all'),''))
+      for(const category of bundle.categories)filter.append(new Option(category,category))
+      search.value=status.textContent=''
+      browse()
+      renderChat()
+      mode(false)
+      panel.showModal()
+    }catch{$('error').textContent=t('help_error')}
+  }
+  $('helpClose').onclick=()=>panel.close()
+  $('helpBrowse').onclick=()=>mode(false)
+  $('helpChat').onclick=()=>mode(true)
+  search.oninput=filter.onchange=browse
+  $('helpForm').onsubmit=async event=>{
+    event.preventDefault()
+    const content=question.value.trim(), send=$('helpSend')
+    if(!content||content.length>4000||send.disabled)return
+    send.disabled=question.disabled=$('helpOpen').disabled=true
+    status.textContent=t('help_wait')
+    history.push({role:'user',content})
+    renderChat()
+    try{
+      const messages=history.slice(-24).map(({role,content})=>({role,content:[...content].slice(0,4000).join('')}))
+      const reply=await api('help/ask',{messages,language:bundle.language,platform:'web',expected_user:bundle.user_id})
+      history.push({role:'assistant',content:reply.answer,citations:reply.citations})
+      history=history.slice(-24)
+      try{sessionStorage.setItem(key,JSON.stringify(history))}catch{}
+      question.value=status.textContent=''
+    }catch{
+      history.pop()
+      status.textContent=t('help_error')
+    }finally{
+      renderChat()
+      send.disabled=question.disabled=$('helpOpen').disabled=false
+      question.focus()
+    }
+  }
 }
 Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   page=i;selected='';lastJob='';$('nav').classList.remove('open')
@@ -1564,7 +1786,12 @@ $('cloudForm').onsubmit=async e=>{
   $('hint').textContent=result.hint?t('container_hint'):t('starting')+result.node.node_id
   refresh()
 }
-$('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+$('logout').onclick=async()=>{
+  await fetch('/auth/logout',{method:'POST'})
+  sessionStorage.removeItem('foreman')
+  for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
+  location.reload()
+}
 let serverModels=[], aiConnected=false
 function modelOptions(options,name,p={}){
   const preset=presets.find(item=>item.id===name)||presets.find(item=>item.id===p.type)

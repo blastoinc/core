@@ -6,9 +6,18 @@ import { buildSync } from "esbuild"
 const script = buildSync({
   stdin: { resolveDir: process.cwd(), contents: `
     import worker, { ForemanState } from "./src/index"
+    import { digest } from "./sso-broker/src/keys"
     export default worker
     export class Fixture extends ForemanState {
       async fetch(request) {
+        if (new URL(request.url).pathname === "/api/fixture/sso") {
+          const key = await digest(this.fleet.get("owner").key)
+          this.fleet.put("sso", { sso_broker_enabled: true })
+          this.fleet.put("sso_sessions", { [await digest("sso.test")]: {
+            user: "sam", key, sid: "test", expires: Date.now() / 1000 + 600,
+          } })
+          return Response.json({})
+        }
         if (new URL(request.url).pathname === "/api/fixture/legacy") {
           // Recreate the old single-owner documents, including the unsealed account array.
           const fleet = this.fleet, { s } = fleet.read()
@@ -86,6 +95,16 @@ test("only service credentials can select a tenant", async t => {
   await api("owner", "connections", { name: "SAM_KEY", value: "private-value" }, { token })
   assert.equal((await api("sam", "connections")).connections.length, 1)
   assert.deepEqual((await api(undefined, "connections")).connections, [])
+  await api(undefined, "fixture/sso")
+  await api("sam", "preferences", { preferred_language: "es" })
+  const scope = (await api(undefined, "help/docs", undefined, { token })).user_id
+  for (const session of [{ token: "", cookie: "foreman=sso.test" }, { token: "sso.test", cookie }]) {
+    assert.equal((await api("owner", "tenants/me", undefined, session)).user.id, "sam")
+    assert.equal((await api("owner", "connections", undefined, session)).connections.length, 1)
+    const docs = await api("owner", "help/docs?lang=en", undefined, session)
+    assert.equal(docs.user_id, scope)
+    assert.equal(docs.language, "es")
+  }
 })
 
 test("Hub accounts, custom endpoints, Apple snapshots and PKCE state stay private", async t => {

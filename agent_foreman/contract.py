@@ -46,6 +46,8 @@ class Capabilities(TypedDict):
     storage_policy: bool
     model_servers: bool
     workers_ai: bool
+    in_app_docs: bool
+    help_assistant: bool
     worker_telemetry: bool
     capability_routing: bool
     browser_control: bool
@@ -61,6 +63,7 @@ class Capabilities(TypedDict):
     core_secrets_vault: bool
     remote_credential_fill: bool
     remote_webauthn_bridge: bool
+    sso_broker: bool
     guided_setup: bool
     cloudflare_email: bool
     password_reset: bool
@@ -80,11 +83,11 @@ def metadata() -> Metadata:
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
         component_auto_updates=True, versioned_migrations=True, crash_recovery_rollback=True,
         health_recovery=True, state_sync=True, storage_policy=True,
-        model_servers=True, workers_ai=True,
+        model_servers=True, workers_ai=True, in_app_docs=True, help_assistant=True,
         worker_telemetry=True, capability_routing=True, browser_control=True,
         human_takeover=True, browser_stream=True,
         multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,
         shared_spaces=True, vibe_bot_activity=True,
         remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
         remote_credential_fill=True, remote_webauthn_bridge=True,
-        guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))
+        sso_broker=True, guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))
