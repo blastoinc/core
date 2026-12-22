@@ -38,7 +38,9 @@ test("authenticated help, provider isolation and custom product grounding", asyn
   await api("help/docs", undefined, "wrong", 401)
   const { capabilities } = await api("capabilities")
   assert.ok(capabilities.help_assistant && capabilities.in_app_docs)
-  assert.equal((await api("help/docs?lang=es")).language, "es")
+  const docs = await api("help/docs?lang=es")
+  assert.equal(docs.language, "es")
+  assert.equal(docs.user_id, scope)
   const question = { role: "user", content: "Reports" }
   for (const messages of [[], Array(25).fill(question), [{ ...question, content: " " }],
     [{ ...question, content: "x".repeat(4001) }], [{ ...question, role: "assistant" }]]) {
@@ -46,6 +48,7 @@ test("authenticated help, provider isolation and custom product grounding", asyn
   }
   const body = { product: "bots", messages: [question], docs: [{ id: "report", title: "Reports", body: "Choose Export." }] }
   const answer = await api("help/ask", body)
+  assert.equal(calls.length, 1)
   assert.ok(answer.ai_configured)
   assert.deepEqual(JSON.parse(calls[0].messages[1].content).index, [["report", "Reports"]])
   assert.ok(!JSON.stringify(answer).includes("private"))

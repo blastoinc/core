@@ -114,8 +114,9 @@ async function complete(config: Record<string, string>, system: string, content:
       if (protocol !== "https:" && !(provider === "local" && protocol === "http:")) throw new TypeError()
     } else throw new TypeError()
   }
+  // Older Workers reject redirect: "error". Return redirects to the status check without following them.
   const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload),
-    redirect: "error", signal: AbortSignal.timeout(20000) })
+    redirect: "manual", signal: AbortSignal.timeout(20000) })
   if (!response.ok) throw new Error()
   const data = await response.json<{ content: { text: string }[], result: { response: string },
     choices: { message: { content: string } }[] }>()
