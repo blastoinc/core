@@ -186,7 +186,7 @@ class OpenAICompatibleProvider(CodingProvider):
 class OpenRouterProvider(OpenAICompatibleProvider):
     base_url = "https://openrouter.ai/api/v1"
     key_env = "OPENROUTER_API_KEY"
-    headers = {"HTTP-Referer": "https://blasto.dev/", "X-Title": "Blasto"}
+    headers = {"HTTP-Referer": "https://blasto.dev/", "X-Title": "Blasto Core"}
 
 
 class OllamaProvider(OpenAICompatibleProvider):
