@@ -31,7 +31,11 @@ const safe = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
 const repository = (v: unknown) => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v) &&
   !v.includes("..") && !v.split("/").includes(".")
-function project({ id, name, repos, primary_repo, tasks_url = null }: Data, created_at = new Date().toISOString()) {
+function project(
+  { id, name, repos, primary_repo, tasks_url = null, max_active_tasks = null }: Data,
+  created_at = new Date().toISOString(),
+) {
+  valid(max_active_tasks === null || positive(max_active_tasks))
   valid(safe(id) && typeof name === "string" && name.trim() && Array.isArray(repos) && repos.every(repository))
   primary_repo ??= repos[0] ?? null
   valid(repos.includes(primary_repo) || (id === "default" && !repos.length && primary_repo === null))
@@ -39,7 +43,7 @@ function project({ id, name, repos, primary_repo, tasks_url = null }: Data, crea
     const url = new URL(tasks_url)
     valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
   }
-  return { id, name, repos, primary_repo, tasks_url, created_at }
+  return { id, name, repos, primary_repo, tasks_url, max_active_tasks, created_at }
 }
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0
 const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
@@ -207,15 +211,81 @@ export class Fleet {
     })
   }
 
+  signIn(): { ready: boolean; users: string[] } {
+    return { ready: !!this.get("gh_app"), users: Object.values<string>(this.get("gh_users") ?? {}) }
+  }
+
+  private beginLogin(url: URL, id: string, link: boolean) {
+    const state = crypto.randomUUID()
+    this.put("gh_flow", { state, link, expires: Date.now() + 600000 })
+    const params = new URLSearchParams({ client_id: id, state, redirect_uri: url.origin + "/auth/github/callback" })
+    if (configured(this.env)) params.set("scope", "repo")
+    return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
+  }
+
+  // Registers a sign-in only GitHub App, links accounts to it, or removes it.
+  private async setup(url: URL, request: Request) {
+    const action = url.pathname.slice("/auth/github/".length)
+    if (action === "app") {
+      const pending = this.get("gh_setup"), code = url.searchParams.get("code")
+      if (configured(this.env) || request.method !== "GET" || !pending || !code || pending.expires <= Date.now() ||
+        pending.state !== cookie(request, "gh_setup") || pending.state !== url.searchParams.get("state")) return fail(403)
+      this.put("gh_setup", null)
+      const result = await fetch("https://api.github.com/app-manifests/" + encodeURIComponent(code) + "/conversions", {
+        method: "POST", redirect: "manual", headers: { Accept: "application/json", "User-Agent": "agent-foreman" },
+      })
+      valid(result.ok)
+      const { client_id, client_secret } = await result.json<Data>()
+      valid(client_id && client_secret)
+      this.put("gh_app", { id: client_id, secret: client_secret })
+      const { target, header } = this.beginLogin(url, client_id, true)
+      return redirect(target, header)
+    }
+    // A browser session cannot add or remove administrators.
+    const key = this.env.FOREMAN_API_TOKEN
+    if (!key || !equal(request.headers.get("Authorization") ?? "", "Bearer " + key)) return fail(401)
+    valid(request.method === "POST" && !configured(this.env))
+    if (action === "reset") {
+      for (const id of ["gh_app", "gh_users", "gh_setup", "gh_flow"]) this.put(id, null)
+      return json({ ok: true })
+    }
+    const reply = (data: Data, header: string) =>
+      Response.json(data, { headers: { "Set-Cookie": header, "Cache-Control": "no-store" } })
+    const app = this.get("gh_app")
+    if (app) {
+      const { target, header } = this.beginLogin(url, app.id, true)
+      return reply({ url: target }, header)
+    }
+    const state = crypto.randomUUID()
+    this.put("gh_setup", { state, expires: Date.now() + 600000 })
+    return reply({
+      action: "https://github.com/settings/apps/new?state=" + state,
+      manifest: {
+        name: "agent-foreman-" + state.slice(0, 8),
+        url: url.origin,
+        hook_attributes: { url: url.origin + "/auth/github/hook", active: false },
+        redirect_url: url.origin + "/auth/github/app",
+        callback_urls: [url.origin + "/auth/github/callback"],
+        public: true, // lets teammates authorize it, access still requires linking
+        default_permissions: {},
+        default_events: [],
+      },
+    }, setCookie("gh_setup", state, 600))
+  }
+
   async github(url: URL, request: Request, d: Data, admin: boolean) {
+    if (["/auth/github/setup", "/auth/github/reset", "/auth/github/app"].includes(url.pathname))
+      return this.setup(url, request)
     const method = request.method
     const browser = url.pathname.startsWith("/auth/")
+    const app = browser && !configured(this.env) ? this.get("gh_app") : null
     const action = browser
       ? (url.pathname === "/auth/github/login" ? "oauth/start" : "oauth/" + url.pathname.slice(13))
       : url.pathname.slice(12)
-    if (browser && (!configured(this.env) || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
+    if (browser && (!(configured(this.env) || app) || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
     const flow = browser ? "gh_flow" : "oauth"
-    const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = this.env
+    const id: string | undefined = app ? app.id : this.env.GITHUB_CLIENT_ID
+    const secret: string | undefined = app ? app.secret : this.env.GITHUB_CLIENT_SECRET
     const oauth_configured = !!(id && secret)
     const callback = action === "oauth/callback" && oauth_configured
     if (!admin && !callback && !browser) return fail(401)
@@ -252,11 +322,13 @@ export class Fleet {
     }
     const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
     if (action === "oauth/start" && id && secret) {
+      if (browser) {
+        const { target, header } = this.beginLogin(url, id, false)
+        return redirect(target, header)
+      }
       const state =
         crypto.randomUUID() + "." + encodeURIComponent(url.searchParams.get("project") || "default")
       this.put(flow, { state, expires: Date.now() + 600000 })
-      if (browser) return redirect("https://github.com/login/oauth/authorize?" +
-        new URLSearchParams({ client_id: id, scope: "repo", state, redirect_uri }), setCookie(flow, state, 600))
       return json({
         url:
           "https://github.com/login/oauth/authorize?" +
@@ -264,7 +336,7 @@ export class Fleet {
       })
     }
     if (callback || action === "connect") {
-      let token = d.token
+      let token = d.token, link = false
       if (callback) {
         const pending = this.get(flow)
         if (
@@ -274,6 +346,7 @@ export class Fleet {
         )
           return fail(403)
         this.put(flow, null)
+        link = !!pending.link
         const result = await fetch("https://github.com/login/oauth/access_token", {
           method: "POST",
           redirect: "manual",
@@ -288,7 +361,15 @@ export class Fleet {
         valid(result.ok)
         token = (await result.json<Data>()).access_token
       }
-      const { login } = await api("user", token)
+      const { login, id: uid } = await api("user", token)
+      if (app) {
+        // Match on the numeric ID: a released username can be claimed by someone else.
+        const users: Data = this.get("gh_users") ?? {}
+        valid(login && uid)
+        if (link || Object.hasOwn(users, uid)) this.put("gh_users", { ...users, [uid]: login })
+        else if (!allowed(this.env, login)) return redirect("/#unlinked", setCookie(flow, "", 0))
+        return redirect("/", setCookie("foreman", await session(this.env, login), 86400))
+      }
       if (browser && !allowed(this.env, login)) return fail(403)
       this.put("github", { token, login, mode: callback ? "oauth" : "pat" })
       if (browser) return redirect("/", setCookie("foreman", await session(this.env, login), 86400))
@@ -389,7 +470,8 @@ export class Fleet {
     if (id === "default") return
     const { s } = this.read()
     if (!s.projects?.[id]) {
-      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null }
+      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
+        max_active_tasks: null }
       s.queues[id] = {}
       this.write(JSON.stringify(s))
     }
@@ -455,7 +537,8 @@ export class Fleet {
     const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
     if (update && method === "PUT") {
       const id = update[1]
-      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url"].includes(k)))
+      valid(safe(id) && projects[id] && Object.keys(d).every(k =>
+        ["name","repos","primary_repo","tasks_url","max_active_tasks"].includes(k)))
       return json(projects[id] = project({ ...projects[id], ...d }, projects[id].created_at))
     }
     valid(safe(pid) && projects[pid])
@@ -504,10 +587,17 @@ export class Fleet {
         jobs: [...legacy.jobs, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
-    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
     if (match && Object.hasOwn(jobs, match[1])) {
       const j = jobs[match[1]]
       if (method === "GET") return json(j)
+      if (method === "POST" && match[2] === "/append") {
+        const text = d.text.trim()
+        valid(text)
+        if (j.status !== "waiting") return fail(409)
+        j.additions = [...(j.additions ?? []), { text, added_at: new Date().toISOString() }]
+        return json({ ok: true })
+      }
       valid(method === "POST" && match[2] && j.status === "needs_human" && d.answer.trim())
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })
@@ -647,8 +737,11 @@ export class Fleet {
       })
     }
     if (worker[2] === "claim") {
+      const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
+        running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       if (!s.paused && own.length < n.max_concurrency)
         for (const j of all) {
+          if (full.has(j.project ?? "default")) continue
           if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
           const queue = queues[j.project ?? "default"]
           if (j.depends_on?.some((id: string) => queue[id]?.status !== "review")) continue

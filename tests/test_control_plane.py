@@ -8,7 +8,7 @@ from test_ui import serve
 
 from agent_foreman import JobRecord
 from agent_foreman.control_plane import ControlPlane
-from agent_foreman.events import event_sink
+from agent_foreman.events import event_sink, recent
 
 
 class SyncTests(RepoTestCase):
@@ -24,7 +24,8 @@ class SyncTests(RepoTestCase):
         received = []
         replies = [dict(answers=[dict(task_id="T", answer="yes", id="1")],
                         commands=[dict(action="pause"), dict(action="max_jobs", max_jobs=2)]),
-                   dict(commands=[dict(action="resume")])]
+                   dict(appends=[dict(task_id="T", text="extra", id="2"), dict(task_id="R", text="late", id="3")],
+                        commands=[dict(action="resume")])]
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -42,6 +43,7 @@ class SyncTests(RepoTestCase):
         url = serve(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         runner = self.runner({"a": agent("pass")}, control_plane=dict(url=url, project="demo"))
         runner.state.save(JobRecord("T", "S", "ask", status="needs_human", human_question={"question":"?"}))
+        runner.state.save(JobRecord("R", "S", "busy", status="running"))
         event_sink(runner.state.job_dir("T"), "T", "a")("thinking", "example")
         client = ControlPlane(runner)
         self.assertEqual(client.worker, ControlPlane(runner).worker)
@@ -59,6 +61,10 @@ class SyncTests(RepoTestCase):
             self.assertEqual(received[1][1]["events"], [])
             self.assertEqual(received[1][1]["ack"], ["1"])
             self.assertFalse((runner.state.root / "STOP").exists())
+            self.assertEqual(runner.state.load("T").additions[0]["text"], "extra")
+            self.assertEqual(runner.state.load("R").additions, [])
+            self.assertIn("late", recent(runner.state.job_dir("R"))[-1]["summary"])
             self.assertFalse(client.sync())
             self.assertFalse(client.sync())
             self.assertEqual(len(received), 3)
+            self.assertEqual(received[2][1]["ack"], ["2", "3"])

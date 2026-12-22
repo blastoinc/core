@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from . import human
 from .events import current_sink, event_sink, final_text
-from .models import Task, load_tasks
+from .models import Task, load_tasks, with_additions
 from .runner import GitError, _git
 from .sources import digest
 
@@ -73,7 +73,7 @@ class Coordinator:
             return False
         prompt = ("Review git diff --cached. Reply APPROVE alone to pass or explain rejection. "
                   "For clarification write needs_human.json with question and options.\n"
-                  + job.prompt)
+                  + with_additions(job.prompt, job.additions))
         if job.human_answer:
             prompt += f"\nQuestion: {job.human_question['question']}\nAnswer: {job.human_answer['answer']}"
         with self.runner._worktree(sha) as tree:
