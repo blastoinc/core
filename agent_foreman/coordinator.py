@@ -68,6 +68,9 @@ class Coordinator:
         name = self.config.reviewer_provider
         if not name:
             return True
+        if not self.runner.config.permits(name):
+            self.mark([job], "blocked", "Paid reviewer disabled")
+            return False
         prompt = ("Review git diff --cached. Reply APPROVE alone to pass or explain rejection. "
                   "For clarification write needs_human.json with question and options.\n"
                   + job.prompt)
@@ -79,7 +82,9 @@ class Coordinator:
             emit("status", "reviewing patch")
             token = current_sink.set(emit)
             try:
-                result = self.runner.providers[name].run(prompt, tree, timeout=self.runner.config.timeout_s)
+                result = self.runner.providers[name].run_task(
+                    "review", prompt, tree, timeout=self.runner.config.timeout_s
+                )
             finally:
                 current_sink.reset(token)
             text = final_text(result.stdout)

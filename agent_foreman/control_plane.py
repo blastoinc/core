@@ -1,6 +1,7 @@
 """Optional execution-worker sync. Network delays stay off provider threads."""
 
 import json
+import logging
 import os
 import threading
 import time
@@ -78,6 +79,7 @@ class ControlPlane:
             self.failures = 0
             return True
         except Exception:  # malformed responses and transport errors must never stop workers
+            logging.warning("Control plane sync failed, backing off")
             self.failures += 1
             self.retry_at = time.monotonic() + min(300, 2 ** min(self.failures, 9))
             return False

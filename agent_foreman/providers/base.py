@@ -81,6 +81,11 @@ class CodingProvider(ABC):
     def check_available(self) -> bool:
         return shutil.which(self.build_command("")[0], path=self.build_env().get("PATH")) is not None
 
+    def run_task(self, kind, prompt, cwd, **kwargs):
+        return self.run(prompt, cwd, **kwargs)
+
+    classify_failure = staticmethod(classify_failure)
+
     def run(
         self,
         prompt: str,
@@ -108,9 +113,15 @@ class CodingProvider(ABC):
         emit = event_sink or current_sink.get()
         output = {"stdout": [], "stderr": []}
 
+        secrets = [v for k, v in os.environ.items() if v and (
+            k.endswith("_API_KEY") or k in self.api_key_vars
+        )]
+
         def drain(channel):
             with getattr(proc, channel) as pipe:
                 for line in pipe:
+                    for secret in secrets:
+                        line = line.replace(secret, "[redacted]")
                     output[channel].append(line)
                     if emit:
                         text = line.rstrip("\n")
@@ -145,7 +156,7 @@ class CodingProvider(ABC):
         stdout, stderr = ("".join(lines) for lines in output.values())
 
         ok = error is None and proc.returncode == 0
-        quota, rate = (False, False) if ok else classify_failure(stdout, stderr)
+        quota, rate = (False, False) if ok else self.classify_failure(stdout, stderr)
         if not ok and error is None:
             detail = (stderr.strip() or stdout.strip())[-500:]
             error = f"exit code {proc.returncode}" + (f": {detail}" if detail else "")

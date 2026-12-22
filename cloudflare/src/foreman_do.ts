@@ -101,7 +101,7 @@ export class ForemanState extends DurableObject<Env> {
     const workers = this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
     const provider_metrics: Record<string, unknown> = {}
     const providers: Record<string, unknown> = {}
-    let version = "0.2.0",
+    let version = "0.2.1",
       max_jobs = 0,
       paused = false
     for (const row of workers) {

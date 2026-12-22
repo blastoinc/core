@@ -31,16 +31,18 @@ const fail = (status: number) => Response.json({ error: "Request rejected" }, { 
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
 function validate(c: Data) {
   JSON.stringify(c, (k, v) => {
+    if (k === "api_key_env" && typeof v === "string" && /^[A-Za-z_]\w*$/.test(v)) return v
     valid(!/apikey|token|secret|password|authorization|privatekey/i.test(k.replace(/[^a-z]/gi, "")))
     return v
   })
   valid(
     Object.keys(c).every((k) =>
-      "providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s"
+      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s"
         .split(" ")
         .includes(k),
     ),
   )
+  valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
   valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
   valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
   valid(
@@ -50,11 +52,25 @@ function validate(c: Data) {
   for (const [name, p] of Object.entries<Data>(c.providers)) {
     valid(
       safe(name) &&
-        Object.hasOwn(defaults.providers, p.type ?? name) &&
+        ["codex", "claude", "grok", "gemini_cli", "openrouter", "ollama", "openai_compatible"].includes(p.type ?? name) &&
+        ["included", "free", "paid"].includes(p.cost ?? "included") &&
+        Number.isInteger(p.priority ?? 0) &&
+        (Number.isInteger(p.fallback_order) || (strings(p.fallback_order ?? []) &&
+          (p.fallback_order ?? []).every((n: string) => Object.hasOwn(c.providers, n)))) &&
         positive(p.max_concurrency ?? 1) &&
         (p.weight ?? 1) > 0,
     )
+    valid(typeof (p.included_only ?? true) === "boolean")
+    if ((p.type ?? name) === "openai_compatible") valid(!!p.options?.base_url)
+    if (p.options?.base_url !== undefined) {
+      const url = new URL(p.options.base_url)
+      valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash)
+    }
+    valid(Object.entries(p.options?.headers ?? {}).every(([k,v]) =>
+      typeof v === "string" && !/cookie|authorization|api[-_]?key|token/i.test(k)))
+    const chat = ["base_url", "api_key_env", "headers", "timeout"]
     const options: Data = {
+      gemini_cli: [], ollama: chat, openrouter: chat, openai_compatible: chat,
       codex: ["stream_json", "reasoning_effort", "service_tier", "sandbox"],
       claude: ["stream_json", "effort", "permission_mode"],
       grok: [],
@@ -66,7 +82,7 @@ function validate(c: Data) {
     )
     valid(
       Object.keys(p).every((k) =>
-        "type model options included_only proxy_passthrough max_concurrency weight".split(" ").includes(k),
+        "cost priority fallback_order type model options included_only proxy_passthrough max_concurrency weight".split(" ").includes(k),
       ),
     )
   }
@@ -438,17 +454,25 @@ export class Fleet {
               (!r.role || r.role === j.role) &&
               (!r.tags?.length || r.tags.some((t: string) => j.tags.includes(t))),
           )
-          const pool = j.provider
-            ? [j.provider]
-            : j.kind === "plan" && c.planner_provider
-              ? [c.planner_provider]
-              : [
-                  ...(rule?.providers ?? c.default_providers ?? Object.keys(c.providers)),
-                  ...(rule ? (rule.fallback ?? []) : (c.default_fallback ?? [])),
-                ]
-          if (
-            !pool.some((p) => n.providers.includes(p) && !(n.provider_metrics?.[p]?.cooldown_remaining_s > 0))
-          )
+          const planner = j.kind === "plan" && c.planner_provider
+          const primary = j.provider || planner
+            ? [j.provider || planner]
+            : rule?.providers ?? c.default_providers ?? Object.keys(c.providers)
+          const pool = [...primary]
+          if (!j.provider) {
+            if (!planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
+            for (const name of primary) {
+              const order = c.providers[name].fallback_order
+              if (Array.isArray(order)) pool.push(...order)
+            }
+          }
+          if (!pool.some((name) => {
+            const p = c.providers[name], type = p.type ?? name
+            const paid = p.cost ? p.cost === "paid" : type === "openai_compatible" ||
+              (type === "openrouter" && !p.model?.endsWith(":free"))
+            return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
+              n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
+          }))
             continue
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })

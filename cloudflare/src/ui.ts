@@ -51,7 +51,9 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}progress{acce
 <label>Routing <select id="policy"><option value="round_robin">Take turns</option><option value="least_busy">Least busy</option><option value="weighted">Weighted</option></select></label>
 <label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
 <label>Prefer <select id="preferred"></select></label>
-<label><input type="checkbox" id="included"> Subscription only</label></div>
+<label><input type="checkbox" id="included"> Subscription CLI only</label>
+<label><input type="checkbox" id="paid"> Allow paid fallback</label></div>
+<p>Add provider preset</p><div class="row" id="presets"></div>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
 </div></div>
@@ -158,7 +160,8 @@ async function refresh(){
     $('metrics').replaceChildren()
     for(const [name,m] of Object.entries(s.provider_metrics)){
       const a=add($('metrics'),'article','')
-      add(a,'strong',name+' · '+(m.active_jobs||0)+'/'+(m.max_concurrency||1))
+      const cost={included:'Included',free:'Free',paid:'Paid'}[m.cost]||'Included'
+      add(a,'strong',name+' · '+cost+' · '+(m.active_jobs||0)+'/'+(m.max_concurrency||1))
       const bar=add(a,'progress','');bar.max=m.max_concurrency||1;bar.value=m.active_jobs||0
       add(a,'p',['completed','failed','fallbacks','rate_limits'].map(k=>k.replace('_',' ')+' '+(m[k]||0)).join(' · '))
       add(a,'small',(m.policy||'')+' · weight '+(m.weight||1)+' · avg '+(m.avg_duration_s||0)+'s · cooldown '+Math.ceil(m.cooldown_remaining_s||0)+'s · quota '+(m.quota_remaining_pct==null?'unknown':m.quota_remaining_pct+'%')+' '+(m.quota_reset_at||''))
@@ -191,6 +194,35 @@ $('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{
 $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=()=>$('command').textContent=''
+const presets=[
+  ['Codex CLI','codex',{options:{stream_json:true}}],
+  ['Claude Code CLI','claude',{options:{stream_json:true}}],
+  ['Gemini CLI','gemini_cli',{}],
+  ['OpenRouter Free','openrouter_free',{type:'openrouter',model:'qwen/qwen3-coder:free',options:{api_key_env:'OPENROUTER_API_KEY'}}],
+  ['OpenRouter Paid','openrouter_paid',{type:'openrouter',model:'openai/gpt-4o-mini',options:{api_key_env:'OPENROUTER_API_KEY'}}],
+  ['Ollama Local','ollama',{model:'qwen2.5-coder:7b'}],
+  ['OpenAI-Compatible','openai_compatible',{model:'gpt-4o-mini',options:{base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}}]
+]
+for(const [label,name,spec] of presets){
+  add($('presets'),'button',label).onclick=()=>{
+    if($('advanced').open)cfg=JSON.parse($('json').value)
+    if(!cfg.providers[name]){
+      cfg.providers[name]=structuredClone(spec)
+      $('preferred').add(new Option(name,name))
+      if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(name)
+    }
+    $('json').value=JSON.stringify(cfg,null,2)
+    $('saved').textContent=name+' configured · Save settings to apply'
+  }
+}
+function cliProviders(){
+  return Object.entries(cfg.providers).filter(([n,p])=>['codex','claude','gemini_cli','grok'].includes(p.type||n)).map(([,p])=>p)
+}
+$('paid').onchange=()=>{
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  cfg.allow_paid_fallback=$('paid').checked
+  $('json').value=JSON.stringify(cfg,null,2)
+}
 async function settings(){
   const doc=await api('config');cfg=doc.config
   $('json').value=JSON.stringify(cfg,null,2);$('advanced').open=false
@@ -199,7 +231,8 @@ async function settings(){
   $('preferred').replaceChildren(new Option('All providers',''))
   for(const name in cfg.providers)$('preferred').add(new Option(name,name))
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
-  $('included').checked=Object.values(cfg.providers).every(p=>p.included_only!==false)
+  $('paid').checked=!!cfg.allow_paid_fallback
+  $('included').checked=cliProviders().every(p=>p.included_only!==false)
   const g=await api('github/status')
   $('connection').textContent=g.connected?g.login+' · '+g.token_masked:'Disconnected'
   $('oauth').hidden=!g.oauth_configured
@@ -210,9 +243,10 @@ async function settings(){
 $('save').onclick=async()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
   else{
+    cfg.allow_paid_fallback=$('paid').checked
     cfg.max_jobs=Number($('cap').value);cfg.policy=$('policy').value
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
-    if($('included').checked!==Object.values(cfg.providers).every(p=>p.included_only!==false))for(const p of Object.values(cfg.providers))p.included_only=$('included').checked
+    if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   }
   await api('config',cfg,'PUT');settings()
 }

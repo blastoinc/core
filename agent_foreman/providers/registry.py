@@ -5,6 +5,8 @@ from .base import CodingProvider
 from .claude import ClaudeProvider
 from .codex import CodexProvider
 from .command import CommandProvider
+from .gemini import GeminiProvider
+from .http import OllamaProvider, OpenAICompatibleProvider, OpenRouterProvider
 from .grok import GrokProvider
 
 
@@ -17,6 +19,10 @@ class ProviderRegistry:
             "claude": ClaudeProvider,
             "grok": GrokProvider,
             "command": CommandProvider,
+            "gemini_cli": GeminiProvider,
+            "openai_compatible": OpenAICompatibleProvider,
+            "openrouter": OpenRouterProvider,
+            "ollama": OllamaProvider,
         }
 
     def register(self, type_name: str, cls: type[CodingProvider]) -> None:

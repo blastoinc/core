@@ -1,0 +1,12 @@
+{
+  "allow_paid_fallback": false,
+  "providers": {
+    "codex": {},
+    "claude": {},
+    "openrouter": {"model": "qwen/qwen3-coder:free"},
+    "gemini_cli": {},
+    "ollama": {"model": "qwen2.5-coder:7b"}
+  },
+  "default_providers": ["codex", "claude"],
+  "default_fallback": ["openrouter", "gemini_cli", "ollama"]
+}

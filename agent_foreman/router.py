@@ -77,12 +77,34 @@ class TaskRouter:
             return RouteRule([self.config.planner_provider])
         return next((r for r in self.config.routes if r.matches(task)), self.config.default_rule)
 
+    def _tiers(self, rule):
+        providers = self.config.providers
+        fallback = list(rule.fallback)
+        for name in rule.providers:
+            order = providers[name].fallback_order
+            if isinstance(order, list):
+                fallback.extend(order)
+        groups = {}
+        for i, name in enumerate(dict.fromkeys([*rule.providers, *fallback])):
+            spec = providers[name]
+            paid = spec.cost == "paid"
+            if not self.config.permits(name):
+                continue
+            rank = spec.fallback_order if isinstance(spec.fallback_order, int) else 0
+            secondary = name not in rule.providers
+            key = (paid, secondary, spec.priority, rank, i if secondary else 0)
+            groups.setdefault(key, []).append(name)
+        return [groups[k] for k in sorted(groups)]
+
     def preview(self, task: Task) -> list[str]:
         """Return the expected provider order, ignoring caps, cooldowns and the gate."""
         rule = self.match(task)
+        tiers = self._tiers(rule)
+        if not tiers:
+            return []
         with self._cond:
-            first = self._choose(rule, rule.providers, rule.providers)
-        return list(dict.fromkeys([first, *rule.providers, *rule.fallback]))
+            first = self._choose(rule, tiers[0], tiers[0])
+        return [first, *(n for tier in tiers for n in tier if n != first)]
 
     def acquire(
         self,
@@ -133,7 +155,7 @@ class TaskRouter:
         """Return the seconds until some provider for task is out of cooldown."""
         rule = self.match(task)
         with self._cond:
-            until = min(self.states[p].unavailable_until for p in [*rule.providers, *rule.fallback])
+            until = min((self.states[p].unavailable_until for tier in self._tiers(rule) for p in tier), default=0)
         return max(0.0, until - time.monotonic())
 
     def release(self, name: str, stream: str | None = None) -> None:
@@ -159,12 +181,13 @@ class TaskRouter:
             state.rate_limits += int(result.rate_limited or result.quota_exceeded)
             state.duration += result.duration_s
             if cooldown is not None:
-                state.unavailable_until = time.monotonic() + cooldown
+                delay = cooldown if result.retry_after_s is None else result.retry_after_s
+                state.unavailable_until = max(state.unavailable_until, time.monotonic() + delay)
             self._cond.notify_all()
 
     def _eligible_tier(self, rule: RouteRule, skip: set[str]) -> list[str]:
         now = time.monotonic()
-        for tier in (rule.providers, *([name] for name in rule.fallback)):
+        for tier in self._tiers(rule):
             if names := [p for p in tier if p not in skip and self.states[p].unavailable_until <= now]:
                 return names
         return []
@@ -217,6 +240,7 @@ class TaskRouter:
             return {
                 n: {
                     "active_jobs": s.active,
+                    "cost": self.config.providers[n].cost,
                     "max_concurrency": self.config.providers[n].max_concurrency,
                     "policy": self.config.policy,
                     "weight": self.config.providers[n].weight,

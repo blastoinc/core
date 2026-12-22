@@ -56,6 +56,8 @@ def validate(cfg):
     def check(x):
         if isinstance(x, dict):
             for k, v in x.items():
+                if k == "api_key_env" and isinstance(v, str) and re.fullmatch(r"[A-Za-z_]\w*", v):
+                    continue
                 if re.search(
                     "apikey|token|secret|password|authorization|privatekey", re.sub("[^a-z]", "", k.lower())
                 ):
@@ -73,6 +75,7 @@ def validate(cfg):
         strings(cfg.get(field, []))
     if cfg.keys() - {
         "providers",
+        "allow_paid_fallback",
         "routes",
         "default_providers",
         "default_fallback",
@@ -87,7 +90,8 @@ def validate(cfg):
     }:
         raise ValueError("unsupported global setting")
     for name, spec in cfg["providers"].items():
-        if spec.get("type", name) not in DEFAULT["providers"] or spec.keys() - {
+        types = (*DEFAULT["providers"], "gemini_cli", "openrouter", "ollama", "openai_compatible")
+        if spec.get("type", name) not in types or spec.keys() - {
             "type",
             "model",
             "options",
@@ -95,6 +99,9 @@ def validate(cfg):
             "proxy_passthrough",
             "max_concurrency",
             "weight",
+            "cost",
+            "priority",
+            "fallback_order",
         }:
             raise ValueError("use local config for commands and environment")
         if not isinstance(spec.get("options", {}), dict) or not isinstance(spec.get("model", ""), str):
@@ -409,7 +416,7 @@ class Fleet:
                         continue
                     pool = [j["provider"]] if j["provider"] else router.preview(task_from(j))
                     if not any(
-                        p in node["providers"]
+                        router.config.permits(p) and p in node["providers"]
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
                     ):

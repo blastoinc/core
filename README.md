@@ -53,6 +53,36 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 - Reads configs and task lists from files or URLs, including private GitHub repositories.
 - Dry run by default. Python 3.11+ standard library only. Linux and macOS.
 
+## Use Standalone or With the Cloudflare Control Plane
+
+Run `agent-foreman init` inside a Git repository with at least one commit. Review
+`tasks.json`, then try `agent-foreman plan` and `agent-foreman run --execute`.
+The CLI looks for `queue.json` first for compatibility, then `agent-foreman.json`.
+Use `-c` to select a file explicitly. Local queues need no deployment or Foreman token.
+
+| Command | Standalone | With the control plane |
+| --- | --- | --- |
+| `init` | Creates missing starter config and tasks, preserving existing files | Same local files |
+| `providers` | Checks CLI availability or HTTP configuration | Same local checks |
+| `plan` | Previews local routing | Same local preview |
+| `plan-specs --execute` | Writes a validated task list locally | Also syncs planning job status and events |
+| `run --execute` | Runs local worktrees and saves artifacts | Also syncs progress and artifact previews |
+| `watch --execute` | Polls tasks locally | Also receives answers, pause/resume and concurrency changes |
+| `coordinate --execute` | Runs tasks, reviews and tests locally | Also syncs job results |
+| `answer` | Saves an answer for the next pass | Also syncs job state |
+| `ui` | Serves the local dashboard on loopback | Also syncs local jobs while open |
+| `status` | Reads local job records | Same local records |
+| `update` | Checks GitHub or reinstalls via pip | Same direct GitHub access |
+
+Every config-taking command accepts `--control-plane URL` to override
+`control_plane.url`. Without a configured section the project is `default` and
+the token comes from `AGENT_FOREMAN_TOKEN`. For example, run
+`agent-foreman watch --execute --control-plane https://foreman.example.org`.
+Dry runs and read-only inspections stay local. Heartbeat failures log a warning and
+back off while local execution continues. Use `worker` for queues owned by the
+control plane. Standalone mode still needs access to any remote providers, sources,
+or GitHub operations you choose.
+
 ## Quickstart
 
 Install from a checkout, along with whichever agent CLIs you want to use, logged in:
@@ -441,7 +471,7 @@ Settings shared by all types: `type` (defaults to the provider's name), `model`,
 | `grok` | `["grok", "-p", "{prompt}"]` or your `command` | none |
 | `command` | your `command` | none |
 
-- With `included_only` (default `true`), `claude` drops `ANTHROPIC_API_KEY` and
+- With `included_only` (default `true` for subscription CLIs), `claude` drops `ANTHROPIC_API_KEY` and
   `ANTHROPIC_AUTH_TOKEN`, and `codex` drops `OPENAI_API_KEY` and `CODEX_API_KEY`. Set it to
   `false` to bill an API key. It only affects environment variables: a CLI that was logged in
   with an API key keeps using it. `grok` and `command` never drop keys.
@@ -450,6 +480,53 @@ Settings shared by all types: `type` (defaults to the provider's name), `model`,
 - Keep secrets out of `env` in a config you commit; inherit them from your shell.
 
 Agents run with your user's permissions. A worktree isolates changes, but it is not a sandbox.
+
+### Fallback providers and spending controls
+
+Try [the free fallback example](examples/fallback-free-providers.json) with
+`agent-foreman plan -c examples/fallback-free-providers.json`. Codex and Claude
+share the primary pool. On failure, the remaining primary gets a chance before
+OpenRouter Free, Gemini CLI and local Ollama. Missing executables, missing API
+credentials and failed requests can all trigger failover. Each attempt gets a
+fresh worktree and appears in job history. HTTP 429 and server errors use the
+rate-limit cooldown, authentication and credit errors use the quota cooldown,
+and a valid `Retry-After` overrides the delay.
+
+- `cost` accepts `included`, `free` or `paid`. CLI providers default to included,
+  Ollama to free, generic HTTP to paid, and OpenRouter to paid unless the model
+  ends in `:free`. These labels are routing declarations. Check billing with the
+  provider before overriding them.
+- `allow_paid_fallback` defaults to `false` and excludes paid entries from both
+  primary pools and fallback chains. Set it to `true` to try paid entries after
+  all eligible included and free choices. Explicit `included_only: true` still
+  excludes a paid entry. Subscription CLIs strip their key variables by default.
+- Lower integer `priority` goes first within a pool or fallback list (default 0).
+  Equal primary priorities share the usual balancing policy. A provider's
+  `fallback_order` may list additional names after route fallbacks, for example
+  `"fallback_order": ["gemini_cli", "ollama"]`. An integer instead gives a
+  secondary sort rank within the same priority, lowest first.
+- In either dashboard, open **Settings**, pick a preset and **Save settings**.
+  Presets add missing providers to the fleet configuration. With an explicit
+  default pool they join its fallback list. **Advanced JSON** exposes the model,
+  routes and options. **AI Usage & Load** shows each provider's cost. Local CLI
+  queues read their own config files. Local fleet settings require the admin token.
+
+| Type | Setup |
+| --- | --- |
+| `gemini_cli` | Sign in with the Gemini CLI. Runs `gemini -p` with optional `-m` and `--yolo`. Included mode removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`. |
+| `openrouter` | Set `OPENROUTER_API_KEY` in the worker environment. Pick a model such as `qwen/qwen3-coder:free`. Defaults to `https://openrouter.ai/api/v1`. Override `HTTP-Referer` and `X-Title` in `options.headers`. |
+| `ollama` | Start Ollama and specify an installed model. Uses loopback port 11434 and `/v1/chat/completions` without a key. |
+| `openai_compatible` | Set `model` and `options.base_url` including any version prefix. Optionally set `options.api_key_env` to an environment variable name. |
+
+HTTP providers append `/chat/completions`, accept non-secret `headers` and a
+`timeout` in seconds under `options` (default 120, capped by the job timeout).
+Keep key values out of configuration. Only use trusted endpoints and repositories.
+The model receives the prompt and up to 100 UTF-8 files (16,000 bytes each,
+64,000 bytes total). The snapshot skips hidden directories, symlinks and common
+key files, but may include sensitive source code. For edits the model returns
+`{"files":{"path":"complete contents"}}`. Absolute paths, parent traversal,
+Git metadata and symlink targets are rejected. Research replies become
+`report.md`. Review generated patches before applying them.
 
 ## Examples
 

@@ -72,14 +72,37 @@ class ProviderConfig:
     extra_args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     options: dict[str, Any] = field(default_factory=dict)  # provider-specific settings
-    included_only: bool = True  # strip API keys so subscription usage is used
+    included_only: bool | None = None  # strip API keys so subscription usage is used
     proxy_passthrough: bool = True
     max_concurrency: int = 1
     weight: float = 1
+    cost: str | None = None
+    priority: int = 0
+    fallback_order: list[str] | int = field(default_factory=list)
 
     def __post_init__(self) -> None:
         _check_name("provider name", self.name)
         self.type = self.type or self.name
+        if self.included_only is None:
+            self.included_only = self.cost != "paid" and self.type not in (
+                "openrouter", "openai_compatible", "ollama"
+            )
+        if self.cost is None:
+            self.cost = "included"
+            if self.type == "ollama":
+                self.cost = "free"
+            elif self.type == "openrouter":
+                self.cost = "free" if (self.model or "").endswith(":free") else "paid"
+            elif self.type == "openai_compatible":
+                self.cost = "paid"
+        if self.cost not in ("included", "free", "paid") or type(self.priority) is not int:
+            raise ValueError("invalid provider cost or priority")
+        if type(self.included_only) is not bool:
+            raise ValueError("included_only must be a boolean")
+        if type(self.fallback_order) is not int and not (
+            isinstance(self.fallback_order, list) and all(isinstance(n, str) for n in self.fallback_order)
+        ):
+            raise ValueError("invalid fallback_order")
         if isinstance(self.command, str):
             raise ValueError(f"provider {self.name}: command must be a list of arguments")
         if self.max_concurrency < 1 or self.weight <= 0:
@@ -96,6 +119,7 @@ class ProviderResult:
     rate_limited: bool = False
     duration_s: float = 0.0
     error: str | None = None
+    retry_after_s: float | None = None
 
     @property
     def outcome(self) -> str:
@@ -172,8 +196,15 @@ class QueueConfig:
     sync_command: str | list[str] | None = None  # runs before the base ref is resolved
     preflight_command: str | list[str] | None = None  # exit 0 allows launching
     poll_interval_s: float = 30
+    allow_paid_fallback: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.allow_paid_fallback) is not bool:
+            raise ValueError("allow_paid_fallback must be a boolean")
+        for provider in self.providers.values():
+            order = provider.fallback_order
+            if isinstance(order, list) and set(order) - self.providers.keys():
+                raise ValueError("unknown provider in fallback_order")
         if self.control_plane is not None:
             plane = self.control_plane
             if (not isinstance(plane, dict) or not plane.get("url") or not plane.get("project")
@@ -209,6 +240,10 @@ class QueueConfig:
                 raise ValueError(f"config: unknown providers: {', '.join(sorted(unknown))}")
             if (rule.policy or self.policy) not in POLICIES:
                 raise ValueError(f"config: policy must be one of {', '.join(POLICIES)}")
+
+    def permits(self, name: str) -> bool:
+        provider = self.providers[name]
+        return provider.cost != "paid" or (self.allow_paid_fallback and not provider.included_only)
 
     @property
     def default_rule(self) -> RouteRule:

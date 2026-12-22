@@ -1,6 +1,7 @@
 """Command line interface."""
 
 import argparse
+import json
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -34,6 +35,7 @@ def _positive_float(value: str) -> float:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-foreman", description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init", help="create starter configuration and tasks")
     worker = commands.add_parser("worker")
     worker.add_argument("--control-plane", required=True)
     worker.add_argument("--token", required=True)
@@ -44,7 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--execute", action="store_true")
 
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("-c", "--config", default="queue.json", help="queue config, a file or URL (default: %(default)s)")
+    common.add_argument("-c", "--config", help="queue config file or URL (queue.json or agent-foreman.json)")
+    common.add_argument("--control-plane", help="override control plane URL")
     common.add_argument("--repo", help="target git repository (overrides config)")
     tasks = argparse.ArgumentParser(add_help=False)
     source = tasks.add_mutually_exclusive_group()
@@ -137,13 +140,27 @@ def _watch(args: argparse.Namespace, runner: QueueRunner, source: str) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "init":
+        starter = {"providers": {"codex": {}, "claude": {}}, "tasks": "tasks.json"}
+        tasks = [{"id": "overview", "kind": "research", "prompt": "Describe this repository."}]
+        for name, data in (("agent-foreman.json", starter), ("tasks.json", tasks)):
+            try:
+                with open(name, "x", encoding="utf-8") as out:
+                    out.write(json.dumps(data, indent=2) + "\n")
+                print("Created", name)
+            except FileExistsError:
+                print("Keeping", name)
+        return 0
     if args.command == "worker":
         from .fleet import Worker
         return Worker(args).run()
     if args.command == "update":
         updater.update(args.repo, args.ref, check=args.check, dry_run=args.dry_run)
         return 0
-    config = load_config(args.config)
+    default = "queue.json" if Path("queue.json").exists() else "agent-foreman.json"
+    config = load_config(args.config or default)
+    if args.control_plane:
+        config.control_plane = {**(config.control_plane or {"project": "default"}), "url": args.control_plane}
     if args.repo:
         config.repo = args.repo
     if args.command in ("run", "watch", "coordinate", "plan-specs"):
@@ -151,7 +168,7 @@ def _run(args: argparse.Namespace) -> int:
         config.timeout_s = args.timeout or config.timeout_s
     runner = QueueRunner(config)
 
-    if getattr(args, "execute", False):
+    if getattr(args, "execute", False) or args.command in ("ui", "answer"):
         with syncing(runner):
             return _dispatch(args, runner)
     return _dispatch(args, runner)
@@ -170,7 +187,8 @@ def _dispatch(args, runner):
         spec = planner.load_specs(args.spec_source)
         task = Task("plan-" + digest(spec)[:16], spec, kind="plan")
         if not args.execute:
-            print("Dry run", runner.router.preview(task)[0], planner.planning_prompt(spec), sep="\n")
+            chain = runner.router.preview(task)
+            print("Dry run", chain[0] if chain else "no eligible provider", planner.planning_prompt(spec), sep="\n")
             return 0
         runner.run([task], execute=True)
         job = runner.state.load(task.id)

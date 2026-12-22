@@ -125,8 +125,8 @@ class QueueRunner:
                     task.stream,
                     task.prompt,
                     kind=task.kind,
-                    provider=chain[0],
-                    model=self.config.providers[chain[0]].model,
+                    provider=chain[0] if chain else None,
+                    model=self.config.providers[chain[0]].model if chain else None,
                 )
                 for task, chain in self.plan(tasks, limit)
             ]
@@ -227,8 +227,8 @@ class QueueRunner:
         with self._worktree(sha) as worktree:
             token = events.current_sink.set(emit)
             try:
-                result = provider.run(
-                    prompt, worktree, timeout=self.config.timeout_s, cancel=cancel
+                result = provider.run_task(
+                    task.kind, prompt, worktree, timeout=self.config.timeout_s, cancel=cancel
                 )
             except Exception as exc:  # a faulty custom provider should still fall back
                 result = ProviderResult(ok=False, error=f"{type(exc).__name__}: {exc}")
