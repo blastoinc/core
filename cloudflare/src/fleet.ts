@@ -147,8 +147,40 @@ export class Fleet {
     private sql: SqlStorage,
     private env: Env,
   ) {
-    sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
-    sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+    try {
+      if (sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credentials'").toArray().length) return
+      sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+    } catch (e) {
+      console.error("fleet schema", String(e))
+    }
+  }
+
+  // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
+  private live = new Map<string, Data>()
+  private liveJobs = new Map<string, Data>()
+  private flushed = 0
+  private flushPending = false
+
+  private restore(s: Data) {
+    for (const [id, v] of this.live) if (s.nodes?.[id]) Object.assign(s.nodes[id], v)
+    if (!this.liveJobs.size) return
+    for (const queue of Object.values<Data>(s.queues ?? {}))
+      for (const j of Object.values<Data>(queue)) {
+        const v = j.lease_id && this.liveJobs.get(j.lease_id)
+        if (v && j.status === "running") Object.assign(j, v)
+      }
+  }
+
+  private flush(s: Data) {
+    this.restore(s)
+    this.flushed = Date.now() / 1000
+  }
+
+  private flushedOk() {
+    this.live.clear()
+    this.liveJobs.clear()
+    this.flushPending = false
   }
   private get(id: string) {
     return JSON.parse(
@@ -432,9 +464,35 @@ export class Fleet {
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
     const { before, s } = this.read()
+    this.restore(s)
+    const loaded = JSON.stringify(s)
+    const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
     const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    if (heartbeat && response?.ok) {
+      const now = Date.now() / 1000
+      const name = url.pathname.split("/")[3]
+      const n = s.nodes[name]
+      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      for (const queue of Object.values<Data>(s.queues ?? {}))
+        for (const j of Object.values<Data>(queue))
+          if (j.lease_id && j.node_id === name && j.status === "running")
+            this.liveJobs.set(j.lease_id, { lease_expires_at: j.lease_expires_at, events: j.events })
+      this.flushPending = true
+      if (now - this.flushed < 60) return response
+    }
+    const flushing = this.flushPending
+    if (flushing) this.flush(s)
     const after = JSON.stringify(s)
-    if (response?.ok && before !== after) this.write(after)
+    if (response?.ok && (before !== after || flushing)) {
+      try {
+        this.write(after)
+        if (flushing) this.flushedOk()
+      } catch (e) {
+        // Read-only requests still answer when the daily rows-written quota is exhausted.
+        if (method !== "GET" && !heartbeat) throw e
+        console.error("state write skipped", String(e))
+      }
+    } else if (flushing) this.flushedOk()
     return response
   }
 

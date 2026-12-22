@@ -44,12 +44,18 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
+    // Schema writes count against the rows-written quota; skip once the tables exist.
+    try {
+    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length)
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, seen TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, worker TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, worker TEXT, kind TEXT, data TEXT);
     `)
+    } catch (e) {
+      console.error("do schema", String(e))
+    }
   }
 
   private broadcast(project?: string) {
@@ -85,6 +91,15 @@ export class ForemanState extends DurableObject<Env> {
     const prefix = body.project === "default" ? "" : body.project + "/"
     const worker = prefix + body.worker
     const { jobs, ...summary } = state
+    const [prev] = this.sql.exec("SELECT data FROM workers WHERE id=?", worker).toArray()
+    const stored = new Map(this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker).toArray()
+      .map((r) => [String(r.id), String(r.data)]))
+    const same = prev && String(prev.data) === JSON.stringify(summary) && !events.length && !ack.length &&
+      stored.size === jobs.length &&
+      jobs.every((job: any) => stored.get(prefix + job.task_id) === JSON.stringify(job))
+    if (same) {
+      return Response.json({ ok: true })
+    }
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         "INSERT OR REPLACE INTO workers VALUES (?,?,?)",
@@ -187,7 +202,7 @@ export class ForemanState extends DurableObject<Env> {
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
         Object.assign(body, { tid, value, hash: await hash(value) })
       }
-      const res = this.ctx.storage.transactionSync(() =>
+      const execute = () =>
         this.fleet.run(
           url,
           request.method,
@@ -196,8 +211,9 @@ export class ForemanState extends DurableObject<Env> {
           token,
           digest,
           path === "/api/state" ? this.snapshot(prefix) : {},
-        ),
-      )
+        )
+      // GET runs outside a transaction so a failed housekeeping write cannot roll back the read.
+      const res = get ? execute() : this.ctx.storage.transactionSync(execute)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
