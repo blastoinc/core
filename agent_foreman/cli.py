@@ -90,6 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
     reply = commands.add_parser("answer", parents=[common])
     reply.add_argument("task_id")
     reply.add_argument("reply")
+    append = commands.add_parser("append", parents=[common], help="add instructions to a queued task")
+    append.add_argument("task_id")
+    append.add_argument("text")
     dashboard = commands.add_parser("ui", parents=[common])
     dashboard.add_argument("--host", default="127.0.0.1")
     dashboard.add_argument("--port", type=int, default=8765)
@@ -113,10 +116,10 @@ def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
         return f"{name} ({task.model})" if task.model and name == task.provider else name
 
     rows = [
-        (t.id, t.stream, " -> ".join(label(t, n) for n in chain), " ".join(t.prompt.split())[:60])
+        (t.id, t.stream, " -> ".join(label(t, n) for n in chain), ", ".join(t.depends_on) or "-", t.title)
         for t, chain in plan
     ]
-    _table(("TASK", "STREAM", "PROVIDERS", "PROMPT"), rows)
+    _table(("TASK", "STREAM", "PROVIDERS", "DEPENDS ON", "TITLE"), rows)
 
 
 def _load_tasks(runner: QueueRunner, source: str, *, save: bool) -> list[Task]:
@@ -175,7 +178,7 @@ def _run(args: argparse.Namespace) -> int:
         config.timeout_s = args.timeout or config.timeout_s
     runner = QueueRunner(config)
 
-    if getattr(args, "execute", False) or args.command in ("ui", "answer"):
+    if getattr(args, "execute", False) or args.command in ("ui", "answer", "append"):
         with syncing(runner):
             return _dispatch(args, runner)
     return _dispatch(args, runner)
@@ -185,6 +188,9 @@ def _dispatch(args, runner):
     config = runner.config
     if args.command == "answer":
         human.answer(runner.state, args.task_id, args.reply)
+        return 0
+    if args.command == "append":
+        human.append(runner.state, args.task_id, args.text)
         return 0
     if args.command == "ui":
         with ui.server(runner, args.host, args.port) as server:
@@ -200,7 +206,7 @@ def _dispatch(args, runner):
         runner.run([task], execute=True)
         job = runner.state.load(task.id)
         if not job or job.status != "review":
-            print(task.id, job.status if job else "paused")
+            print(task.id, job.status if job else "paused", task.title)
             return 1
         path = runner.state.job_dir(task.id) / "tasks.json"
         planner.write_tasks(path.read_text(), Path(args.out))
@@ -224,7 +230,7 @@ def _dispatch(args, runner):
             print("Dry run")
         records = Coordinator(runner).run(tasks, execute=args.execute)
         for job in records:
-            print(job.task_id, job.status, job.provider, job.pr or job.error or "")
+            print(job.task_id, job.status, job.provider, job.title, job.pr or job.error or "")
         return int(any(j.status == "blocked" for j in records))
     if args.command == "watch" or (args.command == "run" and args.continuous):
         return _watch(args, runner, source)
@@ -246,10 +252,11 @@ def _dispatch(args, runner):
         records = runner.state.all()
     rows = [
         (r.task_id, r.status, r.provider or "-", r.model or "-", len(r.attempts),
-         f"{r.duration_s:.1f}s", len(r.changed_files), r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
+         f"{r.duration_s:.1f}s", len(r.changed_files), r.title,
+         r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
         for r in records
     ]
-    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "PATCH / ERROR"), rows)
+    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR"), rows)
     return int(args.command == "run" and any(r.status != "review" for r in records))
 
 

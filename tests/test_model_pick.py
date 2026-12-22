@@ -7,7 +7,8 @@ import test_fleet
 from test_runner import ERROR, RepoTestCase
 from test_ui import serve
 
-from agent_foreman.fleet import resolve_pick, task_from
+from agent_foreman.cli import build_parser
+from agent_foreman.fleet import Worker, resolve_pick, task_from
 from agent_foreman.models import Project, QueueConfig, Task
 from agent_foreman.router import TaskRouter
 from agent_foreman.ui import HTML
@@ -48,6 +49,14 @@ class PickTests(unittest.TestCase):
     def test_old_job_with_reported_model(self):
         task = task_from({"id": "t", "prompt": "x", "provider": None, "model": "ran"})
         self.assertIsNone(task.pick)
+
+    def test_old_picked_provider_with_fallback_result(self):
+        job = dict(id="t", prompt="x", provider="claude", result_provider="codex", model="ran")
+        task = task_from(job)
+        self.assertEqual(task.pick, "claude")
+        self.assertEqual(job["result_model"], "ran")
+        config = QueueConfig.from_dict({"providers": {"claude": {"model": "configured"}}})
+        self.assertEqual(config.resolve("claude", task_from(job)).model, "configured")
 
     def test_router(self):
         config = QueueConfig.from_dict({
@@ -158,6 +167,29 @@ class PickFleetTests(RepoTestCase):
         self.api("tasks/submit", {"id": "free", "prompt": "x"})
         self.api("config", {"providers": {"codex": {}}}, method="PUT")
         self.assertEqual(self.api("nodes/n/claim", {}, token)["task"]["id"], "free")
+
+    def test_worker_with_only_task_or_project_model(self):
+        self.api("config", {"providers": {"ollama": {}}}, method="PUT")
+        token = self.api("nodes/tokens", {})["token"]
+        args = build_parser().parse_args([
+            "worker", "--control-plane", "https://example.org", "--token", token, "--node-id", "n", "--execute",
+        ])
+        worker = Worker(args)
+        worker.api = lambda path, data=None: self.api(path, data, token)
+        with patch.dict(os.environ, FOREMAN_PROVIDERS="ollama"):
+            worker.reload()
+        self.addCleanup(worker.pool.shutdown)
+        self.api("tasks/submit", {"prompt": "no model", "provider": "ollama"})
+        self.api("projects/default", {"provider": "ollama", "model": "project"}, method="PUT")
+        self.api("tasks/submit", {"tasks": [{"prompt": "one"}, {"prompt": "two", "model": "task"}]})
+        for model in ("project", "task"):
+            lease = worker.api("nodes/n/claim", {})
+            task = task_from(lease["task"])
+            self.assertEqual(task.model, model)
+            self.assertEqual(worker.runner.router.acquire(task), "ollama")
+            worker.runner.router.release("ollama", task.stream)
+            worker.api("nodes/n/complete", dict(lease_id=lease["lease_id"], status="review"))
+        self.assertIsNone(worker.api("nodes/n/claim", {})["task"])
 
     def test_dashboard(self):
         for item in ('id="workPick"', 'id="projectPick"', 'id="createPick"', "Save project model"):

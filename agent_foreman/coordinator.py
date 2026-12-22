@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from . import human
 from .events import current_sink, event_sink, final_text
-from .models import Task, load_tasks
+from .models import Task, load_tasks, with_additions
 from .runner import GitError, _git
 from .sources import digest
 
@@ -29,12 +29,17 @@ class Coordinator:
         return expanded
 
     def run(self, tasks, *, execute=False):
-        if not execute:
-            return self.runner.run(self.expand(tasks))
-        self.runner.run(tasks, execute=True)
         expanded = self.expand(tasks)
-        if len(expanded) > len(tasks):
-            self.runner.run(expanded[len(tasks):], execute=True)
+        if not execute:
+            return self.runner.run(expanded)
+        attempted = set()
+        while True:
+            jobs = self.runner.run([task for task in expanded if task.id not in attempted], execute=True)
+            if not any(job.kind == "plan" and job.status == "review" for job in jobs):
+                break
+            # New children may satisfy dependencies of tasks in the original list.
+            attempted.update(job.task_id for job in jobs)
+            expanded = self.expand(tasks)
         self.advance(expanded)
         return self.state.all()
 
@@ -73,7 +78,7 @@ class Coordinator:
             return False
         prompt = ("Review git diff --cached. Reply APPROVE alone to pass or explain rejection. "
                   "For clarification write needs_human.json with question and options.\n"
-                  + job.prompt)
+                  + with_additions(job.prompt, job.additions))
         if job.human_answer:
             prompt += f"\nQuestion: {job.human_question['question']}\nAnswer: {job.human_answer['answer']}"
         with self.runner._worktree(sha) as tree:

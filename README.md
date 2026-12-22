@@ -2,6 +2,8 @@
 
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
+**[Website & Live Demo](https://foreman.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://foreman.blasto.dev/agent-foreman-demo.mp4)**
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
 
 ## Why Agent Foreman?
@@ -15,6 +17,12 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
 - **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
+
+## Demo
+
+[![Watch the 38-second Agent Foreman demo](docs/demo-poster.jpg)](https://foreman.blasto.dev/agent-foreman-demo.mp4)
+
+Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## Screenshots
 
@@ -34,14 +42,36 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. Alternatively, configure GitHub browser sign-in below.
+1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL, enter it once and choose **Sign in with GitHub**. After that you sign in with GitHub alone.
 2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
    agent-foreman worker --control-plane https://foreman.example.org --token <node-token> --execute
    ```
 
-3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and inspect patches or research memos in **Ready for Review**.
+3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
+
+### Review finished work
+
+Open **Ready for Review** to see the current project's patches, memos and plans. The sidebar count shows how many still need review. Choose a row to inspect its output, or use **J** and **K** to move through the list. Press **X** to toggle the current checkbox.
+
+- **Approve** moves work from **Ready** to **Cleared**. Use **Reopen** to send it back. Approval records a dashboard decision only. It leaves patches, pull requests, worker scheduling and coordinator checks unchanged.
+- **Move** files work in one existing or new folder. Choose **Unfiled** to remove the folder. **Labels** lets you add or remove multiple categories independently of machine labels.
+- **Trash** hides work from Workers and the active review lists. **Restore** returns it to its previous status with its folder, labels and artifacts intact.
+
+Use search and the folder and label filters to narrow the list. Check individual rows or **Select all** to act on the visible results together. After a move or label change, matching items stay checked for the next action. **Approve all** becomes **Approve matches** when filtering. Check the count in the confirmation dialog before approving. Work arriving after the dialog opens stays in Ready.
+
+Use **Undo** in the confirmation message to reverse an approval, reopen, trash or restore action for the entire batch. If someone has since edited any of those items, Undo leaves the batch unchanged.
+
+Review decisions are shared within a project on the same dashboard. A standalone dashboard and a hosted control plane keep independent decisions. A replacement result starts fresh.
+
+For automation, read each result's `review.version` from `GET /api/state?project=store` and send the selected IDs and versions together to `POST /api/review?project=store`. For example, to add a label, replace the version below with the one you read.
+
+```json
+{"action":"add_label","items":[{"task_id":"checkout","version":"<version>"}],"value":"release"}
+```
+
+Use `approve`, `reopen`, `trash` or `restore` without a `value`. Use `move`, `add_label` or `remove_label` with a name of up to 48 characters. An empty folder name moves work to Unfiled. The response includes `items` with fresh versions for the next action. If an item changed or is ineligible, the server returns HTTP 409 and rejects the entire batch. Refresh the list before retrying.
 
 ### Machines outside your network
 
@@ -73,8 +103,10 @@ Use **+ New Project** in the header. Enter a stable ID, a display name and comma
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
 ```json
-{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api"}
+{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api","max_active_tasks":3}
 ```
+
+`max_active_tasks` caps how many of the project's fleet tasks run at once across all machines. Set it when creating the project, under **Settings → Project**, or with `PUT /api/projects/<id>`. Omit it, leave it blank or send `null` for no cap. Tasks over the cap stay queued while other projects keep claiming work. Tasks waiting for an answer or review do not count. Lowering the cap lets running tasks finish. Machine and provider limits still apply. The cap covers submitted fleet tasks, not local `run`/`watch` queues, which use `max_jobs`.
 
 Use `?project=store` on state, events, submissions, job details and answers, or include `project` in a submission or answer. Without a selection, existing jobs and the standalone dashboard use `default`. Connect a worker in each checkout. Paste this array into New work to queue a change across repositories.
 
@@ -85,11 +117,11 @@ Use `?project=store` on state, events, submissions, job details and answers, or 
 ]
 ```
 
-The service task targets the primary repository. Checkout waits until every dependency in this project reaches `review`. Missing IDs and cycles stay waiting. A dependency controls scheduling only. It does not apply a patch or merge a PR. Standalone runs use the configured checkout and check dependencies in the local state directory on each run or watch cycle. Use fleet submissions for automatic checkout selection.
+The service task targets the primary repository. Checkout waits for service to succeed in this project. Use fleet submissions for automatic checkout selection. Standalone runs use the configured checkout and resolve dependencies in the local state directory. See [Running tasks in order](#running-tasks-in-order) for serial batches and dependency rules.
 
 #### Picking a model
 
-- **Project:** choose a provider and model in **+ New Project**, or later under **Settings → Project model**. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
+- **Project:** choose a provider and model in **+ New Project**, or later under **Settings → Project**. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
 - **Work:** choose them next to **Queue work**, or set `provider` and `model` on a submission or on single tasks in a JSON array.
 
 The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider, so a model alone is accepted only where a provider is inherited. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
@@ -102,9 +134,15 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-For **Sign in with GitHub**, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+**Sign in with GitHub** is the default. On the first visit, enter `FOREMAN_API_TOKEN` once. GitHub asks you to create a small GitHub App for this deployment. It requests no repository permissions and only identifies you. Foreman stores its credentials server-side and links your account, so no client ID or secret needs configuring. On the Python dashboard set `FOREMAN_PUBLIC_URL` to your HTTPS origin first.
 
-Allowed users are administrators. Sign-in connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
+To add a teammate, have them open **Use the API token → Link a GitHub account** and enter the token once. Linked accounts are administrators. **Continue with API token** signs in without GitHub for the current tab. **Reset GitHub sign-in** unlinks everyone and starts again, for example after changing the deployment's address or deleting the app on GitHub. Keep `FOREMAN_API_TOKEN` set: it signs browser sessions (unless `SESSION_SECRET` is set) and is your way back in. This sign-in does not grant repository access. Connect a token in Settings to list repositories and review PRs.
+
+#### Use your own OAuth app
+
+To let sign-in also connect repositories, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+
+These variables take precedence over the automatic setup. Allowed users are administrators. Sign-in with your own OAuth app connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
 
 In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
 
@@ -162,6 +200,7 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 | `watch --execute` | Polls tasks locally | Also receives answers, pause/resume and concurrency changes |
 | `coordinate --execute` | Runs tasks, reviews and tests locally | Also syncs job results |
 | `answer` | Saves an answer for the next pass | Also syncs job state |
+| `append` | Adds instructions to a queued task | Also syncs job state |
 | `ui` | Serves the local dashboard on loopback | Also syncs local jobs while open |
 | `status` | Reads local job records | Same local records |
 | `update` | Checks GitHub or reinstalls via pip | Same direct GitHub access |
@@ -249,6 +288,18 @@ enters `needs_human` and releases its provider slot. Other jobs continue. An opt
 Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
+
+### Add instructions to a queued task
+
+While a task is `waiting`, select it in either dashboard and use **Append to task**, or run
+`agent-foreman append export-plan "Also cover Excel files."`. You can append several times.
+The agent, and the coordinator's reviewer, get the additions after the original prompt, which
+itself stays unchanged. Once a task has started, appending is refused (HTTP 409).
+
+The CLI and standalone dashboard need a job record, which exists once a run or watch cycle has
+queued the task. Before that, edit the task list. With legacy watch sync, text reaches the
+worker on its next sync. If the task started first, its activity log says the text was not added.
+Upgrade workers along with the control plane, because older ones ignore appended instructions.
 
 ## Coordinator
 
@@ -344,7 +395,8 @@ Use it only for data you can share with the deployment. Sync uses standard proxy
 environment variables and backs off on failures. Local execution can continue offline.
 
 Both servers expose GET `/api/state`, `/api/jobs/:id`, `/api/events` and JSON POST
-`/api/jobs/:id/answer` with `{"answer":"CSV"}` or `/api/control` with
+`/api/jobs/:id/answer` with `{"answer":"CSV"}`, `/api/jobs/:id/append` with
+`{"text":"Also cover Excel files."}` or `/api/control` with
 `{"action":"pause"}` or `{"action":"resume"}`. The remote endpoint also accepts
 `{"action":"max_jobs","max_jobs":2}` to adjust the live scheduling cap.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
@@ -372,9 +424,16 @@ A task file mixes `[stream, prompt]` pairs and full objects:
 [
   ["BLASTO", "Fix the pagination helper."],
   ["SPEC", "Specify the CSV export."],
-  {"id": "DOCS-README", "stream": "DOCS", "role": "writer", "tags": ["docs"], "prompt": "..."}
+  {"id": "DOCS-README", "stream": "DOCS", "role": "writer", "tags": ["docs"], "title": "Setup guide", "prompt": "Document local setup."}
 ]
 ```
+
+The CLI and both dashboards show a title alongside each task ID, including for jobs
+already in progress. Foreman uses the opening heading or sentence of the prompt,
+or the host and filename for a spec URL. This requires no extra provider call.
+To choose the wording, include an optional `title` in the task object. Foreman
+collapses whitespace and limits titles to 72 characters. The full prompt stays
+in the job details.
 
 Entries without an `id` are numbered by position in the file: `BLASTO-001`, `SPEC-002`.
 Append new tasks rather than inserting them, or set ids. If an id that already has a result
@@ -383,6 +442,42 @@ shows up with a different prompt, the run stops instead of overwriting it.
 A task can pick its own provider and model, overriding the routes and the config:
 `{"id": "hard", "provider": "claude", "model": "opus", "prompt": "..."}`. For a default across the
 whole queue, set `default_providers` and that provider's `model` in the config.
+
+### Running tasks in order
+
+To run a whole batch one task at a time, use `"serial": true` in `tasks.json` or in a
+`POST /api/tasks/submit` request. In **Workers → New work**, you can also paste the
+array alone and check **Run JSON tasks in order**.
+
+```json
+{
+  "serial": true,
+  "tasks": [
+    {"id": "audit", "kind": "research", "prompt": "Identify risks in the CSV exporter."},
+    {"id": "export", "prompt": "Stream CSV rows in bounded batches."},
+    {"id": "docs", "prompt": "Document the CSV format and column names."}
+  ]
+}
+```
+
+Foreman adds the preceding task's ID to each task after the first, including when
+IDs are generated. Here, `export` waits for `audit`, then `docs` waits for `export`.
+Unrelated tasks can still run in parallel.
+
+For more control, put `"depends_on": ["audit", "schema"]` on a task. It waits for
+**both** IDs, regardless of their positions in the list. Enter comma-separated IDs
+in **Depends on** or set `depends_on` on the enclosing object to add prerequisites
+to every task. These combine with each task's own dependencies and any serial order.
+
+- `plan` previews the order assuming success. `run --execute` and `watch --execute`
+  start newly eligible tasks in the same run or watch cycle as slots become available.
+  `run --limit` counts tasks across the whole chain. Run again to resume.
+- A successful agent result (`review`, or `completed` from a fleet worker) releases
+  dependents. Jobs already advanced to `validated`, `pr` or `merged` by the coordinator
+  also satisfy prerequisites. Failed jobs, pending questions, missing IDs and cycles
+  leave dependent tasks waiting.
+- Dependencies control scheduling only. Each agent starts in an isolated worktree.
+  Foreman does not pass along reports, apply earlier patches or wait for a PR merge.
 
 ## Tasks and configs from URLs
 
