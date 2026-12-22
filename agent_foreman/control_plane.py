@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from socket import gethostname
 from urllib.parse import urlsplit
 
+from . import USER_AGENT
 from .human import answer, now
 from .sources import digest
 from .ui import artifacts, control, snapshot
@@ -57,7 +58,7 @@ class ControlPlane:
         try:
             payload, offsets = self.batch()
             req = urllib.request.Request(self.url, json.dumps(payload).encode(),
-                                         {"Content-Type": "application/json"})
+                                         {"Content-Type": "application/json", "User-Agent": USER_AGENT})
             if token := os.getenv(self.token_env):
                 req.add_unredirected_header("Authorization", f"Bearer {token}")
             with urllib.request.urlopen(req, timeout=5) as response:

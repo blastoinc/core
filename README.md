@@ -120,7 +120,15 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 ### GitHub and the dashboard
 
-In **Settings**, connect a personal access token with repository access. For Cloudflare repository-only OAuth without browser login, set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and keeps the credential server-side. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head. Fleet patches stay available for review and do not automatically become PRs.
+In **Settings**, connect a personal access token with repository access. For Cloudflare repository-only OAuth without browser login, set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and stores the credential. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+
+### Automatic pull requests for fleet workers
+
+In **Settings**, select **Auto-open GitHub PRs (auto_pr)** and save, or set `"coordinator": {"auto_pr": true}` in the global configuration or a worker's `--local-config` file. The local value overrides the global setting. Pass `worker --auto-pr` to force it on. Both `auto_pr` and `auto_merge` default to false. Fleet workers never merge.
+
+For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `foreman/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Select **View PR** in **Ready for Review**. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
+
+The worker uses `GH_TOKEN`, then `GITHUB_TOKEN`, then requests the connected GitHub PAT or OAuth token through `GET /api/nodes/github-token`. Grant permission to push branches and open PRs. No GitHub CLI is required. The endpoint requires a registered, active, non-revoked node's bearer token and returns 404 if GitHub is disconnected. **Every active node can retrieve this shared credential**, even when automatic PRs are disabled. Register only trusted machines. Revoking a node stops future requests. Rotate the GitHub credential if a machine was compromised.
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 

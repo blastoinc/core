@@ -21,8 +21,9 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, auth as browser_auth, events
+from . import USER_AGENT, __version__, auth as browser_auth, events
 from .models import Project, QueueConfig, Task, _check_name, check_repo
+from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 
@@ -33,6 +34,7 @@ DEFAULT = {
         "grok": {},
     },
     "max_jobs": 4,
+    "coordinator": {"auto_pr": False, "auto_merge": False},
 }
 
 
@@ -130,7 +132,7 @@ def request_json(url, token, data=None, method=None):
     req = urllib.request.Request(
         url,
         None if data is None else json.dumps(data).encode(),
-        {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        {"User-Agent": USER_AGENT, "Authorization": "Bearer " + token, "Content-Type": "application/json"},
         method=method,
     )
     with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
@@ -234,8 +236,10 @@ class Fleet:
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, login)
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
+        github_token = path == "/api/nodes/github-token" and method == "GET"
         if (
-            worker
+            github_token
+            or worker
             or path == "/api/nodes/register"
             or (path == "/api/config" and method == "GET" and not privileged)
         ):
@@ -245,6 +249,13 @@ class Fleet:
             entry = tokens.get(token.partition(".")[0])
             if not entry or not hmac.compare_digest(entry["hash"], digest(token)):
                 raise Denied()
+            if github_token:
+                node = nodes.get(entry.get("node_id"))
+                if not node or node.get("revoked") or now - node["last_heartbeat"] >= self.ttl:
+                    raise Denied()
+                if not s.get("github"):
+                    return 404, {"error": "GitHub is not connected"}, ""
+                return {"token": s["github"]}
             node_id = worker[1] if worker else data.get("node_id")
             if path != "/api/config":
                 _check_name("node", node_id)
@@ -518,12 +529,17 @@ class Fleet:
             if not question["question"].strip() or not isinstance(question.get("options", []), list):
                 raise ValueError()
             data["human_question"] = question
+        if "pr_url" in data:
+            check_pr_url(data["pr_url"])
         j.update(
             {
                 k: data[k]
                 for k in (
                     "status",
                     "patch",
+                    "branch",
+                    "pr_url",
+                    "pr_error",
                     "report",
                     "tasks",
                     "human_question",
@@ -585,6 +601,8 @@ class Worker:
         self.quota = local.pop("provider_metrics", {})
         validate(doc["config"])
         cfg = QueueConfig.from_dict(merge_config(doc["config"], local))
+        if self.args.auto_pr:
+            cfg.coordinator.auto_pr = True
         runner = QueueRunner(cfg)
         if self.pool is None or not hasattr(self, "runner") or self.runner.config.max_jobs != cfg.max_jobs:
             if self.pool:
@@ -597,10 +615,7 @@ class Worker:
         runner.router._gate = lambda p, t: p.name in available and (not gate or gate(p, t))
         repo = None
         with contextlib.suppress(GitError, OSError):
-            origin = _git(runner.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git")
-            match = re.search(r"(?:github[.]com[:/])([\w.-]+/[\w.-]+)$", origin)
-            if match:
-                repo = match[1]
+            repo = github_repo(runner.repo)
         self.api(
             "nodes/register",
             {
@@ -640,9 +655,10 @@ class Worker:
                 + "\nAnswer: "
                 + job["human_answer"]["answer"]
             )
-        record = runner.run_task(task, runner.resolve_ref(), cancel)
+        sha = runner.resolve_ref()
+        record = runner.run_task(task, sha, cancel)
         directory = runner.state.job_dir(task.id)
-        return dict(
+        result = dict(
             status=record.status,
             provider=record.provider,
             model=record.model,
@@ -653,6 +669,21 @@ class Worker:
             **artifacts(directory),
             events=events.recent(directory),
         )
+
+        if (runner.config.coordinator.auto_pr and task.kind == "code" and record.status == "review"
+                and result.get("patch", "").strip() and not cancel.is_set()):
+            try:
+                token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN") or self.api("nodes/github-token")["token"]
+                patch = (directory / "change.patch").read_bytes()
+                result.update(open_pr(runner, task, sha, patch, token, request_json))
+            except HTTPError as exc:
+                exc.close()
+                result["pr_error"] = f"GitHub credential or PR request failed (HTTP {exc.code})"
+            except PublishError as exc:
+                result["pr_error"] = str(exc)
+            except Exception:
+                result["pr_error"] = "Could not open GitHub PR. Check credentials and repository settings."
+        return result
 
     def tick(self):
         if not self.version:
