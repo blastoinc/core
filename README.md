@@ -96,9 +96,25 @@ For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and
 
 Keep CLI paths and proxy settings local. Use Connections & Secrets for shared credentials. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
 
+### Voice AI models
+
+**Settings → Voice AI Models** sets the voice models and conversation defaults that downstream apps read from `GET /api/voice-models`. OpenAI Realtime, Gemini Live and Grok Voice are built in. The response lists every model with its provider, model, family and speed, and `resolved` holds the one to use. Foreman stores these settings but does not carry audio.
+
+`PUT /api/voice-models` changes the keys you send and keeps the others. `models` replaces the whole list. An entry with a built-in ID needs only the fields it changes.
+
+```json
+{
+  "default_model": "grok-voice",
+  "conversation_mode": {"enabled": true, "default_voice": null, "realtime": true, "barge_in": true},
+  "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "custom", "provider": "openai", "model": "<model>"}]
+}
+```
+
+The settings are saved as `voice_models` in the global configuration. Provider names that match a configured provider also let [automatic routing](#automatic-model-and-family-selection) send `voice` tasks there. Workers run tasks through the provider's normal API, so a realtime-only model may not work for tasks.
+
 ### Multi-repo projects
 
-Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings and usage are shared. Each credential has a project scope. Projects organize trusted administrators' work and do not provide separate access controls.
+Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings and usage are shared. Each credential has a project scope. [Project roles](#users-roles-and-2fa) decide who can see and change each project. Agents on a shared machine are not isolated from each other.
 
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
@@ -139,6 +155,39 @@ Open `/` on either dashboard and create the single owner with a username and pas
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
 Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and foreman-team. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. API requests require authentication even before setup.
+
+### Users, roles and 2FA
+
+**Settings → Users & Access (RBAC)** manages users. Only the owner created at setup signs in to the dashboard. Other users call the API with their own token, which is shown once when you create it.
+
+| Scope | Roles |
+| --- | --- |
+| Core | `owner`, `admin` (everything except the 2FA policy and changing owners), `member` (tasks), `viewer` (read tasks) |
+| Vibe | `admin`, `developer`, `viewer`, `none` |
+| Project | `owner`, `maintainer` (approve and merge), `contributor` (submit), `viewer` |
+
+Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. Vibe roles are stored for downstream apps to check. The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
+
+- `GET/POST /api/users` and `GET/PUT/PATCH/DELETE /api/users/<id>` manage users. `POST /api/users/<id>/token` creates or replaces a user's token, or revokes it with `{"revoke": true}`.
+- `GET /api/rbac/roles` lists roles and permissions. `POST /api/rbac/check` with `permission`, and optionally `project` and `user_id`, answers whether a user is allowed.
+
+```json
+{"username": "sam", "email": "sam@example.com", "core_role": "member", "vibe_role": "developer", "projects": {"store": "contributor"}}
+```
+
+**Two-factor authentication** supports authenticator apps (`totp`), security keys (`security_key`) and passkeys (`passkey`). Users can add several methods. The policy at `GET/PUT /api/mfa/policy` is `optional` by default and then never blocks a request, even for users who have added a method.
+
+```json
+{"mode": "required_for_roles", "required_roles": ["owner", "admin"], "allowed_methods": ["totp", "security_key", "passkey"], "required_methods": []}
+```
+
+Modes are `optional`, `required` and `required_for_roles`. If `required_methods` is set, a user needs any one of those methods. A blocked request returns 403 with an `mfa` object that says whether to enroll or verify.
+
+- `POST /api/users/<id>/mfa/challenge` with `{"purpose": "enroll", "type": "totp"}` starts setup. Finish with `POST /api/users/<id>/mfa` and `challenge_id` plus `code` or `credential`.
+- `POST /api/users/<id>/mfa/verify` accepts a `code`, or a `credential` for a `{"purpose": "verify"}` challenge. It returns an `mfa_token` valid for 12 hours. Send it as `X-Foreman-MFA`. The dashboard uses a cookie. Five failures in a row lock the user's 2FA for five minutes.
+- `GET /api/users/<id>/mfa` lists methods. `PATCH` and `DELETE /api/users/<id>/mfa/<method_id>` rename and remove them.
+
+Security keys and passkeys need HTTPS or `localhost`, not an IP address, and belong to the hostname where they were added. `FOREMAN_API_TOKEN` and the owner's API token are exempt from 2FA so that automation keeps working and a locked-out owner can recover, for example by setting the policy back to `optional`. Protect them accordingly.
 
 ### Connections & Secrets
 
@@ -526,6 +575,10 @@ A task can pick its own provider and model, overriding the routes and the config
 `{"id": "hard", "provider": "claude", "model": "opus", "prompt": "..."}`. For a default across the
 whole queue, set `default_providers` and that provider's `model` in the config.
 
+Set `work_type` to `ui_ux`, `backend_code`, `quick_edit`, `review_analysis`, `chat` or `voice` to
+tell [automatic routing](#automatic-model-and-family-selection) what kind of work a task is. The
+default, `auto`, detects it from the prompt.
+
 ### Running tasks in order
 
 To run a whole batch one task at a time, use `"serial": true` in `tasks.json` or in a
@@ -730,6 +783,11 @@ It is off by default, and routing then works exactly as described above. When on
 - Each task is rated `low` (typos, docs, formatting), `medium` or `high` (architecture,
   security, concurrency, migrations, long specs) by a keyword heuristic, without a model
   call. Set `"difficulty": "low" | "medium" | "high"` on a task to choose it yourself.
+- The work type is detected the same way, or set with `work_type`. Claude models are favored for
+  `ui_ux` and `review_analysis`, and Codex / OpenAI models for `backend_code`. `quick_edit`, `chat`
+  and `voice` use the `low` tier unless `difficulty` is set. `voice` prefers providers in
+  [Voice AI models](#voice-ai-models). A strength never outweighs a whole capability tier or the
+  cost rules, and low quota can outweigh it.
 - The providers in the matching route's pool and fallback list, or the default ones, are
   scored on capability, remaining quota and free slots. This replaces `policy`. Routes,
   **Prefer**, pinned providers, cooldowns and the quota gate still limit the choice.
@@ -739,9 +797,9 @@ It is off by default, and routing then works exactly as described above. When on
 - Paid providers still need `allow_paid_fallback`. They come after healthy included and free
   providers, but before any provider that is at its reserve.
 - For OpenRouter the selected model decides the cost, whatever the provider's `cost` says: a
-  tier model without the `:free` suffix is paid. The Cloudflare control plane does not rate
-  prompts, so when tiers mix free and paid models it treats a task without an explicit
-  `difficulty` as paid.
+  tier model without the `:free` suffix is paid. When tiers mix free and paid models, the
+  Cloudflare control plane does not rely on its own reading of the prompt: it treats a task
+  without an explicit `difficulty` or a `quick_edit`, `chat` or `voice` work type as paid.
 - The run uses the provider's model for that tier **instead of its configured `model`**.
   Override the built-in choices with `"options": {"tier_models": {"low": "…", "high": "…"}}`.
   Providers with no known tiers, such as local servers, keep their `model`. Codex also gets
@@ -753,6 +811,11 @@ It is off by default, and routing then works exactly as described above. When on
 Job details and each attempt record the reason, for example
 `auto: high difficulty -> claude/opus (78% quota remaining, 1/4 slots)`. Older workers reject
 the `router` and `tier_models` settings, so update every machine first.
+
+With or without automatic selection, jobs show the provider, model, family, speed (`fast`,
+`standard` or `deep`) and work type as `resolved`, and submissions return them as `routes`. Before
+a job runs this is a prediction that does not know quota or load. Afterwards it is what ran. The
+model `default` means that the CLI chooses.
 
 **Quota gate.** `quota_gate` is a shell string or argument list run before each attempt, for
 example to hold back a usage reserve. Exit code 0 allows the provider; anything else skips it

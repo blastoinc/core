@@ -13,6 +13,7 @@ from . import __version__, auth, human, presets, reviews
 from .connections import SecretStore, redact
 from .events import recent
 from .fleet import Conflict, Denied, Fleet, LocalJob
+from .rbac import Refused
 from .updater import SelfUpdater
 
 
@@ -130,7 +131,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
         def update(self, path, cookies):
             """Handled outside the fleet lock because GitHub may be slow to answer."""
             fleet.authorize(self.headers.get("Authorization", ""), cookies,
-                            self.headers.get("Cf-Access-Jwt-Assertion", ""))
+                            self.headers.get("Cf-Access-Jwt-Assertion", ""),
+                            self.command, path, self.headers.get("X-Foreman-MFA", ""))
             match self.command, path:
                 case "GET", "/api/update/check":
                     self.send(updates.check("refresh" in self.path.partition("?")[2]))
@@ -166,6 +168,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     data or {},
                     self.headers.get("Authorization", ""),
                     base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
+                    self.headers.get("X-Foreman-MFA", ""),
                 )
                 if path in ("/", "/security"):
                     self.send(HTML if result == "dashboard" else LOGIN.replace("__MODE__", result), "text/html")
@@ -205,6 +208,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                 self.send(result)
             except Denied:
                 self.send({}, code=401)
+            except Refused as exc:
+                self.send(exc.body, code=exc.code)
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
@@ -331,6 +336,7 @@ function options(){
 async function request(path,data){
   $('message').textContent=''
   const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  if(res.status===403&&(await res.json().catch(()=>({}))).mfa)throw Error('Verify with two-factor authentication on the dashboard, then come back.')
   if(!res.ok)throw Error(({401:'Check your credentials or sign in again.',403:'Check the current password and site origin.',409:'Settings changed. Reload the page.'})[res.status]||'Check the fields and try again.')
   return res.json()
 }
@@ -424,6 +430,10 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #connectionForm input[type=checkbox]{width:auto}#connectionForm .row:last-child{justify-content:flex-end}
 #credentials{display:grid;gap:10px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
 #repoSettings{margin-bottom:14px}#repoSettings label{min-width:0}
+.head h2{margin:0 auto 0 0}.rows{margin:12px 0}.rows>div{padding:14px 0;border-top:1px solid var(--line)}
+.rows .identity{flex:1 1 320px;min-width:0}.rows small{display:block;margin:4px 0}.rows button{min-height:36px;padding:6px 10px}
+.fields h2,.fields h3,.fields p{margin:0}.fields label{gap:4px}.fields .row{display:flex}.fields input[type=checkbox]{width:auto}
+.fields .row:last-child{justify-content:flex-end}#mfaPolicy{display:grid;gap:12px}
 
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
@@ -491,6 +501,7 @@ button:disabled{opacity:.55;cursor:default}
 <datalist id="taskIds"></datalist>
 <label><input type="checkbox" id="serial"> Run JSON tasks in order</label></div>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
+<select aria-label="Work type for routing" id="workType"><option value="auto">Detect work type</option><option value="ui_ux">UI / UX</option><option value="backend_code">Backend code</option><option value="quick_edit">Quick edit</option><option value="review_analysis">Review / analysis</option><option value="chat">Chat</option><option value="voice">Voice</option></select>
 <span class="row" id="workPick"></span><small id="target">Current checkout</small><button id="send" class="primary" disabled>Queue work</button>
 <span id="queueStatus" role="status"></span></div></article></section>
 <article id="inbox" hidden>
@@ -564,6 +575,23 @@ button:disabled{opacity:.55;cursor:default}
 <input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<article><div class="row head"><h2>Voice AI Models</h2><button class="primary" id="newVoice">Add Voice Model</button></div>
+<small>Connected apps read these settings. They use the default model unless they pick another.</small>
+<div id="voiceModels" class="rows"></div>
+<div class="row"><label><input type="checkbox" id="voiceEnabled"> Start in conversation mode</label>
+<label><input type="checkbox" id="voiceRealtime"> Realtime speech</label>
+<label><input type="checkbox" id="voiceBargeIn"> Let people interrupt</label>
+<label>Fallback voice <input id="voiceDefault" maxlength="100" placeholder="None"></label></div>
+<small id="voiceStatus" role="status"></small></article>
+<article><div class="row head"><h2>Users &amp; Access (RBAC)</h2><button class="primary" id="newUser">Add User</button></div>
+<small>Only the owner signs in here. Other users call the API with their own token, limited by their roles.</small>
+<div id="users" class="rows"></div><p id="userStatus" role="status"></p>
+<h3>Two-factor authentication (2FA)</h3>
+<form id="mfaPolicy"><label>Policy <select id="mfaMode"><option value="optional">Optional</option><option value="required">Required for everyone</option><option value="required_for_roles">Required for some roles</option></select></label>
+<div id="mfaRolesRow">Roles that need 2FA<div class="row" id="mfaRoles"></div></div>
+<div>Allowed methods<div class="row" id="mfaAllowed"></div></div>
+<div>Accept only these when 2FA is required (none selected accepts every allowed method)<div class="row" id="mfaRequired"></div></div>
+<div class="row"><button>Save policy</button><small id="policySaved" role="status"></small></div></form></article>
 <article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
 <div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
@@ -608,6 +636,46 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <div id="choices"></div><label id="nameLabel"><span></span><input id="reviewName" required autocomplete="off"></label>
 <div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary" id="applyAction"></button></div>
 </form></dialog>
+<dialog id="voiceDialog" aria-labelledby="voiceTitle"><form id="voiceForm" class="fields" autocomplete="off">
+<h2 id="voiceTitle"></h2>
+<label>ID<input id="voiceId" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="my-voice-model"></label>
+<label>Name<input id="voiceLabel" maxlength="100" placeholder="Same as the ID"></label>
+<label>Provider<input id="voiceProvider" required list="voiceProviders" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"></label>
+<datalist id="voiceProviders"><option value="openai"></option><option value="gemini_api"></option><option value="xai"></option></datalist>
+<label>Model<input id="voiceModel" required maxlength="200" pattern="[^\s\-]\S*"></label>
+<label>Family<input id="voiceFamily" maxlength="100" placeholder="Detect from the model"></label>
+<label>Speed<select id="voiceSpeed"><option value="">Detect from the model</option><option value="fast">Fast</option><option value="standard">Standard</option><option value="deep">Deep</option></select></label>
+<label>Voice<input id="voiceName" maxlength="100" placeholder="Use the fallback voice"></label>
+<label class="row"><input type="checkbox" id="voiceModelRealtime"> Supports realtime speech</label>
+<p class="minus" role="alert"></p>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Save voice model</button></div>
+</form></dialog>
+<dialog id="userDialog" aria-labelledby="userTitle"><form id="userForm" class="fields" autocomplete="off">
+<h2 id="userTitle"></h2>
+<label>Email<input id="userEmail" type="email" maxlength="254"></label>
+<label>Username<input id="userName" maxlength="100"></label>
+<label>Display name<input id="userDisplay" maxlength="100"></label>
+<label>Core role<select id="userCore"></select></label>
+<label>Vibe role<select id="userVibe"></select></label>
+<div><h3>Project roles</h3><small>Core owners and admins can open every project.</small><div id="userProjects"></div></div>
+<label class="row"><input type="checkbox" id="userActive"> Active</label>
+<p class="minus" role="alert"></p>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Save user</button></div>
+</form></dialog>
+<dialog id="methods" aria-labelledby="methodsTitle"><h2 id="methodsTitle"></h2><small id="methodsHint"></small>
+<div id="methodList" class="rows"></div><p class="minus" role="alert"></p>
+<div class="row"><button id="addMethod" class="primary">Add method</button><button id="verifyMethod">Verify this session</button>
+<button onclick="this.closest('dialog').close()">Done</button></div></dialog>
+<dialog id="mfaDialog" aria-labelledby="mfaTitle"><form id="mfaForm" class="fields" autocomplete="off">
+<h2 id="mfaTitle"></h2><p id="mfaHint"></p>
+<div id="mfaNew"><label>Method<select id="mfaType"></select></label>
+<label>Name<input id="mfaName" maxlength="100" placeholder="My phone"></label></div>
+<div id="mfaSetup">Add this key to your authenticator app, then enter the code it shows.<code id="mfaSecret"></code>
+<a id="mfaUri">Open in an authenticator app on this device</a></div>
+<label id="mfaCodeLabel">6-digit code<input id="mfaCode" required inputmode="numeric" autocomplete="one-time-code" pattern="\s*(\d\s*){6}"></label>
+<p class="minus" role="alert" id="mfaError"></p>
+<div class="row"><button type="button" id="mfaCancel"></button><button type="button" id="mfaKey">Use security key or passkey</button>
+<button class="primary" id="mfaSubmit"></button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id), form=$('answerForm'), input=form.querySelector('input')
 const project=new URLSearchParams(location.search).get('project')||'default'
@@ -617,6 +685,8 @@ let selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
 const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+const workTypes={ui_ux:'UI / UX',backend_code:'Backend code',quick_edit:'Quick edit',review_analysis:'Review / analysis',chat:'Chat',voice:'Voice'}
+const routeText=r=>r?.model?[r.model,r.family,r.speed,workTypes[r.work_type]].filter(Boolean).join(' · '):''
 function showJobTitle(el,j,...details){
   const title=j.title||j.task_id
   el.textContent=title
@@ -636,6 +706,14 @@ async function api(path,data,method=data?'POST':'GET'){
   if(r.status===401){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
+  }
+  if(r.status===403||r.status===409&&/^(users|mfa)/.test(path)||r.status===429){
+    const {error,mfa}=await r.json().catch(()=>({}))
+    if(mfa&&!/\/mfa\b/.test(path)){
+      await unlock(mfa)
+      return api(path,data,method)
+    }
+    if(error)throw Object.assign(Error(error),{status:r.status})
   }
   if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
   if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
@@ -697,7 +775,8 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
-  $('routing').textContent=j.routing_reason||''
+  const route=routeText(j.resolved)
+  $('routing').textContent=[route&&'Model · '+route,j.routing_reason].filter(Boolean).join(' — ')
   $('actions').replaceChildren()
   for(const action of [...taskActions[j.status]||[],'delete'])
     add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
@@ -1210,7 +1289,7 @@ async function refresh(){
   if(!jobs.some(j=>j.task_id===selected))selected=jobs[0]?.task_id||''
   for(const j of jobs){
     const b=add($('jobs'),'button','')
-    showJobTitle(b,j,j.node_id||j.provider||j.stream)
+    showJobTitle(b,j,j.node_id||j.provider||j.stream,routeText(j.resolved))
     if(j.task_id===selected)b.className='selected'
     const badge=add(b,'span',statusText(j));badge.className='badge';badge.dataset.status=j.status
     if(j.id&&j.status==='waiting'){
@@ -1242,7 +1321,7 @@ send.onclick=async()=>{
   const spec=draft.value.trim()
   if(send.disabled||!spec)return
   const pick=picked('workPick')
-  let body={spec,kind:$('kind').value,repo,...pick}
+  let body={spec,kind:$('kind').value,work_type:$('workType').value,repo,...pick}
   if(spec.startsWith('[')||spec.startsWith('{')){
     try{
       const v=JSON.parse(spec)
@@ -1264,9 +1343,10 @@ send.onclick=async()=>{
   updateQueueButton()
   queueStatus.textContent=''
   try{
-    const {task_ids}=await api('tasks/submit',body)
+    const {task_ids,routes}=await api('tasks/submit',body)
     queueStatus.className='plus'
-    queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued')
+    queueStatus.textContent=['✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued'),
+      routes?.length===1&&routeText(routes[0])].filter(Boolean).join(' · ')
     draft.value=$('dependsOn').value=''
     $('serial').checked=false
   }catch(error){
@@ -1492,6 +1572,270 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+let voice, voiceId=null
+function showVoice(settings){
+  voice=settings
+  const mode=voice.conversation_mode
+  $('voiceEnabled').checked=mode.enabled;$('voiceRealtime').checked=mode.realtime
+  $('voiceBargeIn').checked=mode.barge_in;$('voiceDefault').value=mode.default_voice||''
+  $('voiceModels').replaceChildren()
+  for(const m of voice.models){
+    const row=add($('voiceModels'),'div',''), info=add(row,'div',''), name=add(info,'div','')
+    row.className=name.className='row';info.className='identity'
+    add(name,'b',m.label)
+    if(m.id===voice.default_model)add(name,'span','Default').className='badge plus'
+    else add(row,'button','Set default').onclick=()=>saveVoice({default_model:m.id})
+    add(info,'small',[m.provider,m.model,m.family,m.speed,m.voice&&'Voice '+m.voice,m.realtime&&'Realtime'].filter(Boolean).join(' · '))
+    add(row,'button','Edit').onclick=()=>openVoice(m)
+    const remove=add(row,'button','Remove')
+    remove.disabled=voice.models.length===1
+    remove.onclick=()=>{
+      if(!confirm('Remove '+m.label+'?'))return
+      const models=voice.models.filter(x=>x!==m)
+      return saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
+    }
+  }
+}
+async function saveVoice(update){
+  showVoice(await api('voice-models',update,'PUT'))
+  // Save settings sends the whole config, so its copy must include this change.
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  const {resolved,...saved}=voice
+  cfg.voice_models=saved
+  $('json').value=JSON.stringify(cfg,null,2)
+  $('voiceStatus').textContent='Voice settings saved.'
+}
+function openVoice(m){
+  voiceId=m?.id??null
+  $('voiceTitle').textContent=m?'Edit Voice Model':'Add Voice Model'
+  $('voiceId').value=m?.id||'';$('voiceId').disabled=!!m
+  for(const [id,key] of [['voiceLabel','label'],['voiceProvider','provider'],['voiceModel','model'],['voiceFamily','family'],['voiceSpeed','speed'],['voiceName','voice']])
+    $(id).value=m?.[key]||''
+  $('voiceModelRealtime').checked=m?.realtime??true
+  $('voiceForm').querySelector('.minus').textContent=''
+  $('voiceDialog').showModal()
+}
+$('newVoice').onclick=()=>openVoice()
+$('voiceForm').onsubmit=async e=>{
+  e.preventDefault()
+  const entry={id:$('voiceId').value,label:$('voiceLabel').value.trim()||$('voiceId').value,provider:$('voiceProvider').value,
+    model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:$('voiceSpeed').value||null,
+    voice:$('voiceName').value.trim()||null,realtime:$('voiceModelRealtime').checked}
+  if(!voiceId&&voice.models.some(m=>m.id===entry.id))throw Error('That ID is taken.')
+  await saveVoice({models:voiceId?voice.models.map(m=>m.id===voiceId?entry:m):[...voice.models,entry]})
+  $('voiceDialog').close()
+}
+$('voiceEnabled').onchange=$('voiceRealtime').onchange=$('voiceBargeIn').onchange=$('voiceDefault').onchange=()=>
+  saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked,realtime:$('voiceRealtime').checked,
+    barge_in:$('voiceBargeIn').checked,default_voice:$('voiceDefault').value.trim()||null}})
+const mfaNames={totp:'Authenticator app',security_key:'Security key',passkey:'Passkey'}
+let projectList=[], users=[], roles, mfaPolicy, me='', editingUser=null
+const userTitle=u=>u.display_name||u.username||u.email
+function checkboxes(id,names,chosen){
+  $(id).replaceChildren()
+  for(const [value,text] of Object.entries(names)){
+    const label=add($(id),'label',''), box=add(label,'input','')
+    box.type='checkbox';box.value=value;box.checked=chosen.includes(value)
+    label.append(' '+text)
+  }
+}
+const chosen=id=>Array.from($(id).querySelectorAll(':checked'),box=>box.value)
+async function loadAccess(message=''){
+  roles??=await api('rbac/roles')
+  const {policy,status}=await api('mfa/policy')
+  mfaPolicy=policy;me=status.user_id
+  users=(await api('users')).users
+  $('mfaMode').value=policy.mode
+  $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
+  checkboxes('mfaRoles',Object.fromEntries(Object.keys(roles.core).map(r=>[r,r])),policy.required_roles)
+  checkboxes('mfaAllowed',mfaNames,policy.allowed_methods)
+  checkboxes('mfaRequired',mfaNames,policy.required_methods)
+  $('policySaved').textContent=''
+  $('userStatus').textContent=message
+  $('users').replaceChildren()
+  for(const u of users)userRow(u)
+}
+function userRow(u){
+  const row=add($('users'),'div',''), info=add(row,'div',''), name=add(info,'div','')
+  row.className=name.className='row';info.className='identity'
+  add(name,'b',userTitle(u))
+  add(name,'span',u.core_role).className='badge'
+  if(!u.active)add(name,'span','Inactive').className='badge minus'
+  const scope=['owner','admin'].includes(u.core_role)?'All projects':
+    Object.entries(u.projects).map(([id,role])=>id+' ('+role+')').join(', ')||'No projects'
+  add(info,'small',[u.email,'Vibe · '+u.vibe_role,scope].filter(Boolean).join(' · '))
+  const required=mfaPolicy.mode==='required'||mfaPolicy.mode==='required_for_roles'&&mfaPolicy.required_roles.includes(u.core_role)
+  add(info,'small',['2FA · '+(u.mfa_methods.map(m=>m.label).join(', ')||'No methods'),required&&'Required'].filter(Boolean).join(' · '))
+  add(row,'button','Edit').onclick=()=>openUser(u)
+  add(row,'button','2FA').onclick=()=>openMethods(u.id)
+  if(u.id==='owner')return
+  const path='users/'+u.id
+  add(row,'button',u.has_token?'Rotate token':'Issue token').onclick=async()=>{
+    if(u.has_token&&!confirm('Rotate the API token? The current one stops working immediately.'))return
+    const {token}=await api(path+'/token',{})
+    await loadAccess('Copy now. Shown only once. '+token)
+  }
+  if(u.has_token)add(row,'button','Revoke token').onclick=async()=>{
+    if(confirm('Revoke the API token of '+userTitle(u)+'?')){await api(path+'/token',{revoke:true});await loadAccess('Token revoked.')}
+  }
+  add(row,'button','Remove').onclick=async()=>{
+    if(confirm('Remove '+userTitle(u)+'?')){await api(path,undefined,'DELETE');await loadAccess('User removed.')}
+  }
+}
+function openUser(u=null){
+  editingUser=u
+  $('userTitle').textContent=u?'Edit User':'Add User'
+  $('userEmail').value=u?.email||'';$('userName').value=u?.username||'';$('userDisplay').value=u?.display_name||''
+  $('userCore').replaceChildren(...Object.keys(roles.core).map(r=>new Option(r,r)))
+  $('userVibe').replaceChildren(...Object.keys(roles.vibe).map(r=>new Option(r,r)))
+  $('userCore').value=u?.core_role||'member';$('userVibe').value=u?.vibe_role||'none'
+  $('userActive').checked=u?.active??true
+  // The sign-in owner always keeps full access. Its username is set under Auth & Security.
+  $('userName').disabled=$('userCore').disabled=$('userVibe').disabled=$('userActive').disabled=u?.id==='owner'
+  $('userProjects').replaceChildren()
+  for(const p of projectList){
+    const select=add(add($('userProjects'),'label',p.name),'select','')
+    select.dataset.project=p.id
+    select.append(new Option('No access',''),...Object.keys(roles.project).map(r=>new Option(r,r)))
+    select.value=u?.projects[p.id]||''
+  }
+  $('userForm').querySelector('.minus').textContent=''
+  $('userDialog').showModal()
+}
+$('newUser').onclick=()=>openUser()
+$('userForm').onsubmit=async e=>{
+  e.preventDefault()
+  const projects=Object.fromEntries(Array.from($('userProjects').querySelectorAll('select'),s=>[s.dataset.project,s.value]).filter(([,role])=>role))
+  const data={email:$('userEmail').value.trim()||null,display_name:$('userDisplay').value.trim()||null,projects}
+  if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
+    core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked})
+  if(data.username===null&&!data.email)throw Error('Enter an email or a username.')
+  await api(editingUser?'users/'+editingUser.id:'users',data,editingUser?'PUT':'POST')
+  $('userDialog').close()
+  await loadAccess('User saved.')
+}
+$('mfaMode').onchange=()=>$('mfaRolesRow').hidden=$('mfaMode').value!=='required_for_roles'
+$('mfaPolicy').onsubmit=async e=>{
+  e.preventDefault()
+  await api('mfa/policy',{mode:$('mfaMode').value,required_roles:chosen('mfaRoles'),
+    allowed_methods:chosen('mfaAllowed'),required_methods:chosen('mfaRequired')},'PUT')
+  await loadAccess()
+  $('policySaved').textContent='Saved'
+}
+async function openMethods(id){
+  const path='users/'+id+'/mfa', {methods,status}=await api(path)
+  const reload=async()=>{await loadAccess();await openMethods(id)}
+  $('methodsTitle').textContent='2FA methods · '+userTitle(users.find(u=>u.id===id))
+  $('methodsHint').textContent=[status.required?'Required by the policy':'Optional',status.verified&&'This session is verified'].filter(Boolean).join(' · ')
+  $('methods').querySelector('.minus').textContent=''
+  $('methodList').replaceChildren()
+  for(const m of methods){
+    const row=add($('methodList'),'div',''), info=add(row,'div','')
+    row.className='row';info.className='identity'
+    add(info,'b',m.label)
+    add(info,'small',mfaNames[m.type]+' · '+(m.last_used_at?'Last used '+new Date(m.last_used_at).toLocaleString():'Not used yet'))
+    add(row,'button','Rename').onclick=async()=>{
+      const label=prompt('Name',m.label)?.trim()
+      if(label){await api(path+'/'+m.id,{label},'PATCH');await reload()}
+    }
+    add(row,'button','Remove').onclick=async()=>{
+      if(!confirm('Remove '+m.label+'?'))return
+      try{await api(path+'/'+m.id,undefined,'DELETE')}
+      catch(error){
+        if(error.status!==409)throw error
+        if(!confirm(error.message+'. Remove it anyway?'))return
+        await api(path+'/'+m.id,{override:true},'DELETE')
+      }
+      await reload()
+    }
+  }
+  if(!methods.length)add($('methodList'),'p','No methods yet.')
+  $('addMethod').onclick=async()=>{await openMfa({user:id,methods,enroll:mfaPolicy.allowed_methods});await reload()}
+  $('verifyMethod').hidden=id!==me||!methods.length||status.verified
+  $('verifyMethod').onclick=async()=>{await openMfa({user:id,methods});await reload()}
+  if(!$('methods').open)$('methods').showModal()
+}
+// The MFA dialog adds a method when task.enroll lists the types to offer, and otherwise verifies one.
+let mfaTask=null, unlocking=null
+function openMfa(task){
+  mfaTask=task
+  $('mfaForm').reset()
+  $('mfaError').textContent=''
+  $('mfaTitle').textContent=task.enroll?'Add a 2FA method':'Verify it is you'
+  $('mfaHint').textContent=task.locked?'Two-factor authentication is required to continue.':''
+  $('mfaNew').hidden=!task.enroll
+  $('mfaType').replaceChildren(...(task.enroll||[]).map(type=>new Option(mfaNames[type],type)))
+  $('mfaKey').hidden=!!task.enroll||task.methods.every(m=>m.type==='totp')
+  $('mfaCancel').textContent=task.locked?'Sign out':'Cancel'
+  $('mfaDialog').showModal()
+  showSetup(null)
+  return new Promise(done=>task.done=done)
+}
+function showSetup(setup){
+  mfaTask.setup=setup
+  const code=!!setup||!mfaTask.enroll&&mfaTask.methods.some(m=>m.type==='totp')
+  $('mfaSetup').hidden=!setup
+  $('mfaSecret').textContent=setup?.secret||''
+  $('mfaUri').href=setup?.otpauth_uri||''
+  $('mfaCode').value=''
+  $('mfaCodeLabel').hidden=$('mfaCode').disabled=!code
+  $('mfaSubmit').hidden=!code&&!mfaTask.enroll
+  $('mfaSubmit').textContent=code?'Verify':'Continue'
+  if(code)$('mfaCode').focus()
+}
+$('mfaType').onchange=()=>showSetup(null)
+const fromBase64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))
+const toBase64=data=>btoa(String.fromCharCode(...new Uint8Array(data))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+async function useKey(options,create){
+  if(!navigator.credentials)throw Error('Security keys and passkeys need HTTPS or localhost.')
+  const known=create?'excludeCredentials':'allowCredentials'
+  const publicKey={...options,challenge:fromBase64(options.challenge),[known]:options[known].map(c=>({...c,id:fromBase64(c.id)}))}
+  if(create)publicKey.user={...options.user,id:fromBase64(options.user.id)}
+  let credential
+  try{credential=await navigator.credentials[create?'create':'get']({publicKey})}
+  catch(error){throw Error('The browser did not use a security key or passkey ('+error.name+').')}
+  const {response}=credential, data={}
+  for(const key of ['clientDataJSON','attestationObject','authenticatorData','signature'])if(response[key])data[key]=toBase64(response[key])
+  if(create)data.transports=response.getTransports?.()||[]
+  return {id:credential.id,response:data}
+}
+async function submitMfa(key){
+  const task=mfaTask, enroll=!!task.enroll, path='users/'+task.user+'/mfa'
+  $('mfaError').textContent=''
+  $('mfaSubmit').disabled=$('mfaKey').disabled=true
+  try{
+    let proof={challenge_id:task.setup?.challenge_id,code:$('mfaCode').value}
+    if(key||enroll&&!task.setup){
+      const challenge=await api(path+'/challenge',enroll?{purpose:'enroll',type:$('mfaType').value}:{purpose:'verify'})
+      if(challenge.secret)return showSetup(challenge)
+      proof={challenge_id:challenge.challenge_id,credential:await useKey(challenge.options,enroll)}
+    }
+    if(enroll)proof.label=$('mfaName').value.trim()
+    await api(enroll?path:path+'/verify',proof)
+    mfaTask=null
+    $('mfaDialog').close()
+    task.done()
+  }catch(error){$('mfaError').textContent=error.message}
+  finally{$('mfaSubmit').disabled=$('mfaKey').disabled=false}
+}
+$('mfaForm').onsubmit=e=>{e.preventDefault();return submitMfa(false)}
+$('mfaKey').onclick=()=>submitMfa(true)
+$('mfaCancel').onclick=()=>mfaTask.locked?$('logout').onclick():$('mfaDialog').close()
+$('mfaDialog').onclose=()=>{
+  $('mfaSecret').textContent=$('mfaCode').value=''
+  if(mfaTask?.locked)$('mfaDialog').showModal()
+}
+// Requests refused for lack of MFA share one prompt, then try again.
+function unlock({user_id}){
+  return unlocking??=(async()=>{
+    try{
+      const {methods,status}=await api('users/'+user_id+'/mfa')
+      // Someone who has only methods the policy no longer accepts verifies with one before adding another.
+      const enroll=status.enrollment_required&&(status.verified||!methods.length)&&status.accepted_methods
+      if(!status.permitted)await openMfa({user:user_id,methods,enroll,locked:true})
+    }finally{unlocking=null}
+  })()
+}
 async function settings(){
   updatePanel()
   const {projects}=await api('projects')
@@ -1510,6 +1854,9 @@ async function settings(){
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
+  projectList=projects
+  showVoice(await api('voice-models'))
+  await loadAccess()
   catalog=(await api('connections/catalog')).catalog
   const categories=[...new Set(catalog.map(s=>s.category))]
   $('category').replaceChildren(new Option('All categories',''),...categories.map(c=>new Option(c,c)))

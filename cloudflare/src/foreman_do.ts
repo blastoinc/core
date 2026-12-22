@@ -1,4 +1,6 @@
-import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { Access, MFA_COOKIE } from "./access"
+import { account, cookie, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
@@ -42,6 +44,7 @@ interface Heartbeat {
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
   private updater: Updater
+  private access: Access
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
@@ -50,6 +53,7 @@ export class ForemanState extends DurableObject<Env> {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
     this.updater = new Updater(env, this.fleet)
+    this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
 
@@ -229,7 +233,11 @@ export class ForemanState extends DurableObject<Env> {
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/") && !path.startsWith("/api/auth/")
       const signed = !apiClient && await signedIn(owner, request)
-      const admin = signed || bearer
+      const mfaToken = request.headers.get("X-Foreman-MFA") || cookie(request, MFA_COOKIE)
+      const verified = mfaToken ? await hash(mfaToken) : ""
+      const caller = this.access.identify(token && digest, bearer, signed)
+      // authorize() below limits what each caller may do.
+      const admin = !!caller
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
@@ -244,10 +252,15 @@ export class ForemanState extends DurableObject<Env> {
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
+      const pid = url.searchParams.get("project") || body.project || "default"
+      if (caller && !oauthCallback && path.startsWith("/api/")) {
+        this.access.authorize(caller, request.method, path, pid, verified)
+        if (Access.handles(path))
+          return await this.access.handle(caller, request.method, path, body, url.origin, verified)
+      }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
-      const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
@@ -275,6 +288,7 @@ export class ForemanState extends DurableObject<Env> {
           token,
           digest,
           path === "/api/state" ? this.snapshot(prefix) : {},
+          caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
@@ -288,7 +302,8 @@ export class ForemanState extends DurableObject<Env> {
       if (res && (!res.ok || path !== "/api/control")) return res
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
-    } catch {
+    } catch (e) {
+      if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
       return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
     }
   }
