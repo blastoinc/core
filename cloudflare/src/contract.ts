@@ -5,6 +5,7 @@ export const metadata = {
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
     health_recovery: true, state_sync: true, storage_policy: true,
+    model_servers: true, workers_ai: true,
     worker_telemetry: true, capability_routing: true, browser_control: true,
     human_takeover: true, browser_stream: true,
     multi_tenant_workspaces: true, project_sharing: true, system_wide_bots: true,

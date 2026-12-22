@@ -133,8 +133,8 @@ const billed = (model: string) => !model.endsWith(":free")
 
 function configuredCost(type: string, p: Data): string {
   if (p.cost) return p.cost
-  if (type === "ollama") return "free"
-  if (type === "openai_compatible") return "paid"
+  if (type === "ollama" || type === "model_server") return "free"
+  if (type === "openai_compatible" || type === "workers_ai") return "paid"
   if (type !== "openrouter") return "included"
   return [p.model ?? "", ...Object.values<string>(p.options?.tier_models ?? {})].some(billed) ? "paid" : "free"
 }
@@ -201,7 +201,7 @@ export function candidates(c: Data, j: Data) {
   return { primary, pool, policy: rule?.policy ?? c.policy ?? "round_robin" }
 }
 
-function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {
+export function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {
   const type = p.type ?? name, paid = configuredCost(type, p) === "paid"
   const base: { model?: string; options: Data; paid: boolean } = { model: p.model, options: p.options ?? {}, paid }
   const use = (model: string, options = base.options) =>

@@ -164,7 +164,8 @@
         "state_snapshot",
         "event_stream",
         "review_inbox",
-        "model_servers"
+        "model_servers",
+        "workers_ai"
       ],
       "envelope": {
         "success_fields": [
@@ -659,6 +660,11 @@
               "type": "string",
               "required": false,
               "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "role": {
+              "type": "string",
+              "required": false,
+              "description": "worker or model_server. If omitted the first registration binds the role, defaulting to worker."
             }
           },
           "response_fields": {
@@ -670,9 +676,12 @@
             },
             "join_command": {
               "type": "string"
+            },
+            "control_plane": {
+              "type": "string"
             }
           },
-          "notes": "Implemented. Unwrapped response. The token is a secret."
+          "notes": "Implemented. Unwrapped response. The token is a secret. Model server tokens use control_plane instead of a worker join_command."
         },
         {
           "method": "GET",
@@ -907,6 +916,67 @@
           "path": "/api/recovery/crash-report",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Records a component crash and triggers safe mode and recovery on a crash loop."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/model-server",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Register an external backend with node_id, endpoint_url, backend, models, optional labels and max_concurrency (default 1)."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/register",
+          "auth": "worker_token",
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/heartbeat",
+          "auth": "worker_token",
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/model-route",
+          "auth": "worker_token",
+          "notes": "Implemented. Reserve the least-loaded eligible server for a model, optionally excluding prior attempts. Returns server and reservation_id, or null server when unavailable.",
+          "request_fields": {
+            "timeout": {
+              "type": "number",
+              "required": false,
+              "description": "Effective inference timeout in seconds. Defaults to the longest eligible provider timeout (120 seconds if unset). Expiry allows 60 seconds for cleanup with a minimum reservation of 180 seconds."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/model-release",
+          "auth": "worker_token",
+          "notes": "Implemented. Release an owned reservation_id. Optional failed flag starts a short cooldown."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/workers-ai",
+          "auth": "worker_token",
+          "notes": "Implemented. Proxy model and messages with server-side Cloudflare credentials."
+        },
+        {
+          "method": "GET",
+          "path": "/api/workers-ai/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns connected, account_id and token_masked."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers-ai/connect",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Save server-only account_id and token."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers-ai/disconnect",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Remove saved credentials. Deployment secrets remain available."
         }
       ]
     },

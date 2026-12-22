@@ -180,7 +180,7 @@ def record(s, worker, report):
 
 def run(s, running, now, route="status", data=None, worker=None):
     data = data or {}
-    nodes = s["nodes"]
+    nodes = {k: n for k, n in s["nodes"].items() if n.get("role") != "model_server"}
     if worker is not None and "worker_updates" not in s and not data.keys() & {
         "worker_classes", "installed_versions", "healthy", "update_result"
     }:

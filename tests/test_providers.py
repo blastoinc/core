@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import sys
 import tempfile
@@ -7,6 +9,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
 
 from agent_foreman.models import ProviderConfig
 from agent_foreman.providers import CodingProvider, ProviderRegistry
@@ -83,6 +86,12 @@ class EnvironmentTests(unittest.TestCase):
                 self.assertNotIn(key, make(name, env={key: "dummy"}).build_env())
                 self.assertEqual(make(name, included_only=False).build_env()[key], "dummy")
 
+    @mock.patch.dict(os.environ, CLOUDFLARE_API_TOKEN="test", FOREMAN_NODE_TOKEN="test")
+    def test_fleet_credentials_stay_out_of_cli_processes(self):
+        env = make("codex", included_only=False).build_env()
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", env)
+        self.assertNotIn("FOREMAN_NODE_TOKEN", env)
+
     def test_proxy_passthrough(self):
         proxies = {"HTTP_PROXY": "http://a", "https_proxy": "http://b", "NO_PROXY": "localhost"}
         with mock.patch.dict(os.environ, proxies, clear=True):
@@ -99,6 +108,87 @@ class EnvironmentTests(unittest.TestCase):
             env = make("claude", proxy_passthrough=False, env={"HTTPS_PROXY": "http://d"}).build_env()
             self.assertEqual(env["HTTPS_PROXY"], "http://d")
             self.assertNotIn("HTTP_PROXY", env)
+
+
+class FleetProviderTests(unittest.TestCase):
+    reply = {"choices": [{"message": {"content": "[]"}}]}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = temp.name
+
+    def test_fixed_endpoints(self):
+        for name in ("workers_ai", "model_server"):
+            for option in ("api_key_env", "base_url", "headers"):
+                with self.subTest(name=name, option=option), self.assertRaises(ValueError):
+                    make(name, options={option: "custom"})
+
+    @mock.patch.dict(os.environ, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    def test_workers_ai(self, send):
+        provider = make("workers_ai", model="@cf/custom")
+        self.assertEqual(provider.config.cost, "paid")
+        self.assertFalse(provider.check_available())
+        os.environ.update(CLOUDFLARE_ACCOUNT_ID="account", CLOUDFLARE_API_TOKEN="test-value")
+        Path(self.root, ".dev.vars").write_text("CLOUDFLARE_API_TOKEN=test-value")
+        self.assertTrue(provider.check_available())
+        send.return_value = io.BytesIO(json.dumps(self.reply).encode())
+        self.assertTrue(provider.run_task("plan", "design", self.root).ok)
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url,
+                         "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-value")
+        self.assertEqual(json.loads(request.data)["model"], "@cf/custom")
+        self.assertNotIn(b"test-value", request.data)
+        echoed = {"choices": [{"message": {"content": "[]", "reasoning": "test-value"}}]}
+        send.return_value = io.BytesIO(json.dumps(echoed).encode())
+        events = []
+        result = provider.run_task("plan", "design", self.root, event_sink=lambda *e: events.append(e))
+        self.assertFalse(result.ok)
+        self.assertNotIn("test-value", repr((result, events)))
+
+        provider.api = mock.Mock(return_value=self.reply)
+        self.assertTrue(provider.run_task("plan", "design", self.root).ok)
+        provider.api.assert_called_once_with("nodes/workers-ai", json.loads(request.data), timeout=120)
+        self.assertEqual(send.call_count, 2)
+
+    @mock.patch("urllib.request.urlopen")
+    def test_permanent_model_failures_preserve_last_error(self, send):
+        provider = make("model_server", model="demo", options={"timeout": 600})
+
+        def server(name):
+            return {"reservation_id": name, "server": {"node_id": name, "endpoint_url": "http://" + name}}
+
+        provider.api = mock.Mock(side_effect=[server("a"), {}, server("b"), {}, {"server": None}])
+        send.side_effect = [HTTPError("http://server", code, "", {}, io.BytesIO()) for code in (400, 422)]
+        result = provider.run_task("plan", "design", self.root, timeout=500)
+        self.assertEqual(provider.api.call_args_list[0].args[1]["timeout"], 500)
+        self.assertFalse(result.rate_limited)
+        self.assertIn("422", result.error)
+
+    @mock.patch("urllib.request.urlopen")
+    def test_model_server_release_and_retry(self, send):
+        provider = make("model_server", model="demo")
+        self.assertEqual(provider.config.cost, "free")
+        self.assertFalse(provider.check_available())
+        first = {"reservation_id": "one", "server": {"node_id": "a", "endpoint_url": "http://a"}}
+        second = {"reservation_id": "two", "server": {"node_id": "b", "endpoint_url": "http://b/v1/"}}
+        provider.api = mock.Mock(side_effect=[first, {}, second, TimeoutError()])
+        send.side_effect = [io.BytesIO(b"{}"), io.BytesIO(json.dumps(self.reply).encode())]
+        self.assertTrue(provider.run_task("plan", "design", self.root).ok)
+        self.assertEqual(provider.api.call_args_list, [
+            mock.call("nodes/model-route", {"model": "demo", "timeout": 120, "exclude": []}),
+            mock.call("nodes/model-release", {"reservation_id": "one", "failed": True}),
+            mock.call("nodes/model-route", {"model": "demo", "timeout": 120, "exclude": ["a"]}),
+            mock.call("nodes/model-release", {"reservation_id": "two", "failed": False}),
+        ])
+        for host, call in zip("ab", send.call_args_list, strict=True):
+            request = call.args[0]
+            self.assertEqual(request.full_url, f"http://{host}/v1/chat/completions")
+            self.assertIsNone(request.get_header("Authorization"))
+        provider.api = mock.Mock(return_value={"server": None})
+        self.assertTrue(provider.run("edit", self.root).rate_limited)
 
 
 class RegistryTests(unittest.TestCase):

@@ -41,6 +41,7 @@ export function recoverOfflineWorkers(state: Data, jobs: Data[], now: number, tt
   const events = state.recoveries ??= []
   for (const [id, health] of Object.entries(evaluateFleetHealth(nodes, now, ttl))) {
     const node = nodes[id]
+    if (node.role === "model_server") continue
     node.health = health
     if (id !== force && !["unhealthy", "offline"].includes(health)) continue
     if (!node.drained && !node.revoked) {

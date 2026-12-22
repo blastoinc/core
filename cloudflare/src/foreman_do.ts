@@ -490,6 +490,7 @@ export class ForemanState extends DurableObject<Env> {
         notify(owner, "notification", "Open Blasto Core to review a task (" + body.status + ").",
           body.status === "needs_human" ? "human_needed" : "activity")
       if (admin && get && path === "/api/events") return this.subscribe(pid)
+      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body, lang)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.fleet.launch(node, url, body.value)

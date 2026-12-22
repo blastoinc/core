@@ -257,7 +257,13 @@ class QueueRunner:
 
     def _provider(self, name: str, task: Task) -> CodingProvider:
         config = self.config.resolve(name, task)
-        return self.providers[name] if config is self.config.providers[name] else self._create(config)
+        if config is self.config.providers[name]:
+            return self.providers[name]
+        if config.type in ("workers_ai", "model_server"):
+            provider = copy.copy(self.providers[name])  # retain the authenticated fleet client
+            provider.config = config
+            return provider
+        return self._create(config)
 
     def task_secrets(self, env, prompt_snippet, known) -> TaskSecrets:
         values = set(known)

@@ -238,9 +238,10 @@ class SecretStore:
         self._items = document["connections"]
         # Server-only OAuth application credentials never participate in worker resolution.
         self.app = document.get("github_app")
+        self.workers_ai = document.get("workers_ai")
 
     def _save(self):
-        document = dict(connections=self._items, github_app=self.app)
+        document = dict(connections=self._items, github_app=self.app, workers_ai=self.workers_ai)
         if self._key:
             document = _seal(document, self._key)
         root = self.path.parent
@@ -263,6 +264,10 @@ class SecretStore:
                 os.replace(tmp.name, self.path)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+
+    def set_workers_ai(self, credentials):
+        self.workers_ai = credentials
+        self._save()
 
     def set_app(self, app):
         self.app = app
@@ -348,8 +353,10 @@ class SecretStore:
         values += [i["oauth"]["refresh_token"] for i in self._items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(v for k, v in os.environ.items() if k in (
             "BLASTO_CONNECTOR_KEY", "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN",
-            "CLOUDFLARE_EMAIL_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
+            "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
         ) or k.startswith(("FOREMAN_OAUTH_", "BLASTO_OAUTH_")) and k.endswith("_CLIENT_SECRET"))
+        if self.workers_ai:
+            values.append(self.workers_ai["token"])
         if self.app:
             values.append(self.app["secret"])
         return values
