@@ -184,6 +184,13 @@ class ProjectTests(RepoTestCase):
         self.assertEqual(response.status, status, path)
         return response.headers, body
 
+    def test_https_proxy_origin(self):
+        data = dict(username="owner", password=secrets.token_hex(), setup_token="offline-test")
+        with patch.dict(os.environ, FOREMAN_PUBLIC_URL="https://Dashboard.test:443/"):
+            self.request("/auth/setup", data=data, origin="http://dashboard.test", status=403)
+            self.request("/auth/setup", data=data, origin="https://dashboard.test:8443", status=403)
+            self.request("/auth/setup", data=data, origin="https://dashboard.test")
+
     def test_owner(self):
         data = dict(username="owner", password=secrets.token_urlsafe())
         self.assertIn('data-mode="protected"', self.request("/")[1])

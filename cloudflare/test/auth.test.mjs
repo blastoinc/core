@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto"
+import { generateKeyPairSync, pbkdf2Sync, randomUUID, sign } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "miniflare"
@@ -22,6 +22,18 @@ function server(t, bindings = {}, outboundService) {
     return response
   }
 }
+
+test("setup chains six Worker-compatible PBKDF2 rounds", async () => {
+  const source = buildSync({ entryPoints: ["src/auth.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const { account } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
+  const store = new Map([["owner", null]])
+  await account({ get: key => store.get(key), put: (key, value) => store.set(key, value) },
+    null, "/auth/setup", "POST", credentials, false, false)
+  const { salt, password } = store.get("owner")
+  let input = Buffer.from(credentials.password)
+  for (let i = 0; i < 6; i++) input = pbkdf2Sync(input, Buffer.from(salt, "base64"), 100000, 32, "sha256")
+  assert.equal(password, "pbkdf2-sha256$6x100000$" + input.toString("base64"))
+})
 
 test("setup is atomic without an environment secret", async t => {
   const request = server(t)

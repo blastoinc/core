@@ -125,7 +125,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             if self.command != "GET" and cookies and self.headers.get("Sec-Fetch-Site") == "cross-site":
                 self.send({}, code=403)
                 return True
-            base = os.getenv("FOREMAN_PUBLIC_URL") or "http://" + self.headers.get("Host", "")
+            base = os.getenv("FOREMAN_PUBLIC_URL")
+            if base:
+                # Browsers serialize origins with a lowercase host and no default port.
+                base = base.rstrip("/").lower()
+                base = base.removesuffix(":443" if base.startswith("https://") else ":80")
+            else:
+                base = "http://" + self.headers.get("Host", "")
             try:
                 result = fleet.handle(
                     self.command,

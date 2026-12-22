@@ -25,7 +25,7 @@ export interface Owner {
 }
 
 const encoder = new TextEncoder()
-const encode = (bits: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bits)))
+const encode = (bits: ArrayBufferLike) => btoa(String.fromCharCode(...new Uint8Array(bits)))
 const decode = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))
 const random = (size: number) => encode(crypto.getRandomValues(new Uint8Array(size)).buffer)
 
@@ -46,10 +46,14 @@ export async function session(owner: Owner, expires = String(Date.now() + 864000
 
 async function passwordHash(password: string, salt: string) {
   if (!password || typeof password !== "string") throw Error()
-  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"])
-  return encode(await crypto.subtle.deriveBits({
-    name: "PBKDF2", hash: "SHA-256", iterations: 210000, salt: decode(salt),
-  }, key, 256))
+  // Hosted Workers cap each PBKDF2 call at 100,000 iterations.
+  const params = { name: "PBKDF2", hash: "SHA-256", iterations: 100000, salt: decode(salt) }
+  let input = encoder.encode(password)
+  for (let round = 0; round < 6; round++) {
+    const key = await crypto.subtle.importKey("raw", input, "PBKDF2", false, ["deriveBits"])
+    input = new Uint8Array(await crypto.subtle.deriveBits(params, key, 256))
+  }
+  return "pbkdf2-sha256$6x100000$" + encode(input.buffer)
 }
 
 let cached: { issuer: string; expires: number; keys: (JsonWebKey & { kid: string })[] } | undefined
