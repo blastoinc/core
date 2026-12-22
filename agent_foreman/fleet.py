@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -22,7 +23,8 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events
-from .models import Project, QueueConfig, Task, _check_name, check_repo, task_title
+from .human import now as timestamp
+from .models import Project, QueueConfig, Task, _check_name, check_repo, task_title, with_additions
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -202,6 +204,14 @@ class Fleet:
         self.root = Path(root)
         self.ttl = ttl
 
+    def sign_in(self, cookies):
+        """Sign-in page mode for this browser, or None to open the dashboard."""
+        path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), state):
+            return None
+        return browser_auth.mode(state)
+
     def handle(self, *args):
         self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / "fleet.json"
@@ -230,11 +240,11 @@ class Fleet:
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        privileged = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
-        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"))
-        privileged = privileged or bool(login)
+        bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), s)
+        privileged = bearer or bool(login)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login)
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login, bearer)
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         github_token = path == "/api/nodes/github-token" and method == "GET"
         if (
@@ -262,7 +272,7 @@ class Fleet:
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
         elif not privileged and (
-            admin or browser_auth.configured()
+            admin or browser_auth.client(s)
             or (path.startswith("/api/projects") and method != "GET")
             or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
         ):
@@ -274,7 +284,8 @@ class Fleet:
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if path == "/api/projects" and method == "POST":
             project = Project(
-                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url")
+                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
+                max_active_tasks=data.get("max_active_tasks"),
             )
             if project.id in projects:
                 raise Conflict()
@@ -283,7 +294,7 @@ class Fleet:
             return projects[project.id]
         if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
             key = update[1]
-            if data.keys() - {"name", "repos", "primary_repo", "tasks_url"}:
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks"}:
                 raise ValueError()
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
@@ -347,11 +358,19 @@ class Fleet:
                     for j in jobs.values()
                 ],
             }
-        match = re.fullmatch(r"/api/jobs/([\w.-]+)(/answer)?", path)
+        match = re.fullmatch(r"/api/jobs/([\w.-]+)(/answer|/append)?", path)
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
                 return j
+            if method == "POST" and match[2] == "/append":
+                text = data["text"].strip()
+                if not text:
+                    raise ValueError()
+                if j["status"] != "waiting":
+                    raise Conflict()
+                j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
+                return {"ok": True}
             if method != "POST" or not match[2] or j["status"] != "needs_human" or not data["answer"].strip():
                 raise ValueError()
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
@@ -489,7 +508,14 @@ class Fleet:
         if worker[2] == "claim":
             if not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
+                active = Counter(j.get("project", "default") for j in running)
+                full = {
+                    key for key, p in projects.items()
+                    if p.get("max_active_tasks") and active[key] >= p["max_active_tasks"]
+                }
                 for j in all_jobs:
+                    if j.get("project", "default") in full:
+                        continue
                     queue = queues[j.get("project", "default")]
                     if any(queue.get(dep, {}).get("status") != "review" for dep in j.get("depends_on", [])):
                         continue
@@ -628,6 +654,7 @@ class Worker:
             from .sources import read_text
 
             task.prompt = read_text(task.prompt.strip())
+        task.prompt = with_additions(task.prompt, job.get("additions"))
         if job.get("human_answer"):
             task.prompt += (
                 "\nQuestion: "

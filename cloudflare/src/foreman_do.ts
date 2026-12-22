@@ -108,7 +108,7 @@ export class ForemanState extends DurableObject<Env> {
         .exec("SELECT * FROM pending WHERE worker=? AND kind=? ORDER BY rowid", worker, kind)
         .toArray()
         .map((row) => ({ ...JSON.parse(String(row.data)), id: row.id }))
-    return Response.json({ answers: pending("answer"), commands: pending("control") })
+    return Response.json({ answers: pending("answer"), appends: pending("append"), commands: pending("control") })
   }
 
   private snapshot(prefix: string) {
@@ -158,6 +158,10 @@ export class ForemanState extends DurableObject<Env> {
       kind,
       JSON.stringify(data),
     )
+  }
+
+  signIn() {
+    return this.fleet.signIn()
   }
 
   async fetch(request: Request) {
@@ -221,7 +225,7 @@ export class ForemanState extends DurableObject<Env> {
         this.enqueue(String(id), "control", { action, max_jobs })
       return Response.json({ ok: true })
     }
-    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
     if (match) {
       const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
@@ -234,6 +238,13 @@ export class ForemanState extends DurableObject<Env> {
           .reverse()
           .map((e) => JSON.parse(String(e.data)))
         return Response.json({ ...job, events })
+      }
+      if (post && match[2] === "/append") {
+        const { text } = body
+        if (typeof text !== "string" || !text.trim()) return new Response(null, { status: 400 })
+        if (job.status !== "waiting") return new Response(null, { status: 409 })
+        this.enqueue(String(row.worker), "append", { task_id: match[1], text })
+        return Response.json({ ok: true })
       }
       if (post && match[2]) {
         const { answer } = body

@@ -3,6 +3,7 @@ import os
 import threading
 import urllib.request
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from test_runner import RepoTestCase, agent
 
@@ -52,6 +53,12 @@ class DashboardTests(RepoTestCase):
         self.assertEqual(detail["report"], "memo")
         request("/api/jobs/T/answer", answer="because")
         self.assertEqual(request("/api/jobs/T")["status"], "waiting")
+        request("/api/jobs/T/append", text="more")
+        self.assertEqual(request("/api/jobs/T")["additions"][0]["text"], "more")
+        runner.state.save(JobRecord("T", "S", "prompt", status="running"))
+        with self.assertRaises(HTTPError) as caught:
+            request("/api/jobs/T/append", text="late")
+        self.assertEqual(caught.exception.code, 409)
         for action in ("pause", "resume"):
             request("/api/control", action=action)
             self.assertEqual(request("/api/state")["paused"], action == "pause")

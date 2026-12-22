@@ -34,7 +34,7 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. Alternatively, configure GitHub browser sign-in below.
+1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL, enter it once and choose **Sign in with GitHub**. After that you sign in with GitHub alone.
 2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
@@ -73,8 +73,10 @@ Use **+ New Project** in the header. Enter a stable ID, a display name and comma
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
 ```json
-{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api"}
+{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api","max_active_tasks":3}
 ```
+
+`max_active_tasks` caps how many of the project's fleet tasks run at once across all machines. Set it when creating the project, under **Settings → Project**, or with `PUT /api/projects/<id>`. Omit it, leave it blank or send `null` for no cap. Tasks over the cap stay queued while other projects keep claiming work. Tasks waiting for an answer or review do not count. Lowering the cap lets running tasks finish. Machine and provider limits still apply. The cap covers submitted fleet tasks, not local `run`/`watch` queues, which use `max_jobs`.
 
 Use `?project=store` on state, events, submissions, job details and answers, or include `project` in a submission or answer. Without a selection, existing jobs and the standalone dashboard use `default`. Connect a worker in each checkout. Paste this array into New work to queue a change across repositories.
 
@@ -91,9 +93,15 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-For **Sign in with GitHub**, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+**Sign in with GitHub** is the default. On the first visit, enter `FOREMAN_API_TOKEN` once. GitHub asks you to create a small GitHub App for this deployment. It requests no repository permissions and only identifies you. Foreman stores its credentials server-side and links your account, so no client ID or secret needs configuring. On the Python dashboard set `FOREMAN_PUBLIC_URL` to your HTTPS origin first.
 
-Allowed users are administrators. Sign-in connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
+To add a teammate, have them open **Use the API token → Link a GitHub account** and enter the token once. Linked accounts are administrators. **Continue with API token** signs in without GitHub for the current tab. **Reset GitHub sign-in** unlinks everyone and starts again, for example after changing the deployment's address or deleting the app on GitHub. Keep `FOREMAN_API_TOKEN` set: it signs browser sessions (unless `SESSION_SECRET` is set) and is your way back in. This sign-in does not grant repository access. Connect a token in Settings to list repositories and review PRs.
+
+#### Use your own OAuth app
+
+To let sign-in also connect repositories, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+
+These variables take precedence over the automatic setup. Allowed users are administrators. Sign-in with your own OAuth app connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
 
 In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
 
@@ -151,6 +159,7 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 | `watch --execute` | Polls tasks locally | Also receives answers, pause/resume and concurrency changes |
 | `coordinate --execute` | Runs tasks, reviews and tests locally | Also syncs job results |
 | `answer` | Saves an answer for the next pass | Also syncs job state |
+| `append` | Adds instructions to a queued task | Also syncs job state |
 | `ui` | Serves the local dashboard on loopback | Also syncs local jobs while open |
 | `status` | Reads local job records | Same local records |
 | `update` | Checks GitHub or reinstalls via pip | Same direct GitHub access |
@@ -238,6 +247,18 @@ enters `needs_human` and releases its provider slot. Other jobs continue. An opt
 Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
+
+### Add instructions to a queued task
+
+While a task is `waiting`, select it in either dashboard and use **Append to task**, or run
+`agent-foreman append export-plan "Also cover Excel files."`. You can append several times.
+The agent, and the coordinator's reviewer, get the additions after the original prompt, which
+itself stays unchanged. Once a task has started, appending is refused (HTTP 409).
+
+The CLI and standalone dashboard need a job record, which exists once a run or watch cycle has
+queued the task. Before that, edit the task list. With legacy watch sync, text reaches the
+worker on its next sync. If the task started first, its activity log says the text was not added.
+Upgrade workers along with the control plane, because older ones ignore appended instructions.
 
 ## Coordinator
 
@@ -333,7 +354,8 @@ Use it only for data you can share with the deployment. Sync uses standard proxy
 environment variables and backs off on failures. Local execution can continue offline.
 
 Both servers expose GET `/api/state`, `/api/jobs/:id`, `/api/events` and JSON POST
-`/api/jobs/:id/answer` with `{"answer":"CSV"}` or `/api/control` with
+`/api/jobs/:id/answer` with `{"answer":"CSV"}`, `/api/jobs/:id/append` with
+`{"text":"Also cover Excel files."}` or `/api/control` with
 `{"action":"pause"}` or `{"action":"resume"}`. The remote endpoint also accepts
 `{"action":"max_jobs","max_jobs":2}` to adjust the live scheduling cap.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
