@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .coordinator import Coordinator
+from .licensing import LicenseManager
 from .models import JobRecord, Task, parse_tasks_json
 from .providers.base import execution_env
 from .runner import GitError, QueueRunner, TaskSchedule
@@ -23,6 +24,25 @@ from .sources import SourceCache, digest, display
 _TICK_S = 0.2  # how often stop requests and free slots are checked
 _HOOK_TIMEOUT_S = 300
 _MAX_BACKOFF_S = 300
+
+
+def license_routes(root):
+    """Serialize license changes independently of the queue and fleet locks."""
+    manager = LicenseManager(root)
+    lock = threading.Lock()
+
+    def dispatch(method, path, body):
+        with lock:
+            match method, path:
+                case "GET", "/api/license/status":
+                    return manager.status()
+                case "POST", "/api/license/activate":
+                    return manager.activate(body.get("license_key") or body.get("key"))
+                case "POST", "/api/license/redeem":
+                    return manager.redeem(body.get("code"))
+        return None
+
+    return dispatch
 
 
 class Daemon:

@@ -4,6 +4,10 @@ import { metadata } from "./contract"
 export { ForemanState }
 
 export interface Env {
+  BLASTO_ADMIN_URL?: string
+  BLASTO_LICENSE_KEY?: string
+  BLASTO_LICENSE_SIGNING_SECRET?: string
+  BLASTO_LICENSE_GRACE_HOURS?: string
   DB?: D1Database
   HYPERDRIVE?: Hyperdrive
   STORAGE_BUCKET?: R2Bucket

@@ -1,3 +1,4 @@
+import { Licensing } from "./licensing"
 import { metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage } from "./storage"
@@ -54,6 +55,7 @@ export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
   private browser: BrowserSessions
   private updater: Updater
+  private licensing: Licensing
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   private synced = new Map<string, Record<string, unknown>>()
   private access: Access
@@ -63,6 +65,7 @@ export class ForemanState extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    this.licensing = new Licensing(env, ctx.storage)
     this.fleet = new Fleet(this.sql, env)
     this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
@@ -294,6 +297,7 @@ export class ForemanState extends DurableObject<Env> {
       const pid = url.searchParams.get("project") || body.project || "default"
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
+        if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)
       }

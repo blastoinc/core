@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__, auth, human, presets, reviews
 from .browser import BrowserSessions
 from .connections import SecretStore, redact
+from .daemon import license_routes
 from .events import recent
 from .contract import metadata
 from .fleet import Conflict, Denied, Fleet, LocalJob, versioned
@@ -107,6 +108,7 @@ def artifacts(directory, limit=-1):
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=None, workspace_dispatch=None):
     from .control_plane import browser_api, workspace_request  # imports this module
 
+    license_request = license_routes(runner.state.root)
     fleet = Fleet(runner.state.root, lease_ttl)
     sessions = BrowserSessions(runner.state.root, browser_driver)
     workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
@@ -182,6 +184,16 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             else:
                 base = "http://" + self.headers.get("Host", "")
             try:
+                if path.startswith("/api/license/"):
+                    authorization = self.headers.get("Authorization", "")
+                    fleet.authorize(authorization, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""),
+                                    self.command, path, self.headers.get("X-Foreman-MFA", ""))
+                    if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
+                        self.send({}, code=403)
+                        return True
+                    state = license_request(self.command, path, data)
+                    self.send(state or {}, code=200 if state else 404)
+                    return True
                 if path == "/api/update" or path.startswith("/api/update/"):
                     self.update(path, cookies)
                     return True
@@ -615,6 +627,16 @@ button:disabled{opacity:.55;cursor:default}
 <div id="storageRules"></div><h3>Recent recoveries</h3><div id="recoveries"></div></article></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
+<article id="license">
+<h2>License &amp; Trial</h2>
+<p id="licenseStatus" aria-live="polite"></p>
+<div class="row">
+<form id="activateLicense"><input type="password" aria-label="License key" placeholder="Blasto Core license key" autocomplete="off" required>
+<button>Activate License Key</button></form>
+<form id="redeemLicense"><input type="password" aria-label="Blasto Admin code" placeholder="Invite, trial or comp code" autocomplete="off" required>
+<button>Redeem Code</button></form>
+</div><small id="licenseNote" role="status"></small>
+</article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
 <button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
@@ -1818,6 +1840,31 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function licensePanel(action='status',data){
+  const note=$('licenseNote')
+  const buttons=$('license').querySelectorAll('button')
+  buttons.forEach(b=>b.disabled=true)
+  note.textContent='Checking license…'
+  try{
+    const s=await api('license/'+action,data)
+    if(action!=='status'&&!s.valid){
+      note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
+      return
+    }
+    $('licenseStatus').textContent='Blasto Core · Mode: '+s.mode+' · Plan: '+(s.plan||'—')+' · Status: '+s.status+
+      ' · Trial days remaining: '+(s.trial_days_remaining??'—')
+    note.textContent=action==='status'?'':'License activated'
+  }catch(e){note.textContent=e.message}
+  finally{buttons.forEach(b=>b.disabled=false)}
+}
+for(const [id,action,field] of [['activateLicense','activate','license_key'],['redeemLicense','redeem','code']]){
+  $(id).onsubmit=e=>{
+    e.preventDefault()
+    const input=$(id).querySelector('input')
+    licensePanel(action,{[field]:input.value.trim()})
+    input.value=''
+  }
+}
 let voice, voiceId=null
 function showVoice(settings){
   voice=settings
@@ -2083,6 +2130,7 @@ function unlock({user_id}){
   })()
 }
 async function settings(){
+  licensePanel()
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)

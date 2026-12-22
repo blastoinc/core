@@ -43,6 +43,7 @@ def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
 def execution_env(env, control_token_env=None):
     """Never forward vault, browser-session or control-plane credentials to a child."""
     private = {
+        "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
         control_token_env, "AGENT_FOREMAN_TOKEN", "FOREMAN_API_TOKEN", "FOREMAN_SECRET_KEY",
         "FOREMAN_WORKER_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET",
     }

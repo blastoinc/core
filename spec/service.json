@@ -518,6 +518,24 @@
           "path": "/api/mfa/policy",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/license/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns license and trial status. Self-hosted mode is the default. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/license/activate",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Activates a license_key (alias key) after successful verification. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/license/redeem",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
         }
       ]
     },
