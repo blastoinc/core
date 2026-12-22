@@ -104,6 +104,7 @@ test("bindings persist per project, enforce repository scope and select the matc
   fleet.put = (k, v) => store.set(k, v)
   fleet.read = () => ({ s: { projects: { a: { repos: [repo] }, b: { repos: [] } } } })
   store.set("connections", [{ id: "one", provider: "origin", projects: ["a"], env: { ORIGIN_TOKEN: "test-token" } }])
+  await fleet.loadConnections()
   const api = (path, body, pid = "a", method = body ? "POST" : "GET") =>
     fleet.vcs(new URL("https://example.org/api/vcs/" + path), method, body || {}, pid)
   const metadata = await (await api("providers")).json()
@@ -142,6 +143,9 @@ test("dashboard filters by provider and requires confirmation before merging", a
   runInNewContext("function sourceControl(){" + script + "\nsourceControl()", {
     $: element, add: (_, tag, text) => element(text || tag), URLSearchParams,
     confirm: () => confirmed,
+    t: ((messages) => (key, vars = {}) =>
+      (messages[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name]))(
+      JSON.parse(readFileSync(new URL("../../agent_foreman/locales/en.json", import.meta.url), "utf8"))),
     api: async (path, body) => {
       calls.push({ path, body })
       if (path.startsWith("vcs/prs?")) return [{ number: 7, title: "Change", head: { sha: "abc" } }]

@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import locale
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -11,6 +13,9 @@ from . import human, planner, ui, updater
 from .control_plane import syncing
 from .coordinator import Coordinator
 from .daemon import Daemon
+from .fleet import Fleet
+from .i18n import resolve_language, t
+from .model_servers import BACKENDS, endpoint_url
 from .models import Task, load_config, parse_tasks_json
 from .runner import GitError, QueueRunner
 from .sources import SourceCache, digest
@@ -43,10 +48,19 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create starter configuration and tasks")
     worker = commands.add_parser("worker")
-    worker.add_argument("--control-plane", required=True)
+    server = commands.add_parser("model-server", help=t("server_cli_help"))
+    for node in (worker, server):
+        node.add_argument("--control-plane", required=True)
+        node.add_argument("--node-id")
+        node.add_argument("--labels", default="")
+    token = os.getenv("FOREMAN_NODE_TOKEN")
+    server.add_argument("--token", default=token, required=not token, help=t("server_token_help"))
+    server.add_argument("--endpoint-url", required=True, help=t("server_url_help"))
+    server.add_argument("--probe-url", help=t("server_probe_help"))
+    server.add_argument("--backend", choices=BACKENDS, default="ollama")
+    server.add_argument("--max-concurrency", type=_positive_int, default=1)
+    server.add_argument("--poll-interval", type=_positive_float, default=10)
     worker.add_argument("--token", required=True)
-    worker.add_argument("--node-id")
-    worker.add_argument("--labels", default="")
     worker.add_argument("--local-config")
     worker.add_argument("--update-adapter", help="local executable for inventory and worker update directives")
     worker.add_argument("--poll-interval", type=_positive_float, default=5)
@@ -173,6 +187,10 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "worker":
         from .fleet import Worker
         return Worker(args).run()
+    if args.command == "model-server":
+        from .fleet import ModelServer
+        args.endpoint_url = endpoint_url(args.endpoint_url)
+        return ModelServer(args).run()
     if args.command == "update":
         updater.update(args.repo, args.ref, check=args.check, dry_run=args.dry_run)
         return 0
@@ -272,7 +290,14 @@ def _dispatch(args, runner):
          r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
         for r in records
     ]
-    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR"), rows)
+    header = ("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR")
+    if any(r.pr for r in records):
+        device = (locale.getlocale()[0] or "").replace("_", "-")
+        lang = resolve_language(Fleet(runner.state.root).peek().get("preferred_language"), device)
+        header += (t("pr_cli_merge", lang), t("pr_cli_pull", lang))
+        states = {key: t("pr_" + key, lang).lower() for key in ("open", "merged", "closed")}
+        rows = [(*row, states.get(r.merge_status, "-"), r.pr or "-") for row, r in zip(rows, records)]
+    _table(header, rows)
     return int(args.command == "run" and any(r.status != "review" for r in records))
 
 

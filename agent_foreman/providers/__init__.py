@@ -4,7 +4,7 @@ from .codex import CodexProvider
 from .command import CommandProvider
 from .gemini import GeminiProvider
 from .grok import GrokProvider
-from .http import OllamaProvider, OpenAICompatibleProvider, OpenRouterProvider
+from .http import ModelServerProvider, OllamaProvider, OpenAICompatibleProvider, OpenRouterProvider, WorkersAIProvider
 from .registry import ProviderRegistry
 
 __all__ = [
@@ -14,9 +14,11 @@ __all__ = [
     "CommandProvider",
     "GeminiProvider",
     "GrokProvider",
+    "ModelServerProvider",
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "OpenRouterProvider",
     "ProviderRegistry",
     "ProviderResult",
+    "WorkersAIProvider",
 ]

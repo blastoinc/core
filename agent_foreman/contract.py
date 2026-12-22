@@ -44,6 +44,8 @@ class Capabilities(TypedDict):
     health_recovery: bool
     state_sync: bool
     storage_policy: bool
+    model_servers: bool
+    workers_ai: bool
     worker_telemetry: bool
     capability_routing: bool
     browser_control: bool
@@ -79,6 +81,7 @@ def metadata() -> Metadata:
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
         component_auto_updates=True, versioned_migrations=True, crash_recovery_rollback=True,
         health_recovery=True, state_sync=True, storage_policy=True,
+        model_servers=True, workers_ai=True,
         worker_telemetry=True, capability_routing=True, browser_control=True,
         human_takeover=True, browser_stream=True,
         multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,

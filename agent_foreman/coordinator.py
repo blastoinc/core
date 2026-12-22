@@ -153,16 +153,32 @@ class Coordinator:
                              "--title", title, "--body", title)
             for job in accepted:
                 job.branch, job.pr, job.pr_head = branch, pr, head
+                job.merge_status, job.merge_commit = "open", None
             self.mark(accepted, "pr")
             return head
+
+    def finish_pr(self, pr, jobs, info):
+        if info["state"] not in ("MERGED", "CLOSED"):
+            return None
+        status = info["state"].lower()
+        commit = (info.get("mergeCommit") or {}).get("oid") if status == "merged" else None
+        # Pushed CI fixes share the PR but are not part of the scheduled task list.
+        linked = {j.task_id: j for j in self.state.all() if j.pr and j.pr == pr}
+        linked.update((j.task_id, j) for j in jobs)
+        for job in linked.values():
+            job.merge_status, job.merge_commit = status, commit
+            if job.status == "pr":
+                job.status, job.error = status, None
+            self.state.save(job)
+        return commit
 
     def check_pr(self, pr, jobs):
         fields = "state,headRefOid,statusCheckRollup,reviewDecision,comments,reviews,mergeCommit"
         info = json.loads(self.gh("view", pr, "--json", fields))
-        head = info["headRefOid"]
         if info["state"] != "OPEN":
-            self.mark(jobs, info["state"].lower())
+            self.finish_pr(pr, jobs, info)
             return
+        head = info["headRefOid"]
         if head != jobs[0].pr_head:
             return  # never merge an untested external push
         checks = [c.get("conclusion") or c.get("state") for c in info["statusCheckRollup"]]
@@ -178,13 +194,11 @@ class Coordinator:
                 and decision in (None, "", "APPROVED")):
             self.gh("merge", pr, "--" + self.config.merge_method, "--match-head-commit", head)
             merged = json.loads(self.gh("view", pr, "--json", "state,mergeCommit"))
-            if merged["state"] == "MERGED":
-                self.mark(jobs, "merged")
-                if self.config.publish_command:
-                    sha = merged["mergeCommit"]["oid"]
-                    _git(self.runner.repo, "fetch", "origin", sha)
-                    with self.runner._worktree(sha) as tree:
-                        self.command(self.config.publish_command, tree)
+            sha = self.finish_pr(pr, jobs, merged)
+            if sha and self.config.publish_command:
+                _git(self.runner.repo, "fetch", "origin", sha)
+                with self.runner._worktree(sha) as tree:
+                    self.command(self.config.publish_command, tree)
 
     def fix(self, pr, jobs, head, info):
         task_id = "fix-" + digest(pr + head)[:16]

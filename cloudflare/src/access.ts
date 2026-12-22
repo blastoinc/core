@@ -62,7 +62,7 @@ function needs(method: string, path: string, pid: string): [string, string[] | n
   if (area === "projects" && key && action === undefined) return [key, ["project:manage"]]
   if (route === "nodes" && read) return [pid, ["tasks:read"]]
   if (["nodes", "control", "sync"].includes(area)) return [pid, ["fleet:manage"]]
-  if (route === "review" || route === "github/pulls/merge") return [pid, ["tasks:write", "project:approve"]]
+  if (route === "review" || route === "github/pulls/merge" || route === "github/pulls/link") return [pid, ["tasks:write", "project:approve"]]
   if (["state", "events", "jobs", "tasks", "github"].includes(area)) return [pid, tasks]
   return [pid, null]
 }

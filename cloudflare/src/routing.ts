@@ -103,7 +103,7 @@ const count = (j: Data) => (j.prompt ?? "").split(/\s+/).filter(Boolean).length
 function rate(j: Data) {
   const prompt: string = j.prompt ?? "", length = count(j)
   if (j.kind === "plan" || length > 400) return "high"
-  const [low, medium, high] = [LOW, MEDIUM, HIGH].map((p) => [...prompt.matchAll(p)])
+  const [low, medium, high] = [LOW, MEDIUM, HIGH].map((p) => Array.from(prompt.matchAll(p)))
   const first = Math.min(prompt.length, ...[...medium, ...high].map((m) => m.index!))
   const minor = low.length && low[0].index! < first && new Set(high.map((m) => m[0].toLowerCase())).size < 2
   if (minor && length <= 80 && (j.kind ?? "code") === "code") return "low"
@@ -133,8 +133,8 @@ const billed = (model: string) => !model.endsWith(":free")
 
 function configuredCost(type: string, p: Data): string {
   if (p.cost) return p.cost
-  if (type === "ollama") return "free"
-  if (type === "openai_compatible") return "paid"
+  if (type === "ollama" || type === "model_server") return "free"
+  if (type === "openai_compatible" || type === "workers_ai") return "paid"
   if (type !== "openrouter") return "included"
   return [p.model ?? "", ...Object.values<string>(p.options?.tier_models ?? {})].some(billed) ? "paid" : "free"
 }
@@ -201,7 +201,7 @@ export function candidates(c: Data, j: Data) {
   return { primary, pool, policy: rule?.policy ?? c.policy ?? "round_robin" }
 }
 
-function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {
+export function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {
   const type = p.type ?? name, paid = configuredCost(type, p) === "paid"
   const base: { model?: string; options: Data; paid: boolean } = { model: p.model, options: p.options ?? {}, paid }
   const use = (model: string, options = base.options) =>
@@ -238,7 +238,7 @@ export function resolveRoute(c: Data, j: Data, voice: Voice = null): Route | nul
   if (j.provider && !Object.hasOwn(c.providers, j.provider)) return null
   const { primary, pool, policy } = candidates(c, j)
   const work = detectWork(j), difficulty = classify(j)
-  const options = [...new Set(pool)].map((name, index) => {
+  const options = Array.from(new Set(pool)).map((name, index) => {
     const p: Data = c.providers[name], type = p.type ?? name, run = effective(name, p, j, auto, voice)
     const secondary = !primary.includes(name)
     const served = pickTier(tierModels(type, p), difficulty) ?? (configuredCost(type, p) === "free" ? "low" : "medium")

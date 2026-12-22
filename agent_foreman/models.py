@@ -290,16 +290,16 @@ class ProviderConfig:
             raise ValueError("tier_models must map low, medium or high to model names")
         if self.included_only is None:
             self.included_only = self.cost != "paid" and self.type not in (
-                "openrouter", "openai_compatible", "ollama"
+                "openrouter", "openai_compatible", "ollama", "workers_ai", "model_server"
             )
         if self.cost is None:
             self.cost = "included"
-            if self.type == "ollama":
+            if self.type in ("ollama", "model_server"):
                 self.cost = "free"
             elif self.type == "openrouter":
                 models = (self.model or "", *tiers.values())
                 self.cost = "free" if all(m.endswith(":free") for m in models) else "paid"
-            elif self.type == "openai_compatible":
+            elif self.type in ("openai_compatible", "workers_ai"):
                 self.cost = "paid"
         if self.cost not in ("included", "free", "paid") or type(self.priority) is not int:
             raise ValueError("invalid provider cost or priority")
@@ -542,8 +542,13 @@ class JobRecord:
     depends_on: list[str] = field(default_factory=list)
     generation: int = 0  # incremented when a running attempt is interrupted
     resolved: dict[str, str] | None = None  # provider, model, family, speed and work type of the route
+    merge_status: str | None = None
+    merge_commit: str | None = None
 
     def __post_init__(self) -> None:
+        # Older job files tracked the PR state only in the job status.
+        if self.pr and self.merge_status is None:
+            self.merge_status = {"pr": "open", "merged": "merged", "closed": "closed"}.get(self.status)
         # Records saved by earlier versions have no title.
         self.title = task_title(self.prompt, self.task_id, self.title)
 

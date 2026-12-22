@@ -8,13 +8,15 @@ const en = JSON.parse(readFileSync(new URL("../../agent_foreman/locales/en.json"
 const script = html.replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").match(/<script>([\s\S]*?)<\/script>/)[1]
 
 // Run the dashboard with just enough DOM for startup and hold each POST until the test resolves it.
-function dashboard() {
+function dashboard(source = script) {
   const elements = {}
   for (const [, id] of html.matchAll(/ id="(\w+)"/g)) {
     elements[id] = { value: "", children: [], dataset: {}, append() {}, replaceChildren() {}, querySelector: () => ({ textContent: "" }), setAttribute(k, v) { this[k] = String(v) } }
   }
   const posts = []
-  runInNewContext(script, {
+  elements.workPick.children = [elements.taskProvider, elements.taskModel, elements.taskModels]
+  const context = {
+    Option: function(text, value) { return { text, value } },
     document: { addEventListener() {},
       getElementById: id => elements[id], createElement: () => ({}),
       createElementNS: () => ({ setAttribute() {}, append() {} }), querySelectorAll: () => [], querySelector: () => ({ querySelector() {}, textContent: "" }), documentElement: { classList: { toggle() {} } },
@@ -24,8 +26,9 @@ function dashboard() {
     fetch: (url, options) => new Promise(resolve => {
       if (options.method === "POST") posts.push({ path: url.pathname, body: JSON.parse(options.body), resolve })
     }),
-  })
-  return { ...elements, posts }
+  }
+  runInNewContext(source, context)
+  return { ...elements, posts, context }
 }
 
 test("OAuth starts with account scope only, even when a token is already entered", async () => {
@@ -92,3 +95,27 @@ test("Queue work preserves the draft on failure and allows retry", async () => {
   await retry
   assert.match(queueStatus.textContent, /1 task queued/)
 })
+
+const python = readFileSync(new URL("../../agent_foreman/ui.py", import.meta.url), "utf8")
+  .split("DASHBOARD_TEMPLATE = ")[1].split("<script>")[1].split("</script>")[0]
+  .replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").replace("__PRESETS__", "[]")
+
+for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
+  test(runtime + " picker edits cannot submit a pending draft twice", async () => {
+    const { context, spec, taskProvider, taskModel, send, posts } = dashboard(source)
+    context.picker("workPick", "", { provider: "codex", model: "first" })
+    spec.value = "Work"
+    spec.oninput()
+    const pending = send.onclick()
+    taskProvider.value = "model_server"
+    taskProvider.onchange()
+    taskModel.value = "second"
+    taskModel.oninput?.()
+    assert.equal(send.disabled, true)
+    await send.onclick()
+    assert.equal(posts.length, 1)
+    assert.equal(posts[0].body.model, "first")
+    posts[0].resolve(Response.json({ task_ids: ["one"] }))
+    await pending
+  })
+}

@@ -1,5 +1,7 @@
 # Blasto Core
 
+[Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
+
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
@@ -77,7 +79,7 @@ Use `approve`, `reopen`, `trash` or `restore` without a `value`. Use `move`, `ad
 
 ### Machines outside your network
 
-Each machine makes outbound HTTPS requests only. No inbound port, VPN or public worker address is required. Mint a separate token for each machine. The console shows it once and the server retains a digest bound to the first registered node ID. Protect shell history and process listings. Use `--node-id build-2` for a unique name, `--labels linux,gpu` to advertise capabilities, and `--poll-interval 5` to set idle polling. Omit `--execute` to register without taking work. **Revoke** rejects further requests and releases leases. An offline process may continue local work, but its old lease cannot submit a result.
+Each execution worker makes outbound HTTPS requests to the control plane. No inbound port, VPN or public worker address is required. Mint a separate token for each machine. The console lets you copy it once and the server retains a digest bound to the first registered node ID and role. Protect shell history and process listings. Use `--node-id build-2` for a unique name, `--labels linux,gpu` to advertise capabilities, and `--poll-interval 5` to set idle polling. Omit `--execute` to register without taking work. **Revoke** rejects further requests and releases leases. An offline process may continue local work, but its old lease cannot submit a result.
 
 Claims are atomic within a project. Heartbeats renew specific leases. Expired jobs return to the queue on the next claim, heartbeat or state read. The default TTL is 120 seconds (Worker variable `LEASE_TTL`, local `server(..., lease_ttl=120)`). Retries can repeat external side effects. Completed artifacts and human replies survive reassignment. Use separate IDs for fleet and legacy sync jobs.
 
@@ -91,6 +93,34 @@ To participate, run the worker with `--update-adapter /absolute/path/to/executab
 
 - `inventory` prints JSON such as `{"installed_versions":{"core_agent":"1.1.0","codex_cli":"1.9.0"},"worker_classes":["regular","ai"],"healthy":true}`. Use `ai:<name>` for custom AI runtime adapters.
 - `apply` reads a JSON directive on stdin after running jobs finish. Handle both `update` and `rollback`, validate components and release metadata locally, and apply components in order. A null rollback target means the component was previously absent. Make retries with the same directive ID safe. Exit zero on success and nonzero on failure. The worker reports the result and checks the installation through subsequent inventory calls.
+
+### Model Server Nodes
+
+In **Machines → Add Model Server**, choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `FOREMAN_NODE_TOKEN` already set, an example is
+
+```sh
+blasto model-server --control-plane https://core.example.org \
+  --node-id gpu-1 --backend ollama --endpoint-url https://gpu.example.org \
+  --probe-url http://127.0.0.1:11434 --max-concurrency 2 --labels gpu
+```
+
+The agent probes Ollama at `/api/tags` and `vllm`, `llamacpp` or `openai_compatible` at `/v1/models`. Omit `--probe-url` to probe the advertised endpoint. Failed probes clear the model list until recovery. The `model_server` role never claims work. Existing nodes default to `worker`.
+
+For a trusted endpoint without a reporting agent, choose **External URL** and enter its models. Workers must be able to reach the advertised URL. Use a private network or HTTPS and keep credentials out of URLs. The control plane treats external entries as available until a request fails or you revoke the entry.
+
+Choose **Model Server Nodes** in Settings and select an advertised model. Workers reserve a slot on the online server with the lowest active-to-maximum request ratio for that model. The worker sends the prompt and worktree snapshot directly to the server's `/v1/chat/completions`. A failed request puts that server on a 30-second cooldown and the worker tries the next eligible server. Blasto Core counts in-flight reservations even when discovery provides no `active_requests` field. Abandoned reservations expire after at least three minutes, allowing the inference timeout plus a minute for cleanup.
+
+### Cloudflare Workers AI and task selection
+
+In **Settings → Cloudflare Workers AI**, enter your account ID and API token, then connect. Alternatively set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as deployment secrets. The dashboard stores credentials on the control plane and shows a masked status. Disconnect removes the saved credentials. Deployment secrets remain available until you remove them.
+
+Add the **Cloudflare Workers AI** preset, choose a suggested model or type a custom ID, enable **Allow paid fallback** and save. Workers AI hosts inference, so you need no model machine. An execution worker still handles the checkout, patch or report. With control-plane credentials it sends chat requests to Blasto Core, which calls Cloudflare's account-scoped `/ai/v1/chat/completions` endpoint. Standalone runs can use the same two environment variables locally.
+
+In **New work**, keep automatic routing or choose a configured provider and optionally override the model for that submission. This also works with OpenRouter and frontier CLIs. For example, send the following to `POST /api/tasks/submit` after saving the Workers AI preset.
+
+```json
+{"kind":"research","spec":"Document the test setup","provider":"workers_ai","model":"@cf/meta/llama-3.3-70b-instruct-fp8-fast"}
+```
 
 ### Global settings and local overrides
 
@@ -277,6 +307,14 @@ For a coding job in `review` with a nonempty patch, the worker applies the patch
 For automatic PRs the worker uses its leased GitHub credential, falling back to a machine-local `GH_TOKEN` or `GITHUB_TOKEN`. Grant permission to push branches and open PRs. No GitHub CLI is required. Revoking a node stops future requests. Rotate any credentials a compromised machine may have received.
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
+
+### Link a pull request to a task
+
+In **Workers** or **Ready for Review**, select a finished fleet code task. Paste a GitHub pull request URL or enter the PR number for the task's repository, then choose **Link pull request**. If the task has no repository, use a full URL or select a repository in Settings first. Linking records the association and leaves the patch and dependency scheduling unchanged.
+
+The task shows the PR link and its last known state, **Open**, **Merged** or **Closed without merge**. Use **Refresh status** after changes on GitHub. You can also confirm a merge against the displayed head commit. A confirmed merge updates all fleet tasks linked to that PR in the current project. **Unlink** removes the association from just that task.
+
+Administrators can link or refresh with `POST /api/github/pulls/link?project=demo` and a JSON body such as `{"task_id":"checkout","repo":"team/web","number":42}`. Send `{"task_id":"checkout","number":null}` to unlink. The job detail and state APIs include `pr`, `pr_head`, `merge_status` and `merge_commit` when available.
 
 ## Blasto Core CLI
 
@@ -476,6 +514,10 @@ Add this section to a config with a configured `claude` provider.
 - Subsequent passes read checks, reviews and comments. Failed CI or requested changes
   trigger a fix job on the PR head when enabled. Fixes go through the same gates before
   pushing to the same branch. Treat review text as untrusted agent input.
+- The coordinator links each bundled task and pushed fix to its PR automatically.
+  Both dashboards and `agent-foreman status` show the link and merge status.
+  Run another coordinator pass or use `watch --coordinate --execute` to pick up a
+  merge or closure on GitHub.
 - **Automatic merging defaults to off.** With `--execute` and `auto_merge`, merging
   requires successful checks, a clear review decision and an unchanged tested head.
   Choose `squash`, `merge` or `rebase`. Optional `publish_command` runs after confirmed
@@ -1059,7 +1101,7 @@ rate-limit cooldown, authentication and credit errors use the quota cooldown,
 and a valid `Retry-After` overrides the delay.
 
 - `cost` accepts `included`, `free` or `paid`. CLI providers default to included,
-  Ollama to free, generic HTTP to paid, and OpenRouter to paid unless the model
+  Ollama and Model Server Nodes to free, Workers AI and generic HTTP to paid, and OpenRouter to paid unless the model
   ends in `:free`. These labels are routing declarations. Check billing with the
   provider before overriding them.
 - `allow_paid_fallback` defaults to `false` and excludes paid entries from both
@@ -1090,11 +1132,13 @@ and a valid `Retry-After` overrides the delay.
 | --- | --- |
 | `gemini_cli` | Sign in with the Gemini CLI. Runs `gemini -p` with optional `-m` and `--yolo`. Included mode removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`. |
 | `openrouter` | Add an OpenRouter connection or set `OPENROUTER_API_KEY` locally. Pick a model such as `qwen/qwen3-coder:free`. Defaults to `https://openrouter.ai/api/v1`. Override `HTTP-Referer` and `X-Title` in `options.headers`. |
+| `workers_ai` | Connect Cloudflare Workers AI and choose a model such as `@cf/qwen/qwen2.5-coder-32b-instruct`. |
+| `model_server` | Register a backend and select a model served by the fleet. |
 | `ollama` | Start Ollama and specify an installed model. Uses loopback port 11434 and `/v1/chat/completions` without a key. |
 | `openai_compatible` | Set `model` and `options.base_url` including any version prefix. Optionally set `options.api_key_env` to an environment variable name. |
 
-HTTP providers append `/chat/completions`, accept non-secret `headers` and a
-`timeout` in seconds under `options` (default 120, capped by the job timeout).
+HTTP providers accept a `timeout` in seconds under `options` (default 120, capped by the job timeout).
+OpenRouter, Ollama and OpenAI-compatible providers also accept non-secret `headers`.
 Keep key values out of configuration. Only use trusted endpoints and repositories.
 The model receives the prompt and up to 100 UTF-8 files (16,000 bytes each,
 64,000 bytes total). The snapshot skips hidden directories, symlinks and common

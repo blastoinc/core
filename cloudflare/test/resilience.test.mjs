@@ -116,7 +116,7 @@ test("disk and TTL boundaries", () => {
   }
 })
 
-test("Worker endpoint envelopes and authorization", async () => {
+function fleetApi() {
   const rows = new Map(), parts = []
   const sql = { exec(query, id, data) {
     if (query.startsWith("INSERT OR REPLACE INTO credentials")) rows.set(id, data)
@@ -131,12 +131,32 @@ test("Worker endpoint envelopes and authorization", async () => {
       body: JSON.stringify(body), headers: { Authorization: "Bearer " + token } }))
     assert.equal(res.status, status, path)
     const result = await res.json()
-    if (/^(nodes|tasks)\//.test(path)) return result
+    if (path === "config" || /^(nodes|tasks)\//.test(path)) return result
     assert.equal(result.ok, status === 200)
     assert.equal(result.api_version, metadata.api_version)
     assert.deepEqual(result.capabilities, metadata.capabilities)
     return result
   }
+  return { api, state: () => JSON.parse(parts.map(p => p.data).join("")) }
+}
+
+test("model reservations cover the worker inference timeout and release capacity", async () => {
+  const { api, state } = fleetApi()
+  await api("config", { providers: { model_server: { model: "coder", options: { timeout: 600 } } } }, 200, "PUT")
+  const { token } = await api("nodes/tokens", { role: "worker" })
+  await api("nodes/register", { node_id: "cpu", providers: ["model_server"] }, 200, "POST", token)
+  await api("nodes/model-server", { node_id: "gpu", endpoint_url: "https://gpu.test", backend: "ollama", models: ["coder"] })
+  const reserve = () => api("nodes/model-route", { model: "coder", timeout: 600 }, 200, "POST", token)
+  const { reservation_id } = await reserve()
+  const { started, expires } = state().reservations[reservation_id]
+  assert.ok(expires - started >= 600)
+  assert.equal((await reserve()).server, null)
+  await api("nodes/model-release", { reservation_id }, 200, "POST", token)
+  assert.equal((await reserve()).server.node_id, "gpu")
+})
+
+test("Worker endpoint envelopes and authorization", async () => {
+  const { api } = fleetApi()
   assert.equal((await api("capabilities", undefined, 200, "GET", "")).service, "core")
   await api("storage/config", undefined, 401, "GET", "wrong")
   await api("storage/config", { objects: "invalid" }, 400, "PUT")

@@ -198,3 +198,30 @@ test("an invalid callback origin leaves token setup available", async t => {
   assert.match(github.oauth_reason, /API Key/)
   await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "manual-token" } })
 })
+
+test("published PRs keep their merge status and stay unlinked after reload", async t => {
+  const request = worker(t, {}, req => Response.json(req.method === "PUT"
+    ? { merged: true, sha: "commit" }
+    : { number: 42, state: "open", merged: false, head: { sha: "head" } }))
+  const api = async (...args) => (await request(...args)).json()
+  await api("/api/connections", { provider: "github", token: "test-token" })
+  const { token } = await api("/api/nodes/tokens", {})
+  await api("/api/nodes/register", { node_id: "one", providers: ["codex"] }, { token })
+  await api("/api/tasks/submit", { id: "fix", prompt: "Fix tests" })
+  const { lease_id } = await api("/api/nodes/one/claim", {}, { token })
+  const pr_url = "https://github.com/demo/app/pull/42"
+  await api("/api/nodes/one/complete", { lease_id, status: "review", pr_url }, { token })
+  const link = { task_id: "fix", repo: "demo/app", number: 42 }
+  const job = () => api("/api/jobs/fix")
+  assert.equal((await job()).pr, pr_url)
+  assert.equal((await job()).merge_status, "open")
+  await api("/api/github/pulls/merge", { ...link, sha: "head" })
+  assert.equal((await job()).merge_status, "merged")
+  assert.equal((await job()).merge_commit, "commit")
+  await api("/api/github/pulls/link", { ...link, number: null })
+  await api("/api/github/pulls/merge", { ...link, sha: "head" })
+  assert.equal((await job()).pr, undefined)
+  assert.equal((await job()).merge_status, undefined)
+  await api("/api/github/pulls/link", link)
+  assert.equal((await job()).pr_head, "head")
+})
