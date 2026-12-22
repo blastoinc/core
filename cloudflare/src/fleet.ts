@@ -1,3 +1,5 @@
+import type { Language } from "./languages"
+import { t } from "./i18n"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
@@ -70,7 +72,7 @@ export function transition(action: string, status: string) {
   valid(actions[action].from.includes(status))
   return actions[action].to
 }
-const fail = (status: number) => Response.json({ error: "Request rejected" }, { status })
+const reject = (lang: Language) => (status: number) => Response.json({ error: t("rejected", lang) }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
 function validate(c: Data) {
   JSON.stringify(c, (k, v) => {
@@ -274,7 +276,8 @@ export class Fleet {
     return this.get("gh_app") ?? this.get("owner")?.github
   }
 
-  async connectionRequest(url: URL, request: Request, d: Data, admin: boolean) {
+  async connectionRequest(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en") {
+    const fail = reject(lang)
     const { pathname: path, origin } = url, { method } = request
     const oauth = path.match(/^\/api\/connections\/oauth\/(\w+)\/(start|callback)$/)
     if (!admin && oauth?.[2] !== "callback") return fail(401)
@@ -339,7 +342,8 @@ export class Fleet {
     return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
   }
 
-  async github(url: URL, request: Request, d: Data, admin: boolean) {
+  async github(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en") {
+    const fail = reject(lang)
     const owner: Owner | null = this.get("owner")
     const method = request.method
     const browser = url.pathname.startsWith("/auth/")
@@ -475,11 +479,11 @@ export class Fleet {
     }
   }
 
-  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data, lang: Language = "en") {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
-    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy, lang)
     if (method === "GET" || url.pathname === "/api/nodes/secrets") return response
     if (heartbeat && response?.ok) {
       const now = Date.now() / 1000
@@ -524,7 +528,9 @@ export class Fleet {
     token: string,
     digest: string,
     legacy: Data,
+    lang: Language,
   ) {
+    const fail = reject(lang)
     const path = url.pathname,
       now = Date.now() / 1000,
       ttl = Number(this.env.LEASE_TTL) || 120
@@ -690,7 +696,7 @@ export class Fleet {
       const node = nodes[name] = { node_id: name, managed: true, kind: "container", max_concurrency,
         labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
       if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
-        hint: "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker." })
+        hint: t("container_hint", lang) })
       tokens[d.tid] = { hash: d.hash, node_id: name }
       return json({ node, status: "starting" })
     }

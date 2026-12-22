@@ -14,13 +14,14 @@ authors = [{ name = "Chris Muench" }]
 dependencies = ["cryptography>=41"]
 
 [project.scripts]
+blasto = "agent_foreman.cli:main"
 agent-foreman = "agent_foreman.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["agent_foreman*"]
 
 [project.urls]
-Repository = "https://github.com/blasto333/agent-foreman"
+Repository = "https://github.com/blastoinc/core"
 
 [tool.setuptools.package-data]
-agent_foreman = ["catalog.json"]
+agent_foreman = ["catalog.json", "locales/*.json"]

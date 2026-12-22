@@ -4,7 +4,8 @@ import test from "node:test"
 import { runInNewContext } from "node:vm"
 
 const html = readFileSync(new URL("../src/ui.ts", import.meta.url), "utf8")
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
+const en = JSON.parse(readFileSync(new URL("../../agent_foreman/locales/en.json", import.meta.url)))
+const script = html.replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").match(/<script>([\s\S]*?)<\/script>/)[1]
 
 // Run the dashboard with just enough DOM for startup and hold each POST until the test resolves it.
 function dashboard() {

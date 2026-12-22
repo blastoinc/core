@@ -396,7 +396,7 @@ class QueueRunner:
             emit = events.event_sink(self.state.job_dir(task.id), task.id, record.provider, secrets.values)
             emit("error" if record.error else "result", record.error or record.status)
         if record.status == "needs_human":
-            human.notify(self.config.human_notify_command, record)
+            human.notify(self.config.human_notify_command, record, self.state.root)
         return record
 
     @staticmethod

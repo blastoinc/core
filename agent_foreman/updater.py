@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 
 from . import USER_AGENT, __version__
+from .i18n import t
 
 API = "https://api.github.com"
 ROOT = Path(__file__).resolve().parents[1]  # the checkout, or site-packages
@@ -88,11 +89,11 @@ def latest_release():
     except HTTPError as exc:
         exc.close()
         if exc.code == 404:
-            report["message"] = "No releases published yet"
+            report["message"] = t("no_releases")
         else:
-            report["error"] = f"Could not check GitHub for releases (HTTP {exc.code})"
+            report["error"] = t("release_error") + f" (HTTP {exc.code})"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        report["error"] = "Could not check GitHub for releases"
+        report["error"] = t("release_error")
     return report, tag
 
 
@@ -115,20 +116,27 @@ class SelfUpdater:
         self.state = {"state": "idle", "message": ""}
         if path.exists():
             path.unlink()
-            self.state = {"state": "succeeded", "message": f"Now running {__version__}"}
+            self.state = {"state": "succeeded", "message": "now_running", "version": __version__}
 
     @property
     def method(self):
         return "git" if (ROOT / ".git").exists() else "pip"
 
-    def check(self, refresh=False):
+    def check(self, refresh=False, lang="en"):
         if refresh or time.monotonic() >= self.expires:
             self.cached = latest_release()
             self.expires = time.monotonic() + (60 if "error" in self.cached[0] else 3600)
-        return self.cached[0] | {"method": self.method}
+        report = self.cached[0] | {"method": self.method}
+        if report.get("message"):
+            report["message"] = t("no_releases", lang)
+        if report.get("error"):
+            report["error"] = report["error"].replace(t("release_error"), t("release_error", lang), 1)
+        return report
 
-    def status(self):
-        return self.state | {"current_version": __version__}
+    def status(self, lang="en"):
+        state = self.state
+        message = t(state["message"], lang, version=state.get("version")) if state["message"] else ""
+        return {"state": state["state"], "message": message, "current_version": __version__}
 
     def start(self):
         """Begin updating. Returns False if one is running or there is nothing newer."""
@@ -137,7 +145,7 @@ class SelfUpdater:
         with self.lock:
             if not available or self.state["state"] in ("running", "restarting"):
                 return False
-            self.state = {"state": "running", "message": f"Installing {tag}"}
+            self.state = {"state": "running", "message": "installing", "version": tag}
         threading.Thread(target=self.install, args=(tag,), daemon=True).start()
         return True
 
@@ -159,13 +167,12 @@ class SelfUpdater:
             version = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, check=True, timeout=60,
                                      stdout=subprocess.PIPE, text=True).stdout.strip()
             if version == __version__:
-                self.state = {"state": "failed", "message": f"Still at {version} after updating. "
-                              "Check which branch this checkout follows."}
+                self.state = {"state": "failed", "message": "unchanged", "version": version}
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(version)
         except (OSError, ValueError, subprocess.SubprocessError):
-            self.state = {"state": "failed", "message": "Update failed. See the server log for details."}
+            self.state = {"state": "failed", "message": "update_failed"}
             return
-        self.state = {"state": "restarting", "message": f"Installed {version}, restarting"}
+        self.state = {"state": "restarting", "message": "installed", "version": version}
         self.on_installed()

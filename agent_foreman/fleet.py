@@ -26,6 +26,7 @@ from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import tier_models
 from .human import now as timestamp
+from .i18n import normalize_language, t
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
@@ -335,6 +336,15 @@ class Fleet:
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, {}, ""
         privileged = bearer or signed
+        if path == "/api/preferences" and method in ("GET", "POST"):
+            if not privileged:
+                raise Denied()
+            if method == "POST":
+                language = normalize_language(data.get("preferred_language", data.get("locale")))
+                if not language:
+                    raise ValueError("invalid language")
+                s["preferred_language"] = language
+            return {"preferred_language": s.get("preferred_language", "en")}
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
@@ -536,7 +546,7 @@ class Fleet:
                                labels=strings(data.get("labels", [])), providers=providers,
                                repo=project["primary_repo"], max_concurrency=capacity)
             return {"node": nodes[name], "status": "setup_required",
-                    "hint": "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker."}
+                    "hint": t("container_hint", s.get("preferred_language"))}
         if path == "/api/nodes/tokens":
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)

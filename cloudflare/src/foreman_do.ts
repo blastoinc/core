@@ -1,3 +1,5 @@
+import { render, t } from "./i18n"
+import { normalizeLanguage, resolveLanguage } from "./languages"
 import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -222,6 +224,9 @@ export class ForemanState extends DurableObject<Env> {
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+    const cookie = request.headers.get("Cookie")?.match(/(?:^|;\s*)blasto_language=([^;]+)/)?.[1]
+    const browser = normalizeLanguage(cookie)
+    const lang = resolveLanguage(this.fleet.get("preferred_language") ?? browser, request.headers.get("Accept-Language"))
     try {
       const digest = await hash(token)
       const owner: Owner | null = this.fleet.get("owner")
@@ -233,7 +238,8 @@ export class ForemanState extends DurableObject<Env> {
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
-        return new Response(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+        return new Response(render(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+          signed ? lang : browser ?? lang),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
@@ -244,6 +250,13 @@ export class ForemanState extends DurableObject<Env> {
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
+      if (path === "/api/preferences" && (get || post)) {
+        if (get) return Response.json({ preferred_language: lang })
+        const preferred_language = normalizeLanguage(body?.preferred_language ?? body?.locale)
+        if (!preferred_language) return Response.json({ error: t("invalid_language", lang) }, { status: 400 })
+        this.fleet.put("preferred_language", preferred_language)
+        return Response.json({ preferred_language })
+      }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
@@ -251,12 +264,12 @@ export class ForemanState extends DurableObject<Env> {
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
-        return await this.fleet.github(url, request, body, admin)
+        return await this.fleet.github(url, request, body, admin, lang)
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
-        return await this.fleet.connectionRequest(url, request, body, admin)
+        return await this.fleet.connectionRequest(url, request, body, admin, lang)
       if (path === "/api/update" || path.startsWith("/api/update/"))
-        return await this.updater.handle(url, request.method, admin)
+        return await this.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))
 
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
@@ -274,7 +287,8 @@ export class ForemanState extends DurableObject<Env> {
           admin,
           token,
           digest,
-          path === "/api/state" ? this.snapshot(prefix) : {},
+          path === "/api/state" ? { ...this.snapshot(prefix), preferred_language: lang } : {},
+          lang,
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
@@ -289,7 +303,7 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
     } catch {
-      return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
+      return Response.json({ error: t("invalid_request", lang) }, { status: 400 })
     }
   }
 

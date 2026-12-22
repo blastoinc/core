@@ -10,13 +10,14 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__, auth, human, presets, reviews
-from .connections import SecretStore, redact
+from .connections import OAUTH_REASON, SecretStore, redact
 from .events import recent
+from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
 from .fleet import Conflict, Denied, Fleet, LocalJob
 from .updater import SelfUpdater
 
 
-def format_quota_reset(iso_str, now=None):
+def format_quota_reset(iso_str, now=None, lang="en"):
     try:
         reset = datetime.fromisoformat(iso_str)
     except (TypeError, ValueError):
@@ -25,11 +26,12 @@ def format_quota_reset(iso_str, now=None):
     now = now or datetime.now(timezone.utc)
     seconds = (reset - now.replace(tzinfo=now.tzinfo or timezone.utc)).total_seconds()
     if seconds <= 0:
-        return "Reset due"
+        return t("reset_due", lang)
     minutes = int(seconds // 60)
     hours = minutes // 60
     left = f"{hours // 24}d {hours % 24}h" if hours >= 24 else f"{hours}h {minutes % 60}m"
-    return f"{left} left · resets {reset:%b} {reset.day}, {reset.hour % 12 or 12}:{reset:%M %p}"
+    when = f"{format_date(reset, lang, 'month_day')}, {format_time(reset, lang)}"
+    return t("reset", lang, left=left, when=when)
 
 
 def control(runner, action, max_jobs=None):
@@ -113,6 +115,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
         def log_message(self, *args):
             pass  # the live inspector polls frequently
 
+        def language(self, *, public=False):
+            cookie = re.search(r"(?:^|;\s*)blasto_language=([^;]+)", self.headers.get("Cookie", ""))
+            browser = normalize_language(cookie[1] if cookie else None)
+            workspace = normalize_language(fleet.peek().get("preferred_language"))
+            preferred = (browser or workspace) if public else (workspace or browser)
+            return resolve_language(preferred, self.headers.get("Accept-Language"))
+
         def send(self, body, mime="application/json", code=200, cookie=""):
             data = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(code)
@@ -133,13 +142,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                             self.headers.get("Cf-Access-Jwt-Assertion", ""))
             match self.command, path:
                 case "GET", "/api/update/check":
-                    self.send(updates.check("refresh" in self.path.partition("?")[2]))
+                    self.send(updates.check("refresh" in self.path.partition("?")[2], self.language()))
                 case "GET", "/api/update/status":
-                    self.send(updates.status())
+                    self.send(updates.status(self.language()))
                 case "POST", "/api/update":
                     if not updates.start():
                         raise Conflict()
-                    self.send(updates.status())
+                    self.send(updates.status(self.language()))
                 case _:
                     self.send({}, code=404)
 
@@ -168,10 +177,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
                 )
                 if path in ("/", "/security"):
-                    self.send(HTML if result == "dashboard" else LOGIN.replace("__MODE__", result), "text/html")
+                    page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
+                    lang = self.language(public=result not in ("dashboard", "settings"))
+                    self.send(render(page, lang), "text/html")
                     return True
                 if isinstance(result, tuple):
                     code, body, cookie = result
+                    if code == 400 and isinstance(body, dict) and "error" in body:
+                        key = "oauth_reason" if body["error"] == OAUTH_REASON else "connect_failed"
+                        body = dict(body, error=t(key, self.language()))
                     self.send(body, code=code, cookie=cookie)
                     return True
                 if isinstance(result, LocalJob):
@@ -182,12 +196,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     job = reviews.present(asdict(record), "default", result.reviews, runner.state)
                     detail = dict(job, **artifacts(directory), events=recent(directory))
                     result = redact(detail, SecretStore(runner.state.root).values(), keys=False)
+                if path == "/api/preferences" and self.command == "GET":
+                    result = {"preferred_language": self.language()}
                 if path == "/api/state" and result:
                     # Like the detail endpoint, prefer fleet results for duplicate IDs.
                     pid = result["project"]
                     exclude = {j["task_id"] for j in result["jobs"]} if pid == "default" else ()
                     local = snapshot(runner, exclude)
                     local["project"] = pid
+                    local["preferred_language"] = self.language()
                     if pid == "default":
                         local["jobs"] = [
                             reviews.present(j, pid, result["reviews"], runner.state) for j in local["jobs"]
@@ -208,7 +225,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                self.send({"error": "Invalid request or upstream failure"}, code=400)
+                key = "invalid_language" if path == "/api/preferences" else "invalid_request"
+                self.send({"error": t(key, self.language())}, code=400)
             return True
 
         def do_GET(self):
@@ -248,18 +266,20 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                 if path == "/api/control" and data.get("action") in ("pause", "resume"):
                     control(runner, data["action"])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/answer", path):
-                    human.answer(runner.state, match[1], data.get("answer"))
+                    human.answer(runner.state, match[1], data.get("answer"), lang=self.language())
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/(pause|resume|stop|delete)", path):
                     runner.state.control(match[1], match[2])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/append", path):
-                    human.append(runner.state, match[1], data.get("text"))
+                    human.append(runner.state, match[1], data.get("text"), lang=self.language())
                 else:
                     return self.send_error(404)
                 self.send({"ok": True})
             except human.NotQueued as exc:
                 self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
-                self.send({"error": str(exc)}, code=400)
+                lang = self.language()
+                detail = str(exc) if lang == "en" or self.path.endswith(("/answer", "/append")) else t("invalid_request", lang)
+                self.send({"error": detail}, code=400)
 
         do_PUT = do_PATCH = do_DELETE = do_POST
 
@@ -268,8 +288,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
     return httpd
 
 
-LOGIN = r"""<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
+LOGIN_TEMPLATE = r"""<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Blasto</title>
 <style>
 :root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
 h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
@@ -278,37 +298,61 @@ button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:60
 section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
 [hidden]{display:none!important}
 </style><body>
-<strong>Agent Foreman</strong><h1 id="title"></h1><p role="status" id="message"></p>
-<a hidden href="/#settings" id="back">← Dashboard settings</a>
+<strong>Blasto</strong>
+<select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1><p role="status" id="message"></p>
+<a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
 <form id="account" method="post">
-<label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
-<label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
-<label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
-<label hidden id="upgrade">Existing FOREMAN_API_TOKEN<input type="password" id="setupToken" autocomplete="off"></label>
+<label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
+<label><span id="passwordLabel">[[password]]</span><input id="password" type="password" required autocomplete="new-password"></label>
+<label hidden id="upgrade">[[existing_api_token]]<input type="password" id="setupToken" autocomplete="off"></label>
 <div id="options" hidden>
-<section><label><input type="checkbox" id="gh"> Enable GitHub sign-in</label>
-<div id="github" hidden>GitHub OAuth app callback URL<code id="callback"></code>
-<label>Client ID<input id="client"></label>
-<label>Client secret <small id="masked"></small><input id="secret" type="password" autocomplete="off"></label>
-<label>Allowed GitHub username<input id="user"></label></div></section>
-<section><label><input type="checkbox" id="cf"> Enable Cloudflare Access</label>
-<div id="access" hidden><label>Team domain<input id="domain" placeholder="team.cloudflareaccess.com"></label>
-<label>AUD tag<input id="aud"></label><label>Allowed email<input type="email" id="email"></label></div></section>
+<section><label><input type="checkbox" id="gh"> [[enable_github_sign_in]]</label>
+<div id="github" hidden>[[github_oauth_app_callback_url]]<code id="callback"></code>
+<label>[[client_id]]<input id="client"></label>
+<label>[[client_secret]] <small id="masked"></small><input id="secret" type="password" autocomplete="off"></label>
+<label>[[allowed_github_username]]<input id="user"></label></div></section>
+<section><label><input type="checkbox" id="cf"> [[enable_cloudflare_access]]</label>
+<div id="access" hidden><label>[[team_domain]]<input id="domain" placeholder="team.cloudflareaccess.com"></label>
+<label>[[aud_tag]]<input id="aud"></label><label>[[allowed_email]]<input type="email" id="email"></label></div></section>
 </div>
 <button id="submit"></button></form>
-<a hidden id="signin" href="/auth/github/login">Sign in with GitHub</a>
-<div id="security" hidden><form id="providers" method="post"><button>Save sign-in options</button></form>
-<section><h2>Programmatic API token</h2>For CLI clients and automation. Rotating or revoking stops the previous token immediately.
-<button id="rotate">Generate token</button><button hidden id="revoke">Revoke token</button><output id="issued"></output></section></div>
+<a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
+<div id="security" hidden><form id="providers" method="post"><button>[[save_sign_in_options]]</button></form>
+<section><h2>[[programmatic_api_token]]</h2>[[for_cli_clients_and_automation]]
+<button id="rotate">[[generate_token]]</button><button hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
 <script>
+const messages=__MESSAGES__, locale='__LOCALE__'
+function t(key,vars={}){
+  return (messages[key]??key).replace(/\{\{(\w+)\}\}/g,(_,name)=>vars[name])
+}
+const language=document.getElementById('language')
+language.value=document.documentElement.lang
+language.onchange=async()=>{
+  const preferred_language=language.value
+  language.disabled=true
+  try{
+    if(!document.documentElement.dataset.mode||document.documentElement.dataset.mode==='settings'){
+      const response=await fetch('/api/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({preferred_language})})
+      if(!response.ok)throw Error(t('invalid_request'))
+    }
+    document.cookie='blasto_language='+preferred_language+'; Path=/; Max-Age=31536000; SameSite=Lax'
+    location.reload()
+  }catch{
+    language.disabled=false
+    language.value=document.documentElement.lang
+    document.getElementById('error')?.replaceChildren(t('invalid_request'))
+    document.getElementById('message')?.replaceChildren(t('invalid_request'))
+  }
+}
 const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
-$('title').textContent=settings?'Auth & Security':setup?'Set up Agent Foreman':'Sign in'
-$('submit').textContent=settings?'Update username and password':setup?'Create owner':'Sign in'
+$('title').textContent=settings?t('auth_security'):setup?t('set_up_blasto'):t('sign_in')
+$('submit').textContent=settings?t('update_username_and_password'):setup?t('create_owner'):t('sign_in')
 $('signin').hidden=mode!=='github'
 $('upgrade').hidden=!($('setupToken').required=mode==='protected')
 $('old').hidden=!($('current').required=settings)
-if(settings)$('passwordLabel').textContent='New password'
+if(settings)$('passwordLabel').textContent=t('new_password')
 if(!settings&&!setup)$('password').autocomplete='current-password'
 $('callback').textContent=location.origin+'/auth/github/callback'
 $('options').hidden=!settings&&!setup
@@ -331,7 +375,7 @@ function options(){
 async function request(path,data){
   $('message').textContent=''
   const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
-  if(!res.ok)throw Error(({401:'Check your credentials or sign in again.',403:'Check the current password and site origin.',409:'Settings changed. Reload the page.'})[res.status]||'Check the fields and try again.')
+  if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
 }
 function action(element,fn){
@@ -351,7 +395,7 @@ action($('account'),async()=>{
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })
 function tokenStatus(active){
-  $('rotate').textContent=active?'Rotate token':'Generate token'
+  $('rotate').textContent=active?t('rotate_token'):t('generate_token')
   $('revoke').hidden=!active
 }
 if(settings){
@@ -363,7 +407,7 @@ if(settings){
     if(github){
       $('client').value=github.id
       $('user').value=github.user
-      $('masked').textContent='•••• saved · leave blank to keep'
+      $('masked').textContent=t('saved_leave_blank_to_keep')
     }
     $('cf').checked=!!access
     if(access)for(const key of ['domain','aud','email'])$(key).value=access[key]
@@ -375,16 +419,15 @@ if(settings){
   for(const id of ['rotate','revoke'])action($(id),async()=>{
     const {token}=await request('/api/auth/token',{revoke:id==='revoke'})
     tokenStatus(!!token)
-    $('issued').textContent=token?'Copy now. Shown only once. '+token:'Revoked'
+    $('issued').textContent=token?t('copy_now_shown_only_once')+token:t('revoked')
   })
 }
 </script></body></html>
 """
 
-
-HTML = r"""<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Foreman</title>
+DASHBOARD_TEMPLATE = r"""<!doctype html>
+<html lang="__LANG__" dir="ltr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blasto</title>
 <style>
 :root{color-scheme:light;--bg:#f7f6f2;--card:#fffefa;--ink:#302d29;--muted:#716e68;--line:#dedbd4;--accent:#ad4828;--blue:#315d99;--good:#10734f;--bad:#bc3438}
 :root.dark{color-scheme:dark;--bg:#1f1e1d;--card:#282725;--ink:#eeeae3;--muted:#b2aba1;--line:#45413d;--accent:#f29a75;--blue:#a0cafa;--good:#70dbab;--bad:#ff9393}
@@ -473,148 +516,174 @@ button:disabled{opacity:.55;cursor:default}
   #reviewFilters select{flex-basis:110px}#reviewActions button{padding:7px;font-size:14px}
 }
 </style>
-<header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
-<select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
-<button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
+<header><button id="menu" aria-label="[[menu]]">☰</button><strong>Blasto</strong>
+<select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
+<select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
+<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
-<button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
-<button>Ready for Review <span class="badge" id="reviewBadge">0</span></button><button>AI Usage &amp; Load</button><button>Machines</button><button>Settings</button></nav>
+<button class="selected">[[workers]]</button><button>[[needs_your_input]] <span class="badge" id="badge">0</span></button>
+<button>[[ready_for_review]] <span class="badge" id="reviewBadge">0</span></button><button>[[ai_usage_load]]</button><button>[[machines]]</button><button>[[settings]]</button></nav>
 <div>
-<article id="quick"><button id="dismiss">Dismiss</button><h2>Quick Start</h2>
-<ol><li>Connect GitHub in Settings or paste your spec or repo URL below.</li>
-<li>Click Add Machine in Machines and paste one command on your laptop or VM.</li>
-<li>Click Start if paused and answer questions in Needs Your Input.</li></ol></article>
-<section id="submit"><article><h2>New work</h2>
-<textarea id="spec" placeholder="Paste Markdown, a spec URL or a JSON array of tasks"></textarea>
-<div class="row"><label>Depends on <input id="dependsOn" list="taskIds" placeholder="Task IDs, comma-separated" size="26"></label>
+<article id="quick"><button id="dismiss">[[dismiss]]</button><h2>[[quick_start]]</h2>
+<ol><li>[[connect_github_in_settings_or]]</li>
+<li>[[click_add_machine_in_machines]]</li>
+<li>[[click_start_if_paused_and]]</li></ol></article>
+<section id="submit"><article><h2>[[new_work]]</h2>
+<textarea id="spec" placeholder="[[paste_markdown_a_spec_url]]"></textarea>
+<div class="row"><label>[[depends_on]] <input id="dependsOn" list="taskIds" placeholder="[[task_ids_comma_separated]]" size="26"></label>
 <datalist id="taskIds"></datalist>
-<label><input type="checkbox" id="serial"> Run JSON tasks in order</label></div>
-<div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
-<span class="row" id="workPick"></span><small id="target">Current checkout</small><button id="send" class="primary" disabled>Queue work</button>
+<label><input type="checkbox" id="serial"> [[run_json_tasks_in_order]]</label></div>
+<div class="row"><select aria-label="[[type_of_work]]" id="kind"><option value="code">[[code_change]]</option><option value="research">[[research_memo]]</option><option value="plan">[[plan]]</option></select>
+<span class="row" id="workPick"></span><small id="target">[[current_checkout]]</small><button id="send" class="primary" disabled>[[queue_work]]</button>
 <span id="queueStatus" role="status"></span></div></article></section>
 <article id="inbox" hidden>
-<div class="row"><div class="row" id="reviewTabs" role="group" aria-label="Review status">
-<button data-view="ready" data-icon="inbox" aria-pressed="true">Ready <span class="badge" id="readyCount"></span></button>
-<button data-view="cleared" data-icon="cleared" aria-pressed="false">Cleared <span class="badge" id="clearedCount"></span></button>
-<button data-view="trash" data-icon="trash" aria-pressed="false">Trash <span class="badge" id="trashCount"></span></button>
+<div class="row"><div class="row" id="reviewTabs" role="group" aria-label="[[review_status]]">
+<button data-view="ready" data-icon="inbox" aria-pressed="true">[[ready]] <span class="badge" id="readyCount"></span></button>
+<button data-view="cleared" data-icon="cleared" aria-pressed="false">[[cleared]] <span class="badge" id="clearedCount"></span></button>
+<button data-view="trash" data-icon="trash" aria-pressed="false">[[trash]] <span class="badge" id="trashCount"></span></button>
 </div><button id="approveAll" data-icon="checks" hidden><span></span></button></div>
 <div class="row" id="reviewFilters">
-<label data-icon="search"><input id="search" type="search" aria-label="Search work" placeholder="Search work, IDs or repos"></label>
-<select id="folderFilter" aria-label="Filter by folder"></select><select id="labelFilter" aria-label="Filter by label"></select>
-<button id="resetFilters" hidden>Reset filters</button></div>
-<div class="row" id="batch" hidden><strong id="batchCount"></strong><button id="deselect">Deselect</button></div>
-<p id="reviewNotice" role="status" hidden><span></span><button id="undo">Undo</button></p></article>
+<label data-icon="search"><input id="search" type="search" aria-label="[[search_work]]" placeholder="[[search_work_ids_or_repos]]"></label>
+<select id="folderFilter" aria-label="[[filter_by_folder]]"></select><select id="labelFilter" aria-label="[[filter_by_label]]"></select>
+<button id="resetFilters" hidden>[[reset_filters]]</button></div>
+<div class="row" id="batch" hidden><strong id="batchCount"></strong><button id="deselect">[[deselect]]</button></div>
+<p id="reviewNotice" role="status" hidden><span></span><button id="undo">[[undo]]</button></p></article>
 <article id="emptyReview" hidden><h2></h2><p></p></article>
-<section id="work"><main id="panes"><aside><h2 id="listTitle">Workers</h2>
-<div id="selection" hidden><label><input type="checkbox" id="selectAll"> Select all</label><small id="resultCount"></small></div>
-<div id="jobs"></div><small id="shortcuts" hidden>J / K to navigate · X to select</small></aside>
-<article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
+<section id="work"><main id="panes"><aside><h2 id="listTitle">[[workers]]</h2>
+<div id="selection" hidden><label><input type="checkbox" id="selectAll"> [[select_all]]</label><small id="resultCount"></small></div>
+<div id="jobs"></div><small id="shortcuts" hidden>[[j_k_to_navigate_x]]</small></aside>
+<article><div class="row"><h2 id="title">[[select_a_job]]</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
 <small id="routing"></small>
 <div class="row" id="actions"></div>
-<div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
+<div id="thinking" hidden>[[thinking]]</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
-<button data-action="approve" data-icon="check" class="approve" title="Mark as cleared in this dashboard">Approve</button>
-<button data-action="reopen" data-icon="restore">Reopen</button>
-<button data-action="restore" data-icon="restore">Restore</button>
-<button data-action="move" data-icon="folder">Move</button>
-<button data-action="labels" data-icon="label">Labels</button>
-<button data-action="trash" data-icon="trash" class="minus">Trash</button>
+<button data-action="approve" data-icon="check" class="approve" title="[[mark_as_cleared_in_this]]">[[approve]]</button>
+<button data-action="reopen" data-icon="restore">[[reopen]]</button>
+<button data-action="restore" data-icon="restore">[[restore]]</button>
+<button data-action="move" data-icon="folder">[[move]]</button>
+<button data-action="labels" data-icon="label">[[labels]]</button>
+<button data-action="trash" data-icon="trash" class="minus">[[trash]]</button>
 </div></div>
-<form id="answerForm" hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
-<form hidden id="appendForm"><textarea id="appendText" required aria-label="Additional instructions" placeholder="Add instructions before this task starts"></textarea><button>Append to task</button></form>
-<h3 id="activityTitle">Live activity</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
-<section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
-<section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
-<section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
-<button id="container">Add Cloudflare Container Worker</button></article>
+<form id="answerForm" hidden><p id="question"></p><div id="options"></div><input required placeholder="[[your_answer]]"><button>[[answer]]</button></form>
+<form hidden id="appendForm"><textarea id="appendText" required aria-label="[[additional_instructions]]" placeholder="[[add_instructions_before_this_task]]"></textarea><button>[[append_to_task]]</button></form>
+<h3 id="activityTitle">[[live_activity]]</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
+<section hidden id="review"><article><button id="pulls">[[inspect_pull_requests]]</button><div id="prs"></div></article></section>
+<section hidden id="usage"><h2>[[ai_usage_load]]</h2><div id="metrics"></div></section>
+<section hidden id="machines"><article class="row"><strong>[[worker_fleet]]</strong><button class="primary" id="join">[[add_machine]]</button>
+<button id="container">[[add_cloudflare_container_worker]]</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
-<article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
+<article class="row"><a href="/security">[[auth_security]]</a><button id="logout">[[sign_out]]</button></article>
 <article id="vault">
-<div class="row"><h2>Connections &amp; Secrets</h2>
-<button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
-<small>Workers use the default account for each service when available, otherwise the first account in scope.</small>
+<div class="row"><h2>[[connections_secrets]]</h2>
+<button id="newSecret" disabled>[[custom_secret]]</button><button class="primary" id="newConnection" disabled>[[add_connection]]</button></div>
+<small>[[workers_use_the_default_account]]</small>
 <div class="row" id="vaultFilters">
-<select id="category" aria-label="Filter by category"><option value="">All categories</option></select>
-<input id="connectionSearch" type="search" aria-label="Search connections and secrets" placeholder="Search connections and secrets"></div>
+<select id="category" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
+<input id="connectionSearch" type="search" aria-label="[[search_connections_and_secrets]]" placeholder="[[search_connections_and_secrets]]"></div>
 <div id="accounts"></div><small id="vaultStatus" role="status"></small>
 </article>
-<article><h2>Project</h2>
-<div class="row" id="repoSettings"><label>GitHub account <select id="githubAccount"></select></label>
-<label>Repository <select id="repo"><option value="">Current checkout</option></select></label>
+<article><h2>[[project]]</h2>
+<div class="row" id="repoSettings"><label>[[github_account]] <select id="githubAccount"></select></label>
+<label>[[repository]] <select id="repo"><option value="">[[current_checkout]]</option></select></label>
 <small id="repoStatus" role="status"></small></div>
-<div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
+<div class="row"><label>[[max_active_tasks]] <input id="projectCap" type="number" min="1" step="1" placeholder="[[no_limit]]"></label>
 <span class="row" id="projectPick"></span>
-<button id="saveProject">Save project model and limit</button> <small id="projectSaved" role="status"></small></div>
-<p>Limits how many of this project's fleet tasks run at once across all machines. Leave blank for no limit.</p>
-<p>The project model applies to new work unless the task picks its own.</p></article>
-<article><h2>Global AI Config</h2><div class="row">
-<label>Routing <select id="policy"><option value="round_robin">Take turns</option><option value="least_busy">Least busy</option><option value="weighted">Weighted</option></select></label>
-<label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
-<label>Prefer <select id="preferred"></select></label>
-<label><input type="checkbox" id="included"> Subscription CLI only</label>
-<label><input type="checkbox" id="paid"> Allow paid fallback</label>
-<label><input type="checkbox" id="autoPick"> Auto-pick model &amp; family by difficulty and usage</label>
-<label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
-<p><small>Auto-pick ranks the providers a task may use and sets the model per job. Routes and Prefer still limit the choice. Update every worker before turning it on.</small></p>
-<details id="catalog"><summary>Popular Provider Presets</summary><div class="row">
-<select id="presetGroup" aria-label="Preset category"><option value="">All</option><option value="subscription_cli">Subscription CLI</option><option value="cloud_api">Cloud API</option><option value="self_hosted">Self-hosted</option></select>
-<input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
-<details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
-<article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
-<div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
-<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
+<button id="saveProject">[[save_project_model_and_limit]]</button> <small id="projectSaved" role="status"></small></div>
+<p>[[limits_how_many_of_this]]</p>
+<p>[[the_project_model_applies_to]]</p></article>
+<article><h2>[[global_ai_config]]</h2><div class="row">
+<label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
+<label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
+<label>[[prefer]] <select id="preferred"></select></label>
+<label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
+<label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
+<label><input type="checkbox" id="autoPick"> [[auto_pick_model_family_by]]</label>
+<label><input type="checkbox" id="autoPr"> [[auto_open_github_prs_auto]]</label></div>
+<p><small>[[auto_pick_ranks_the_providers]]</small></p>
+<details id="catalog"><summary>[[popular_provider_presets]]</summary><div class="row">
+<select id="presetGroup" aria-label="[[preset_category]]"><option value="">[[all]]</option><option value="subscription_cli">[[subscription_cli]]</option><option value="cloud_api">[[cloud_api]]</option><option value="self_hosted">[[self_hosted]]</option></select>
+<input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
+<details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
+<p><button class="primary" id="save">[[save_settings]]</button> <small id="saved"></small></p></article>
+<article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
+<div class="row"><button id="updateCheck">[[check_for_updates]]</button><button class="primary" id="updateStart" disabled>[[update_control_plane]]</button>
+<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
-<h2 id="connectionTitle">Add Connection</h2>
-<label>Service<select id="service"></select></label>
-<label id="secretNameLabel">Environment variable<input id="secretName" placeholder="MY_API_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*" spellcheck="false"></label>
-<label><span id="labelCaption">Account label</span><input id="accountLabel" maxlength="100"></label>
-<label>Project scope<input id="connectionProjects" required list="projectIds" spellcheck="false">
-<small>Enter comma-separated project IDs or * for all current and future projects.</small></label>
+<h2 id="connectionTitle">[[add_connection]]</h2>
+<label>[[service]]<select id="service"></select></label>
+<label id="secretNameLabel">[[environment_variable]]<input id="secretName" placeholder="MY_API_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*" spellcheck="false"></label>
+<label><span id="labelCaption">[[account_label]]</span><input id="accountLabel" maxlength="100"></label>
+<label>[[project_scope]]<input id="connectionProjects" required list="projectIds" spellcheck="false">
+<small>[[enter_comma_separated_project_ids]]</small></label>
 <datalist id="projectIds"></datalist>
-<label class="row" id="defaultLabel"><input id="defaultAccount" type="checkbox">Use as default for this service</label>
+<label class="row" id="defaultLabel"><input id="defaultAccount" type="checkbox">[[use_as_default_for_this]]</label>
 <button type="button" id="connectionOAuth" hidden></button>
-<h3 id="authMode">API Key / Token</h3>
+<h3 id="authMode">[[api_key_token]]</h3>
 <small id="oauthReason"></small><small id="serviceHint"></small>
 <div id="credentials"></div>
 <p class="minus" role="alert" id="connectionError"></p>
-<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button>
-<button class="primary" id="saveConnection">Save connection</button></div>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button>
+<button class="primary" id="saveConnection">[[save_connection]]</button></div>
 </form></dialog>
-<dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
-Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
-<dialog id="newProject"><h2>New Project</h2><form id="projectForm">
-<label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
-<label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
-<label>Tasks URL (optional)<input id="tasksUrl" type="url"></label>
-<div>Default model<span class="row" id="createPick"></span></div>
-<label>Max active tasks (optional)<input id="newProjectCap" type="number" min="1" step="1" placeholder="No limit"></label>
-<div class="row"><button class="primary">Create project</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
-<dialog id="cloud"><h2>Add Cloudflare Container Worker</h2>
-<p class="caution">Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.</p>
-<form id="cloudForm"><label>Worker name<input id="nodeName" required placeholder="cloud-1"></label>
-<label>Parallel jobs<input id="capacity" type="number" min="1" required value="1"></label>
-<label>API providers from Settings<input id="cloudProviders" list="apiProviders" required placeholder="openrouter_free, openai_compatible"></label>
+<dialog id="modal"><h2>[[add_machine]]</h2>[[install_blasto_open_your_repository]] <pre>codex login</pre>[[or]]<pre>claude auth login</pre>
+[[run_this_once_only_secret]]<pre id="command"></pre><button id="copy">[[copy_command]]</button> <button id="close">[[done]]</button></dialog>
+<dialog id="newProject"><h2>[[new_project_alt]]</h2><form id="projectForm">
+<label>[[name]]<input id="projectName" required></label><label>[[project_id]]<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
+<label>[[repositories_primary_first]]<input id="repos" required placeholder="owner/api, owner/web"></label>
+<label>[[tasks_url_optional]]<input id="tasksUrl" type="url"></label>
+<div>[[default_model]]<span class="row" id="createPick"></span></div>
+<label>[[max_active_tasks_optional]]<input id="newProjectCap" type="number" min="1" step="1" placeholder="[[no_limit]]"></label>
+<div class="row"><button class="primary">[[create_project]]</button><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button></div></form></dialog>
+<dialog id="cloud"><h2>[[add_cloudflare_container_worker]]</h2>
+<p class="caution">[[cloudflare_containers_are_ephemeral_and]]</p>
+<form id="cloudForm"><label>[[worker_name]]<input id="nodeName" required placeholder="cloud-1"></label>
+<label>[[parallel_jobs]]<input id="capacity" type="number" min="1" required value="1"></label>
+<label>[[api_providers_from_settings]]<input id="cloudProviders" list="apiProviders" required placeholder="openrouter_free, openai_compatible"></label>
 <datalist id="apiProviders"></datalist>
-<small>Save provider presets and add API keys in Settings under Connections &amp; Secrets first. Uses the project's primary public repository.</small>
-<label>Labels<input id="nodeLabels" placeholder="linux, cloud"></label>
-<div class="row"><button class="primary">Add worker</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
+<small>[[save_provider_presets_and_add]]</small>
+<label>[[labels]]<input id="nodeLabels" placeholder="linux, cloud"></label>
+<div class="row"><button class="primary">[[add_worker]]</button><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button></div></form></dialog>
 <dialog id="reviewDialog" aria-labelledby="actionTitle"><form id="reviewForm">
 <h2 id="actionTitle"></h2><p id="actionSummary"></p>
 <div id="choices"></div><label id="nameLabel"><span></span><input id="reviewName" required autocomplete="off"></label>
-<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary" id="applyAction"></button></div>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="primary" id="applyAction"></button></div>
 </form></dialog>
 <script>
+const messages=__MESSAGES__, locale='__LOCALE__'
+function t(key,vars={}){
+  return (messages[key]??key).replace(/\{\{(\w+)\}\}/g,(_,name)=>vars[name])
+}
+const language=document.getElementById('language')
+language.value=document.documentElement.lang
+language.onchange=async()=>{
+  const preferred_language=language.value
+  language.disabled=true
+  try{
+    if(!document.documentElement.dataset.mode||document.documentElement.dataset.mode==='settings'){
+      const response=await fetch('/api/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({preferred_language})})
+      if(!response.ok)throw Error(t('invalid_request'))
+    }
+    document.cookie='blasto_language='+preferred_language+'; Path=/; Max-Age=31536000; SameSite=Lax'
+    location.reload()
+  }catch{
+    language.disabled=false
+    language.value=document.documentElement.lang
+    document.getElementById('error')?.replaceChildren(t('invalid_request'))
+    document.getElementById('message')?.replaceChildren(t('invalid_request'))
+  }
+}
 const $=id=>document.getElementById(id), form=$('answerForm'), input=form.querySelector('input')
 const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
 let selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
-const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
+const nodeLabels={online:t('online'),offline:t('offline'),stale:t('stale')}
+const metricLabels={completed:t('completed'),failed:t('failed'),fallbacks:t('fallbacks'),rate_limits:t('rate_limits')}
+const labels={running:t('working'),waiting:t('queued'),needs_human:t('waiting_for_you'),review:t('ready_for_review'),completed:t('ready_for_review'),blocked:t('blocked'),paused:t('paused'),stopped:t('stopped')}
 const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function showJobTitle(el,j,...details){
@@ -622,7 +691,7 @@ function showJobTitle(el,j,...details){
   el.textContent=title
   add(el,'small',[title!==j.task_id&&j.task_id,...details].filter(Boolean).join(' · '))
 }
-function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?'☀ Light':'☾ Dark'}
+function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?t('light'):t('dark')}
 theme(localStorage.theme?localStorage.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)
 $('theme').onclick=()=>{theme(!document.documentElement.classList.contains('dark'));localStorage.theme=document.documentElement.className||'light'}
 $('quick').hidden=!!localStorage.dismiss
@@ -637,10 +706,10 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
-  if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
-  if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
-  if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
-  if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
+  if(r.status===409&&path==='update')throw Object.assign(Error(t('already_up_to_date_or')),{status:r.status})
+  if(r.status===409 && path==='review')throw Object.assign(Error(t('work_changed_nothing_was_updated')),{status:r.status})
+  if(r.status===409)throw Object.assign(Error(t('not_saved_the_task_already')),{status:r.status})
+  if(!r.ok)throw Object.assign(Error(t('request_failed',{status:r.status})),{status:r.status})
   $('error').textContent=''
   return path==='events'?r.body:r.json()
 }
@@ -655,13 +724,13 @@ Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   if(i===2){view='ready';clearFilters();$('approveAll').hidden=$('reviewNotice').hidden=true}
   for(const x of $('nav').children)x.classList.toggle('selected',x===b)
   for(const [key,on] of Object.entries({submit:i===0,work:i<2,review:i===2,usage:i===3,machines:i===4,settings:i===5}))$(key).hidden=!on
-  $('listTitle').textContent=['Workers','Needs Your Input','Ready for Review'][i]||''
+  $('listTitle').textContent=[t('workers'),t('needs_your_input'),t('ready_for_review')][i]||''
   if(i===5)await settings()
   await refresh()
 })
 async function control(id,action,status){
-  const warning=action==='delete'?'Delete '+id+' and its saved output? Tasks that depend on it will stay queued.':
-    status==='running'?'Interrupt '+id+'? The current attempt will be lost.':''
+  const warning=action==='delete'?t('confirm_delete',{id}):
+    status==='running'?t('confirm_interrupt',{id}):''
   if(warning&&!confirm(warning))return
   await api('jobs/'+id+'/'+action,{})
   if(action==='delete'&&selected===id)selected=''
@@ -674,7 +743,7 @@ async function inspect(id){
     $('single').hidden=$('reviewMeta').hidden=$('reviewStatus').hidden=true
     lastJob=''
     for(const key of ['actions','activity','artifact','promptText'])$(key).replaceChildren()
-    $('title').textContent=id||'No jobs here yet'
+    $('title').textContent=id||t('no_jobs_here_yet')
     form.hidden=$('appendForm').hidden=$('thinking').hidden=$('activityTitle').hidden=true
   }
   selected=id
@@ -692,7 +761,7 @@ async function inspect(id){
     inspected=j
     $('reviewStatus').hidden=false
     $('reviewStatus').dataset.status=view
-    $('reviewStatus').textContent=view==='trash'?'From '+(j.review.cleared?'Cleared':'Ready'):statusText(j)
+    $('reviewStatus').textContent=view==='trash'?t('from')+(j.review.cleared?t('cleared'):t('ready')):statusText(j)
     $('reviewMeta').textContent=[j.node_id||j.stream,...ran].filter(Boolean).join(' · ')
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
@@ -700,9 +769,9 @@ async function inspect(id){
   $('routing').textContent=j.routing_reason||''
   $('actions').replaceChildren()
   for(const action of [...taskActions[j.status]||[],'delete'])
-    add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
+    add($('actions'),'button',({pause:t('pause_task'),resume:t('resume_task'),stop:t('stop_task'),delete:t('delete_task')})[action]).onclick=()=>control(id,action,j.status)
   $('thinking').hidden=j.status!=='running'
-  $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
+  $('promptText').textContent=(j.depends_on?.length?t('depends_on_alt')+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>t('added_note')+a.text).join('')
   $('appendForm').hidden=j.status!=='waiting'
   if($('appendForm').dataset.job!==id){$('appendForm').dataset.job=id;$('appendText').value=''}
   const log=$('activity'), open=Array.from(log.children,x=>x.open)
@@ -710,31 +779,31 @@ async function inspect(id){
   for(const [i,e] of (j.events||[]).entries()){
     if(['thinking','command','tool_call','file_edit'].includes(e.type)){
       const row=add(log,'details',''), thought=e.type==='thinking'
-      add(row,'summary',thought?'Thinking':'Tool / Command · '+String(e.data?.input?.file_path||e.data?.input?.command||e.summary).slice(0,110))
+      add(row,'summary',thought?t('thinking_alt'):t('tool_command')+String(e.data?.input?.file_path||e.data?.input?.command||e.summary).slice(0,110))
       add(row,'pre',thought?e.summary:JSON.stringify(e.data,null,2))
       row.open=open[i]||false
     }else add(log,'p',e.summary)
   }
   if(j.error)add(log,'pre',j.error).className='minus'
   $('activityTitle').hidden=reviewing&&!log.childElementCount
-  $('activityTitle').textContent=reviewing?'Activity':'Live activity'
+  $('activityTitle').textContent=reviewing?t('activity'):t('live_activity')
   const out=$('artifact');out.replaceChildren()
   if(reviewing)$('activityTitle').before(out)
   else log.after(out)
   if(typeof j.pr_url==='string'&&j.pr_url.startsWith('https://github.com/'))
-    add(out,'a','View PR').href=j.pr_url
-  if(j.pr_error)add(out,'pre',j.pr_error).className='minus'
+    add(out,'a',t('view_pr')).href=j.pr_url
+  if(j.pr_error)add(out,'pre',t('pr_error')).className='minus'
   if(j.patch){
-    if(reviewing)add(out,'h3','Patch')
+    if(reviewing)add(out,'h3',t('patch'))
     const diff=add(out,'pre','')
     for(const line of j.patch.split('\n'))add(diff,'span',line+'\n').className=({'+':'plus','-':'minus','@':'hunk'})[line[0]]||''
   }
   if(j.report)for(const l of j.report.split('\n'))add(out,/^#/.test(l)?'h3':/^[-*] /.test(l)?'li':'p',l.replace(/^(#+|[-*]) /,''))
   if(j.tasks){
-    if(reviewing)add(out,'h3','Plan')
+    if(reviewing)add(out,'h3',t('plan'))
     add(out,'pre',j.tasks)
   }
-  if(reviewing&&!out.childElementCount)add(out,'p','No patch, memo or plan attached.')
+  if(reviewing&&!out.childElementCount)add(out,'p',t('no_patch_memo_or_plan'))
   form.hidden=j.status!=='needs_human'
   const q=j.human_question||{}
   if(!form.hidden && asked!==id+q.asked_at){
@@ -748,8 +817,8 @@ async function inspect(id){
 let view='ready', reviewJobs=[], shown=[], inspected=null, lastList='', saving=false, noticeTimer
 const checked=new Map()
 const reviewView=j=>j.review.trashed?'trash':j.review.cleared?'cleared':'ready'
-const statusText=j=>j.review?.cleared?'Cleared':labels[j.status]||j.status
-const itemCount=n=>n+(n===1?' item':' items')
+const statusText=j=>j.review?.cleared?t('cleared'):labels[j.status]||j.status
+const itemCount=n=>n+(n===1?t('item'):t('items'))
 const icons={
   inbox:'M3 13l4-9h10l4 9v7H3z M3 13h5l2 3h4l2-3h5',
   check:'M4 12l5 5L20 6',checks:'M1 12l5 5L17 6 M11 16l2 2L23 8',
@@ -810,8 +879,8 @@ function renderInbox(){
     tab.setAttribute('aria-pressed',key===view)
     $(key+'Count').textContent=reviewJobs.filter(j=>reviewView(j)===key).length
   }
-  filterOptions($('folderFilter'),'All folders','Unfiled',reviewJobs.map(j=>j.review.folder))
-  filterOptions($('labelFilter'),'All labels','Unlabeled',reviewJobs.flatMap(j=>j.review.labels))
+  filterOptions($('folderFilter'),t('all_folders'),t('unfiled'),reviewJobs.map(j=>j.review.folder))
+  filterOptions($('labelFilter'),t('all_labels'),t('unlabeled'),reviewJobs.flatMap(j=>j.review.labels))
   const query=$('search').value.trim().toLowerCase(),folder=$('folderFilter').value,label=$('labelFilter').value
   const filtered=!!(query||folder||label)
   $('resetFilters').hidden=!filtered
@@ -827,16 +896,16 @@ function renderInbox(){
   $('work').hidden=!count
   $('emptyReview').hidden=!!count
   if(!count){
-    const [title,description]=filtered?['No matching work','Try a different search or reset your filters.']:{
-      ready:['All caught up','New patches, memos and plans will appear here.'],
-      cleared:['No cleared work yet','Approve work in Ready to move it here.'],
-      trash:['Trash is empty','Work you move to Trash can be restored here.']
+    const [title,description]=filtered?[t('no_matching_work'),t('try_a_different_search_or')]:{
+      ready:[t('all_caught_up'),t('new_patches_memos_and_plans')],
+      cleared:[t('no_cleared_work_yet'),t('approve_work_in_ready_to')],
+      trash:[t('trash_is_empty'),t('work_you_move_to_trash')]
     }[view]
     $('emptyReview').querySelector('h2').textContent=title
     $('emptyReview').querySelector('p').textContent=description
   }
   $('resultCount').textContent=itemCount(count)
-  $('approveAll').querySelector('span').textContent=(filtered?'Approve matches':'Approve all')+' ('+count+')'
+  $('approveAll').querySelector('span').textContent=(filtered?t('approve_matches'):t('approve_all'))+' ('+count+')'
   // A live refresh must never expand a selection or select a replacement result.
   const versions=new Map(shown.map(j=>[j.task_id,j.review.version]))
   for(const [id,version] of checked)if(versions.get(id)!==version)checked.delete(id)
@@ -852,7 +921,7 @@ function renderInbox(){
 function reviewRow(j){
   const row=add($('jobs'),'div',''),check=add(row,'input',''),button=add(row,'button','')
   row.className='reviewRow'
-  check.type='checkbox';check.setAttribute('aria-label','Select '+j.task_id)
+  check.type='checkbox';check.setAttribute('aria-label',t('select')+j.task_id)
   check.onchange=()=>{
     if(check.checked)checked.set(j.task_id,j.review.version)
     else checked.delete(j.task_id)
@@ -861,7 +930,7 @@ function reviewRow(j){
   button.onclick=()=>openReview(j.task_id)
   const heading=add(button,'div','')
   heading.className='row';add(heading,'b',j.task_id)
-  add(heading,'small',({research:'Memo',plan:'Plan',code:'Code'})[j.kind]||j.kind||'')
+  add(heading,'small',({research:t('memo'),plan:t('plan'),code:t('code')})[j.kind]||j.kind||'')
   add(button,'span',j.prompt).className='snippet'
   const {folder,labels}=j.review
   if(!folder&&!labels.length)return
@@ -898,7 +967,7 @@ function selectionChanged(){
   $('approveAll').hidden=view!=='ready'||!shown.length||!!count
   $('approveAll').disabled=saving
   $('batch').hidden=!count
-  $('batchCount').textContent=count===1?'1 selected · '+checked.keys().next().value:count+' selected'
+  $('batchCount').textContent=count===1?t('1_selected')+checked.keys().next().value:count+t('selected')
   $('single').hidden=!!count||!inspected||!shown.some(j=>j.task_id===selected&&j.review.version===inspected.review.version)
   const actions=$('reviewActions'),target=count?$('batch'):$('single')
   if(actions.parentElement!==target)target.append(actions)
@@ -935,22 +1004,22 @@ function reviewAction(action,targets,all=false){
   const move=action==='move',labels=action==='labels',naming=move||labels
   if(!naming&&!all&&items.length===1&&items[0].task_id===selected)return saveReview(action,items)
 
-  const titles={approve:'Approve',reopen:'Reopen',restore:'Restore',trash:'Move to Trash',move:'Move to folder',labels:'Manage labels'}
+  const titles={approve:t('approve'),reopen:t('reopen'),restore:t('restore'),trash:t('move_to_trash'),move:t('move_to_folder'),labels:t('manage_labels')}
   const hints={
-    approve:'Approval moves work to Cleared. Patches and pull requests stay unchanged.',
-    reopen:'These items will return to Ready for review.',
-    restore:'These items will return to their previous review status and folder.',
-    trash:'You can restore these items from Trash.'
+    approve:t('approval_moves_work_to_cleared'),
+    reopen:t('these_items_will_return_to'),
+    restore:t('these_items_will_return_to_alt'),
+    trash:t('you_can_restore_these_items')
   }
-  const preview=items.slice(0,5).map(i=>i.task_id).join(', ')+(items.length>5?' and '+(items.length-5)+' more':'')
+  const preview=items.slice(0,5).map(i=>i.task_id).join(', ')+(items.length>5?t('more_count',{count:items.length-5}):'')
   $('actionTitle').textContent=titles[action]+' · '+count
   $('actionSummary').textContent=(hints[action]||'')+' '+preview
-  $('applyAction').textContent=move?'Create and move':labels?'Add label':titles[action]
+  $('applyAction').textContent=move?t('create_and_move'):labels?t('add_label'):titles[action]
   const input=$('reviewName'),choices=$('choices')
   input.value='';input.disabled=!naming;input.setCustomValidity('')
   input.oninput=()=>input.setCustomValidity('')
   $('nameLabel').hidden=!naming
-  $('nameLabel').querySelector('span').textContent=move?'New folder':'New label'
+  $('nameLabel').querySelector('span').textContent=move?t('new_folder'):t('new_label')
   choices.replaceChildren()
   if(naming){
     const names=new Set(reviewJobs.flatMap(j=>move?[j.review.folder]:j.review.labels))
@@ -959,14 +1028,14 @@ function reviewAction(action,targets,all=false){
       const row=add(choices,'div','')
       row.className='row'
       const used=targets.filter(j=>move?j.review.folder===name:j.review.labels.includes(name)).length
-      const caption=move&&name==='Unfiled'?'“Unfiled”':name||'Unfiled'
-      add(row,'span',caption+(used?' · '+used+' of '+items.length:''))
+      const caption=move&&name===t('unfiled')?'“'+name+'”':name||t('unfiled')
+      add(row,'span',caption+(used?' · '+used+t('of')+items.length:''))
       function choice(text,command){
         const b=add(row,'button',text)
         b.type='button';b.onclick=()=>saveReview(command,items,name)
       }
-      if(used<items.length)choice(move?'Move here':'Add',move?'move':'add_label')
-      if(labels&&used)choice('Remove','remove_label')
+      if(used<items.length)choice(move?t('move_here'):t('add'),move?'move':'add_label')
+      if(labels&&used)choice(t('remove'),'remove_label')
     }
   }
   choices.hidden=!choices.childElementCount
@@ -974,7 +1043,7 @@ function reviewAction(action,targets,all=false){
     e.preventDefault()
     const value=input.value.trim()
     if(naming&&(!value||[...value].length>48||/\p{Cc}/u.test(value))){
-      input.setCustomValidity('Enter a name of 1 to 48 characters.');input.reportValidity();return
+      input.setCustomValidity(t('enter_a_name_of_1'));input.reportValidity();return
     }
     saveReview(labels?'add_label':action,items,naming?value:undefined)
   }
@@ -993,8 +1062,8 @@ async function saveReview(action,items,value,undoing=false){
     // a concurrent edit's version for the selection or the Undo button.
     for(const {task_id,version} of updated)if(checked.has(task_id))checked.set(task_id,version)
     const inverse={approve:'reopen',reopen:'approve',trash:'restore',restore:'trash'}[action]
-    const result={approve:'moved to Cleared',reopen:'reopened',trash:'moved to Trash',restore:'restored',
-      move:value?'moved to '+value:'unfiled',add_label:'labeled '+value,remove_label:'updated · removed '+value}
+    const result={approve:t('moved_to_cleared'),reopen:t('reopened'),trash:t('moved_to_trash'),restore:t('restored'),
+      move:value?t('moved_to')+value:t('unfiled_result'),add_label:t('labeled')+value,remove_label:t('updated_removed')+value}
     reviewNotice(itemCount(items.length)+' '+result[action],
       inverse&&!undoing?()=>saveReview(inverse,updated,undefined,true):null)
   }catch(e){reviewNotice(e.message)}
@@ -1006,12 +1075,13 @@ async function saveReview(action,items,value,undoing=false){
 function formatQuotaReset(value, now=Date.now()){
   if(!value)return ''
   if(!/^\d{4}-\d\d-\d\d(?:T| |$)/.test(value))return value
-  const date=new Date(value)
+  const date=new Date(value.length===10?value+'T12:00:00Z':value)
   if(isNaN(date))return value
-  if(date<=now)return 'Reset due'
+  if(date<=now)return t('reset_due')
   const minutes=Math.floor((date-now)/60000), hours=Math.floor(minutes/60)
   const left=hours>=24?Math.floor(hours/24)+'d '+hours%24+'h':hours+'h '+minutes%60+'m'
-  return left+' left · resets '+date.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+  const when=new Intl.DateTimeFormat(locale,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',...(value.length===10?{timeZone:'UTC'}:{})}).format(date)
+  return t('reset',{left,when})
 }
 function meter(parent,pct,color){
   const track=add(parent,'div',''), fill=add(track,'div','')
@@ -1022,7 +1092,7 @@ function meter(parent,pct,color){
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
 function optionalNumber(el){
-  if(!el.reportValidity())throw Error('Enter a whole number of at least 1, or leave it blank')
+  if(!el.reportValidity())throw Error(t('enter_a_whole_number_of'))
   return el.value?Number(el.value):null
 }
 function switchProject(id){
@@ -1049,7 +1119,7 @@ $('cloudForm').onsubmit=async e=>{
   const result=await api('nodes/container',{name:$('nodeName').value,labels:list($('nodeLabels').value),
     max_concurrency:Number($('capacity').value),providers:list($('cloudProviders').value)})
   $('cloud').close()
-  $('hint').textContent=result.hint||'Starting '+result.node.node_id
+  $('hint').textContent=result.hint?t('container_hint'):t('starting')+result.node.node_id
   refresh()
 }
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
@@ -1057,7 +1127,7 @@ const suggested={claude:['opus','sonnet','haiku']}
 function picker(id,blank,pick={}){
   const box=$(id);box.replaceChildren()
   const provider=add(box,'select',''), model=add(box,'input',''), options=add(box,'datalist','')
-  provider.setAttribute('aria-label','Provider');model.setAttribute('aria-label','Model')
+  provider.setAttribute('aria-label',t('provider'));model.setAttribute('aria-label',t('model'))
   options.id=id+'Models';model.setAttribute('list',options.id)
   const names=Object.keys(providers)
   if(pick.provider&&!names.includes(pick.provider))names.push(pick.provider)
@@ -1065,7 +1135,7 @@ function picker(id,blank,pick={}){
   const update=()=>{
     const p=providers[provider.value]||{}
     model.disabled=!provider.value
-    model.placeholder=provider.value?'Model · '+(p.model||'provider default'):'Model'
+    model.placeholder=provider.value?t('model_alt')+(p.model||t('provider_default')):t('model')
     options.replaceChildren(...[...new Set([p.model,...suggested[p.type]||[]])].filter(Boolean).map(m=>new Option(m,m)))
   }
   provider.value=pick.provider||'';model.value=pick.model||''
@@ -1081,13 +1151,13 @@ async function loadPicks(){
   providers=result.providers
   current=result.projects.find(p=>p.id===result.active_project)
   const own=[current.provider,current.model].filter(Boolean).join(' / ')
-  picker('workPick',own?'Project default · '+own:'Automatic')
-  picker('projectPick','Automatic',current)
-  picker('createPick','Automatic')
+  picker('workPick',own?t('project_default')+own:t('automatic'))
+  picker('projectPick',t('automatic'),current)
+  picker('createPick',t('automatic'))
   return result
 }
 function showRepo(){
-  $('target').textContent=repo||'Current checkout'
+  $('target').textContent=repo||t('current_checkout')
   const repos=current?.repos.length?current.repos:repo?[repo]:[]
   $('github').hidden=!repos.length
   $('github').replaceChildren()
@@ -1096,7 +1166,7 @@ function showRepo(){
     a.href='https://github.com/'+r
     a.target='_blank'
     a.rel='noopener noreferrer'
-    a.title='Open '+r+' on GitHub in a new window'
+    a.title=t('open_github',{repo:r})
   }
 }
 async function start(){
@@ -1114,9 +1184,9 @@ let release, updating=false
 async function checkUpdate(refresh){
   release=await api('update/check'+(refresh?'?refresh=1':''))
   const r=release, found=r.update_available
-  $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
-    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
-  $('updateHint').textContent='Update '+r.latest_version
+  $('updateInfo').textContent=t('running')+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+t('is_available'):t('latest_release_is')+r.latest_version))+
+    (found&&!r.method?t('configure_updates'):'')
+  $('updateHint').textContent=t('update')+r.latest_version
   $('updateHint').hidden=$('updateBadge').hidden=!found
   $('releaseLink').hidden=!r.release_url
   if(r.release_url)$('releaseLink').href=r.release_url
@@ -1125,7 +1195,7 @@ async function checkUpdate(refresh){
 function showUpdate(s){
   const box=$('updateStatus')
   box.textContent=s.message+' '
-  if(s.run_url){const a=add(box,'a','View deployment');a.href=s.run_url;a.target='_blank';a.rel='noopener noreferrer'}
+  if(s.run_url){const a=add(box,'a',t('view_deployment'));a.href=s.run_url;a.target='_blank';a.rel='noopener noreferrer'}
   return ['running','restarting'].includes(s.state)
 }
 async function watchUpdate(){
@@ -1134,9 +1204,9 @@ async function watchUpdate(){
   while(true){
     let s
     try{s=await api('update/status')}
-    catch{$('updateStatus').textContent='Waiting for the control plane to come back...'}
+    catch{$('updateStatus').textContent=t('waiting_for_the_control_plane')}
     if(s&&!showUpdate(s)){
-      if(s.state==='succeeded')add($('updateStatus'),'button','Reload dashboard').onclick=()=>location.reload()
+      if(s.state==='succeeded')add($('updateStatus'),'button',t('reload_dashboard')).onclick=()=>location.reload()
       break
     }
     await new Promise(done=>setTimeout(done,3000))
@@ -1151,7 +1221,7 @@ async function updatePanel(){
 $('updateHint').onclick=e=>{e.preventDefault();$('nav').lastElementChild.click()}
 $('updateCheck').onclick=()=>checkUpdate(true)
 $('updateStart').onclick=async()=>{
-  if(!confirm('Update the control plane to '+release.latest_version+'? It will restart.'))return
+  if(!confirm(t('confirm_update',{version:release.latest_version})))return
   showUpdate(await api('update',{}))
   await watchUpdate()
 }
@@ -1161,44 +1231,44 @@ async function refresh(){
   if(request!==refreshId||(page===2&&saving))return
   lastRefresh=Date.now()
   paused=s.paused
-  $('version').textContent=s.counts.running+' working · '+s.counts.waiting+' queued'
+  $('version').textContent=t('job_counts',s.counts)
   $('badge').textContent=s.counts.needs_human
   reviewJobs=s.jobs.filter(j=>j.review)
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
-  $('toggle').textContent=paused?'Start':'Pause'
+  $('toggle').textContent=paused?t('start'):t('pause')
   if(page===4){
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
-      add(a,'strong',n.node_id+' · '+n.status)
+      add(a,'strong',n.node_id+' · '+(nodeLabels[n.status]||n.status))
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
       const leases=n.active_leases.map(l=>{
         const path=(l.project||'default')+'/'+l.task_id
         return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
       })
-      add(a,'p',[leases.length+'/'+n.max_concurrency+' active',...leases].join(' · '))
-      if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{if(confirm('Release jobs and revoke this machine?')){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
+      add(a,'p',[leases.length+'/'+n.max_concurrency+t('active'),...leases].join(' · '))
+      if(!n.revoked)add(a,'button',t('revoke')).onclick=async()=>{if(confirm(t('release_jobs_and_revoke_this'))){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
     }
   }
   if(page===3){
     $('metrics').replaceChildren()
     for(const [name,m] of Object.entries(s.provider_metrics)){
       const a=add($('metrics'),'article','')
-      const cost={included:'Included',free:'Free',paid:'Paid'}[m.cost]||'Included'
+      const cost={included:t('included'),free:t('free'),paid:t('paid')}[m.cost]||t('included')
       const head=add(a,'div','');head.className='row'
       add(head,'strong',name);add(head,'span',cost).className='badge'
       const pct=m.quota_remaining_pct
       if(pct!=null){
         const color=pct>=40?'var(--good)':pct>=15?'#ca8916':'var(--bad)'
-        const q=add(a,'b',pct+'% quota remaining');q.className='quota';q.style.color=color
+        const q=add(a,'b',pct+t('quota_remaining'));q.className='quota';q.style.color=color
         meter(a,pct,color)
-      }else add(a,'p','Quota unavailable')
+      }else add(a,'p',t('quota_unavailable'))
       add(a,'small',formatQuotaReset(m.quota_reset_at))
       const active=m.active_jobs||0, max=m.max_concurrency||1
-      add(a,'p',active+' / '+max+' active')
+      add(a,'p',active+' / '+max+t('active'))
       meter(a,100*active/max,'var(--muted)')
-      add(a,'p',['completed','failed','fallbacks','rate_limits'].map(k=>k.replace('_',' ')+' '+(m[k]||0)).join(' · '))
-      add(a,'small',(m.policy||'')+' · weight '+(m.weight||1)+' · avg '+(m.avg_duration_s||0)+'s · cooldown '+Math.ceil(m.cooldown_remaining_s||0)+'s')
+      add(a,'p',['completed','failed','fallbacks','rate_limits'].map(k=>metricLabels[k]+' '+(m[k]||0)).join(' · '))
+      add(a,'small',(m.policy||'')+t('weight')+(m.weight||1)+t('avg')+(m.avg_duration_s||0)+t('s_cooldown')+Math.ceil(m.cooldown_remaining_s||0)+'s')
     }
   }
   if(page>2)return
@@ -1215,7 +1285,7 @@ async function refresh(){
     const badge=add(b,'span',statusText(j));badge.className='badge';badge.dataset.status=j.status
     if(j.id&&j.status==='waiting'){
       const unmet=j.depends_on?.filter(id=>!['review','completed'].includes(fleet.get(id)?.status))
-      if(unmet?.length)add(b,'div','Waiting for '+unmet.join(', '))
+      if(unmet?.length)add(b,'div',t('waiting_for')+unmet.join(', '))
     }
     b.onclick=()=>inspect(j.task_id)
   }
@@ -1235,7 +1305,7 @@ const draft=$('spec'), send=$('send'), queueStatus=$('queueStatus')
 function updateQueueButton(){
   send.disabled=draft.readOnly||!draft.value.trim()
   send.setAttribute('aria-busy',draft.readOnly)
-  send.textContent=draft.readOnly?'Queueing…':'Queue work'
+  send.textContent=draft.readOnly?t('queueing'):t('queue_work')
 }
 draft.oninput=()=>{queueStatus.textContent='';updateQueueButton()}
 send.onclick=async()=>{
@@ -1253,11 +1323,11 @@ send.onclick=async()=>{
   }
   const ids=list($('dependsOn').value)
   if(ids.length){
-    if(body.depends_on!==undefined&&!Array.isArray(body.depends_on))throw Error('Expected an array of task IDs in depends_on.')
+    if(body.depends_on!==undefined&&!Array.isArray(body.depends_on))throw Error(t('expected_an_array_of_task'))
     body.depends_on=[...new Set([...(body.depends_on||[]),...ids])]
   }
   if($('serial').checked){
-    if(!body.tasks)throw Error('Paste a JSON task array to run tasks in order.')
+    if(!body.tasks)throw Error(t('paste_a_json_task_array'))
     body.serial=true
   }
   draft.readOnly=$('kind').disabled=true
@@ -1266,17 +1336,17 @@ send.onclick=async()=>{
   try{
     const {task_ids}=await api('tasks/submit',body)
     queueStatus.className='plus'
-    queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued')
+    queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?t('task_queued'):t('tasks_queued'))
     draft.value=$('dependsOn').value=''
     $('serial').checked=false
   }catch(error){
     queueStatus.className='minus'
     const messages={
-      400:'Could not queue work. Check the task details and repository.',
-      401:'Could not queue work. Check your admin token.',
-      409:'Duplicate task ID. Check Workers or choose a different ID.'
+      400:t('could_not_queue_work_check'),
+      401:t('could_not_queue_work_check_alt'),
+      409:t('duplicate_task_id_check_workers')
     }
-    queueStatus.textContent=messages[error.status]||'Could not confirm submission. Check Workers before retrying.'
+    queueStatus.textContent=messages[error.status]||t('could_not_confirm_submission_check')
     return
   }finally{
     draft.readOnly=$('kind').disabled=false
@@ -1284,32 +1354,32 @@ send.onclick=async()=>{
   }
   refresh()
 }
-$('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{})).join_command;$('modal').showModal()}
+$('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{})).join_command.replace(/^\S+ /,'blasto ');$('modal').showModal()}
 $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=()=>$('command').textContent=''
 const presets=__PRESETS__
-const presetGroups={subscription_cli:'Subscription CLI',cloud_api:'Cloud API',self_hosted:'Self-hosted'}
+const presetGroups={subscription_cli:t('subscription_cli'),cloud_api:t('cloud_api'),self_hosted:t('self_hosted')}
 function showPresets(){
   const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
   $('presets').replaceChildren()
   for(const p of presets){
     const models=[...new Set(Object.values(p.models))].join(' → ')
-    const details=[presetGroups[p.category],p.cost,p.env,models].filter(Boolean).join(' · ')
+    const details=[presetGroups[p.category],t(p.cost),p.env,models].filter(Boolean).join(' · ')
     if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
     const row=add($('presets'),'div','');row.className='row preset'
     const text=add(row,'span',p.label);add(text,'small',details)
-    const button=add(row,'button',p.local?'Local config':cfg?.providers[p.id]?'Added':'Add')
+    const button=add(row,'button',p.local?t('local_config'):cfg?.providers[p.id]?t('added'):t('add'))
     button.setAttribute('aria-label',button.textContent+' '+p.label)
     button.disabled=!p.local&&!!cfg?.providers[p.id]
     button.onclick=()=>p.local?showLocalPreset(row,p):addPreset(p)
   }
-  if(!$('presets').childElementCount)add($('presets'),'p','No matching presets')
+  if(!$('presets').childElementCount)add($('presets'),'p',t('no_matching_presets'))
 }
 function showLocalPreset(row,p){
   const shown=row.querySelector('pre')
   if(shown)return shown.remove()
-  add(row,'pre','Runs a command, so it cannot be saved here. Add it to the config file of a standalone or local queue. Fleet jobs cannot pick it, and a machine that has it only in --local-config is not sent jobs because of it.\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
+  add(row,'pre',t('runs_a_command_so_it')+JSON.stringify({providers:{[p.id]:p.config}},null,2))
 }
 function addPreset(p){
   if($('advanced').open)cfg=JSON.parse($('json').value)
@@ -1319,11 +1389,11 @@ function addPreset(p){
     if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
   }
   $('json').value=JSON.stringify(cfg,null,2)
-  const notes=[p.id+' configured']
-  if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push('Replace the placeholders in Advanced JSON')
-  if(p.env)notes.push('Set '+p.env+' on the worker')
-  if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push('Needs Allow paid fallback')
-  $('saved').textContent=[...notes,'Save settings to apply'].join(' · ')
+  const notes=[p.id+t('configured')]
+  if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push(t('replace_the_placeholders_in_advanced'))
+  if(p.env)notes.push(t('set_variable',{name:p.env}))
+  if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push(t('needs_allow_paid_fallback'))
+  $('saved').textContent=[...notes,t('save_settings_to_apply')].join(' · ')
   showPresets()
 }
 $('presetGroup').onchange=$('presetSearch').oninput=showPresets
@@ -1343,7 +1413,7 @@ $('autoPick').onchange=()=>{
 $('saveProject').onclick=async()=>{
   await api('projects/'+project,{...picked('projectPick'),max_active_tasks:optionalNumber($('projectCap'))},'PUT')
   await loadPicks()
-  $('projectSaved').textContent='Saved'
+  $('projectSaved').textContent=t('saved')
 }
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
@@ -1357,21 +1427,21 @@ function renderConnections(){
     const row=add(rows,'div',''), info=add(row,'div',''), name=add(info,'div','')
     row.className=name.className='row';info.className='identity'
     add(name,'b',c.account_label)
-    if(c.is_default)add(name,'span','Default').className='badge plus'
-    const scope=c.projects.includes('*')?'All projects':'Projects · '+c.projects.join(', ')
-    const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?'OAuth':'API Key / Token'
-    add(info,'small',[service.display_name,mode,scope,c.status].filter(Boolean).join(' · '))
+    if(c.is_default)add(name,'span',t('default')).className='badge plus'
+    const scope=c.projects.includes('*')?t('all_projects'):t('projects')+c.projects.join(', ')
+    const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?'OAuth':t('api_key_token')
+    add(info,'small',[service.display_name,mode,scope,c.status==='connected'?t('connected'):c.status].filter(Boolean).join(' · '))
     const fields=add(info,'div','');fields.className='row'
     for(const key of c.env_vars)add(fields,'code',key+' '+c.masked_preview[key])
     if(!c.is_default)
-      add(row,'button','Set default').onclick=()=>changeConnection(c,{is_default:true})
-    add(row,'button','Edit').onclick=()=>openConnection(c.provider,c)
-    add(row,'button','Delete').onclick=()=>{
-      if(confirm('Delete '+c.account_label+' and its stored credentials?'))return changeConnection(c)
+      add(row,'button',t('set_default')).onclick=()=>changeConnection(c,{is_default:true})
+    add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
+    add(row,'button',t('delete_alt')).onclick=()=>{
+      if(confirm(t('confirm_credentials',{account:c.account_label})))return changeConnection(c)
     }
   }
-  if(!rows.childElementCount)add(rows,'p',connections.length?'No matches. Try another search or category.':
-    'Add a service account or a custom environment variable to get started.')
+  if(!rows.childElementCount)add(rows,'p',connections.length?t('no_matches_try_another_search'):
+    t('add_a_service_account_or'))
 }
 $('category').onchange=$('connectionSearch').oninput=renderConnections
 async function reloadConnections(message='',provider='github'){
@@ -1384,7 +1454,7 @@ async function reloadConnections(message='',provider='github'){
   const selected=accounts.find(a=>a.id===localStorage[accountKey])
   const automatic=accounts.find(a=>a.is_default)||accounts[0]
   if(!selected)localStorage.removeItem(accountKey)
-  $('githubAccount').replaceChildren(new Option(automatic?'Automatic · '+automatic.account_label:'No GitHub account',''),
+  $('githubAccount').replaceChildren(new Option(automatic?t('automatic_alt')+automatic.account_label:t('no_github_account'),''),
     ...accounts.map(a=>new Option(a.account_label,a.id)))
   $('githubAccount').value=selected?.id||''
   $('githubAccount').disabled=!accounts.length
@@ -1392,7 +1462,7 @@ async function reloadConnections(message='',provider='github'){
 }
 async function changeConnection(c,update){
   await api('connections/'+c.id,update,update?'PATCH':'DELETE')
-  await reloadConnections(update?'Default account updated.':'Deleted '+c.account_label+'.',c.provider)
+  await reloadConnections(update?t('default_account_updated'):t('deleted')+c.account_label+'.',c.provider)
 }
 function openConnection(provider,c=null){
   editing=c
@@ -1408,30 +1478,30 @@ function openConnection(provider,c=null){
 function renderCredentials(){
   const s=serviceFor($('service').value), custom=s.provider==='custom'
   const oauth=editing?.auth_mode==='oauth'
-  $('connectionTitle').textContent=(editing?'Edit ':'Add ')+(custom?'Custom Secret':'Connection')
-  $('labelCaption').textContent=custom?'Label (optional)':'Account label'
+  $('connectionTitle').textContent=(editing?t('edit_alt'):t('add_alt'))+(custom?t('custom_secret'):t('connection'))
+  $('labelCaption').textContent=custom?t('label_optional'):t('account_label')
   $('accountLabel').required=!custom
-  $('accountLabel').placeholder=custom?'Short description':'My '+s.display_name
+  $('accountLabel').placeholder=custom?t('short_description'):t('my')+s.display_name
   $('defaultLabel').hidden=custom
   $('secretNameLabel').hidden=$('secretName').disabled=!custom
   $('secretName').required=custom
   const first=!connections.some(c=>c.provider===s.provider)
   $('defaultAccount').checked=$('defaultAccount').disabled=first||!!editing?.is_default
   $('connectionOAuth').hidden=!!editing||!s.oauth_available
-  $('connectionOAuth').textContent='Connect '+s.display_name+' with OAuth'
+  $('connectionOAuth').textContent=t('connect_oauth',{service:s.display_name})
   $('authMode').hidden=custom
-  $('authMode').textContent=oauth?'OAuth':'API Key / Token'
+  $('authMode').textContent=oauth?'OAuth':t('api_key_token')
   $('oauthReason').hidden=!!editing||s.oauth_available||!s.auth_modes.includes('oauth')
-  $('oauthReason').textContent=s.oauth_reason||''
-  $('serviceHint').textContent=!editing?s.hint:oauth?'Edit the label or scope of this OAuth account.':'Leave a value blank to keep it unchanged.'
-  $('saveConnection').textContent=editing?'Save changes':custom?'Save secret':'Save connection'
+  $('oauthReason').textContent=s.oauth_reason?t('oauth_reason'):''
+  $('serviceHint').textContent=!editing?s.hint:oauth?t('edit_the_label_or_scope'):t('leave_a_value_blank_to')
+  $('saveConnection').textContent=editing?t('save_changes'):custom?t('save_secret'):t('save_connection')
   $('connectionError').textContent=''
   const fields=$('credentials');fields.replaceChildren()
   if(oauth)return
   for(const key of custom?['value']:s.env_vars){
     if(s.provider==='github'&&key==='GH_TOKEN')continue // alias for GITHUB_TOKEN
     const optional=s.optional.includes(key)
-    const label=add(fields,'label',custom?'Value':key+(optional?' (optional)':''))
+    const label=add(fields,'label',custom?t('value'):key+(optional?t('optional'):''))
     // Password inputs strip line breaks from pasted keys and JSON.
     const multiline=custom||key==='GOOGLE_APPLICATION_CREDENTIALS_JSON'
     const field=add(label,multiline?'textarea':'input','')
@@ -1443,7 +1513,7 @@ function renderCredentials(){
     if(optional&&preview){
       const clear=add(fields,'label',''), box=add(clear,'input','')
       clear.className='row';box.type='checkbox'
-      clear.append('Remove '+key)
+      clear.append(t('remove_alt')+key)
       box.onchange=()=>field.disabled=box.checked
     }
   }
@@ -1460,7 +1530,7 @@ async function saveConnection(oauth){
   if(!$('accountLabel').reportValidity()||!$('connectionProjects').reportValidity())return
   const provider=$('service').value, projects=list($('connectionProjects').value)
   if(!projects.length||projects.includes('*')&&projects.length>1){
-    $('connectionError').textContent='Enter project IDs or a single *.'
+    $('connectionError').textContent=t('enter_project_ids_or_a')
     return
   }
   const data={provider,projects,account_label:$('accountLabel').value.trim()}
@@ -1488,7 +1558,7 @@ async function saveConnection(oauth){
     $('saveConnection').disabled=$('connectionOAuth').disabled=false
   }
   $('connectionSearch').value=$('category').value=''
-  await reloadConnections(provider==='custom'?'Secret saved.':'Connection saved.',provider)
+  await reloadConnections(provider==='custom'?t('secret_saved'):t('connection_saved'),provider)
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
@@ -1496,13 +1566,13 @@ async function settings(){
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
-  $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option('All projects','*'))
+  $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
   $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''
   const doc=await api('config');cfg=doc.config
   $('json').value=JSON.stringify(cfg,null,2);$('advanced').open=false
   $('policy').value=cfg.policy||'round_robin';$('cap').value=cfg.max_jobs||4
-  $('saved').textContent='Version '+doc.config_version
-  $('preferred').replaceChildren(new Option('All providers',''))
+  $('saved').textContent=t('version')+doc.config_version
+  $('preferred').replaceChildren(new Option(t('all_providers'),''))
   for(const name in cfg.providers)$('preferred').add(new Option(name,name))
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
@@ -1510,9 +1580,21 @@ async function settings(){
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
-  catalog=(await api('connections/catalog')).catalog
+  const categoryNames={
+    'Cloud & Infra':t('category_cloud'),
+    'Development & CI':t('category_development'),
+    'Observability':t('category_observability'),
+    'Payments & Messaging':t('category_payments'),
+    'AI & Voice':t('category_ai'),
+    'Custom':t('category_custom')
+  }
+  catalog=(await api('connections/catalog')).catalog.map(service=>({
+    ...service, category:categoryNames[service.category]||service.category,
+    display_name:service.provider==='custom'?t('custom_secret'):service.display_name,
+    hint:messages['hint_'+service.provider]||service.hint
+  }))
   const categories=[...new Set(catalog.map(s=>s.category))]
-  $('category').replaceChildren(new Option('All categories',''),...categories.map(c=>new Option(c,c)))
+  $('category').replaceChildren(new Option(t('all_categories'),''),...categories.map(c=>new Option(c,c)))
   $('service').replaceChildren()
   for(const name of categories){
     const group=add($('service'),'optgroup','');group.label=name
@@ -1538,17 +1620,17 @@ async function loadRepos(){
   const request=++repoRequest
   $('prs').replaceChildren()
   $('repoStatus').textContent=''
-  $('repo').replaceChildren(new Option('Current checkout',''))
+  $('repo').replaceChildren(new Option(t('current_checkout'),''))
   if(current.repos.length)$('repo').replaceChildren(...current.repos.map(r=>new Option(r,r)))
   else if(!$('githubAccount').disabled){
-    $('repoStatus').textContent='Loading repositories…'
+    $('repoStatus').textContent=t('loading_repositories')
     try{
       const repos=await api('github/repos?'+new URLSearchParams(githubSelection()))
       if(request!==repoRequest)return
       for(const r of repos)$('repo').add(new Option(r.full_name,r.full_name))
       $('repoStatus').textContent=''
     }catch{
-      if(request===repoRequest)$('repoStatus').textContent='Could not list repositories. Check GitHub access.'
+      if(request===repoRequest)$('repoStatus').textContent=t('could_not_list_repositories_check')
       return
     }
   }
@@ -1566,14 +1648,14 @@ $('githubAccount').onchange=()=>{
 showRepo()
 $('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo();$('prs').replaceChildren()}
 $('pulls').onclick=async()=>{
-  if(!repo)throw Error('Choose a repository in Settings')
+  if(!repo)throw Error(t('choose_a_repository_in_settings'))
   $('prs').replaceChildren()
   const target={repo,...githubSelection()}, request=repoRequest
   const pulls=await api('github/pulls?'+new URLSearchParams(target))
   if(request!==repoRequest||repo!==target.repo)return
   for(const p of pulls){
     const a=add($('prs'),'p','');add(a,'a',p.title+' · '+p.head.sha.slice(0,8)+' ').href=p.html_url
-    add(a,'button','Merge #'+p.number).onclick=async()=>{if(confirm('Merge '+p.title+'?')){await api('github/pulls/merge',{...target,number:p.number,sha:p.head.sha});a.remove()}}
+    add(a,'button',t('merge')+p.number).onclick=async()=>{if(confirm(t('confirm_merge',{title:p.title}))){await api('github/pulls/merge',{...target,number:p.number,sha:p.head.sha});a.remove()}}
   }
 }
 window.onunhandledrejection=e=>{
@@ -1593,10 +1675,13 @@ async function live(){
       if(done)break
       if(value.includes('data:'))await refresh()
     }
-  }catch(e){$('error').textContent=e+' · reconnecting'}
+  }catch(e){$('error').textContent=e+t('reconnecting')}
   setTimeout(live,3000)
 }
 setInterval(()=>{if(Date.now()-lastRefresh>5000)refresh()},5000)
 start().finally(live)
 </script></html>
 """.replace("__PRESETS__", presets.ui_json())
+
+HTML = render(DASHBOARD_TEMPLATE)
+LOGIN = render(LOGIN_TEMPLATE)
