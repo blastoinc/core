@@ -195,6 +195,8 @@ Open `/` on either dashboard and create the single owner with a username, passwo
 
 Need an invite? Use the setup form or [join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
 
+Set `BLASTO_INVITE_SERVICE_SECRET` to the same private value on Admin and Core. Use the Python environment or a Worker secret. Missing or rejected credentials block new signup with HTTP 503. Never expose this value to clients.
+
 Both runtimes accept `invite_code` or `inviteCode` on first setup. Core sends the trimmed uppercase code, username, email and product `core` to `POST /api/v1/invites/redeem` before saving the owner. Each successful redemption consumes one use. Set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to a trusted Admin origin (default `https://admin.blasto.dev`). For offline tests only, set `BLASTO_INVITE_CODES` to a comma-separated list of reusable codes. This replaces Admin validation and bypasses usage limits, expiration and revocation.
 
 Public `POST /api/v1/waitlist` and `POST /api/waitlist` forward a name and email to Admin. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access.

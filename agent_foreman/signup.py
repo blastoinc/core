@@ -2,7 +2,9 @@
 
 import http.client
 import json
+import logging
 import os
+import threading
 import urllib.error
 
 from .auth import exchange
@@ -10,6 +12,8 @@ from .email_service import address
 from .i18n import normalize_language, t
 
 WAITLIST = ("/api/v1/waitlist", "/api/waitlist")
+_override_lock = threading.Lock()
+_override_warned = False
 
 
 def failure(status, error, lang, key):
@@ -17,12 +21,22 @@ def failure(status, error, lang, key):
 
 
 def admin(path, payload, lang):
+    headers = {}
+    if path == "invites/redeem":
+        secret = os.getenv("BLASTO_INVITE_SERVICE_SECRET", "").strip()
+        if not secret:
+            return failure(503, "INVITE_SERVICE_UNAVAILABLE", lang, "signup_unavailable")
+        headers["X-Blasto-Service-Secret"] = secret
     origin = os.getenv("ADMIN_API_URL") or os.getenv("BLASTO_ADMIN_URL") or "https://admin.blasto.dev"
     try:
         try:
-            body = exchange(origin.rstrip("/") + "/api/v1/" + path, payload)
+            body = exchange(origin.rstrip("/") + "/api/v1/" + path, payload, headers=headers)
         except urllib.error.HTTPError as exc:
             with exc:
+                if path == "invites/redeem" and exc.code in (401, 503):
+                    return failure(503, "INVITE_SERVICE_UNAVAILABLE", lang, "signup_unavailable")
+                if path == "invites/redeem" and exc.code == 429:
+                    return failure(429, "RATE_LIMITED", lang, "signup_unavailable")
                 error = json.load(exc)
             if (400 <= exc.code < 600 and isinstance(error, dict) and error.get("ok") is False
                     and isinstance(error.get("error"), str)):
@@ -42,8 +56,13 @@ def admin(path, payload, lang):
 
 
 def redeem(code, username, email, lang):
+    global _override_warned
     codes = os.getenv("BLASTO_INVITE_CODES", "").strip()
     if codes:
+        with _override_lock:
+            if not _override_warned:
+                _override_warned = True
+                logging.getLogger(__name__).warning("BLASTO_INVITE_CODES offline/CI override bypasses Admin redemption")
         if code not in {item.strip().upper() for item in codes.split(",")}:
             return failure(404, "INVITE_INVALID", lang, "signup_invalid")
         return None

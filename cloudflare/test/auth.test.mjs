@@ -162,11 +162,27 @@ test("Blasto Admin redemption, outage and revocation", async t => {
   assert.equal((await api("status")).valid, false)
 })
 
+test("missing service secret blocks setup before contacting Admin", async t => {
+  let calls = 0
+  const request = server(t, { BLASTO_INVITE_CODES: "" }, async () => {
+    calls++
+    return new Response(null, { status: 503 })
+  })
+  const result = await request("/auth/setup", { ...credentials, invite_code: "TEST" }, {}, 503)
+  assert.equal((await result.json()).error, "INVITE_SERVICE_UNAVAILABLE")
+  assert.equal(calls, 0)
+})
+
 test("owner creation requires Admin redemption and login does not", async t => {
   const calls = []
-  const request = server(t, { BLASTO_INVITE_CODES: "", ADMIN_API_URL: "https://admin.test/" }, async req => {
+  const request = server(t, { BLASTO_INVITE_CODES: "", BLASTO_INVITE_SERVICE_SECRET: "fixture",
+    ADMIN_API_URL: "https://admin.test/" }, async req => {
+    assert.equal(req.headers.get("X-Blasto-Service-Secret"), "fixture")
+    assert.equal(req.headers.has("Origin"), false)
+    assert.equal(req.headers.has("Sec-Fetch-Mode"), false)
     const data = await req.json()
     calls.push([req.url, data])
+    if (["401", "503", "429"].includes(data.code)) return new Response(null, { status: Number(data.code) })
     if (data.code === "TEST") return Response.json({ ok: true, api_version: "1", data: { redeemed: true } })
     return Response.json({ ok: false, api_version: "1", error: "INVITE_" + data.code, message: "Rejected", locale: "en" },
       { status: data.code === "INVALID" ? 404 : 410 })
@@ -174,13 +190,18 @@ test("owner creation requires Admin redemption and login does not", async t => {
   for (const path of ["/auth/setup", "/api/auth/password"])
     assert.equal((await (await request(path, credentials, {}, 400)).json()).error, "INVITE_REQUIRED")
   assert.equal(calls.length, 0)
+  for (const invite_code of ["401", "503", "429"]) {
+    const limited = invite_code === "429"
+    const result = await request("/auth/setup", { ...credentials, invite_code }, {}, limited ? 429 : 503)
+    assert.equal((await result.json()).error, limited ? "RATE_LIMITED" : "INVITE_SERVICE_UNAVAILABLE")
+  }
   for (const invite_code of ["INVALID", "REVOKED", "EXPIRED", "EXHAUSTED"]) {
     const result = await request("/auth/setup", { ...credentials, invite_code }, {}, invite_code === "INVALID" ? 404 : 410)
     assert.equal((await result.json()).error, "INVITE_" + invite_code)
   }
   await request("/api/auth/password", { ...credentials, inviteCode: " test " })
   await request("/auth/login", credentials)
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, 8)
   assert.deepEqual(calls.at(-1), ["https://admin.test/api/v1/invites/redeem",
     { code: "TEST", username: "owner", product: "core", email: "" }])
 })

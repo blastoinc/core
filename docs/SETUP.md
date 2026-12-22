@@ -66,6 +66,8 @@ Inspect the starter task before executing anything. Open `http://localhost:8765`
 
 ## 2. Claim the workspace and choose storage
 
+Before first setup, provision the same `BLASTO_INVITE_SERVICE_SECRET` on Admin and Core. Set it in the Python process environment or use `wrangler secret put BLASTO_INVITE_SERVICE_SECRET` in each Worker deployment. Keep it server-side. If setup returns `503 INVITE_SERVICE_UNAVAILABLE`, check both secrets and Admin availability. For `429 RATE_LIMITED`, wait before retrying. Leave `BLASTO_INVITE_CODES` unset outside offline tests and CI. It bypasses redemption and logs a warning on first use.
+
 Create the owner with an invite code, a unique password and a recovery email. Request an invite on the setup page or [join the waitlist](https://blasto.dev/#waitlist). Enter the setup secret if prompted. You can also use an email as the username. Existing owners without a recovery address can add one when changing their password at `/security`. Configure GitHub sign-in or Cloudflare Access there if desired. For Access, supply the team domain, application audience and allowed email. Keep a working password while testing in a separate browser.
 
 **Tenant boundary** - Each deployment has one owner. Projects organize repositories and queues within that trust boundary. Use separate Workers, Durable Object namespaces, credentials and storage for independent tenants, or separate Python processes with distinct private state directories. A programmatic owner token has administrative access. Issue individual machine tokens and revoke unused ones.

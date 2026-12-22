@@ -184,12 +184,14 @@ def read_cookie(header, name):
     return item.value if item else ""
 
 
-def exchange(url, data, *, form=False, basic=None):
+def exchange(url, data, *, form=False, basic=None, headers=None):
     from .fleet import NoRedirect
 
     mime = "application/x-www-form-urlencoded" if form else "application/json"
     body = urlencode(data) if form else json.dumps(data)
     req = urllib.request.Request(url, body.encode(), {"Accept": "application/json", "Content-Type": mime})
+    for name, value in (headers or {}).items():
+        req.add_unredirected_header(name, value)
     if basic:
         req.add_unredirected_header("Authorization", "Basic " + base64.b64encode(basic.encode()).decode())
     with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
