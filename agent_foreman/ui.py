@@ -295,7 +295,8 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
 <label>Prefer <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> Subscription CLI only</label>
-<label><input type="checkbox" id="paid"> Allow paid fallback</label></div>
+<label><input type="checkbox" id="paid"> Allow paid fallback</label>
+<label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
 <p>Add provider preset</p><div class="row" id="presets"></div>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
@@ -385,6 +386,9 @@ async function inspect(id){
   }
   if(j.error)add(log,'pre',j.error).className='minus'
   const out=$('artifact');out.replaceChildren()
+  if(typeof j.pr_url==='string'&&j.pr_url.startsWith('https://github.com/'))
+    add(out,'a','View PR').href=j.pr_url
+  if(j.pr_error)add(out,'pre',j.pr_error).className='minus'
   if(j.patch){
     const diff=add(out,'pre','')
     for(const line of j.patch.split('\n'))add(diff,'span',line+'\n').className=({'+':'plus','-':'minus','@':'hunk'})[line[0]]||''
@@ -567,6 +571,7 @@ async function settings(){
   $('preferred').replaceChildren(new Option('All providers',''))
   for(const name in cfg.providers)$('preferred').add(new Option(name,name))
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
+  $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
   const status=await api('openrouter/status')
@@ -585,6 +590,7 @@ async function settings(){
 $('save').onclick=async()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
   else{
+    cfg.coordinator={...cfg.coordinator,auto_pr:$('autoPr').checked}
     cfg.allow_paid_fallback=$('paid').checked
     cfg.max_jobs=Number($('cap').value);cfg.policy=$('policy').value
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
