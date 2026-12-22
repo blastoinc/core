@@ -122,11 +122,8 @@ class QueueRunner:
         """Run pending tasks. Without execute=True, only return the planned records."""
         if not execute:
             return [
-                JobRecord(
-                    task.id,
-                    task.stream,
-                    task.prompt,
-                    kind=task.kind,
+                JobRecord.from_task(
+                    task,
                     provider=chain[0] if chain else None,
                     model=self.config.providers[chain[0]].model if chain else None,
                 )
@@ -139,7 +136,7 @@ class QueueRunner:
         sha = sha or self.resolve_ref()
         for task in pending:
             if not self.state.load(task.id):
-                self.state.save(JobRecord(task.id, task.stream, task.prompt, kind=task.kind))
+                self.state.save(JobRecord.from_task(task))
 
         cancel = threading.Event()
         with ThreadPoolExecutor(max_workers=self.pool_size) as pool:
@@ -163,7 +160,7 @@ class QueueRunner:
         self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None, *, provider: str | None = None
     ) -> JobRecord:
         """Run one task to completion, starting with a provider slot from reserve() if given."""
-        record = JobRecord(task.id, task.stream, task.prompt, kind=task.kind, base_sha=sha)
+        record = JobRecord.from_task(task, base_sha=sha)
         previous = self.state.load(task.id)
         if previous and previous.prompt == task.prompt:
             record.human_question = previous.human_question

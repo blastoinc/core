@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .sources import read_text
 
@@ -77,6 +77,41 @@ class Project:
                 raise ValueError("invalid tasks URL")
 
 
+def _url_label(match: re.Match) -> str:
+    """Use the spec host and filename without fetching it or showing credentials."""
+    try:
+        url = urlsplit(match[0])
+        filename = unquote(url.path.rstrip("/").split("/")[-1])
+        return "/".join(filter(None, (url.hostname, filename)))
+    except ValueError:
+        return ""
+
+
+def task_title(prompt: str, task_id: str, title: str | None = None) -> str:
+    """Use the first meaningful line for untitled work. Keep in sync with cloudflare/src/titles.ts."""
+    limit = 72
+    if title is not None and not isinstance(title, str):
+        raise ValueError("invalid task title")
+    text = (title or "").strip()
+    if not text:
+        for match in re.finditer(r"[^\r\n]+", prompt):
+            line = match[0].strip()
+            if line.startswith(("```", "~~~")) or line in ("---", "***", "___", "..."):
+                continue
+            line = re.sub(r"^(?:#{1,6}|>|[-+*]|\d+[.)])(?:\s+|$)", "", line)
+            line = re.sub(r"^\[[ xX]\]\s+", "", line).replace("**", "").replace("`", "")
+            line = re.sub(r"https?://\S+", _url_label, line, flags=re.I)
+            text = re.split(r"(?<=[.!?])\s+", line, maxsplit=1)[0].removesuffix(".")
+            if text:
+                break
+    text = re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", text).strip()
+    if len(text) > limit:
+        # Keep part of a long identifier if a word break would leave only a few words.
+        end = text.rfind(" ", limit // 2, limit)
+        text = text[:end if end >= 0 else limit - 1] + "…"
+    return text or task_id
+
+
 @dataclass(slots=True)
 class Task:
     id: str
@@ -87,6 +122,7 @@ class Task:
     kind: str = "code"
     repo: str | None = None
     depends_on: list[str] = field(default_factory=list)
+    title: str | None = field(default=None, compare=False)  # display only, never trigger queue rollover
 
     def __post_init__(self) -> None:
         if self.repo is not None:
@@ -102,6 +138,7 @@ class Task:
         _check_name("task id", self.id)
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise ValueError(f"task {self.id}: prompt must be a non-empty string")
+        self.title = task_title(self.prompt, self.id, self.title)
         if isinstance(self.tags, str):
             self.tags = [self.tags]
         if not isinstance(self.tags, list) or not all(isinstance(t, str) for t in self.tags):
@@ -339,6 +376,15 @@ class JobRecord:
     pr: str | None = None
     base_sha: str | None = None
     pr_head: str | None = None
+    title: str | None = None
+
+    def __post_init__(self) -> None:
+        # Records saved by earlier versions have no title.
+        self.title = task_title(self.prompt, self.task_id, self.title)
+
+    @classmethod
+    def from_task(cls, task: Task, **kwargs: Any) -> "JobRecord":
+        return cls(task.id, task.stream, task.prompt, kind=task.kind, title=task.title, **kwargs)
 
 
 def parse_tasks(data: Any) -> list[Task]:

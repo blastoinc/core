@@ -43,6 +43,7 @@ class SyncTests(RepoTestCase):
             header, payload = received[0]
             self.assertEqual(header, "Bearer example")
             self.assertIn("heartbeat", payload)
+            self.assertEqual(payload["state"]["jobs"][0]["title"], "ask")
             self.assertEqual(payload["events"][0]["type"], "thinking")
             self.assertEqual(runner.config.max_jobs, 2)
             self.assertEqual(runner.state.load("T").human_answer["answer"], "yes")

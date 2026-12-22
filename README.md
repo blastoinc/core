@@ -361,9 +361,16 @@ A task file mixes `[stream, prompt]` pairs and full objects:
 [
   ["BLASTO", "Fix the pagination helper."],
   ["SPEC", "Specify the CSV export."],
-  {"id": "DOCS-README", "stream": "DOCS", "role": "writer", "tags": ["docs"], "prompt": "..."}
+  {"id": "DOCS-README", "stream": "DOCS", "role": "writer", "tags": ["docs"], "title": "Setup guide", "prompt": "Document local setup."}
 ]
 ```
+
+The CLI and both dashboards show a title alongside each task ID, including for jobs
+already in progress. Foreman uses the opening heading or sentence of the prompt,
+or the host and filename for a spec URL. This requires no extra provider call.
+To choose the wording, include an optional `title` in the task object. Foreman
+collapses whitespace and limits titles to 72 characters. The full prompt stays
+in the job details.
 
 Entries without an `id` are numbered by position in the file: `BLASTO-001`, `SPEC-002`.
 Append new tasks rather than inserting them, or set ids. If an id that already has a result
