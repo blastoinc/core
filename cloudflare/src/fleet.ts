@@ -431,7 +431,7 @@ export class Fleet {
     if (link) {
       valid(safe(d.task_id) && job && (job.kind ?? "code") === "code" && ["review", "completed"].includes(job.status))
       if (d.number === null) {
-        for (const k of ["pr", "pr_head", "branch", "pr_title", "merge_status", "merge_commit"]) delete job[k]
+        for (const k of ["pr", "pr_url", "pr_head", "branch", "pr_title", "merge_status", "merge_commit"]) delete job[k]
         this.write(JSON.stringify(s))
         return json({ ok: true })
       }
@@ -611,7 +611,7 @@ export class Fleet {
       j.title ||= taskTitle(j.prompt ?? "", j.task_id)
       if (j.lease_expires_at <= now) release(j)
       // Automatically published PRs are stored as pr_url; treat them as the linked PR.
-      if (j.pr_url && !j.pr) Object.assign(j, { pr: j.pr_url, merge_status: j.merge_status ?? "open" })
+      if (j.pr_url && !j.pr && !j.pr_unlinked) Object.assign(j, { pr: j.pr_url, merge_status: j.merge_status ?? "open" })
     }
     const running = all.filter((j) => j.status === "running")
     if (path === "/api/config" && ["GET", "PUT"].includes(method)) {

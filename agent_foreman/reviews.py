@@ -9,12 +9,17 @@ from .models import _check_name
 from .sources import digest
 
 
+PR_FIELDS = {"pr", "pr_url", "pr_head", "pr_title", "branch", "merge_status", "merge_commit", "pr_unlinked"}
+
+
 def _entry(job, project, entries, local):
     # A runner may replace job.json within the same second as the original result.
     # Include the file generation as well as the record in the result identity.
     task_id = job["task_id"]
     stamp = (local.job_dir(task_id) / "job.json").stat().st_mtime_ns if local else None
-    result = digest(json.dumps([project, stamp, job], sort_keys=True))
+    # Linking, refreshing or merging a PR changes PR fields only; that is not a new result.
+    stable = {k: v for k, v in job.items() if k not in PR_FIELDS}
+    result = digest(json.dumps([project, stamp, stable], sort_keys=True))
     saved = entries.get(task_id)
     if saved and saved["result"] == result:
         return saved

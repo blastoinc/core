@@ -191,7 +191,7 @@ def github_pulls(jobs, repos, token, path, data, query):
         if task.get("kind", "code") != "code" or task["status"] not in ("review", "completed"):
             raise ValueError()
         if data["number"] is None:
-            for key in ("pr", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"):
+            for key in ("pr", "pr_url", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"):
                 task.pop(key, None)
             return {"ok": True}
     repo = data.get("repo") or parse_qs(query)["repo"][0]
@@ -365,7 +365,7 @@ class Fleet:
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
             # Automatically published PRs are stored as pr_url; treat them as the linked PR.
-            if j.get("pr_url") and not j.get("pr"):
+            if j.get("pr_url") and not j.get("pr") and not j.get("pr_unlinked"):
                 j.update(pr=j["pr_url"], merge_status=j.get("merge_status") or "open")
         running = [j for j in all_jobs if j["status"] == "running"]
         paused = (self.root / "STOP").exists()
