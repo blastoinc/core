@@ -85,14 +85,17 @@ class DaemonTestCase(RepoTestCase):
         finally:
             done.set()
             thread.join()
-            (self.state / "STOP").unlink()
+            (self.state / "STOP").unlink(missing_ok=True)
         self.assertTrue(met, f"condition never held; log:\n{self.log.read_text()}")
 
     def status(self, state=None):
-        return {
-            path.parent.name: json.loads(path.read_text())["status"]
-            for path in (state or self.state).glob("jobs/*/job.json")
-        }
+        records = {}
+        try:
+            for path in (state or self.state).glob("jobs/*/job.json"):
+                records[path.parent.name] = json.loads(path.read_text())["status"]
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}  # the state dir is being archived or a record is mid-write
+        return records
 
     def archives(self):
         return sorted(self.repo.glob(".agent-foreman-archive-*"))
