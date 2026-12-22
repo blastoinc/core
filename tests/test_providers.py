@@ -9,6 +9,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
 
 from agent_foreman.models import ProviderConfig
 from agent_foreman.providers import CodingProvider, ProviderRegistry
@@ -153,6 +154,20 @@ class FleetProviderTests(unittest.TestCase):
         self.assertEqual(send.call_count, 2)
 
     @mock.patch("urllib.request.urlopen")
+    def test_permanent_model_failures_preserve_last_error(self, send):
+        provider = make("model_server", model="demo", options={"timeout": 600})
+
+        def server(name):
+            return {"reservation_id": name, "server": {"node_id": name, "endpoint_url": "http://" + name}}
+
+        provider.api = mock.Mock(side_effect=[server("a"), {}, server("b"), {}, {"server": None}])
+        send.side_effect = [HTTPError("http://server", code, "", {}, io.BytesIO()) for code in (400, 422)]
+        result = provider.run_task("plan", "design", self.root, timeout=500)
+        self.assertEqual(provider.api.call_args_list[0].args[1]["timeout"], 500)
+        self.assertFalse(result.rate_limited)
+        self.assertIn("422", result.error)
+
+    @mock.patch("urllib.request.urlopen")
     def test_model_server_release_and_retry(self, send):
         provider = make("model_server", model="demo")
         self.assertEqual(provider.config.cost, "free")
@@ -163,9 +178,9 @@ class FleetProviderTests(unittest.TestCase):
         send.side_effect = [io.BytesIO(b"{}"), io.BytesIO(json.dumps(self.reply).encode())]
         self.assertTrue(provider.run_task("plan", "design", self.root).ok)
         self.assertEqual(provider.api.call_args_list, [
-            mock.call("nodes/model-route", {"model": "demo", "exclude": []}),
+            mock.call("nodes/model-route", {"model": "demo", "timeout": 120, "exclude": []}),
             mock.call("nodes/model-release", {"reservation_id": "one", "failed": True}),
-            mock.call("nodes/model-route", {"model": "demo", "exclude": ["a"]}),
+            mock.call("nodes/model-route", {"model": "demo", "timeout": 120, "exclude": ["a"]}),
             mock.call("nodes/model-release", {"reservation_id": "two", "failed": False}),
         ])
         for host, call in zip("ab", send.call_args_list, strict=True):

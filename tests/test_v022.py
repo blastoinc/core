@@ -1,3 +1,5 @@
+import contextlib
+import time
 import base64
 import hashlib
 import json
@@ -167,116 +169,117 @@ class ProjectTests(RepoTestCase):
         self.assertEqual(node["max_concurrency"], 3)
         self.assertEqual(node["status"], "offline")
 
-    def request(self, path, cookie="", method="GET", admin=False, status=200):
+    def request(self, path, cookie="", method="GET", admin=False, status=200, data=None, origin=None, assertion=""):
         conn = HTTPConnection(urlsplit(self.url).netloc, timeout=3)
         self.addCleanup(conn.close)
-        headers = {"Cookie": cookie}
+        headers = {"Cookie": cookie, "Origin": origin or self.url, "Cf-Access-Jwt-Assertion": assertion}
+        if data is not None:
+            method = "POST"
+            headers["Content-Type"] = "application/json"
         if admin:
             headers["Authorization"] = "Bearer offline-test"
-        conn.request(method, path, headers=headers)
+        conn.request(method, path, json.dumps(data) if data is not None else None, headers)
         response = conn.getresponse()
         body = response.read().decode()
         self.assertEqual(response.status, status, path)
         return response.headers, body
 
-    def test_github_login(self):
-        self.enterContext(patch.dict(os.environ, GITHUB_CLIENT_ID="client", GITHUB_CLIENT_SECRET="test",
-                                     ALLOWED_GITHUB_USERS="Sam, Jo"))
-        self.assertIn("Sign in with GitHub", self.request("/")[1])
-        self.assertFalse(auth.verify_session(auth.sign_session("jo", 1)))
-        self.assertFalse(auth.verify_session(auth.sign_session("jo") + "x"))
-        self.assertTrue(auth.verify_session(auth.sign_session("JO")))
+    def test_https_proxy_origin(self):
+        data = dict(username="owner", password=secrets.token_hex(), setup_token="offline-test")
+        with patch.dict(os.environ, FOREMAN_PUBLIC_URL="https://Dashboard.test:443/"):
+            self.request("/auth/setup", data=data, origin="http://dashboard.test", status=403)
+            self.request("/auth/setup", data=data, origin="https://dashboard.test:8443", status=403)
+            self.request("/auth/setup", data=data, origin="https://dashboard.test")
+
+    def test_owner(self):
+        data = dict(username="owner", password=secrets.token_urlsafe())
+        self.assertIn('data-mode="protected"', self.request("/")[1])
+        for path in ("state", "auth/me", "events", "openrouter/oauth/callback"):
+            self.request("/api/" + path, status=401)
+        self.request("/auth/setup", data=data, status=401)
+        setup = data | dict(setup_token="offline-test")
+        headers, _ = self.request("/auth/setup", data=setup)
+        for flag in ("Secure", "HttpOnly", "SameSite=Lax"):
+            self.assertIn(flag, headers["Set-Cookie"])
+        self.request("/auth/setup", data=setup, status=409)
+        self.request("/auth/login", data=data | dict(password="wrong"), status=401)
+        cookie = self.request("/auth/login", data=data)[0]["Set-Cookie"].split(";")[0]
+        self.request("/api/state", cookie)
+        self.request("/api/state", cookie + "x", status=401)
         self.request("/api/state", status=401)
-        self.request("/api/state", admin=True)
-        for user, status in [("other", 403), ("sam", 302)]:
+        self.request("/api/auth/token", admin=True, data={}, status=401)
+        self.request("/api/auth/token", cookie, data={}, origin="https://other.test", status=403)
+        def rotate():
+            return json.loads(self.request("/api/auth/token", cookie, data={})[1])["token"]
+        token = rotate()
+        self.api("state", token=token)
+        other = rotate()
+        self.rejected(401, "state", None, token)
+        node = self.api("nodes/tokens", {}, other)["token"]
+        self.request("/api/auth/token", cookie, data={"revoke": True})
+        self.rejected(401, "state", None, other)
+        self.api("config", token=node)
+        self.api("state")
+        change = dict(username="new", password=secrets.token_urlsafe(), current="wrong")
+        self.request("/api/auth/password", cookie, data=change, status=403)
+        self.request("/api/auth/password", cookie, data=change | dict(current=data["password"]))
+        self.request("/api/state", cookie, status=401)
+        fresh = self.request("/auth/login", data=change)[0]["Set-Cookie"].split(";")[0]
+        self.assertIn("Max-Age=0", self.request("/auth/logout", fresh, "POST")[0]["Set-Cookie"])
+
+    def test_setup_race(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with patch.dict(os.environ, FOREMAN_API_TOKEN=""):
+            self.assertIn('data-mode="setup"', self.request("/")[1])
+            def claim(name):
+                conn = HTTPConnection(urlsplit(self.url).netloc, timeout=5)
+                with contextlib.closing(conn):
+                    conn.request("POST", "/auth/setup", json.dumps(dict(username=name, password=secrets.token_hex())),
+                                 {"Origin": self.url, "Content-Type": "application/json"})
+                    return conn.getresponse().status
+            with ThreadPoolExecutor(2) as pool:
+                self.assertEqual(sorted(pool.map(claim, ["sam", "jo"])), [200, 409])
+
+    def test_github_login(self):
+        github = dict(id="client", secret=secrets.token_hex(), user="Sam")
+        data = dict(username="owner", password=secrets.token_hex(), setup_token="offline-test", github=github)
+        cookie = self.request("/auth/setup", data=data)[0]["Set-Cookie"].split(";")[0]
+        self.assertNotIn(github["secret"], self.request("/api/auth/settings", cookie)[1])
+        for login, status in [("Jo", 403), ("sam", 302)]:
             headers, _ = self.request("/auth/github/login", status=302)
             state = parse_qs(urlsplit(headers["Location"]).query)["state"][0]
             callback = "/auth/github/callback?code=test&state=" + state
             self.request(callback, status=403)
             with patch.object(auth, "exchange", return_value={"access_token": secrets.token_hex()}), \
-                    patch("agent_foreman.fleet.request_json", return_value={"login": user}):
-                headers, _ = self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)
-        cookie = headers["Set-Cookie"]
-        self.assertIn("HttpOnly; Secure; SameSite=Lax", cookie)
-        session = cookie.split(";")[0]
-        self.assertEqual(json.loads(self.request("/api/auth/me", session)[1])["login"], "sam")
-        self.assertTrue(json.loads(self.request("/api/github/status", session)[1])["connected"])
-        self.assertIn("Max-Age=0", self.request("/auth/logout", session, "POST")[0]["Set-Cookie"])
-
-    def follow(self, target, headers, user, status=302):
-        """Return from GitHub to the callback as the given account."""
-        params = parse_qs(urlsplit(target).query)
-        self.assertNotIn("scope", params)
-        self.assertEqual(params["client_id"], ["app-id"])
-        callback = "/auth/github/callback?code=test&state=" + params["state"][0]
-        with patch.object(auth, "exchange", return_value={"access_token": secrets.token_hex()}), \
-                patch("agent_foreman.fleet.request_json", return_value=user):
-            return self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)[0]
-
-    def test_token_needed_once(self):
-        self.enterContext(patch.dict(os.environ, FOREMAN_PUBLIC_URL="https://foreman.example.org/",
-                                     GITHUB_CLIENT_ID="", GITHUB_CLIENT_SECRET="", ALLOWED_GITHUB_USERS=""))
-        self.assertIn('data-mode="setup"', self.request("/")[1])
-        self.assertIn("Project Switcher", self.request("/?auth=token")[1])
+                    patch("agent_foreman.fleet.request_json", return_value={"login": login}):
+                result, _ = self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)
+        self.request("/api/state", result["Set-Cookie"].split(";")[0])
+        self.request("/api/auth/providers", cookie, data={})
         self.request("/auth/github/login", status=401)
-        self.request("/auth/github/setup", method="POST", status=401)
 
-        headers, body = self.request("/auth/github/setup", method="POST", admin=True)
-        setup = json.loads(body)
-        manifest = setup["manifest"]
-        self.assertEqual(manifest["default_permissions"], {})
-        self.assertEqual(manifest["callback_urls"], ["https://foreman.example.org/auth/github/callback"])
-        self.assertLessEqual(len(manifest["name"]), 34)
-        created = "/auth/github/app?code=abc&" + urlsplit(setup["action"]).query
-        cookie = headers["Set-Cookie"].split(";")[0]
-        app = {"client_id": "app-id", "client_secret": "app-secret"}
-        with patch.object(auth, "exchange", return_value=app) as exchange:
-            self.request(created, status=403)
-            self.request(created.replace("state=", "state=x"), cookie, status=403)
-            exchange.assert_not_called()
-            headers, _ = self.request(created, cookie, status=302)
-            self.request(created, cookie, status=403)
-
-        headers = self.follow(headers["Location"], headers, {"id": 7, "login": "Sam"})
-        self.assertEqual(headers["Location"], "/")
-        session = headers["Set-Cookie"].split(";")[0]
-        self.assertEqual(json.loads(self.request("/api/auth/me", session)[1])["login"], "Sam")
-        self.request("/api/config", session)
-        self.request("/api/state", status=401)
-        self.assertIn("Project Switcher", self.request("/", session)[1])
-        self.assertIn('data-mode="ready"', self.request("/")[1])
-        # Sign-in does not replace the repository credential
-        self.assertFalse(self.api("github/status")["connected"])
-
-        # Later sign-ins need no token, and a renamed account is still recognized
-        def login(user):
-            headers, _ = self.request("/auth/github/login", status=302)
-            return self.follow(headers["Location"], headers, user)
-
-        self.assertEqual(login({"id": 7, "login": "Samantha"})["Location"], "/")
-        self.request("/api/config", session, status=401)
-        for stranger in ({"id": 8, "login": "jo"}, {"id": 9, "login": "Samantha"}):
-            headers = login(stranger)
-            self.assertEqual(headers["Location"], "/#unlinked")
-            self.assertNotIn("foreman=", headers["Set-Cookie"])
-
-        # A session cannot link accounts, the token can
-        session = login({"id": 7, "login": "Sam"})["Set-Cookie"].split(";")[0]
-        self.request("/auth/github/setup", session, "POST", status=401)
-        self.request("/auth/github/reset", session, "POST", status=401)
-        headers, body = self.request("/auth/github/setup", method="POST", admin=True)
-        self.assertEqual(self.follow(json.loads(body)["url"], headers, {"id": 8, "login": "jo"})["Location"], "/")
-        self.assertEqual(login({"id": 8, "login": "jo"})["Location"], "/")
-        self.assertNotIn("app-secret", json.dumps([self.api("state"), self.api("config"), self.api("github/status")]))
-
-        self.request("/auth/github/reset", method="POST", admin=True)
-        self.request("/api/config", session, status=401)
-        self.assertIn('data-mode="setup"', self.request("/")[1])
-
-    def test_sign_in_needs_public_url(self):
-        self.enterContext(patch.dict(os.environ, FOREMAN_PUBLIC_URL="", GITHUB_CLIENT_ID=""))
-        self.assertIn('data-mode="token"', self.request("/")[1])
-        self.request("/auth/github/setup", method="POST", admin=True, status=400)
+    def test_access(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        data = dict(username="owner", password=secrets.token_hex(), setup_token="offline-test")
+        cookie = self.request("/auth/setup", data=data)[0]["Set-Cookie"].split(";")[0]
+        access = dict(domain="team.cloudflareaccess.com", aud="app", email="Sam@example.org")
+        self.request("/api/auth/providers", cookie, data={"access": access | dict(domain="localhost")}, status=400)
+        self.request("/api/auth/providers", cookie, data={"access": access})
+        key = rsa.generate_private_key(65537, 2048)
+        numbers = key.public_key().public_numbers()
+        def enc(value):
+            return base64.urlsafe_b64encode(value).decode().rstrip("=")
+        jwk = dict(kid="key", kty="RSA", n=enc(numbers.n.to_bytes(256)), e="AQAB")
+        claims = dict(iss="https://" + access["domain"], aud=["app"], email="sam@example.org", exp=time.time()+60)
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps({"keys":[jwk]})
+            for change in ({}, dict(aud="wrong"), dict(email="jo"), dict(exp=1), dict(nbf=time.time()+90),
+                           dict(iss="other"), dict(bad=True)):
+                msg = enc(json.dumps(dict(alg="RS256", kid="key")).encode())+"."+enc(json.dumps(claims|change).encode())
+                sig = key.sign(msg.encode(), padding.PKCS1v15(), hashes.SHA256())
+                self.request("/api/state", assertion=msg+"."+enc(sig[::-1] if change.get("bad") else sig),
+                             status=401 if change else 200)
+            opener.return_value.open.assert_called_once_with(claims["iss"]+"/cdn-cgi/access/certs", timeout=5)
 
     def test_openrouter_pkce(self):
         key, received = secrets.token_hex(), {}
@@ -299,12 +302,12 @@ class ProjectTests(RepoTestCase):
         callback = urlsplit(params["callback_url"][0])
         url = callback.path + "?" + callback.query + "&code=test"
         cookie = headers["Set-Cookie"].split(";")[0]
-        self.request(url, status=403)
-        self.request(url.replace("state=", "state=x"), cookie, status=403)
-        headers, body = self.request(url, cookie, status=302)
+        self.request(url, status=401)
+        self.request(url.replace("state=", "state=x"), cookie, admin=True, status=403)
+        headers, body = self.request(url, cookie, admin=True, status=302)
         self.assertEqual(headers["Location"], "/#settings")
         self.assertNotIn(key, body)
-        self.request(url, cookie, status=403)
+        self.request(url, cookie, admin=True, status=403)
         digest = hashlib.sha256(received["code_verifier"].encode()).digest()
         self.assertEqual(params["code_challenge"], [base64.urlsafe_b64encode(digest).decode().rstrip("=")])
         self.assertEqual(self.api("openrouter/status"), {"connected": True, "key_masked": "sk-or-****"})
@@ -312,6 +315,16 @@ class ProjectTests(RepoTestCase):
             self.assertNotIn(key, json.dumps(self.api(path)))
         self.api("openrouter/disconnect", {})
         self.assertFalse(self.api("openrouter/status")["connected"])
+
+
+    def test_openrouter_connection(self):
+        key = secrets.token_hex()
+        entry = self.api("connections", {"provider": "openrouter", "env": {"OPENROUTER_API_KEY": key}})
+        self.assertEqual(entry["masked_preview"], {"OPENROUTER_API_KEY": "****" + key[-4:]})
+        for path in ("state", "config", "connections", "connections/context"):
+            self.assertNotIn(key, json.dumps(self.api(path)))
+        self.api("connections/" + entry["id"], method="DELETE")
+        self.assertFalse(self.api("connections")["connections"])
 
 
 class DisplayTests(unittest.TestCase):
@@ -326,7 +339,7 @@ class DisplayTests(unittest.TestCase):
     def test_dashboard(self):
         for item in ("Project Switcher", "+ New Project", ".track", ".fill", "% quota remaining",
                      "formatQuotaReset", "Add Cloudflare Container Worker", "Containers are ephemeral",
-                     "Sign in with GitHub", "Sign in with OpenRouter", "claude login",
+                     "Connections &amp; Secrets", "Custom Secret", "Add Connection", "claude auth login",
                      'id="github"', "'https://github.com/'+r", "a.target='_blank'"):
             self.assertIn(item, HTML)
         self.assertNotIn("'progress'", HTML)

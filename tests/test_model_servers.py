@@ -107,6 +107,18 @@ class ModelServerTests(RepoTestCase):
         self.assertEqual(server["labels"], ["gpu", "west"])
         self.assertEqual(server["endpoint_url"], args.endpoint_url)
 
+    def test_long_reservation_survives_then_expires(self):
+        self.api("config", {"providers": {"model_server": {"model": "coder", "options": {"timeout": 600}}}}, method="PUT")
+        token = self.register("worker", providers=["model_server"])
+        self.api("nodes/model-server", dict(SERVER, node_id="external"))
+        self.api("nodes/model-route", {"model": "coder"}, token)  # older client
+        now = time.time()
+        for elapsed, available in [(590, False), (700, True)]:
+            with patch("agent_foreman.fleet.time.time", return_value=now + elapsed):
+                self.api("nodes/worker/heartbeat", {}, token)
+                route = self.api("nodes/model-route", {"model": "coder"}, token)
+                self.assertEqual(bool(route["server"]), available)
+
     def test_reservations_and_capacity(self):
         self.api("config", {"providers": {"model_server": {"model": "coder"}}}, method="PUT")
         token = self.register("worker", providers=["model_server"])
@@ -176,6 +188,7 @@ class ModelServerTests(RepoTestCase):
         self.api("workers-ai/connect", {"account_id": "demo", "token": token})
         self.assertEqual(self.api("workers-ai/status"), dict(connected=True, account_id="demo", token_masked="****"))
         self.assertTrue(self.api("config")["workers_ai_connected"])
+        self.assertNotIn(token, (self.tmp / "state" / "fleet.json").read_text())
         model = "@cf/custom"
         with patch("agent_foreman.fleet.request_json", return_value={"choices": [{"message": {"content": "Report"}}]}) as send:
             self.execute("workers_ai", model)

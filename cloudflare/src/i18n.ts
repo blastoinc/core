@@ -1,0 +1,18 @@
+import en from "../../agent_foreman/locales/en.json"
+import es from "../../agent_foreman/locales/es.json"
+import { DEFAULT_LANGUAGE, localeFor, type Language } from "./languages"
+
+const catalogs: Record<Language, typeof en> = { en, es }
+
+export function t(key: keyof typeof en, lang: Language = DEFAULT_LANGUAGE, values: Record<string, string> = {}) {
+  return catalogs[lang][key].replace(/\{\{(\w+)\}\}/g, (_, name) => values[name])
+}
+
+export function render(template: string, lang: Language) {
+  const messages = JSON.stringify(catalogs[lang]).replaceAll("<", "\\u003c")
+  return template.replace("__LANG__", lang).replace("__LOCALE__", localeFor(lang))
+    .replace(/\[\[(\w+)\]\]/g, (_, key: keyof typeof en) => t(key, lang)
+      .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;").replaceAll("'", "&#x27;"))
+    .replace("__MESSAGES__", () => messages)
+}

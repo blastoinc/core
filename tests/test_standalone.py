@@ -77,7 +77,12 @@ class StandaloneTests(RepoTestCase):
             url = serve(self, httpd)
 
             def inspect():
-                with urllib.request.urlopen(url + "/api/state", timeout=3) as response:
+                setup = urllib.request.Request(url + "/auth/setup", json.dumps(dict(username="me", password="test")).encode(),
+                                               {"Content-Type": "application/json", "Origin": url})
+                with urllib.request.urlopen(setup, timeout=3) as response:
+                    cookie = response.headers["Set-Cookie"].split(";")[0]
+                request = urllib.request.Request(url + "/api/state", headers={"Cookie": cookie})
+                with urllib.request.urlopen(request, timeout=3) as response:
                     self.assertIn("fake", json.load(response)["provider_metrics"])
 
             httpd.serve_forever = inspect

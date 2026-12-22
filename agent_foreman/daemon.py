@@ -15,13 +15,34 @@ from pathlib import Path
 from typing import Any
 
 from .coordinator import Coordinator
+from .licensing import LicenseManager
 from .models import JobRecord, Task, parse_tasks_json
+from .providers.base import execution_env
 from .runner import GitError, QueueRunner, TaskSchedule
 from .sources import SourceCache, digest, display
 
 _TICK_S = 0.2  # how often stop requests and free slots are checked
 _HOOK_TIMEOUT_S = 300
 _MAX_BACKOFF_S = 300
+
+
+def license_routes(root):
+    """Serialize license changes independently of the queue and fleet locks."""
+    manager = LicenseManager(root)
+    lock = threading.Lock()
+
+    def dispatch(method, path, body):
+        with lock:
+            match method, path:
+                case "GET", "/api/license/status":
+                    return manager.status()
+                case "POST", "/api/license/activate":
+                    return manager.activate(body.get("license_key") or body.get("key"))
+                case "POST", "/api/license/redeem":
+                    return manager.redeem(body.get("code"))
+        return None
+
+    return dispatch
 
 
 class Daemon:
@@ -76,6 +97,7 @@ class Daemon:
         """Plan what run() would launch next, without hooks or other side effects."""
         text, _ = SourceCache(self.runner.state, save=False).read(self.source, parse_tasks_json)
         tasks = parse_tasks_json(text)
+        self.runner.check(tasks)
         action = self._next_action(tasks)
         if action == "rollover":
             return self.runner.plan(tasks, fresh=True)
@@ -140,6 +162,12 @@ class Daemon:
             return False
         self.runner.state.enqueue(queue)
         self._hold = not (synced and self._preflight())
+        # Keep paused and stopped tasks at hand, so resuming one works while others run.
+        queue += [
+            task for task in tasks
+            if task.id not in active and task not in queue
+            and (record := self.runner.state.load(task.id)) and record.status in ("paused", "stopped")
+        ]
         finished = self._drain(queue, schedule)
         if self.coordinator and not self._hold and not self._stopping():
             self.coordinator.advance(tasks)
@@ -173,7 +201,7 @@ class Daemon:
                     continue
                 task = self._jobs.pop(future)
                 status = self._finish(task, future)
-                if status == "waiting":
+                if status in ("waiting", "paused", "stopped"):
                     retry.append(task)
                     continue
                 finished = True
@@ -189,6 +217,8 @@ class Daemon:
         for task in list(queue):
             if (self.root / "STOP").exists() or self._hold or len(self._jobs) >= self.config.max_jobs:
                 return
+            if not self.runner.pending([task]):  # paused, stopped or deleted since it was queued
+                continue
             if name := self.runner.router.reserve(task):
                 queue.remove(task)
                 sha = self._meta["base_sha"]
@@ -244,6 +274,7 @@ class Daemon:
                 command,
                 shell=isinstance(command, str),
                 cwd=self.runner.repo,
+                env=execution_env(os.environ, (self.config.control_plane or {}).get("token_env")),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 start_new_session=True,
@@ -270,6 +301,7 @@ class Daemon:
         try:
             text, error = SourceCache(self.runner.state).read(self.source, parse_tasks_json)
             tasks = parse_tasks_json(text)
+            self.runner.check(tasks)
         except (OSError, ValueError) as exc:
             self._outcome("tasks source", exc)
             return
@@ -297,25 +329,24 @@ class Daemon:
             return "adopt"
         if tasks == self._tasks:
             return "adopt"
-        held = {"pr", "needs_human", "running", "waiting"}
+        held = {"pr", "needs_human", "running", "waiting", "paused"}
         if any(j.status in held for j in self.runner.state.all()):
             return "keep"
         active = self.coordinator.expand(self._tasks) if self.coordinator else self._tasks
         return "keep" if self.runner.pending(active) else "rollover"
 
     def _archive(self) -> None:
-        """Rename the state directory, keeping files that are still in use."""
+        """Archive queue data only. Fleet state, vault and locks must remain live."""
         if not (self.root / "jobs").exists():
             return
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         archive = self.root.with_name(f"{self.root.name}-archive-{stamp}")
-        self.root.rename(archive)
-        for path in (self.root / "STOP", self.root / "sources", self.pid_file, self.log_file):
-            if path and path.is_relative_to(self.root):
-                moved = archive / path.relative_to(self.root)
-                if moved.exists():
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    moved.rename(path)
+        archive.mkdir()
+        (archive / ".gitignore").write_text("*\n", encoding="utf-8")
+        with self.runner.state.lock():
+            for path in (self.root / "jobs", self.root / "cooldowns", self._meta_path):
+                if path.exists():
+                    path.rename(archive / path.name)
         self._log.info("archived the finished queue to %s", archive)
 
     def _save_meta(self, **changes: str) -> None:
@@ -371,4 +402,13 @@ class Daemon:
         formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s", "%Y-%m-%dT%H:%M:%S")
         formatter.converter = time.gmtime
         handler.setFormatter(formatter)
+        handler.addFilter(self._redact)
         return handler
+
+    def _redact(self, record: logging.LogRecord) -> bool:
+        try:
+            record.msg = self.runner.local_secrets().clean(record.getMessage())
+        except (ValueError, OSError):
+            record.msg = "Cannot read secret store, log message withheld"
+        record.args = ()
+        return True

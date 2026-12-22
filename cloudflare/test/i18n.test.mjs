@@ -1,0 +1,60 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import { Script } from "node:vm"
+import { buildSync } from "esbuild"
+
+const { outputFiles } = buildSync({
+  stdin: { contents: ["languages", "datetime", "i18n", "ui"].map(name => 'export * from "./src/' + name + '"').join("\n"),
+    resolveDir: process.cwd() },
+  bundle: true, write: false, format: "esm",
+})
+const api = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"))
+const catalog = lang => JSON.parse(readFileSync("../agent_foreman/locales/" + lang + ".json", "utf8"))
+
+test("catalog and template parity", () => {
+  const en = catalog("en"), es = catalog("es")
+  const placeholders = text => (text.match(/\{\{\s*[\w.]+\s*\}\}|\{\s*[\w.]+\s*\}/g) ?? []).sort()
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(es).sort())
+  for (const key of Object.keys(en)) {
+    assert.ok(en[key].trim() && es[key].trim(), key)
+    assert.deepEqual(placeholders(en[key]), placeholders(es[key]), key)
+  }
+  for (const template of [api.html, api.loginPage]) {
+    for (const [, key] of template.matchAll(/\bt\(\s*['"]([\w.:-]+)['"]\s*[,)]/g)) assert.ok(en[key], key)
+    for (const lang of api.SUPPORTED_LANGUAGES) {
+      const page = api.render(template, lang)
+      assert.ok(page.includes('<html lang="' + lang + '" dir="ltr"'))
+      assert.ok(page.includes('aria-label="' + catalog(lang).language + '"'))
+      assert.doesNotMatch(page, /__MESSAGES__|__LOCALE__|\[\[\w+\]\]/)
+      new Script(page.match(/<script>([\s\S]*?)<\/script>/)[1])
+    }
+  }
+})
+
+test("language resolution", () => {
+  assert.deepEqual(api.SUPPORTED_LANGUAGES, ["en", "es"])
+  assert.equal(api.localeFor("ES-419"), "es-ES")
+  assert.equal(api.localeFor("en-GB"), "en-US")
+  assert.equal(api.normalizeLanguage("de"), null)
+  assert.equal(api.languageFromAcceptLanguage("fr, es;q=0, en;q=bad"), null)
+  assert.equal(api.languageFromAcceptLanguage("fr, es;q=.7, en;q=.7"), "es")
+  assert.equal(api.resolveLanguage(null, "en;q=.3, es"), "es")
+  assert.equal(api.resolveLanguage("en", "es"), "en")
+  assert.equal(api.resolveLanguage(null, "ja"), "en")
+})
+
+test("localized dates, wall clocks and relative time", () => {
+  for (const zone of ["Pacific/Kiritimati", "America/Los_Angeles"]) {
+    process.env.TZ = zone
+    assert.match(api.formatDate("2026-03-14", "es", "long"), /14 de marzo de 2026/)
+    assert.match(api.formatDate("2026-03-14", "en", "long"), /March 14, 2026/)
+    assert.match(api.formatTime("16:05", "en"), /4:05\s*PM/)
+    assert.equal(api.formatTime("16:05", "es"), "16:05")
+    const instant = new Date(2026, 2, 14, 16, 5)
+    assert.match(api.formatDateTime(instant, "es"), /a las 16:05/)
+    assert.match(api.formatDateTime(instant, "en"), /at 4:05\s*PM/)
+    assert.equal(api.formatRelativeTime(0, "es", 86400000), "ayer")
+    assert.equal(api.formatRelativeTime(0, "en", 86400000), "yesterday")
+  }
+})

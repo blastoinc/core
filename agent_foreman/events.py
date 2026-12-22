@@ -5,17 +5,20 @@ from collections import deque
 from contextvars import ContextVar
 from threading import Lock
 
+from .connections import make_redactor
 from .human import now
 
 current_sink = ContextVar("sink", default=None)
 
 
-def event_sink(directory, task_id, provider):
+def event_sink(directory, task_id, provider, values=()):
+    """Capture the redaction set here since CLI readers run on other threads."""
     lock = Lock()
+    clean = make_redactor(values)
 
     def emit(kind, summary, data=None):
-        event = dict(timestamp=now(), type=kind, task_id=task_id, provider=provider,
-                     summary=str(summary), data=data or {})
+        event = dict(timestamp=now(), type=clean(kind), task_id=clean(task_id), provider=clean(provider),
+                     summary=clean(str(summary)), data=clean(data or {}))
         with lock, (directory / "events.jsonl").open("a", encoding="utf-8") as out:
             out.write(json.dumps(event) + "\n")
     return emit

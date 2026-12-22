@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from ..events import current_sink
+from ..i18n import t
 from ..model_servers import endpoint_url
 from ..models import ProviderResult
 from .base import CodingProvider
@@ -82,7 +83,7 @@ def retry_delay(value):
 def failure(code, body, retry=None):
     quota = code in (401, 402, 403) or bool(re.search("insufficient[_ ]credits|quota", body, re.I))
     rate = not quota and (code == 429 or 500 <= code < 600 or retry is not None)
-    return ProviderResult(False, error=f"Chat request failed ({code})", quota_exceeded=quota,
+    return ProviderResult(False, error=t("server_chat_error", code=code), quota_exceeded=quota,
                           rate_limited=rate, retry_after_s=retry_delay(retry))
 
 
@@ -91,7 +92,7 @@ _CHAT_ERRORS = (OSError, HTTPException, ValueError, KeyError, IndexError, TypeEr
 
 def workers_ai_url(account_id):
     if not isinstance(account_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", account_id):
-        raise ValueError("invalid Cloudflare account ID")
+        raise ValueError(t("server_account_error"))
     return f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
 
 
@@ -123,8 +124,8 @@ class ChatProvider(CodingProvider):
     def __init__(self, config):
         super().__init__(config)
         self.timeout = float(config.options.get("timeout", 120))
-        if self.timeout <= 0:
-            raise ValueError("expected positive timeout")
+        if not 0 < self.timeout < float("inf"):
+            raise ValueError(t("server_timeout_error"))
 
     def build_command(self, prompt):
         raise NotImplementedError("HTTP provider")
@@ -210,18 +211,28 @@ class OpenAICompatibleProvider(ChatProvider):
         if any(re.search("authorization|api[-_]?key|cookie|token", k, re.I) for k in self.headers):
             raise ValueError("use api_key_env for credentials")
 
+    def _key(self):
+        # The Cloudflare preset needs its API token, which is withheld from child processes.
+        if self.key_env == "CLOUDFLARE_API_TOKEN":
+            env = self.secrets.env if self.secrets else {}
+            return env.get(self.key_env) or self.config.env.get(self.key_env) or os.getenv(self.key_env)
+        return self.build_env().get(self.key_env) if self.key_env else None
+
+    def has_credentials(self):
+        return not self.key_env or bool(self._key())
+
     def check_available(self):
-        return bool(self.config.model and (not self.key_env or os.getenv(self.key_env)))
+        return bool(self.config.model and self.has_credentials())
 
     def _request(self, payload, timeout, cancel):
-        key = os.getenv(self.key_env) if self.key_env else None
+        key = self._key()
         return _post(self.url, payload, timeout, key, self.headers)
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
     base_url = "https://openrouter.ai/api/v1"
     key_env = "OPENROUTER_API_KEY"
-    headers = {"HTTP-Referer": "https://pypi.org/project/agent-foreman/", "X-Title": "Agent Foreman"}
+    headers = {"HTTP-Referer": "https://blasto.dev/", "X-Title": "Blasto Core"}
 
 
 class OllamaProvider(OpenAICompatibleProvider):
@@ -250,12 +261,15 @@ class ModelServerProvider(ChatProvider):
 
     def _request(self, payload, timeout, cancel):
         # Reserve only for the HTTP request. File edits are never retried here.
+        last_failure = None
         tried = []
         while not (cancel and cancel.is_set()):
-            route = self.api("nodes/model-route", {"model": payload["model"], "exclude": tried.copy()})
+            route = self.api("nodes/model-route", {"model": payload["model"], "exclude": tried.copy(), "timeout": timeout})
             server = route["server"]
             if not server:
-                return ProviderResult(False, error="No model server available", rate_limited=True, retry_after_s=5)
+                if last_failure is not None:
+                    return last_failure
+                return ProviderResult(False, error=t("server_unavailable"), rate_limited=True, retry_after_s=5)
             failed = False
             try:
                 if not server.get("node_id") or server["node_id"] in tried or (cancel and cancel.is_set()):
@@ -267,12 +281,15 @@ class ModelServerProvider(ChatProvider):
                 if not isinstance(response, ProviderResult):
                     failed = False
                     return response
+                last_failure = response
             except HTTPError as exc:
-                exc.close()
+                with exc:
+                    body = exc.read(8192).decode(errors="replace")
+                    last_failure = failure(exc.code, body, (exc.headers or {}).get("Retry-After"))
             except _CHAT_ERRORS:
-                pass
+                last_failure = failure(503, "")
             finally:
                 # A lost release expires on the control plane.
                 with suppress(*_CHAT_ERRORS):
                     self.api("nodes/model-release", {"reservation_id": route["reservation_id"], "failed": failed})
-        raise ValueError("model server request aborted")
+        raise ValueError(t("server_aborted"))

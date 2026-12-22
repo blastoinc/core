@@ -4,6 +4,8 @@ import json
 import subprocess
 from datetime import datetime, timezone
 
+from .i18n import format_datetime, resolve_language, t
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -32,12 +34,20 @@ def question(worktree, stdout):
     return dict(question=data["question"], options=options, context=data.get("context", ""), asked_at=now())
 
 
-def notify(command, record):
+def notify(command, record, root=None):
     if command:
         try:
+            preferences = root / "fleet.json" if root else None
+            state = json.loads(preferences.read_bytes()) if preferences and preferences.exists() else {}
+            lang = resolve_language(state.get("preferred_language"))
+            payload = dict(task_id=record.task_id, **record.human_question)
+            payload["preferred_language"] = lang
+            payload["subject"] = t("subject", lang, task=record.task_id)
+            when = format_datetime(payload.get("asked_at") or now(), lang)
+            payload["message"] = t("question", lang, when=when, question=payload["question"])
             subprocess.run(command, shell=isinstance(command, str), timeout=10, text=True,
-                           input=json.dumps(dict(task_id=record.task_id, **record.human_question)))
-        except (OSError, subprocess.TimeoutExpired):
+                           input=json.dumps(payload))
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
             pass  # delivery is best effort
 
 
@@ -45,30 +55,30 @@ class NotQueued(ValueError):
     pass
 
 
-def append(state, task_id, text, key=None):
+def append(state, task_id, text, key=None, *, lang="en"):
     """Add instructions to a queued task. A repeated key is a redelivery and is ignored."""
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("text required")
+        raise ValueError(t("text_required", lang))
     if not state.load(task_id):
-        raise NotQueued(f"task {task_id} has no job record yet; edit its prompt in the task list instead")
+        raise NotQueued(t("no_job", lang, task=task_id))
     with state.lock():  # the runner takes it to start a task, so no addition is missed
         record = state.load(task_id)
         if record and key and any(a.get("id") == key for a in record.additions):
             return record
         if not record or record.status != "waiting":
-            raise NotQueued(f"task {task_id} is not queued ({record.status if record else 'removed'})")
+            raise NotQueued(t("not_queued", lang, task=task_id, status=record.status if record else "removed"))
         addition = dict(text=text.strip(), added_at=now())
         record.additions.append(addition | ({"id": key} if key else {}))
-        state.save(record)
+        state._write(record)  # already holding the state lock
     return record
 
 
-def answer(state, task_id, reply):
+def answer(state, task_id, reply, *, lang="en"):
     record = state.load(task_id)
     if not record or record.status != "needs_human":
-        raise ValueError("task is not awaiting an answer")
+        raise ValueError(t("not_waiting", lang))
     if not isinstance(reply, str) or not reply.strip():
-        raise ValueError("answer required")
+        raise ValueError(t("answer_required", lang))
     record.human_answer = dict(answer=reply.strip(), answered_at=now())
     record.status = "waiting"
     state.save(record)

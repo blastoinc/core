@@ -7,6 +7,8 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from .i18n import t
+
 BACKENDS = ("ollama", "vllm", "llamacpp", "openai_compatible")
 
 
@@ -18,25 +20,25 @@ def endpoint_url(value):
                 return value.rstrip("/")
         except ValueError:
             pass
-    raise ValueError("expected HTTP(S) endpoint without credentials, query or fragment")
+    raise ValueError(t("server_invalid"))
 
 
 def model_id(value):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9@_][A-Za-z0-9@_+./:-]{0,255}", value) or ".." in value:
-        raise ValueError("invalid model ID")
+        raise ValueError(t("server_model_error"))
     return value
 
 
 def model_state(models, active_requests=0):
     if not isinstance(models, list) or type(active_requests) is not int or active_requests < 0:
-        raise ValueError("invalid model server state")
+        raise ValueError(t("server_state_error"))
     return {"models": [model_id(m) for m in models], "active_requests": active_requests}
 
 
 def probe_backend(endpoint, backend):
     """Advertise no models while the backend is unreachable or returns invalid data."""
     if backend not in BACKENDS:
-        raise ValueError("invalid model server backend")
+        raise ValueError(t("server_backend_error"))
     base = endpoint_url(endpoint).removesuffix("/v1")
     url = base + ("/api/tags" if backend == "ollama" else "/v1/models")
     try:

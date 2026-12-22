@@ -1,8 +1,27 @@
+import { render, t } from "./i18n"
+import { normalizeLanguage, resolveLanguage } from "./languages"
+import { info, Remote } from "./remote_desktop"
+import { contextError, contextPath, systemContext } from "./system_context"
+import { mailRoute, notifier, publicMail, type Notify } from "./email"
+import { Licensing } from "./licensing"
+import { metadata, failure } from "./contract"
+import { WORKER_STORAGE_RULES } from "./storage_policy"
+import { Storage } from "./storage"
+import { latestCheckpoint, saveCheckpoint } from "./state_sync"
+import { Access, MFA_COOKIE } from "./access"
+import { account, cookie, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { Refused, hasPermission } from "./rbac"
+import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
-import { Fleet, equal, hash } from "./fleet"
+import { tenantRoute } from "./tenants"
+import { BrowserSessions, reply } from "./browser"
+import { Fleet, transition } from "./fleet"
+import { workerReport } from "./routing"
 import { taskTitle } from "./titles"
+import { API, Busy, ComponentUpdates } from "./component_updates"
+import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 
 interface Job extends ReviewJob {
@@ -34,17 +53,49 @@ interface Heartbeat {
   state: Snapshot
   events: { task_id: string }[]
   ack: string[]
+  capabilities?: Record<string, unknown>
+  telemetry?: Record<string, unknown>
 }
 
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
+  private remote?: Remote
+  private browser: BrowserSessions
+  private updater: Updater
+  private licensing: Licensing
+  // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
+  private synced = new Map<string, Record<string, unknown>>()
+  private access: Access
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    this.licensing = new Licensing(env, ctx.storage)
     this.fleet = new Fleet(this.sql, env)
+    this.browser = new BrowserSessions(this.fleet)
+    this.updater = new Updater(env, this.fleet)
+    this.access = new Access(this.fleet)
+    this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
+  }
+
+  private async scheduleAlarm(deadline: number) {
+    const pending = await this.ctx.storage.getAlarm()
+    if (pending === null || pending > deadline) await this.ctx.storage.setAlarm(deadline)
+  }
+
+  private componentUpdates() {
+    return new ComponentUpdates(this.fleet, JSON.parse(this.env.BLASTO_UPDATE_ADAPTERS || "{}"),
+      undefined, undefined, expires => this.ctx.waitUntil(this.scheduleAlarm(Math.ceil(expires * 1000) + 1000)),
+      this.env.BLASTO_ALERT_HOOK)
+  }
+
+  private ready: boolean
+
+  private initialize() {
+    this.fleet.initialize()
+    if (this.ready) return
     // Schema writes count against the rows-written quota; skip once the tables exist.
     try {
     if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length)
@@ -57,6 +108,7 @@ export class ForemanState extends DurableObject<Env> {
     } catch (e) {
       console.error("do schema", String(e))
     }
+    this.ready = true
   }
 
   private broadcast(project?: string) {
@@ -86,12 +138,17 @@ export class ForemanState extends DurableObject<Env> {
     })
   }
 
-  private sync(body: Heartbeat) {
+  private sync(body: Heartbeat, owner: Owner | null, notify: Notify) {
     this.fleet.ensureProject(body.project)
     const { state, heartbeat, events, ack } = body
     const prefix = body.project === "default" ? "" : body.project + "/"
     const worker = prefix + body.worker
     const { jobs, ...summary } = state
+    const { capabilities = {}, telemetry = {} } = workerReport(body)
+    const { max_concurrency, active_jobs }: Record<string, unknown> = body.capabilities ?? {}
+    this.synced.set(worker, { node_id: worker, worker_id: worker, kind: "sync", version: state.version,
+      last_heartbeat: Date.now() / 1000, telemetry,
+      capabilities: { toolchains: {}, features: [], ...capabilities, max_concurrency, active_jobs } })
     const [prev] = this.sql.exec("SELECT data FROM workers WHERE id=?", worker).toArray()
     const stored = new Map(this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker).toArray()
       .map((r) => [String(r.id), String(r.data)]))
@@ -99,7 +156,7 @@ export class ForemanState extends DurableObject<Env> {
       stored.size === jobs.length &&
       jobs.every((job: any) => stored.get(prefix + job.task_id) === JSON.stringify(job))
     if (same) {
-      return Response.json({ ok: true })
+      return this.pendingReply(worker)
     }
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
@@ -135,17 +192,31 @@ export class ForemanState extends DurableObject<Env> {
       this.sql.exec("DELETE FROM events WHERE id <= (SELECT max(id) FROM events)-2000")
       for (const id of ack) this.sql.exec("DELETE FROM pending WHERE id=? AND worker=?", id, worker)
     })
+    if (owner?.email) {
+      for (const job of jobs) {
+        if (!["needs_human", "review", "blocked"].includes(job.status)) continue
+        const previous = stored.get(prefix + job.task_id)
+        if (previous && readJob(previous).status === job.status) continue
+        notify(owner, "notification", "Review task " + job.task_id + " (" + job.status + ") in Blasto Core.",
+          job.status === "needs_human" ? "human_needed" : "activity")
+      }
+    }
     this.broadcast(body.project)
+    return this.pendingReply(worker)
+  }
+
+  private pendingReply(worker: string) {
     const pending = (kind: string) =>
       this.sql
         .exec("SELECT * FROM pending WHERE worker=? AND kind=? ORDER BY rowid", worker, kind)
         .toArray()
         .map((row) => ({ ...JSON.parse(String(row.data)), id: row.id }))
-    return Response.json({ answers: pending("answer"), appends: pending("append"), commands: pending("control") })
+    // Task actions have their own key: older workers would apply them to the whole queue.
+    return Response.json({ answers: pending("answer"), appends: pending("append"), commands: pending("control"), tasks: pending("task") })
   }
 
   private snapshot(prefix: string) {
-    const workers = this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
+    const workers = !this.ready ? [] : this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
     const provider_metrics: Record<string, unknown> = {}
     const providers: Record<string, unknown> = {}
     let version = "0.2.2",
@@ -162,8 +233,10 @@ export class ForemanState extends DurableObject<Env> {
         providers[String(row.id).slice(0, 8) + "/" + key] = value
       }
     }
-    const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
-    const jobs = this.sql
+    const counts: Record<string, number> = {
+      waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
+    }
+    const jobs = !this.ready ? [] : this.sql
       .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
       .toArray()
       .map((row) => {
@@ -173,6 +246,7 @@ export class ForemanState extends DurableObject<Env> {
         return job
       })
     return {
+      ...API,
       provider_metrics,
       version,
       providers,
@@ -194,33 +268,176 @@ export class ForemanState extends DurableObject<Env> {
     )
   }
 
-  signIn() {
-    return this.fleet.signIn()
+  async alarm() {
+    await this.componentUpdates().expire()
+    const config = this.fleet.get("storage")
+    if (!config || config.database === "durable_object") return
+    const storage = new Storage(this.env, this.ctx.storage, config)
+    const { state, health } = this.fleet.snapshot()
+    await storage.save("state", "fleet", state)
+    await storage.save("health", "fleet", health)
   }
 
   async fetch(request: Request) {
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
+    const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
-    const admin = request.headers.get("X-Foreman-Session") === "1" || !!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN)
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
-    const url = new URL(request.url)
+    const browser = normalizeLanguage(cookie(request, "blasto_language"))
+    const lang = resolveLanguage(this.fleet.get("preferred_language") ?? browser, request.headers.get("Accept-Language"))
+    const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
+    const refuse = (status: number) => contract ? reply({}, status) : failure(status, t("rejected", lang))
     try {
-      const body = get ? {} : JSON.parse((await request.text()) || "{}")
-      const pid = url.searchParams.get("project") || body.project || "default"
-      const prefix = pid === "default" ? "" : pid + "/"
-      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
-        return await this.fleet.github(url, request, body, admin)
-      if (path.startsWith("/api/openrouter/")) return await this.fleet.openrouter(url, request, admin)
-      if (admin && post && path === "/api/sync/heartbeat") return this.sync(body)
-
+      if (get && path === "/api/capabilities") return reply(metadata)
       const digest = await hash(token)
+      const owner: Owner | null = this.fleet.get("owner")
+      const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
+        || (!!owner?.token && equal(digest, owner.token))
+      const apiClient = token && path.startsWith("/api/") && !path.startsWith("/api/auth/")
+      const signed = !apiClient && await signedIn(owner, request)
+      const mfaToken = request.headers.get("X-Foreman-MFA") || cookie(request, MFA_COOKIE)
+      const verified = mfaToken ? await hash(mfaToken) : ""
+      const caller = this.access.identify(token && digest, bearer, signed)
+      // authorize() below limits what each caller may do.
+      const admin = !!caller
+      if (path === "/" || path === "/security") {
+        const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
+          : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
+        return new Response(render(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+          signed ? lang : browser ?? lang),
+          { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
+      }
+      if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
+        return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
+      // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
+      const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
+      const recovery = post && publicMail.includes(path)
+      const current = bearer ? request.headers.get("X-Blasto-User-Id") || "owner" : caller?.user.id ?? "owner"
+      if (!caller && get && path === "/api/tenants/me" && !owner && !this.env.FOREMAN_API_TOKEN && !legacyGithub(this.env))
+        return tenantRoute({}, request.method, path, {}, current)!
+      const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
+      const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
+      const checkpoint = latest || (post && path === "/api/state/checkpoints")
+      if (!admin && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+        return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
+      const body = get ? {} : JSON.parse((await request.text()) || "{}")
+      if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
+        throw new TypeError()
+      const readOnly = get && path !== "/api/updates/status"
+      if (!readOnly) this.initialize()
+      const pid = url.searchParams.get("project") || body.project || "default"
+      if (caller && !oauthCallback && path.startsWith("/api/")) {
+        this.access.authorize(caller, request.method, path, pid, verified)
+        if (context) return systemContext(this.fleet, request.method, url, body)
+        if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
+        if (Access.handles(path))
+          return await this.access.handle(caller, request.method, path, body, url.origin, verified)
+      }
+      const notify = notifier(this.env, promise => this.ctx.waitUntil(promise))
+      if (recovery || (admin && /^\/api\/(setup\/|email\/|notifications\/email\/)/.test(path)))
+        return await mailRoute(this.fleet, this.env, owner, request.method, path, body, notify)
+      if (path === "/api/preferences" && (get || post)) {
+        if (get) return Response.json({ preferred_language: lang })
+        const preferred_language = normalizeLanguage(body?.preferred_language ?? body?.locale)
+        if (!preferred_language) return Response.json({ error: t("invalid_language", lang) }, { status: 400 })
+        this.fleet.put("preferred_language", preferred_language)
+        return Response.json({ preferred_language })
+      }
+      if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
+        return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
+          legacyGithub(this.env), notify)
+      if (caller && (/^\/api\/(remote-sessions|connectors\/1password)(\/|$)/.test(path) ||
+        path === "/api/secrets" && (get || post && "kind" in body) ||
+        path === "/api/secrets/match" && get || path.startsWith("/api/secrets/core-") && request.method === "DELETE")) {
+        if (caller.user.core_role === "owner") {
+          this.remote ??= new Remote(this.fleet, this.env, this.ctx.id.toString())
+          return await this.remote.handle(url, request.method, body)
+        }
+        if (path !== "/api/secrets" || !get) return refuse(403)
+      }
+      const prefix = pid === "default" ? "" : pid + "/"
+      if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
+      if (path === "/api/storage/config" || path === "/api/storage/test") {
+        const current = this.fleet.get("storage") ?? {}
+        const input = get || !Object.keys(body).length ? current : body.config ?? body
+        const storage = new Storage(this.env, this.ctx.storage, input)
+        if (request.method === "PUT" && path === "/api/storage/config") {
+          await storage.test()
+          this.fleet.put("storage", storage.config)
+          if (storage.config.database !== "durable_object") await this.scheduleAlarm(Date.now() + 1000)
+        } else if (post && path === "/api/storage/test") await storage.test()
+        else if (!get || path !== "/api/storage/config") return failure(405)
+        return Response.json(storage.status())
+      }
+      if (checkpoint) {
+        const scope = latest ? latest[1] : body.scope_id
+        const allowed = () => admin || ((get || !!body.lease_id) &&
+          this.fleet.ownsCheckpoint(token, digest, scope, get ? undefined : body.lease_id))
+        if (!allowed()) return failure(401)
+        const key = "checkpoint:" + scope
+        const vault = this.fleet.connections(token)
+        if (latest) {
+          const pointer = this.fleet.get(key)
+          if (!pointer) return failure(404)
+          const record = await latestCheckpoint(this.env, this.ctx.storage, pointer)
+          if (!allowed()) return failure(409)
+          return Response.json({ ...metadata, ...vault.redact(record) })
+        }
+        const storage = new Storage(this.env, this.ctx.storage, this.fleet.get("storage") ?? {})
+        const previous = this.fleet.get(key)?.id
+        const pointer = await saveCheckpoint(storage, vault.redact(body, true))
+        // The lease can be revoked during an object upload.
+        if (!allowed() || previous !== this.fleet.get(key)?.id) return failure(409)
+        this.fleet.put(key, pointer)
+        return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
+      }
+      if (path.startsWith("/api/vcs/")) {
+        if (post) await this.fleet.refreshOAuth(url.origin)
+        return await this.fleet.vcs(url, request.method, body, pid, lang)
+      }
+      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
+        if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
+        return await this.fleet.github(url, request, body, admin, notify, lang)
+      }
+      if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
+        return await this.fleet.connectionRequest(url, request, body, admin, lang)
+      const workerRollout = path === "/api/updates/rollout" &&
+        ["scope", "worker_ids", "force", "dry_run"].some(key => key in body)
+      if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
+          path.startsWith("/api/recovery/") || path === "/api/updates/rollout" && !workerRollout) {
+        try {
+          const result = await this.componentUpdates().handle(request.method, path.slice(5), body)
+          if (path === "/api/health" || path === "/api/status")
+            result.capabilities = [...info.capabilities, ...result.capabilities]
+          return Response.json(result, { headers: { "Cache-Control": "no-store" } })
+        } catch (e) {
+          if (e instanceof Busy) return Response.json({error: t("recovery_busy", lang)}, {status: 409})
+          throw e
+        }
+      }
+      if (get && path === "/api/update/status") {
+        const response = await this.updater.handle(url, request.method, admin, lang)
+        return Response.json({ ...await response.json<object>(), ...API }, { headers: response.headers })
+      }
+      if (path.startsWith("/api/browser/")) {
+        const response = await this.browser.handle(url, request.method, body, admin)
+        if (response.ok && !get) this.broadcast()
+        return response
+      }
+      if (path === "/api/update" || path.startsWith("/api/update/"))
+        return await this.updater.handle(url, request.method, admin, lang)
+      if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true), owner, notify)
+
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
         Object.assign(body, { tid, value, hash: await hash(value) })
       }
+      if (path === "/api/nodes/secrets" || /^\/api\/nodes\/[\w.-]+\/claim$/.test(path))
+        await this.fleet.refreshOAuth(url.origin)
       const execute = () =>
         this.fleet.run(
           url,
@@ -229,12 +446,26 @@ export class ForemanState extends DurableObject<Env> {
           admin,
           token,
           digest,
-          path === "/api/state" ? this.snapshot(prefix) : {},
+          path === "/api/state" ? { ...this.snapshot(prefix), preferred_language: lang } :
+            path === "/api/workers" ? { workers: [...this.synced.values()] } : {},
+          caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
+          current, owner?.username,
+          lang,
         )
-      // GET runs outside a transaction so a failed housekeeping write cannot roll back the read.
-      const res = get ? execute() : this.ctx.storage.transactionSync(execute)
+      // Worker status reads advance timers and may schedule the next batch.
+      const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
+      const database = res?.ok && !readOnly && this.fleet.get("storage")?.database
+      if (database && database !== "durable_object")
+        await this.scheduleAlarm(Date.now() + 1000)
+      if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.env.FOREMAN_WORKSPACE_EXECUTOR)
+        return await this.executeWorkspace(res, this.env.FOREMAN_WORKSPACE_EXECUTOR)
+      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
+        notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
+      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path))
+        notify(owner, "notification", "Open Blasto Core to review a task (" + body.status + ").",
+          body.status === "needs_human" ? "human_needed" : "activity")
       if (admin && get && path === "/api/events") return this.subscribe(pid)
-      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body)
+      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body, lang)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.fleet.launch(node, url, body.value)
@@ -242,11 +473,39 @@ export class ForemanState extends DurableObject<Env> {
       if (res?.ok && !get)
         this.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)
       if (res && (!res.ok || path !== "/api/control")) return res
-      if (!admin) return new Response(null, { status: 401 })
+      if (!admin) return failure(401)
       return this.legacy(prefix, path, get, post, body)
-    } catch {
-      return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
+    } catch (e) {
+      if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
+      if (context) return contextError(400, "invalid_request", t("invalid_context", lang))
+      if (path.startsWith("/api/updates/"))
+        return Response.json({ ok: false, api_version: "1", error: {
+          code: "invalid_request", message: t("invalid_body", lang) } }, { status: 400 })
+      const error = t("invalid_request", lang)
+      return contract ? reply({ error }, 400) : failure(400, error)
     }
+  }
+
+  private async executeWorkspace(response: Response, executor: Fetcher) {
+    const record = await response.json<Record<string, any>>()
+    const start = Date.now()
+    let result
+    try {
+      const reply = await executor.fetch("https://workspace/exec", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
+        signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
+      })
+      const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
+      if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
+        throw Error("Invalid executor response")
+      result = { status: "completed", exit_code, stdout, stderr }
+    } catch {
+      result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
+    }
+    delete record.env
+    Object.assign(result, { duration_ms: Date.now() - start })
+    this.ctx.storage.transactionSync(() => this.fleet.finishCommand(record.workspace_id, record.id, result))
+    return Response.json({ ...record, ...result })
   }
 
   private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any) {
@@ -261,8 +520,8 @@ export class ForemanState extends DurableObject<Env> {
         this.enqueue(String(id), "control", { action, max_jobs })
       return Response.json({ ok: true })
     }
-    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
-    if (match) {
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
+    if (match && this.ready) {
       const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
       if (!row) return new Response(null, { status: 404 })
@@ -274,13 +533,23 @@ export class ForemanState extends DurableObject<Env> {
           .toArray()
           .reverse()
           .map((e) => JSON.parse(String(e.data)))
-        return Response.json({ ...job, events })
+        return Response.json(this.fleet.connections().redact({ ...job, events }))
       }
-      if (post && match[2] === "/append") {
+      if (post && match[2] === "append") {
         const { text } = body
         if (typeof text !== "string" || !text.trim()) return new Response(null, { status: 400 })
         if (job.status !== "waiting") return new Response(null, { status: 409 })
         this.enqueue(String(row.worker), "append", { task_id: match[1], text })
+        return Response.json({ ok: true })
+      }
+      if (post && match[2] && match[2] !== "answer") {
+        const status = transition(match[2], job.status)
+        this.enqueue(String(row.worker), "task", { task_id: match[1], action: match[2] })
+        if (status === "deleted") {
+          // The worker owns the job and stops reporting it once it applies the command.
+          this.sql.exec("DELETE FROM jobs WHERE id=?", id)
+          this.sql.exec("DELETE FROM events WHERE job=?", id)
+        }
         return Response.json({ ok: true })
       }
       if (post && match[2]) {
