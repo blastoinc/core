@@ -1,3 +1,4 @@
+import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
 import { info } from "./remote_desktop"
@@ -211,8 +212,18 @@ export class Fleet {
   constructor(
     private sql: SqlStorage,
     private env: Env,
+    private ctx: DurableObjectState,
   ) {
     this.ready = !!sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credentials'").toArray().length
+  }
+
+  private cached: Connections["accounts"] = []
+
+  async loadConnections() {
+    const saved = this.get("connections")
+    if (!saved) return
+    if (Array.isArray(saved)) this.cached = saved
+    else this.cached = await unseal(saved, saved.local ? this.get("local_key") : this.env.BLASTO_CONNECTOR_KEY)
   }
 
   private ready: boolean
@@ -258,8 +269,8 @@ export class Fleet {
 
   connections(nodeToken = "") {
     const values = Object.entries(this.env).filter(([name, value]) =>
-      typeof value === "string" && (name.endsWith("_SECRET") || name === "FOREMAN_API_TOKEN")).map(([, value]) => value)
-    return new Connections(this.get("connections") ?? [], [nodeToken, ...values, this.githubApp()?.secret ?? ""])
+      typeof value === "string" && (name.endsWith("_SECRET") || name === "FOREMAN_API_TOKEN" || name === "BLASTO_CONNECTOR_KEY")).map(([, value]) => value)
+    return new Connections(structuredClone(this.cached), [nodeToken, ...values, this.githubApp()?.secret ?? ""])
   }
 
   async refreshOAuth(origin: string) {
@@ -275,14 +286,20 @@ export class Fleet {
       if (key) account.env[key] = renewed.oauth.access_token
       account.oauth = renewed.oauth
     }
-    this.saveConnections(latest)
+    await this.saveConnections(latest)
   }
 
-  private saveConnections(vault: Connections) {
-    const first = this.get("connections") === null
-    this.put("connections", vault.accounts)
-    // Retire obsolete single-account data on the first successful vault mutation.
-    if (first) this.sql.exec("DELETE FROM credentials WHERE id IN ('github','openrouter','oauth','or_flow')")
+  private async saveConnections(vault: Connections) {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const local = !this.env.BLASTO_CONNECTOR_KEY
+      if (local && !this.get("local_key")) this.put("local_key",crypto.randomUUID()+crypto.randomUUID())
+      const sealed = await seal(vault.accounts, this.env.BLASTO_CONNECTOR_KEY || this.get("local_key"))
+      const first = this.get("connections") === null
+      this.put("connections", {...sealed, local})
+      this.cached = vault.accounts
+      // Retire obsolete single-account data on the first successful vault mutation.
+      if (first) this.sql.exec("DELETE FROM credentials WHERE id IN ('github','openrouter','oauth','or_flow')")
+    })
   }
 
   private pending(flow: string, url: URL, request: Request) {
@@ -326,7 +343,7 @@ export class Fleet {
       const vault = this.connections()
       vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: grant.access_token }, oauth: grant },
         undefined, true)
-      this.saveConnections(vault)
+      await this.saveConnections(vault)
       const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
@@ -342,7 +359,7 @@ export class Fleet {
     if (id && !vault.accounts.some(a => a.id === id)) return fail(404)
     valid(id ? ["PUT", "PATCH", "DELETE"].includes(method) : method === "POST")
     const result = method === "DELETE" ? vault.remove(id) : vault.save(d, id)
-    this.saveConnections(vault)
+    await this.saveConnections(vault)
     return json(result)
   }
 

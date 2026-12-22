@@ -1,5 +1,7 @@
 # Blasto Core
 
+[Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
+
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
