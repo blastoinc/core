@@ -1,5 +1,20 @@
+# Agent Foreman
+
+**An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
 
+## Why Agent Foreman?
+
+Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own — but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.
+
+**Agent Foreman is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
+
+- **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Agent Foreman breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
+- **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
+- **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
+- **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
+- **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
 
 ## Screenshots
 
