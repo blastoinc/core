@@ -8,7 +8,7 @@ const wrangler = createRequire(import.meta.resolve("wrangler"))
 const { Miniflare } = wrangler("miniflare")
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
-  stdin: { resolveDir: process.cwd(), contents: `
+  stdin: { resolveDir: import.meta.dirname + "/..", contents: `
     import worker, { ForemanState } from "./src/index"
     export default worker
     const stats = ctx => JSON.stringify(ctx.storage.sql.exec(

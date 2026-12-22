@@ -321,7 +321,7 @@ class SecretStore:
         values = [v for item in self._items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
         values += [i["oauth"]["refresh_token"] for i in self._items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(v for k, v in os.environ.items() if k in (
-            "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
+            "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN", "CLOUDFLARE_EMAIL_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
         ) or k.startswith("FOREMAN_OAUTH_") and k.endswith("_CLIENT_SECRET"))
         if self.app:
             values.append(self.app["secret"])
@@ -409,9 +409,12 @@ class SecretStore:
         return {k: v for item in items for k, v in item["env"].items()}
 
     def github(self, project, account_id=None):
+        return self.vcs(project, "github", account_id)
+
+    def vcs(self, project, provider, account_id=None):
         items = self._scoped(project, [account_id] if account_id else None)
         self.refresh(items)
-        return next((i for i in items if i["provider"] == "github"), None)
+        return next((i for i in items if i["provider"] == provider), None)
 
     def context(self, project="default", selected=False):
         result = dict(project=project, connections=[], custom_secrets=[], prompt_snippet="")

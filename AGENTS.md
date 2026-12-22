@@ -1,0 +1,42 @@
+# Blasto Core: agent guide
+
+Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applies to Claude Code, Codex and all coding agents.
+
+## Rules
+
+1. **Read `spec/service.json` before any change.**
+2. **Keep contracts backward compatible.** Preserve every `provides`/`consumes` entry. Add only optional or additive fields with sensible defaults. Never remove or break an endpoint or response shape: un-updated Flutter apps must keep working.
+3. **Update the spec in the same PR** as any API, contract, capability, storage-rule or invariant change, then validate it (below). Endpoints noted `Planned:` do not exist yet; update the note when you ship one.
+4. **Keep mobile in sync.** When features or APIs change, `blastoinc/vibe-app` and `blastoinc/bots-app` must match `blastoinc/vibe` and `blastoinc/bots`.
+5. **Brand as Blasto:** Blasto, Blasto Core, Blasto Vibe, Blasto Bots, Blasto Inc, `blastoinc`, `blasto.dev`. Never personal GitHub handles or legacy foreman branding in user-facing surfaces, UIs, docs, specs or agent guides. Existing code identifiers (`agent_foreman`, `agent-foreman`, `FOREMAN_*`) are compatibility surface: do not rename them unasked.
+6. **Standing rules:**
+   - Write clean, minimal code; no bloat or unrequested refactoring.
+   - Never commit secrets.
+   - Never run Playwright or browser smoke tests locally; GitHub Actions CI runs them.
+   - Work on a separate branch and open a ready-for-review PR. Never push to `main`.
+
+## Product invariants
+
+Contracts: `core.tenants.v1`, `core.email.v1`, `core.onboarding.v1` in `spec/service.json`.
+
+- **Tenant isolation:** every user gets their own tenant in Blasto Bots and Blasto Vibe. Cross-user access needs an explicit project share or space membership, enforced server-side by RBAC.
+- **Bot scope:** `system_wide` is an explicit, revocable opt-in, never a default.
+- **Shared spaces:** humans and bots are clearly identified, each with scoped permissions.
+- **Email:** Cloudflare Email Sending (`send_email` binding) with a standalone fallback. Honor per-user preferences; verification and security/2FA email is always sent.
+- **Guided setup:** keep the checklist and architecture walkthrough current when components change.
+
+## Validate the spec
+
+`$BLASTO` is a checkout of the Blasto repo that holds `spec/contracts.mjs` (Node 20+). Run after `git fetch origin`.
+
+```sh
+# Schema
+node "$BLASTO/spec/contracts.mjs" check spec/service.json
+
+# Compatibility with main (exit 3 = breaking change); skip if main has no spec yet
+base=$(mktemp) && git show origin/main:spec/service.json > "$base" &&
+  node "$BLASTO/spec/contracts.mjs" check spec/service.json --against "$base"
+
+# Cross-repo (exit 4 = mismatch); list the specs of the services that call or are called
+node "$BLASTO/spec/contracts.mjs" check spec/service.json ../vibe/spec/service.json ../bots/spec/service.json
+```

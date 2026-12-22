@@ -1,0 +1,76 @@
+"""Additive core API discovery metadata."""
+
+from typing import Literal, Required, TypedDict
+
+Database = Literal["durable_object", "d1", "hyperdrive"]
+Objects = Literal["local", "r2", "s3", "azure_blob", "gcs"]
+
+
+class StorageConfig(TypedDict, total=False):
+    database: Required[Database]
+    objects: Required[Objects]
+    dialect: Literal["postgres", "mysql"]
+    endpoint: str
+    region: str
+    bucket: str
+    prefix: str
+    account: str
+    container: str
+    project_id: str
+    sas_token_env: str
+    shared_key_env: str
+    credential_env: str
+    hmac_access_key_env: str
+    hmac_secret_env: str
+    service_account_env: str
+
+
+class Checkpoint(TypedDict, total=False):
+    scope_id: Required[str]
+    lease_id: str
+    task_state: object
+    context_summary: str
+    workspace: object
+    session: object
+    diff: str
+
+
+class Capabilities(TypedDict):
+    db_backends: list[Database]
+    object_backends: list[Objects]
+    health_recovery: bool
+    state_sync: bool
+    storage_policy: bool
+    worker_telemetry: bool
+    capability_routing: bool
+    browser_control: bool
+    human_takeover: bool
+    browser_stream: bool
+    multi_tenant_workspaces: bool
+    project_sharing: bool
+    system_wide_bots: bool
+    shared_spaces: bool
+    vibe_bot_activity: bool
+    guided_setup: bool
+    cloudflare_email: bool
+    password_reset: bool
+    email_verification: bool
+
+
+class Metadata(TypedDict):
+    api_version: str
+    service: Literal["core"]
+    capabilities: Capabilities
+    ok: bool
+
+
+def metadata() -> Metadata:
+    return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        db_backends=["durable_object", "d1", "hyperdrive"],
+        object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
+        health_recovery=True, state_sync=True, storage_policy=True,
+        worker_telemetry=True, capability_routing=True, browser_control=True,
+        human_takeover=True, browser_stream=True,
+        multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,
+        shared_spaces=True, vibe_bot_activity=True,
+        guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))

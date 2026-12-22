@@ -1,0 +1,1026 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Existing unwrapped responses keep their shape; the declared envelope must not be retrofitted onto them in a breaking way."
+    ]
+  },
+  "architecture": {
+    "boundaries": [
+      "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
+      "Python runtime and Cloudflare Worker expose the same behavior for shared routes.",
+      "Workers reach the control plane with scoped tokens and never access its durable storage directly."
+    ],
+    "storage": {
+      "durable_backends": [
+        "d1",
+        "hyperdrive",
+        "sqlite",
+        "durable_objects"
+      ],
+      "blob_backends": [
+        "r2",
+        "s3",
+        "azure_blob",
+        "gcs"
+      ],
+      "worker_local_rules": [
+        "Worker local disk and memory are scratch only and may vanish at any time.",
+        "Jobs, reviews, users and other state that must survive a restart live in a durable backend.",
+        "Artifacts that must outlive a worker go to a blob backend.",
+        "Durable and blob backends are selected independently."
+      ]
+    },
+    "auth": {
+      "mechanisms": [
+        "bearer",
+        "session",
+        "worker_token"
+      ],
+      "rbac_scopes": [
+        "core",
+        "workspace",
+        "vibe",
+        "project"
+      ],
+      "mfa_methods": [
+        "totp",
+        "webauthn",
+        "passkey"
+      ],
+      "invariants": [
+        "API routes require authentication unless declared auth none.",
+        "Worker tokens are limited to worker routes, stored hashed and revocable.",
+        "Cookie-authenticated writes require a same-origin request.",
+        "RBAC is enforced server-side and denies by default.",
+        "Where MFA policy requires it, no session is issued before the second factor passes.",
+        "Secrets are redacted from responses and never logged."
+      ]
+    },
+    "vcs_providers": [
+      "github",
+      "bitbucket",
+      "origin"
+    ],
+    "client_parity": {
+      "counterpart_repo": "blastoinc/vibe-app",
+      "rules": [
+        "Flutter apps blastoinc/vibe-app and blastoinc/bots-app stay in sync with blastoinc/vibe and blastoinc/bots.",
+        "Un-updated mobile apps keep working against newer Core versions."
+      ]
+    }
+  },
+  "invariants": [
+    {
+      "id": "work-type-routing-metadata",
+      "rule": "Job metadata records the work type and the resolved provider and model.",
+      "severity": "must"
+    },
+    {
+      "id": "workspace-confinement",
+      "rule": "A job reads and writes only inside its assigned workspace.",
+      "severity": "must"
+    },
+    {
+      "id": "rolling-update-safety",
+      "rule": "Rolling updates drain work gracefully, verify health and roll back on failure.",
+      "severity": "must"
+    },
+    {
+      "id": "rbac-mfa",
+      "rule": "Access control enforces RBAC scopes and the configured MFA policy.",
+      "severity": "must"
+    },
+    {
+      "id": "storage-decoupling",
+      "rule": "Business logic does not depend on a specific durable or blob backend.",
+      "severity": "must"
+    },
+    {
+      "id": "additive-compatibility",
+      "rule": "API changes are additive and backward compatible.",
+      "severity": "must"
+    },
+    {
+      "id": "blasto-branding",
+      "rule": "User-facing surfaces use Blasto Core branding, never personal GitHub handles or legacy foreman branding.",
+      "severity": "must"
+    },
+    {
+      "id": "tenant-isolation",
+      "rule": "Each user has an isolated tenant by default; cross-user access requires an explicit share or space membership, checked server-side by RBAC.",
+      "severity": "must"
+    },
+    {
+      "id": "bot-system-wide-opt-in",
+      "rule": "Bots see only their tenant and granted scopes; system_wide scope is an explicit, revocable opt-in and never a default.",
+      "severity": "must"
+    },
+    {
+      "id": "human-bot-identity",
+      "rule": "Shared spaces identify every member as human or bot and limit each to its scoped permissions.",
+      "severity": "must"
+    },
+    {
+      "id": "email-delivery-preferences",
+      "rule": "Email goes through Cloudflare Email Sending (send_email binding) with a standalone fallback and honors per-user preferences; verification and security email cannot be opted out.",
+      "severity": "must"
+    },
+    {
+      "id": "guided-setup",
+      "rule": "Guided setup offers a resumable checklist and an end-to-end architecture walkthrough, kept current as components change.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.jobs.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "work_type_routing",
+        "resolved_model_metadata",
+        "job_submission",
+        "job_status",
+        "state_snapshot",
+        "event_stream",
+        "review_inbox",
+        "model_servers"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/health",
+          "auth": "none",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/capabilities",
+          "auth": "none",
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features."
+        },
+        {
+          "method": "GET",
+          "path": "/api/state",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "response_fields": {
+            "project": {
+              "type": "string"
+            },
+            "counts": {
+              "type": "object"
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "max_jobs": {
+              "type": "number"
+            },
+            "nodes": {
+              "type": "array"
+            },
+            "provider_metrics": {
+              "type": "object"
+            },
+            "jobs": {
+              "type": "array"
+            }
+          },
+          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope)."
+        },
+        {
+          "method": "POST",
+          "path": "/api/tasks/submit",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "tasks": {
+              "type": "array",
+              "required": false,
+              "description": "Task objects; otherwise the top-level fields describe one task."
+            },
+            "id": {
+              "type": "string",
+              "required": false
+            },
+            "prompt": {
+              "type": "string",
+              "required": false,
+              "description": "A prompt is needed per task via prompt, spec or spec_url."
+            },
+            "spec": {
+              "type": "string",
+              "required": false
+            },
+            "spec_url": {
+              "type": "string",
+              "required": false
+            },
+            "title": {
+              "type": "string",
+              "required": false
+            },
+            "kind": {
+              "type": "string",
+              "required": false,
+              "description": "code (default), research or plan."
+            },
+            "difficulty": {
+              "type": "string",
+              "required": false,
+              "description": "auto (default), low, medium or high."
+            },
+            "provider": {
+              "type": "string",
+              "required": false
+            },
+            "model": {
+              "type": "string",
+              "required": false
+            },
+            "repo": {
+              "type": "string",
+              "required": false
+            },
+            "labels": {
+              "type": "array",
+              "required": false
+            },
+            "serial": {
+              "type": "boolean",
+              "required": false
+            },
+            "depends_on": {
+              "type": "array",
+              "required": false
+            }
+          },
+          "response_fields": {
+            "task_ids": {
+              "type": "array"
+            }
+          },
+          "notes": "Implemented. Unwrapped response. 409 on duplicate task id."
+        },
+        {
+          "method": "GET",
+          "path": "/api/jobs/{id}",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "response_fields": {
+            "task_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "events": {
+              "type": "array"
+            }
+          },
+          "notes": "Implemented. Unwrapped job object; resolved model is reported in result_provider and result_model when available."
+        },
+        {
+          "method": "POST",
+          "path": "/api/control",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "pause or resume; Cloudflare also accepts max_jobs for synced workers."
+            },
+            "max_jobs": {
+              "type": "number",
+              "required": false
+            }
+          },
+          "response_fields": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "notes": "Implemented. Unwrapped response."
+        },
+        {
+          "method": "GET",
+          "path": "/api/events",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Server-sent events (text/event-stream), not JSON."
+        },
+        {
+          "method": "POST",
+          "path": "/api/review",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "approve, reopen, trash, restore, move, add_label or remove_label."
+            },
+            "items": {
+              "type": "array",
+              "required": true,
+              "description": "Objects of {task_id, version}."
+            },
+            "value": {
+              "type": "string",
+              "required": false,
+              "description": "Only for move and label actions."
+            }
+          },
+          "response_fields": {
+            "ok": {
+              "type": "boolean"
+            },
+            "count": {
+              "type": "number"
+            },
+            "items": {
+              "type": "array"
+            }
+          },
+          "notes": "Implemented. Unwrapped response. 409 on stale version."
+        }
+      ]
+    },
+    {
+      "id": "core.voice.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "voice_presets",
+        "voice_overrides"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/voice-models",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/voice-models",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        }
+      ]
+    },
+    {
+      "id": "core.access.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "rbac",
+        "mfa_totp",
+        "mfa_webauthn",
+        "mfa_passkey",
+        "user_management"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/auth/login",
+          "auth": "none",
+          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify",
+          "auth": "none",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/users",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/users",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/rbac/roles",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/mfa/policy",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/license/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns license and trial status. Self-hosted mode is the default. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/license/activate",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Activates a license_key (alias key) after successful verification. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/license/redeem",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
+        }
+      ]
+    },
+    {
+      "id": "core.workers.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "isolated_workspaces",
+        "pluggable_toolchains",
+        "worker_telemetry",
+        "live_browser",
+        "rolling_worker_updates",
+        "rolling_ai_cli_updates"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/toolchains",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/tokens",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "response_fields": {
+            "token_id": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string"
+            },
+            "join_command": {
+              "type": "string"
+            }
+          },
+          "notes": "Implemented. Unwrapped response. The token is a secret."
+        },
+        {
+          "method": "GET",
+          "path": "/api/nodes/{id}/telemetry",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/session",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/session",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/updates/status",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/rollout",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Automatic rolling updates of regular workers (daemon, toolchains, images) and AI workers (Claude Code, Codex, Grok, Cursor, Blasto CLIs): graceful drain, health verification, rollback on failure."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/rollback",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Restores the last healthy version after a failed rollout."
+        }
+      ]
+    },
+    {
+      "id": "core.storage.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "independent_durable_backends",
+        "independent_blob_backends",
+        "storage_health"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/storage/config",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/storage/health",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        }
+      ]
+    },
+    {
+      "id": "core.context.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "system_learned_context",
+        "bidirectional_sync",
+        "context_pin",
+        "context_forget"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/context/system",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists system context entries, revision and settings."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/context/system",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/sync",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Merges entries and returns changes for peer synchronization."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/{id}/pin",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/context/system/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Marks an entry as forgotten for synchronization."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/learn",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Learns one or more entries."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/context/system/settings",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates automatic learning or peer URLs."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/context/system/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Edits an entry, including its pinned status."
+        }
+      ]
+    },
+    {
+      "id": "core.tenants.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "per_user_tenant_isolation",
+        "project_sharing_rbac",
+        "opt_in_system_wide_bot_scope",
+        "shared_human_bot_spaces",
+        "multi_tenant_workspaces",
+        "project_sharing",
+        "system_wide_bots",
+        "shared_spaces",
+        "vibe_bot_activity"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/tenants/me",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns user, isolated Blasto Bots and Blasto Vibe workspaces, claims and capabilities. Before authentication is configured, returns the default owner identity. Service tokens may select a user via X-Blasto-User-Id."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects/{id}/shares",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists project shares and roles. Requires project:manage."
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{id}/shares",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Grants or updates a project role by user ID or email. Requires project:manage. Bot system_wide access remains opt-in."
+        },
+        {
+          "method": "GET",
+          "path": "/api/spaces",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Lists shared spaces (rooms) the caller belongs to. Members may be humans or bots, each clearly identified as one or the other."
+        },
+        {
+          "method": "POST",
+          "path": "/api/spaces",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Creates a shared space for humans and bots; every member has scoped permissions and membership grants no access beyond them."
+        },
+        {
+          "method": "POST",
+          "path": "/api/tenants/provision",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owners can provision or update a tenant user and bind pending email invitations."
+        },
+        {
+          "method": "GET",
+          "path": "/api/users/{id}/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns workspace IDs for the caller or a user they can manage."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects/shared",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists projects explicitly shared with the current user and their roles."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/projects/{id}/shares/{target}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes a project share or pending email invitation. Requires project:manage."
+        }
+      ]
+    },
+    {
+      "id": "core.email.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "cloudflare_send_email",
+        "standalone_email_fallback",
+        "email_preferences",
+        "transactional_alerts",
+        "cloudflare_email",
+        "password_reset",
+        "email_verification"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/email/send",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. System-wide sending through Cloudflare Email Sending (send_email Worker binding), with a standalone fallback where the binding is unavailable. Covers sign-up/welcome, verification, project and space invites, security/2FA alerts, bot and Blasto Vibe notifications, and worker health/update alerts. Restricted to authorized callers; not an open relay."
+        },
+        {
+          "method": "GET",
+          "path": "/api/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's email notification preferences."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Updates the caller's own preferences. Optional notifications honor them; verification and security/2FA email is always sent."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/forgot-password",
+          "auth": "none",
+          "notes": "Implemented. Requests a password reset code."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/reset-password",
+          "auth": "none",
+          "notes": "Implemented. Consumes a reset code and invalidates browser sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify-email/request",
+          "auth": "none",
+          "notes": "Implemented. Requests an email verification code."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify-email/confirm",
+          "auth": "none",
+          "notes": "Implemented. Consumes a verification code."
+        },
+        {
+          "method": "GET",
+          "path": "/api/email/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns delivery mode, verification and test status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/email/test",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Sends a test message."
+        },
+        {
+          "method": "POST",
+          "path": "/api/email/event",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Sends a supported event using notification preferences."
+        },
+        {
+          "method": "GET",
+          "path": "/api/notifications/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads optional notification preferences. Verification and security messages are mandatory."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/notifications/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates optional notification preferences. Verification and security messages are mandatory."
+        }
+      ]
+    },
+    {
+      "id": "core.onboarding.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "guided_setup_wizard",
+        "architecture_walkthrough",
+        "guided_setup"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/onboarding/status",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's guided setup checklist/wizard progress and the end-to-end architecture walkthrough covering Blasto Core, Blasto Bots, Blasto Vibe, mobile apps, workers, storage, multi-tenancy and email."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/onboarding/status",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Saves the caller's checklist/wizard and walkthrough progress."
+        },
+        {
+          "method": "GET",
+          "path": "/api/setup/walkthrough",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns setup steps, storage backend and saved progress."
+        },
+        {
+          "method": "POST",
+          "path": "/api/setup/walkthrough/progress",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Saves dismissal, completed steps or a paired client and returns the walkthrough."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}
