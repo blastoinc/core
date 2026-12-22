@@ -102,7 +102,7 @@ class Coordinator:
             if question := human.question(tree, text):
                 job.status, job.human_question, job.human_answer = "needs_human", secrets.clean(question), None
                 self.state.save(job)
-                human.notify(self.runner.config.human_notify_command, job)
+                human.notify(self.runner.config.human_notify_command, job, self.state.root)
                 return False
             if not result.ok or text.strip() != "APPROVE":
                 self.mark([job], "blocked", result.error or text or "review rejected")
@@ -142,7 +142,7 @@ class Coordinator:
             _git(tree, "read-tree", sha)
             for job in accepted:
                 _git(tree, "apply", "--cached", job.patch_path)
-            title = "Foreman " + ", ".join(j.task_id for j in accepted)
+            title = "Blasto " + ", ".join(j.task_id for j in accepted)
             stream = re.sub("[^a-zA-Z0-9_-]", "-", accepted[0].stream)
             branch = branch or f"{self.config.branch_prefix}{stream}-{digest(title + sha)[:10]}"
             _git(tree, "commit", "-m", title)

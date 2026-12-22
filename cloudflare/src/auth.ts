@@ -1,3 +1,4 @@
+import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
 
 export const equal = (a: string, b: string) => {
@@ -14,7 +15,7 @@ export async function hash(token: string) {
 
 type Data = Record<string, any>
 type Access = { domain: string; aud: string; email: string }
-export interface Owner {
+export interface Owner extends MailState {
   username: string
   salt: string
   password: string
@@ -27,7 +28,7 @@ export interface Owner {
 const encoder = new TextEncoder()
 const encode = (bits: ArrayBufferLike) => btoa(String.fromCharCode(...new Uint8Array(bits)))
 const decode = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))
-const random = (size: number) => encode(crypto.getRandomValues(new Uint8Array(size)).buffer)
+export const random = (size: number) => encode(crypto.getRandomValues(new Uint8Array(size)).buffer)
 
 export function cookie(request: Request, name: string) {
   return request.headers.get("Cookie")?.split(/; */).find(c => c.startsWith(name + "="))?.slice(name.length + 1)
@@ -44,7 +45,7 @@ export async function session(owner: Owner, expires = String(Date.now() + 864000
   return expires + "." + btoa(String.fromCharCode(...new Uint8Array(signature)))
 }
 
-async function passwordHash(password: string, salt: string) {
+export async function passwordHash(password: string, salt: string) {
   if (!password || typeof password !== "string") throw Error()
   // Hosted Workers cap each PBKDF2 call at 100,000 iterations.
   const params = { name: "PBKDF2", hash: "SHA-256", iterations: 100000, salt: decode(salt) }
@@ -110,7 +111,7 @@ const success = (value: string) => Response.json({}, {
 })
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
-                              signed: boolean, admin: boolean, setupToken?: string, legacy = false) {
+                              signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify) {
   if (method === "GET" && path === "/api/auth/me" && admin)
     return Response.json({ authenticated: true, login: signed ? owner?.username : null })
   if (method === "GET" && path === "/api/auth/settings" && signed && owner) {
@@ -133,6 +134,7 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   } else if (path === "/auth/login") {
     if (!owner || owner.username !== data.username ||
         !equal(await passwordHash(data.password, owner.salt), owner.password)) return fail(401)
+    notify?.(owner, "security_alert", "New password login to Blasto Core.")
     return success(await session(owner))
   } else if (!signed || !owner) return fail(401)
   else if (path === "/api/auth/providers") {
@@ -147,10 +149,26 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
       !equal(await passwordHash(data.current, owner.salt), owner.password)) return fail(403)
   const username = data.username.trim(), salt = random(16)
   if (!username) return fail(400)
-  const next = { ...(owner || providers(data, null)), username, salt, key: random(32),
+  const next: Owner = { ...(owner || providers(data, null)), username, salt, key: random(32),
     password: await passwordHash(data.password, salt) }
+  let verification
+  if (!owner) {
+    next.email = address(data.email) || address(username) || address(next.access?.email)
+    if (next.email) verification = await issue(next, "email_verification")
+  } else {
+    delete next.password_reset
+    if (!next.email && address(data.email)) {
+      next.email = address(data.email)
+      verification = await issue(next, "email_verification")
+    }
+  }
   if (!save(next)) return fail(409)
   fleet.put("gh_flow", null)
+  if (verification) {
+    if (!owner) notify?.(next, "welcome_signup", "Your workspace is ready. Open Settings to finish setup.")
+    notify?.(next, "email_verification", verification)
+  }
+  if (owner) notify?.(next, "security_alert", "Your Blasto Core password changed.")
   return success(await session(next))
 }
 

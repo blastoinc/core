@@ -44,8 +44,9 @@ def execution_env(env, control_token_env=None):
     """Never forward vault, browser-session or control-plane credentials to a child."""
     private = {
         "BLASTO_UPDATE_ADAPTERS", "BLASTO_ALERT_HOOK",
+        "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
         control_token_env, "AGENT_FOREMAN_TOKEN", "FOREMAN_API_TOKEN", "FOREMAN_SECRET_KEY",
-        "FOREMAN_WORKER_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET",
+        "FOREMAN_WORKER_TOKEN", "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET",
     }
     return {k: v for k, v in env.items() if k not in private and not k.startswith("FOREMAN_OAUTH_")}
 

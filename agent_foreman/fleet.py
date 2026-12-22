@@ -3,34 +3,53 @@
 import contextlib
 import copy
 import fcntl
+import functools
 import hashlib
 import hmac
 import json
+import logging
 import os
+import platform
 import re
 import secrets
 import shlex
+import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, tenants, voice, worker_updates
+from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
-from .auto import tier_models
+from .auto import describe, tier_models
+from .contract import metadata
+from .health import heartbeat, recover_offline_workers, worker_metrics
+from .state_sync import latest_checkpoint, save_checkpoint, scope_id
+from .storage import Storage
+from .storage_policy import check_worker_storage_policy
 from .human import now as timestamp
-from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
+from .i18n import normalize_language, t
+from . import remote_desktop
+from .models import (
+    REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
+    transition, with_additions,
+)
+from .toolchains import advertisement, discover_toolchains, matches, registry
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
+from .rbac import has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
+from .system_context import BASE, failure, record_job
 
 DEFAULT = {
     "providers": {
@@ -41,6 +60,17 @@ DEFAULT = {
     "max_jobs": 4,
     "coordinator": {"auto_pr": False, "auto_merge": False},
 }
+
+# The contract with other services. Keep in sync with browser.ts.
+API_VERSION = metadata()["api_version"]
+CORE_CAPABILITIES = metadata()["capabilities"]
+_ERRORS = {401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict"}
+
+
+def versioned(body, code=200):
+    """Add the contract fields to a response. Fields it already has win."""
+    error = {"error": _ERRORS.get(code, "invalid_request")} if code >= 400 else {}
+    return {"ok": code < 400, "api_version": API_VERSION} | error | body
 
 
 def merge_config(global_cfg, local_override_cfg):
@@ -95,6 +125,7 @@ def validate(cfg):
         "quota_cooldown_s",
         "rate_limit_cooldown_s",
         "router",
+        "voice_models",
     }:
         raise ValueError("unsupported global setting")
     for name, spec in cfg["providers"].items():
@@ -229,11 +260,166 @@ def node_secrets(state, store, node_id, data, now):
         raise Denied() from None
 
 
+TOOLCHAINS = {
+    "node": ("node", "--version"),
+    "rust": ("rustc", "--version"),
+    "flutter": ("flutter", "--version"),
+    "docker": ("docker", "--version"),
+}
+BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome", "msedge", "firefox",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+METRICS = ("disk_total_bytes", "disk_used_bytes", "disk_free_bytes", "disk_free_pct", "mem_total_bytes",
+           "mem_free_bytes", "cpu_count", "uptime_seconds", "active_workspaces", "active_browser_sessions")
+_DEFER_S = 30  # how long a job waits for a better worker to claim it
+
+
+@functools.cache
+def installed_toolchains():
+    """Return tool versions, empty if unreadable. Probed once, so restart a worker after installing tools."""
+    tools = {"python": platform.python_version()}
+    for name, command in TOOLCHAINS.items():
+        if path := shutil.which(command[0]):
+            tools[name] = ""
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                result = subprocess.run([path, *command[1:]], stdin=subprocess.DEVNULL, capture_output=True,
+                                        text=True, errors="replace", timeout=10)
+                if found := re.search(r"\d+(\.\d+)+", result.stdout):
+                    tools[name] = found[0]
+    return tools
+
+
+def detect_worker_capabilities(max_concurrency=1, active_jobs=0):
+    tools = installed_toolchains()
+    features = {
+        "browser": any(map(shutil.which, BROWSERS)),
+        "docker": "docker" in tools,
+        "gpu": bool(shutil.which("nvidia-smi")),
+    }
+    return dict(
+        os=platform.system().lower(), arch=platform.machine().lower(), toolchains=dict(tools),
+        features=[name for name, found in features.items() if found],
+        max_concurrency=max_concurrency, active_jobs=active_jobs,
+    )
+
+
+def _memory():
+    """Return total and available bytes, or None for what the platform does not report."""
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        lines = (line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines() if ":" in line)
+        info = {key: value.split()[0] for key, value in lines}
+        return int(info["MemTotal"]) * 1024, int(info["MemAvailable"]) * 1024
+
+    def pages(name):
+        with contextlib.suppress(AttributeError, OSError, ValueError):  # unknown on Windows or macOS
+            if (count := os.sysconf(name)) >= 0:
+                return count * os.sysconf("SC_PAGE_SIZE")
+
+    return pages("SC_PHYS_PAGES"), pages("SC_AVPHYS_PAGES")
+
+
+def _uptime():
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        return int(float(Path("/proc/uptime").read_text().split()[0]))
+    return int(time.monotonic())  # counts from boot on macOS and Windows
+
+
+def collect_worker_telemetry(path=".", active_workspaces=0, active_browser_sessions=0):
+    """Describe this machine using the standard library only. Unavailable readings are None."""
+    total = used = free = load = None
+    with contextlib.suppress(OSError):
+        total, used, free = shutil.disk_usage(path)
+    with contextlib.suppress(AttributeError, OSError):  # not available on Windows
+        load = [round(x, 2) for x in os.getloadavg()]
+    memory, available = _memory()
+    return dict(
+        disk_total_bytes=total, disk_used_bytes=used, disk_free_bytes=free,
+        disk_free_pct=round(100 * free / total, 1) if total else None,
+        mem_total_bytes=memory, mem_free_bytes=available,
+        cpu_count=os.cpu_count(), load_avg=load, uptime_seconds=_uptime(),
+        hostname=platform.node(), active_workspaces=active_workspaces,
+        active_browser_sessions=active_browser_sessions, collected_at=timestamp(),
+    )
+
+
+def worker_report(data):
+    """Return the capabilities and telemetry in a worker's request, keeping only valid known fields."""
+    report = {}
+    if (sent := data.get("capabilities")) is not None:
+        tools = sent.get("toolchains", {})
+        if isinstance(tools, list):
+            tools = dict.fromkeys(strings(tools), "")
+        strings([*tools, *tools.values()])
+        system = {k: sent.get(k) or "" for k in ("os", "arch")}
+        strings(list(system.values()))
+        report["capabilities"] = system | {"toolchains": tools, "features": strings(sent.get("features", []))}
+    if (sent := data.get("telemetry")) is not None:
+        load = sent.get("load_avg")
+        if load is not None and not isinstance(load, list):
+            raise ValueError("invalid telemetry")
+        for value in [*(sent.get(k) for k in METRICS), *(load or [])]:
+            if value is not None and type(value) not in (int, float):
+                raise ValueError("invalid telemetry")
+        text = {k: sent.get(k) or "" for k in ("hostname", "collected_at")}
+        strings(list(text.values()))
+        report["telemetry"] = {k: sent.get(k) for k in METRICS} | {"load_avg": load} | text
+    return report
+
+
+def node_status(node, now, ttl):
+    age = now - node["last_heartbeat"]
+    if node.get("revoked") or node.get("health") == "offline" or age >= ttl:
+        return "offline"
+    return "stale" if age > ttl / 2 else "online"
+
+
+def _version(text):
+    return tuple(map(int, re.findall(r"\d+", text)))
+
+
+def meets(node, needs):
+    """Tell whether a worker has what a job requires. Keep in sync with cloudflare/src/routing.ts."""
+    capabilities = node.get("capabilities", {})
+    tools = {name: node.get("toolchain_versions", {}).get(name, "") for name in node.get("toolchains", [])}
+    tools.update(capabilities.get("toolchains", {}))
+    features = set(capabilities.get("features", []))
+    known = {capabilities.get("os"), capabilities.get("arch"), *features, *tools, *node.get("labels", [])}
+    required = needs.get("required_toolchains") or {}
+    minimums = required if isinstance(required, dict) else dict.fromkeys(required, "")
+    return (
+        known.issuperset(needs.get("required_capabilities") or [])
+        and features.issuperset(needs.get("required_features") or [])
+        and (not needs.get("needs_browser") or "browser" in features)
+        and all(name in tools and _version(tools[name]) >= _version(least) for name, least in minimums.items())
+        and (node.get("telemetry", {}).get("disk_free_bytes") or 0) >= (needs.get("min_disk_free_bytes") or 0)
+    )
+
+
+def select_worker(nodes, needs, loads, home=None):
+    """Pick a capable worker with a free slot: the preferred one, then home, then the least busy.
+
+    loads maps node IDs to occupied slots, and home is the worker that already holds the workspace.
+    """
+    free = {n["node_id"]: n for n in nodes
+            if meets(n, needs) and loads.get(n["node_id"], 0) < n.get("max_concurrency", 1)}
+    for name in (needs.get("preferred_worker_id"), home):
+        if name in free:
+            return free[name]
+
+    def rank(node):
+        telemetry = node.get("telemetry", {})
+        load = (telemetry.get("load_avg") or [0])[0] / (telemetry.get("cpu_count") or 1)
+        return (loads.get(node["node_id"], 0) / node.get("max_concurrency", 1), load,
+                -(telemetry.get("disk_free_bytes") or 0), node["node_id"])
+
+    return min(free.values(), key=rank, default=None)
+
+
 class Fleet:
     def __init__(self, root, ttl=120):
         if ttl <= 0:
             raise ValueError("invalid lease TTL")
         self.root = Path(root)
+        self.frames = {}
         self.ttl = ttl
 
     def peek(self):
@@ -243,18 +429,25 @@ class Fleet:
             state["gh_app"] = app
         return state
 
-    def authorize(self, auth, cookies, assertion=""):
-        """Require the signed-in owner, the admin token, or the owner's API token."""
-        owner = self.peek().get("owner")
+    def online(self):
+        """Return the fleet state and its workers with a recent heartbeat, by ID."""
+        state, now = self.peek(), time.time()
+        return state, {name: node for name, node in state.get("nodes", {}).items()
+                       if node_status(node, now, self.ttl) == "online"}
+
+    def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa=""):
+        """Require the signed-in owner, an API token of the owner, or a user with the permissions needed."""
+        state = self.peek()
+        owner = state.get("owner")
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        if admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()):
-            return
-        if owner and owner.get("token") and auth.startswith("Bearer ") and \
-                hmac.compare_digest(owner["token"], digest(auth[7:])):
-            return
-        if not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion):
-            return
-        raise Denied()
+        service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        if owner and owner.get("token") and auth.startswith("Bearer "):
+            service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
+        session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
+        caller = access.identify(state, auth, service, session)
+        if not caller:
+            raise Denied()
+        access.authorize(state, caller, method, path, "default", access.session_token(mfa, cookies), time.time())
 
     @contextlib.contextmanager
     def _lock(self):
@@ -276,11 +469,11 @@ class Fleet:
             finally:
                 _held.depth = 0
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
-            ("/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
+            ("/api/updates/status", "/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
@@ -291,7 +484,7 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin)
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -304,8 +497,13 @@ class Fleet:
             if store.changed:
                 for key in ("github", "login", "github_mode", "openrouter", "or_flow"):
                     state.pop(key, None)
+            messages = state.pop("_mail", [])
             after = json.dumps(state, allow_nan=False)
             if before != after:
+                if state.get("storage", {}).get("database", "durable_object") != "durable_object":
+                    storage = Storage(self.root, state["storage"])
+                    storage.save("state", "fleet", {k: state.get(k) for k in ("projects", "queues", "checkpoints")})
+                    storage.save("health", "fleet", dict(nodes=state["nodes"], events=state.get("recoveries", [])))
                 with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
                     tmp.write(after.encode())
                     tmp.flush()
@@ -313,9 +511,11 @@ class Fleet:
                 os.replace(tmp.name, path)
                 if not (self.root / ".gitignore").exists():
                     (self.root / ".gitignore").write_text("*\n")
-            return result
+        from .email_service import deliver
+        deliver(messages)
+        return result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -332,16 +532,60 @@ class Fleet:
             if not owner:
                 return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
+        context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
-            return 403, {}, ""
-        privileged = bearer or signed
+            return 403, failure("forbidden", "Invalid origin") if context else {}, ""
+        if method == "GET" and path == "/api/capabilities":
+            return metadata()
+        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path)
+        caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
+        # An OAuth callback is bound to the authorized request that started it.
+        if caller and not (oauth and oauth[2] == "callback"):
+            verified = access.session_token(mfa, cookies)
+            access.authorize(s, caller, method, path, pid, verified, now)
+            if access.handles(path):
+                return access.handle(s, caller, method, path, data, base, verified, now)
+        privileged = bool(caller)
+        if context:
+            from .control_plane import system_context_route
+
+            if not privileged:
+                return 401, failure("unauthorized", "Authentication required"), ""
+            return system_context_route(self.root, method, path, query, data)
+        if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
+                and not admin and not browser_auth.legacy_github()):
+            return tenants.route({}, method, path, data, "owner")
+        if path.startswith(("/api/setup/", "/api/email/", "/api/notifications/email/", "/api/auth/verify-email/")) or path in (
+                "/api/auth/forgot-password", "/api/auth/reset-password"):
+            from .email_service import handle
+
+            def connected():
+                return any(not n.get("revoked") and now - n["last_heartbeat"] < self.ttl for n in nodes.values())
+
+            return handle(s, method, path, data, privileged, connected, (self.root / "fleet.json").is_file())
+        if path == "/api/preferences" and method in ("GET", "POST"):
+            if not privileged:
+                raise Denied()
+            if method == "POST":
+                language = normalize_language(data.get("preferred_language", data.get("locale")))
+                if not language:
+                    raise ValueError("invalid language")
+                s["preferred_language"] = language
+            return {"preferred_language": s.get("preferred_language", "en")}
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
-        if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
+        if oauth:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
             )
-        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        if remote_desktop.accepts(path, method, data):
+            if not caller:
+                raise Denied()
+            if caller.user["core_role"] == "owner":
+                return remote_desktop.handle(self, s, method, path, query, data, store)
+            if path != "/api/secrets" or method != "GET":
+                return 403, {}, ""
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -365,7 +609,9 @@ class Fleet:
             return 404, {}, ""
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         fetch_secrets = path == "/api/nodes/secrets" and method == "POST"
-        if (fetch_secrets or worker or path == "/api/nodes/register"
+        latest = re.fullmatch(r"/api/state/checkpoints/([\w.:-]+)/latest", path)
+        checkpoint = (latest and method == "GET") or (path == "/api/state/checkpoints" and method == "POST")
+        if (fetch_secrets or worker or (checkpoint and not privileged) or path == "/api/nodes/register"
                 or (path == "/api/config" and method == "GET" and not privileged)):
             if not auth.startswith("Bearer "):
                 raise Denied()
@@ -375,9 +621,13 @@ class Fleet:
                 raise Denied()
             if fetch_secrets:
                 return node_secrets(s, store, entry.get("node_id"), data, now)
+            if checkpoint:
+                node_id = entry.get("node_id")
+                if not node_id or nodes[node_id].get("revoked"):
+                    raise Denied()
             if worker or path == "/api/nodes/register":
                 data = redact(data, [token, *store.values()])
-            node_id = worker[1] if worker else data.get("node_id")
+            node_id = entry.get("node_id") if checkpoint else worker[1] if worker else data.get("node_id")
             if path != "/api/config":
                 _check_name("node", node_id)
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
@@ -387,7 +637,15 @@ class Fleet:
         if "projects" not in s:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
+        if caller:
+            current = (user_id or "owner") if bearer else caller.user["id"]
+            result = tenants.route(s, method, path, data, current)
+            if result is not None:
+                return result
         projects, queues = s["projects"], s["queues"]
+        if path.startswith("/api/storage/"):
+            from .control_plane import storage_request
+            return storage_request(s, self.root, method, path, data)
         configured = s["config"].get("providers", {})
         if path == "/api/projects" and method == "POST":
             project = Project(
@@ -411,10 +669,34 @@ class Fleet:
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
         project, jobs = projects[pid], queues[pid]
+
+        def readable(key):
+            return not caller or has_permission(caller.user, "project:read", key)
+
         if path == "/api/projects" and method == "GET":
             choices = {n: {"type": p.get("type", n), "model": p.get("model")} for n, p in configured.items()}
-            return {"projects": list(projects.values()), "active_project": pid, "providers": choices}
+            return {"projects": [p for key, p in projects.items() if readable(key)], "active_project": pid,
+                    "providers": choices}
+        if path == "/api/voice-models" and method in ("GET", "PUT"):
+            settings = s["config"].get("voice_models")
+            if method == "PUT":
+                settings = voice.update(settings, data)
+                s.update(config={**s["config"], "voice_models": settings}, config_version=s["config_version"] + 1)
+            return voice.resolve(settings)
         all_jobs = [job for queue in queues.values() for job in queue.values()]
+        manual = re.fullmatch(r"/api/workers/([\w.-]+)/recover", path) if method == "POST" else None
+        if manual and manual[1] not in nodes:
+            return 404, {}, ""
+        if worker and worker[2] == "heartbeat":
+            # A late heartbeat cannot renew leases that expired while the worker was away.
+            if now - nodes[node_id]["last_heartbeat"] >= self.ttl:
+                recover_offline_workers(s, all_jobs, now, self.ttl, release)
+            heartbeat(nodes[node_id], data, now)
+        if worker and worker[2] == "claim":
+            nodes[node_id]["last_heartbeat"] = now
+        health = recover_offline_workers(s, all_jobs, now, self.ttl, release, manual[1] if manual else None)
+        if manual or (method == "GET" and path == "/api/health/fleet"):
+            return metadata() | health
         for j in all_jobs:
             migrate_result_model(j)
             if not j.get("title"):
@@ -422,13 +704,36 @@ class Fleet:
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
         running = [j for j in all_jobs if j["status"] == "running"]
+        if path.startswith("/api/updates/"):
+            if method == "GET" and path == "/api/updates/policy" and "worker_id" in parse_qs(query):
+                data = {"worker_id": parse_qs(query)["worker_id"][0]}
+            return worker_updates.api(s, running, now, method, path, data)
+        if checkpoint:
+            scope = latest[1] if latest else data["scope_id"]
+            if not privileged and not any(
+                j.get("node_id") == node_id and scope_id(j) == scope
+                and (latest or j["lease_id"] == data.get("lease_id")) for j in running
+            ):
+                raise Denied()
+            if latest:
+                return latest_checkpoint(s, self.root, scope)
+            return save_checkpoint(s, self.root, redact(data, [auth[7:], *store.values()]), now)
         paused = (self.root / "STOP").exists()
         if path == "/api/config" and method in ("GET", "PUT"):
             if method == "PUT":
                 cfg = data.get("config", data)
                 validate(cfg)
                 s.update(config=cfg, config_version=s["config_version"] + 1)
-            return {"config": s["config"], "config_version": s["config_version"]}
+            cfg = s["config"]
+            if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
+                # Only automatic routing uses voice models, and older workers reject settings they do not know.
+                cfg = {k: v for k, v in cfg.items() if k != "voice_models"}
+            return {"config": cfg, "config_version": s["config_version"]}
+
+        if path.startswith("/api/vcs/"):
+            from .control_plane import vcs_request
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            return vcs_request(s, store, project, method, path[9:], params | data)
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
@@ -446,40 +751,50 @@ class Fleet:
                 raise Conflict()
             s.setdefault("reviews", {})[pid] = entries
             return {"ok": True, "count": len(updated), "items": updated}
-        if method == "GET" and path in ("/api/state", "/api/nodes"):
+        if method == "GET" and path in ("/api/state", "/api/nodes", "/api/workers", "/api/toolchains"):
             listing = []
             metrics = {}
+            sessions = BrowserSessions(self.root).loads()
             for name, node in nodes.items():
                 age = now - node["last_heartbeat"]
-                status = (
-                    "offline"
-                    if node.get("revoked") or age >= self.ttl
-                    else "stale"
-                    if age > self.ttl / 2
-                    else "online"
-                )
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
                     | {"project": j.get("project", "default")}
                     | ({"title": j["title"]} if j.get("project", "default") == pid else {})
                     for j in running
-                    if j["node_id"] == name
+                    if j["node_id"] == name and readable(j.get("project", "default"))
                 ]
-                listing.append(dict(node, status=status, active_leases=leases))
+                listing.append(dict(
+                    node, status=node_status(node, now, self.ttl), active_leases=leases,
+                    capabilities={"toolchains": {}, "features": []} | node.get("capabilities", {}) | {
+                        "max_concurrency": node.get("max_concurrency", 1), "active_jobs": len(leases)},
+                    telemetry=node.get("telemetry", {}) | {"active_browser_sessions": sessions[name]},
+                ))
                 for p, m in node.get("provider_metrics", {}).items():
                     metrics[name + "/" + p] = dict(
                         m, cooldown_remaining_s=max(0, m.get("cooldown_remaining_s", 0) - age)
                     )
+            if path == "/api/toolchains":
+                required = parse_qs(query).get("required", [""])[0].split(",")
+                required = [v.strip() for v in required if v.strip()]
+                capable = [n for n in listing if matches(n, required)]
+                return dict(toolchains=list(registry.profiles.values()), workers=listing, matches=capable,
+                            fallback_image=None if capable else registry.fallback_image(required))
             if path == "/api/nodes":
                 return {"nodes": listing}
+            if path == "/api/workers":
+                return {"workers": [dict(node, worker_id=node["node_id"]) for node in listing]}
+            config = queue_config(s)
             return {
+                **remote_desktop.INFO,
+                "capabilities": ["system_context", *remote_desktop.INFO["capabilities"]],
                 "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,
                 "reviews": entries,
                 "jobs": [
                     {k: v for k, v in reviews.present(j, pid, entries).items()
-                     if k not in ("events", "patch", "report", "tasks")}
+                     if k not in ("events", "patch", "report", "tasks")} | {"resolved": resolved_route(config, j)}
                     for j in jobs.values()
                 ],
             }
@@ -487,7 +802,7 @@ class Fleet:
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return reviews.present(j, pid, entries)
+                return reviews.present(j, pid, entries) | {"resolved": resolved_route(queue_config(s), j)}
             if method != "POST" or not match[2]:
                 raise ValueError()
             if match[2] == "append":
@@ -536,7 +851,7 @@ class Fleet:
                                labels=strings(data.get("labels", [])), providers=providers,
                                repo=project["primary_repo"], max_concurrency=capacity)
             return {"node": nodes[name], "status": "setup_required",
-                    "hint": "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker."}
+                    "hint": t("container_hint", s.get("preferred_language"))}
         if path == "/api/nodes/tokens":
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)
@@ -544,7 +859,7 @@ class Fleet:
             return {
                 "token_id": tid,
                 "token": token,
-                "join_command": f"agent-foreman worker --control-plane {shlex.quote(base)} --token {token} --execute",
+                "join_command": f"blasto worker --control-plane {shlex.quote(base)} --token {token} --execute",
             }
         if path == "/api/tasks/submit":
             strings(data.get("labels", []))
@@ -560,10 +875,12 @@ class Fleet:
                         "title": data.get("title"),
                         "kind": data.get("kind", "code"),
                         "difficulty": data.get("difficulty", "auto"),
+                        "work_type": data.get("work_type", "auto"),
                     }
                 ],
             ):
-                fields = {"id": secrets.token_hex(8)} | raw
+                shared = {k: data[k] for k in REQUIREMENTS if k in data}
+                fields = {"id": secrets.token_hex(8)} | shared | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
                 fields["provider"], fields["model"] = resolve_pick(raw, data, project)
@@ -587,10 +904,16 @@ class Fleet:
                     labels=data.get("labels", []),
                     project=pid,
                 )
-            return {"task_ids": [task.id for task in tasks]}
+            config = queue_config(s)
+            return {
+                "task_ids": [task.id for task in tasks],
+                "routes": [{"task_id": task.id, **(resolved_route(config, jobs[task.id]) or {})} for task in tasks],
+            }
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
+            from .email_service import queue
+            queue(s, "notification", f"Worker access revoked for {name}. Check active jobs.", "worker_health")
             for tid in list(tokens):
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
@@ -603,6 +926,7 @@ class Fleet:
                 _check_name("provider", name)
                 if not isinstance(metric.get("cooldown_remaining_s", 0), (float, int)):
                     raise TypeError()
+            report = worker_report(data)
         if path == "/api/nodes/register":
             if node_id in nodes and not entry.get("node_id") and not nodes[node_id].get("revoked"):
                 raise Conflict()
@@ -613,7 +937,7 @@ class Fleet:
                 if not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", variable):
                     raise ValueError("invalid variable name")
             strings(data.get("labels", []))
-            capacity = data.get("max_concurrency", 1)
+            capacity = data.get("max_concurrency", (data.get("capabilities") or {}).get("max_concurrency", 1))
             if type(capacity) != int or capacity < 1:
                 raise ValueError()
             entry["node_id"] = node_id
@@ -627,23 +951,33 @@ class Fleet:
                     "providers",
                     "requires_model",
                     "requires_env",
-                    "max_concurrency",
                     "provider_metrics",
                 )
                 if k in data
-            }
+            } | report | {"max_concurrency": capacity}
+            node.update(advertisement(data))
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
-            nodes[node_id] = dict(node, node_id=node_id, last_heartbeat=now)
+            if nodes.get(node_id, {}).get("revoked"):
+                updates = s.get("worker_updates", {})
+                updates.get("workers", {}).pop(node_id, None)
+                updates.get("overrides", {}).pop(node_id, None)
+            for key in ("installed_versions", "worker_classes", "healthy", "update_result"):
+                if key in nodes.get(node_id, {}) and not nodes[node_id].get("revoked"):
+                    node[key] = nodes[node_id][key]
+            heartbeat(node, data, now)
+            nodes[node_id] = dict(node, node_id=node_id)
             return {"ok": True, "config_version": s["config_version"]}
         if not worker:
             return None
         node = nodes[node_id]
         node["last_heartbeat"] = now
+        node.update(report)
         if "provider_metrics" in data:
             node["provider_metrics"] = data["provider_metrics"]
         own = [j for j in running if j["node_id"] == node_id]
         if worker[2] == "heartbeat":
+            node.update(advertisement(data))
             for j in own:
                 if j["lease_id"] in data.get("lease_ids", [data.get("lease_id")]):
                     j["lease_expires_at"] = now + self.ttl
@@ -655,39 +989,63 @@ class Fleet:
                 "revoked": False,
                 "lease_ids": [j["lease_id"] for j in own],
                 "ttl": self.ttl,
+                **worker_updates.run(s, running, now, "heartbeat", data, node_id),
             }
         if worker[2] == "claim":
-            if not paused and len(own) < node.get("max_concurrency", 1):
+            if worker_updates.blocked(s, node_id):
+                return {"task": None}
+            if node["health"] == "healthy" and not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
                 active = Counter(j.get("project", "default") for j in running)
                 full = {
                     key for key, p in projects.items()
                     if p.get("max_active_tasks") and active[key] >= p["max_active_tasks"]
                 }
+                loads = Counter(j["node_id"] for j in running)
+                homes = s.setdefault("workspaces", {})  # workspace -> the worker that last ran it
+
+                def can_run(worker_node, j):
+                    if not set(j["labels"]) <= set(worker_node.get("labels", [])) or not meets(worker_node, j):
+                        return False
+                    if j.get("required_toolchains"):
+                        slots = worker_node.get("workspace_slots", worker_node.get("max_concurrency", 1))
+                        if max(loads[worker_node["node_id"]], worker_node.get("active_workspaces", 0)) >= slots:
+                            return False
+                    if j["repo"] and j["repo"] != worker_node.get("repo"):
+                        return False
+                    task = task_from(j)
+                    pool = [task.provider] if task.provider else router.preview(task)
+                    required = worker_node.get("requires_env", {})
+                    env = store.resolve(j.get("project", "default")) if required else {}
+                    return any(
+                        p in configured and router.permits(p, task) and p in worker_node["providers"]
+                        and (p not in required or required[p] in env)
+                        and (p not in worker_node.get("requires_model", []) or (task.provider == p and task.model))
+                        and worker_node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
+                        for p in pool
+                    )
+
                 for j in all_jobs:
-                    if j.get("project", "default") in full:
+                    project_id = j.get("project", "default")
+                    if project_id in full or j["status"] != "waiting":
                         continue
-                    if j["status"] != "waiting" or not set(j["labels"]) <= set(node.get("labels", [])):
-                        continue
-                    queue = queues[j.get("project", "default")]
+                    queue = queues[project_id]
                     if any(queue.get(dep, {}).get("status") not in ("review", "completed")
                            for dep in j.get("depends_on", [])):
                         continue
-                    if j["repo"] and j["repo"] != node.get("repo"):
+                    if not can_run(node, j):
                         continue
-                    task = task_from(j)
-                    pool = [task.provider] if task.provider else router.preview(task)
-                    project_id = j.get("project", "default")
-                    required = node.get("requires_env", {})
-                    env = store.resolve(project_id) if required else {}
-                    if not any(
-                        p in configured and router.permits(p, task) and p in node["providers"]
-                        and (p not in required or required[p] in env)
-                        and (p not in node.get("requires_model", []) or (task.provider == p and task.model))
-                        and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
-                        for p in pool
-                    ):
-                        continue
+                    workspace = j.get("workspace_affinity")
+                    if any(j.get(k) for k in REQUIREMENTS):
+                        # Leave the job to a better worker, but not for long in case it is not claiming.
+                        ready = [n for n in nodes.values()
+                                 if n is node or node_status(n, now, self.ttl) == "online" and can_run(n, j)]
+                        best = select_worker(ready, j, loads, homes.get(workspace))
+                        if best is not node and now - j.setdefault("deferred_at", now) < _DEFER_S:
+                            continue
+                    j.pop("deferred_at", None)
+                    if workspace:
+                        homes[workspace] = node_id
                     j.update(
                         status="running",
                         node_id=node_id,
@@ -697,6 +1055,8 @@ class Fleet:
                     )
                     snippet = store.context(project_id, selected=True)["prompt_snippet"]
                     claimed = j | {"prompt_snippet": snippet} if snippet else j
+                    if scope_id(j) in s.get("checkpoints", {}):
+                        claimed = claimed | {"checkpoint_scope": scope_id(j)}
                     return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
             return {"task": None}
         j = next((j for j in own if j["lease_id"] == data["lease_id"]), None)
@@ -736,7 +1096,12 @@ class Fleet:
         )
         # What ran, kept apart from the job's own pick so that a retry still honors the pick.
         j.update(result_provider=data.get("provider"), result_model=data.get("model"))
+        ran = data.get("resolved")
+        j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
+        record_job(self.root, j)
         release(j)
+        from .email_service import task_update
+        task_update(s, j["task_id"], j["status"])
         return {"ok": True}
 
 
@@ -753,6 +1118,33 @@ def resolve_pick(*levels):
     return None, model
 
 
+RESOLVED = ("provider", "model", "family", "speed", "work_type")
+
+
+def queue_config(s):
+    """Return the shared settings, or None if this version cannot read them."""
+    try:
+        return QueueConfig.from_dict(s["config"])
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def resolved_route(config, job):
+    """Return the model, family and speed that ran, or that the first choice would run with."""
+    if job.get("resolved"):
+        return job["resolved"]
+    if not config:
+        return None
+    try:
+        task, router = task_from(job), TaskRouter(config)
+        if name := job.get("result_provider"):
+            return describe(replace(config.providers[name], model=job.get("result_model")), task)
+        names = router.preview(task)
+        return router.resolve(names[0], task) if names else None
+    except (ValueError, KeyError, TypeError):  # e.g. a provider removed since
+        return None
+
+
 def migrate_result_model(job):
     # Before model picks, completion wrote the attempted model into model.
     if job.get("model") and "result_model" not in job and ("result_provider" in job or not job.get("provider")):
@@ -765,8 +1157,31 @@ def task_from(j):
     return Task(**fields)
 
 
+class UpdateAdapter:
+    """Local executable protocol. Inventory returns heartbeat JSON. Apply is idempotent by directive ID."""
+
+    def __init__(self, path):
+        self.path = str(Path(path).resolve())
+
+    def inventory(self):
+        output = subprocess.check_output([self.path, "inventory"], timeout=5)
+        data = json.loads(output)
+        worker_updates.versions(data["installed_versions"])
+        if "worker_classes" in data:
+            worker_updates.classes(data["worker_classes"])
+        return {k: data[k] for k in ("installed_versions", "worker_classes", "healthy") if k in data}
+
+    def apply(self, directive):
+        subprocess.run([self.path, "apply"], input=json.dumps(directive).encode(), check=True)
+
+
 class Worker:
-    def __init__(self, args):
+    def __init__(self, args, updater=None):
+        # Local adapters provide inventory() heartbeat fields and apply(directive).
+        # Never run installation commands supplied by a remote manifest.
+        path = getattr(args, "update_adapter", None)
+        self.updater = updater or (UpdateAdapter(path) if path else None)
+        self.update_result = None
         self.args = args
         url = urlsplit(args.control_plane)
         if url.scheme != "https" or not url.hostname or url.username or url.fragment:
@@ -778,10 +1193,19 @@ class Worker:
         self.prefix = "nodes/" + self.name + "/"
         self.version = 0
         self.active = {}
+        self.sessions = {}
+        self.failures = 0
         self.pool = None
 
     def api(self, path, data=None):
         return request_json(self.base + path + self.query, self.args.token, data)
+
+    def report(self, runner):
+        jobs = len(self.active)
+        return {
+            "capabilities": detect_worker_capabilities(runner.config.max_jobs, jobs),
+            "telemetry": collect_worker_telemetry(runner.repo, active_workspaces=jobs),
+        }
 
     def reload(self):
         doc = self.api("config")
@@ -816,9 +1240,11 @@ class Worker:
         repo = None
         with contextlib.suppress(GitError, OSError):
             repo = github_repo(runner.repo)
+        self.capabilities = discover_toolchains(cfg.max_jobs, len(self.active))
         self.api(
             "nodes/register",
             {
+                **self.capabilities,
                 "node_id": self.name,
                 "hostname": socket.gethostname(),
                 "repo": repo,
@@ -829,6 +1255,7 @@ class Worker:
                 "requires_env": requires_env,
                 "max_concurrency": cfg.max_jobs,
                 "provider_metrics": self.quota,
+                **self.report(runner),
             },
         )
         if hasattr(self, "runner"):
@@ -863,6 +1290,12 @@ class Worker:
             )
         sha = runner.resolve_ref()
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
+        if scope := job.get("checkpoint_scope"):
+            previous = self.api("state/checkpoints/" + scope + "/latest")
+            task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
+            if previous.get("diff"):
+                task.prompt += "\nPrevious workspace diff:\n" + previous["diff"]
+        job["git_ref"] = sha
         record = runner.run_task(task, sha, cancel, secrets=credentials)
         directory = runner.state.job_dir(task.id)
         result = dict(
@@ -871,6 +1304,7 @@ class Worker:
             model=record.model,
             attempts=record.attempts,
             routing_reason=record.routing_reason,
+            resolved=record.resolved,
             duration_s=record.duration_s,
             error=record.error,
             human_question=record.human_question,
@@ -900,10 +1334,30 @@ class Worker:
             self.reload()
         metrics = merge_config(self.runner.router.metrics(), self.quota)
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
-        hb = self.api(
-            self.prefix + "heartbeat",
-            {"lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
-        )
+        root = self.runner.state.root
+        health = dict(worker_metrics(root), failure_streak=self.failures)
+        policy = check_worker_storage_policy("git_checkout", disk_free_pct=health["disk_free_pct"])
+        leases = root / "leases"
+        if leases.is_dir():
+            for path in leases.iterdir():
+                if path.name in self.active or path.is_symlink() or not path.is_dir():
+                    continue
+                age = max(0, time.time() - path.stat().st_mtime)
+                if check_worker_storage_policy("scratch_tmp", age_seconds=age)["evict"]:
+                    shutil.rmtree(path, ignore_errors=True)
+        payload = {
+            **self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
+            "health": health, "lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics,
+        }
+        if self.updater:
+            try:
+                payload.update(self.updater.inventory())
+            except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+                payload["healthy"] = False
+        if self.update_result:
+            payload["update_result"] = self.update_result
+        hb = self.api(self.prefix + "heartbeat", payload)
+        self.update_result = None
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:
                 cancel.set()
@@ -913,15 +1367,30 @@ class Worker:
                     if future.exception()
                     else future.result()
                 )
+                self.checkpoint(lid, streams[lid], result)
+                self.failures = self.failures + 1 if result["status"] == "blocked" else 0
                 self.api(self.prefix + "complete", dict(result, lease_id=lid, provider_metrics=metrics))
             else:
+                self.checkpoint(lid, streams[lid])
                 continue
+            self.sessions.pop(lid, None)
             del self.active[lid]
+        if hb.get("draining"):
+            directive = hb.get("pending_update")
+            if directive and not self.active and self.updater:
+                try:
+                    self.updater.apply(directive)
+                    self.update_result = dict(id=directive["id"], status="applied")
+                except Exception:
+                    self.update_result = dict(id=directive["id"], status="failed", error="Installation failed")
+            return hb["ttl"]
         if hb["config_version"] != self.version:
             if self.active:
                 return hb["ttl"]
             self.reload()
-        if not hb["paused"] and self.args.execute:
+        if self.failures and self.failures == health["failure_streak"] and not self.active:
+            self.failures -= 1
+        if not self.failures and policy["allowed"] and not hb["paused"] and self.args.execute:
             while len(self.active) < self.runner.config.max_jobs:
                 claim = self.api(self.prefix + "claim", {})
                 job = claim["task"]
@@ -931,12 +1400,33 @@ class Worker:
                 runner = copy.copy(self.runner)
                 runner.state = StateStore(runner.state.root / "leases" / lid)
                 cancel = threading.Event()
+                self.sessions[lid] = (job, runner)
                 self.active[lid] = (
                     self.pool.submit(self.execute, job, runner, cancel),
                     runner.state.job_dir(job["id"]),
                     cancel,
                 )
+                if not job.get("checkpoint_scope"):
+                    self.checkpoint(lid, [])
         return hb["ttl"]
+
+    def checkpoint(self, lid, stream, result=None):
+        job, runner = self.sessions[lid]
+        if not result and time.monotonic() < job.get("next_sync", 0):
+            return
+        try:
+            sha = job.get("git_ref") or runner.resolve_ref()
+            diff = (result or {}).get("patch", "")
+            tree = getattr(runner, "active_tree", None)
+            if tree and tree.exists():
+                diff = _git(tree, "diff", "--no-ext-diff", "--no-textconv", sha).decode(errors="replace")
+            summary = job["prompt"][:2048] + "\n" + "\n".join(str(e.get("summary", "")) for e in stream[-8:])[-4096:]
+            self.api("state/checkpoints", dict(scope_id=scope_id(job), lease_id=lid,
+                     task_state=(result or {}).get("status", "running"), context_summary=summary,
+                     workspace={"git_ref": sha}, session={"worker": self.name, "task_id": job["id"]}, diff=diff))
+            job["next_sync"] = time.monotonic() + 30
+        except (OSError, ValueError, GitError):
+            logging.warning("Checkpoint sync failed for %s", job["id"])
 
     def run(self):
         try:

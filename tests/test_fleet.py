@@ -12,7 +12,7 @@ from test_ui import serve
 
 from agent_foreman.cli import build_parser
 from agent_foreman.fleet import Worker, merge_config
-from agent_foreman.ui import HTML, LOGIN, server
+from agent_foreman.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, server
 
 
 class FleetTests(RepoTestCase):
@@ -234,12 +234,30 @@ class FleetTests(RepoTestCase):
         self.assertEqual(metrics["a/codex"]["quota_remaining_pct"], 64)
         self.assertIn("fallbacks", metrics["fake"])
 
+    def test_workspace_language(self):
+        self.assertEqual(self.api("preferences"), {"preferred_language": "en"})
+        request = Request(self.url + "/", headers={"Accept-Language": "fr,en;q=.3,es-MX;q=.9"})
+        with urlopen(request, timeout=5) as response:
+            self.assertIn(b'<html lang="es" dir="ltr"', response.read())
+        self.rejected(401, "preferences", {"preferred_language": "es"}, "wrong")
+        self.assertEqual(self.api("preferences", {"locale": "es-419"}), {"preferred_language": "es"})
+        self.assertEqual(self.api("state")["preferred_language"], "es")
+        with self.assertRaises(HTTPError) as caught:
+            self.api("preferences", {"preferred_language": "fr"})
+        with caught.exception as error:
+            self.assertEqual(error.code, 400)
+            self.assertEqual(json.load(error)["error"], "Idioma no compatible")
+        self.assertEqual(self.api("preferences")["preferred_language"], "es")
+        self.api("preferences", {"preferred_language": "en-GB"})
+        with urlopen(request, timeout=5) as response:
+            self.assertIn(b'<html lang="en" dir="ltr"', response.read())
+
     def test_dashboard(self):
         for text in ["Quick Start", "Light / Dark", "Add Machine", "<dialog", "AI Usage &amp; Load"]:
             self.assertIn(text, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
-        self.assertIn(HTML, ts.read_text())
-        self.assertIn(LOGIN, ts.read_text())
+        self.assertIn(DASHBOARD_TEMPLATE, ts.read_text())
+        self.assertIn(LOGIN_TEMPLATE, ts.read_text())
 
     def test_capabilities_stream_and_pause(self):
         a = self.node("a")
