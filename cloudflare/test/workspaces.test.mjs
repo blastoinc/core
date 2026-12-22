@@ -63,7 +63,7 @@ function server(t, serviceBindings = {}) {
   }
 }
 
-test("Foreman workspace routes and worker heartbeat", async t => {
+test("Blasto workspace routes and worker heartbeat", async t => {
   const api = server(t)
   await api("workspaces", {}, "invalid", 401)
   const w = await api("workspaces", { worker_id: "one", backend: "cloudflare_sandbox" })

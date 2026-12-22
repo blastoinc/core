@@ -5,6 +5,7 @@ Both dashboards embed ui_json(). After editing the catalog, paste its output ove
 """
 
 import json
+import re
 from urllib.parse import urlsplit
 
 CATEGORIES = {
@@ -13,6 +14,29 @@ CATEGORIES = {
     "self_hosted": "Self-hosted",
 }
 TIERS = ("low", "medium", "high")
+SPEEDS = ("fast", "standard", "deep")
+
+# First match wins. Keep these patterns in sync with cloudflare/src/routing.ts.
+_FAMILIES = [(label, re.compile(pattern, re.I)) for label, pattern in (
+    ("Claude", r"claude|anthropic|haiku|sonnet|opus|fable"),
+    ("Codex / OpenAI", r"codex|openai|gpt|\bo[1-9]\b"),
+    ("Grok", r"grok|\bxai\b"),
+    ("Gemini", r"gemini|gemma|google"),
+    ("DeepSeek", r"deepseek"),
+    ("Mistral", r"mistral|codestral|devstral"),
+    ("Qwen", r"qwen"),
+    ("GLM", r"\bglm|zai-org"),
+    ("Kimi", r"kimi|moonshot"),
+    ("Nemotron", r"nemotron"),
+    ("Llama", r"llama"),
+)]
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+_FAST = re.compile(
+    r"(?<![a-z])(?:haiku|flash|mini|nano|lite|luna|small|fast|instant|realtime|live|voice|non-reasoning)(?![a-z])",
+    re.I,
+)
+_DEEP = re.compile(r"(?<![a-z])(?:opus|fable|astra|pro|large|ultra|max|thinking|reasoning|deep)(?![a-z])", re.I)
+_EFFORT = {"minimal": "fast", "low": "fast", "high": "deep", "xhigh": "deep", "max": "deep"}
 
 
 def _preset(id, label, category, type, models, *, auth, cost, model=None, **extra):
@@ -145,6 +169,33 @@ def default_models(spec):
     else:
         preset = None
     return preset["models"] if preset else {}
+
+
+def family(model, type="", name="", base_url=""):
+    """Return the model family for display. Self-hosted models are Local whatever they are."""
+    if type == "ollama" or urlsplit(base_url or "").hostname in _LOCAL_HOSTS:
+        return "Local"
+    # A native CLI only runs its own family. Elsewhere the model says more than its host.
+    host = f"{name} {type}".replace("openai_compatible", "")
+    texts = (type,) if type in ("claude", "codex", "gemini_cli") else (model or "", host)
+    return next((label for text in texts for label, pattern in _FAMILIES if pattern.search(text)), "Other")
+
+
+def speed(model, options=None, tiers=None):
+    """Return fast, standard or deep from the model name, then its effort, then its capability tier."""
+    if _FAST.search(model or ""):
+        return "fast"
+    if _DEEP.search(model or ""):
+        return "deep"
+    options, tiers = options or {}, tiers or {}
+    if effort := _EFFORT.get(options.get("reasoning_effort") or options.get("effort")):
+        return effort
+    if model and model != tiers.get("medium"):
+        if model == tiers.get("low"):
+            return "fast"
+        if model == tiers.get("high"):
+            return "deep"
+    return "standard"
 
 
 def ui_json():
