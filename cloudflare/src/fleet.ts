@@ -1,4 +1,5 @@
 import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
+import { isPaid } from "./routing"
 import { taskTitle } from "./titles"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
@@ -864,12 +865,7 @@ export class Fleet {
           if (!pool.some((name) => {
             const p = c.providers[name]
             if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
-            const type = p.type ?? name
-            // A picked OpenRouter model decides whether the job is billed.
-            const picked = type === "openrouter" && j.provider === name && j.model
-            const paid = picked ? !picked.endsWith(":free") : p.cost ? p.cost === "paid" : type === "openai_compatible" ||
-              (type === "openrouter" && ![p.model ?? "", ...Object.values<string>(p.options?.tier_models ?? {})]
-                .every((m) => m.endsWith(":free")))
+            const paid = isPaid(name, p, j, !!c.router?.auto_model_selection)
             return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
               n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
           }))

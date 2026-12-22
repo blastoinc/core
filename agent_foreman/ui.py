@@ -1145,7 +1145,7 @@ function showPresets(){
 function showLocalPreset(row,p){
   const shown=row.querySelector('pre')
   if(shown)return shown.remove()
-  add(row,'pre','Runs a command, so add it to the machine\'s --local-config file:\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
+  add(row,'pre','Runs a command, so it cannot be saved here. Add it to the config file of a standalone or local queue. Fleet jobs cannot pick it, and a machine that has it only in --local-config is not sent jobs because of it.\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
 }
 function addPreset(p){
   if($('advanced').open)cfg=JSON.parse($('json').value)

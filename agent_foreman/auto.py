@@ -57,7 +57,7 @@ def tier_models(spec: ProviderConfig) -> dict[str, str]:
 
 
 def tune(spec: ProviderConfig, difficulty: str) -> ProviderConfig:
-    """Return a copy of spec with the model and effort for a task. The original is shared."""
+    """Return a copy of spec with the model, its cost and effort for a task. The original is shared."""
     models = tier_models(spec)
     options = dict(spec.options)
     if spec.type == "codex":
@@ -65,7 +65,13 @@ def tune(spec: ProviderConfig, difficulty: str) -> ProviderConfig:
     elif spec.type == "claude" and difficulty == "high":
         options.setdefault("effort", "high")
     tier = pick_tier(models, difficulty)
-    return replace(spec, model=models[tier] if tier else spec.model, options=options)
+    tuned = replace(spec, options=options)
+    return tuned.with_model(models[tier]) if tier else tuned
+
+
+def select(spec: ProviderConfig, task: Task, difficulty: str) -> ProviderConfig:
+    """Return the settings task would run with on spec. A model the task picked is used as it is."""
+    return spec if task.model and task.provider == spec.name else tune(spec, difficulty)
 
 
 @dataclass(slots=True)
@@ -112,10 +118,10 @@ class Route:
 
 
 def route(spec: ProviderConfig, task: Task, quota: Quota, active: int) -> Route:
-    """Choose the model for task on spec. A model the task picked is used as it is."""
+    """Choose the model for task on spec and explain the choice."""
     difficulty = classify(task)
     picked = bool(task.model) and task.provider == spec.name
-    config = spec if picked else tune(spec, difficulty)
+    config = select(spec, task, difficulty)
     left = "quota unknown" if quota.remaining is None else f"{quota.remaining:g}% quota remaining"
     reason = (f"{'picked' if picked else 'auto'}: {difficulty} difficulty -> {spec.name}/{config.model or 'default'} "
               f"({left}, {active}/{spec.max_concurrency} slots)")

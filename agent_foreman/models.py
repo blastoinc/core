@@ -436,7 +436,9 @@ class QueueConfig:
         return provider
 
     def permits(self, name: str, task: Task | None = None) -> bool:
-        provider = self.resolve(name, task)
+        return self.affords(self.resolve(name, task))
+
+    def affords(self, provider: ProviderConfig) -> bool:
         return provider.cost != "paid" or (self.allow_paid_fallback and not provider.included_only)
 
     @property

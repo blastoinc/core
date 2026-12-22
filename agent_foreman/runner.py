@@ -393,10 +393,13 @@ class QueueRunner:
         self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event
     ) -> ProviderResult:
         """Run one provider in a fresh worktree and add the outcome to the record."""
+        route = self.router.route(task, name)
+        if route and not self.config.affords(route.config):  # the choice changed since the slot was taken
+            return ProviderResult(ok=False, error="selected model needs allow_paid_fallback")
         provider = self._provider(name, task)
         job_dir = self.state.job_dir(task.id)
         record.provider = name
-        if route := self.router.route(task, name):
+        if route:
             provider = copy.copy(provider)  # concurrent jobs share the original
             provider.config = route.config
             record.model, record.difficulty = route.config.model, route.difficulty

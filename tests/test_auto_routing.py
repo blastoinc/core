@@ -134,6 +134,33 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(r.preview(HARD), ["claude", "codex", "openai"])
         self.assertEqual(r.reserve(HARD), "claude")
 
+    MIXED = {"type": "openrouter", "cost": "free", "model": "base:free",
+             "options": {"tier_models": {"low": "small:free", "high": "billable"}}}
+
+    def test_paid_tier_model_needs_paid_fallback(self):
+        easy = Task("E", "x", difficulty="low")
+        for pick in ({}, {"provider": "or"}):
+            hard = Task("T", "x", difficulty="high", **pick)
+            with self.subTest(pick=pick):
+                r = router({"or": self.MIXED})
+                self.assertEqual((r.preview(hard), r.acquire(hard), r.reserve(hard)), ([], None, None))
+                self.assertFalse(r.permits("or", hard))
+                self.assertEqual((r.preview(easy), r.acquire(easy)), (["or"], "or"))
+                r = router({"or": self.MIXED}, allow_paid_fallback=True)
+                self.assertEqual((r.preview(hard), r.acquire(hard)), (["or"], "or"))
+                config = r.route(hard, "or").config
+                self.assertEqual((config.model, config.cost), ("billable", "paid"))
+        self.assertEqual(r.config.providers["or"].cost, "free")
+        # Manual routing keeps the configured model and cost.
+        self.assertEqual(router({"or": self.MIXED}, router={}).preview(HARD), ["or"])
+
+    def test_paid_tier_model_ranks_as_paid(self):
+        providers = {"or": self.MIXED, "local": {"type": "ollama", "model": "m"}}
+        self.assertEqual(router(providers).preview(HARD), ["local"])
+        r = router(providers, allow_paid_fallback=True)
+        self.assertEqual(r.preview(HARD), ["local", "or"])
+        self.assertEqual(r.preview(Task("T", "x", difficulty="low"))[0], "or")
+
     def test_routes_and_pins_still_limit_choice(self):
         r = router(self.PAIR, {"claude": 90, "codex": 20}, routes=[{"stream": "S", "providers": ["codex"]}])
         self.assertEqual(r.preview(Task("T", "x", stream="S")), ["codex"])
@@ -231,6 +258,20 @@ class RunTests(RepoTestCase):
         self.assertIn("40% quota remaining", record.routing_reason)
         self.assertIn("90% quota remaining", record.attempts[0]["routing_reason"])
 
+    def test_reserved_slot_cannot_run_a_paid_model(self):
+        # The slot is reserved for a free tier, then the task turns out to need the paid one.
+        for allowed in (False, True):
+            runner = self.runner({"or": SelectionTests.MIXED}, router=AUTO, allow_paid_fallback=allowed)
+            task = Task("T", "x", difficulty="low")
+            name = runner.router.reserve(task)
+            self.assertEqual(name, "or")
+            task.difficulty = "high"
+            with self.subTest(allowed=allowed), \
+                    patch.object(OpenAICompatibleProvider, "run_task", return_value=ProviderResult(ok=True)) as run:
+                record = runner.run_task(task, runner.resolve_ref(), threading.Event(), name)
+            self.assertEqual((run.called, record.status), (allowed, "review" if allowed else "waiting"))
+            self.assertEqual(runner.router.states["or"].active, 0)
+
     def test_disabled_records_nothing_new(self):
         [record] = self.runner({"a": agent(EDIT, model="m")}).run([Task("T", "x")], execute=True)
         self.assertEqual((record.model, record.difficulty, record.routing_reason), ("m", None, None))
@@ -322,6 +363,29 @@ class AutoFleetTests(RepoTestCase):
         self.api("nodes/one/complete", {"lease_id": lease["lease_id"], "status": "review",
                                         "routing_reason": "auto: why"}, token)
         self.assertEqual(self.api("jobs/T")["routing_reason"], "auto: why")
+
+    def test_claim_checks_the_selected_models_cost(self):
+        token = self.api("nodes/tokens", {})["token"]
+        self.api("nodes/register", {"node_id": "one", "hostname": "h", "repo": None, "labels": [], "version": "1",
+                                    "providers": ["or"], "requires_model": [], "max_concurrency": 9,
+                                    "provider_metrics": {}}, token)
+        config = {"providers": {"or": SelectionTests.MIXED}, "router": AUTO}
+        self.api("config", config, method="PUT")
+        self.api("tasks/submit", {"tasks": [
+            {"id": "pool", "prompt": "x", "difficulty": "high"},
+            {"id": "pin", "prompt": "x", "difficulty": "high", "provider": "or"},
+            {"id": "easy", "prompt": "x", "difficulty": "low"},
+        ]})
+        claim = lambda: (self.api("nodes/one/claim", {}, token)["task"] or {}).get("id")
+        self.assertEqual([claim(), claim()], ["easy", None])
+        self.api("config", {**config, "allow_paid_fallback": True}, method="PUT")
+        self.assertEqual({claim(), claim()}, {"pool", "pin"})
+
+    def test_local_command_preset_is_not_routable(self):
+        preset = presets._BY_ID["aider"]
+        with self.assertRaises(ValueError):
+            validate({"providers": {"aider": presets.provider_config(preset)}})
+        self.rejected(400, "tasks/submit", {"prompt": "x", "provider": "aider"})
 
     def test_worker_supplies_quota(self):
         local = self.tmp / "machine.json"

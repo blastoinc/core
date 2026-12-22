@@ -687,6 +687,10 @@ It is off by default, and routing then works exactly as described above. When on
   `quota_reserve_pct` is used only when no other provider is eligible.
 - Paid providers still need `allow_paid_fallback`. They come after healthy included and free
   providers, but before any provider that is at its reserve.
+- For OpenRouter the selected model decides the cost, whatever the provider's `cost` says: a
+  tier model without the `:free` suffix is paid. The Cloudflare control plane does not rate
+  prompts, so when tiers mix free and paid models it treats a task without an explicit
+  `difficulty` as paid.
 - The run uses the provider's model for that tier **instead of its configured `model`**.
   Override the built-in choices with `"options": {"tier_models": {"low": "…", "high": "…"}}`.
   Providers with no known tiers, such as local servers, keep their `model`. Codex also gets
@@ -769,7 +773,9 @@ and a valid `Retry-After` overrides the delay.
   environment variable names and URLs. Export the keys on each worker and replace
   placeholders such as `YOUR_ACCOUNT_ID`. Model names are editable defaults that providers
   may retire. Aider and OpenCode run commands, which global config forbids, so their presets
-  show a snippet for a machine's `--local-config` file instead.
+  show a snippet for the config file of a standalone or local queue instead. The fleet cannot
+  route to them: jobs are leased by the providers in the global config, so a provider that is
+  only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
   default pool they join its fallback list. **Advanced JSON** exposes the model,
   routes and options. **AI Usage & Load** shows each provider's cost. Local CLI

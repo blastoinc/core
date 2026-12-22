@@ -576,7 +576,7 @@ class Fleet:
                     task = task_from(j)
                     pool = [task.provider] if task.provider else router.preview(task)
                     if not any(
-                        p in configured and router.config.permits(p, task) and p in node["providers"]
+                        p in configured and router.permits(p, task) and p in node["providers"]
                         and (p not in node.get("requires_model", []) or (task.provider == p and task.model))
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool

@@ -82,6 +82,16 @@ class TaskRouter:
             return RouteRule([self.config.planner_provider])
         return next((r for r in self.config.routes if r.matches(task)), self.config.default_rule)
 
+    def effective(self, name: str, task: Task, difficulty: str | None = None) -> ProviderConfig:
+        """Return the settings task would run with, including an automatically selected model's cost."""
+        spec = self.config.resolve(name, task)
+        if not self.config.router.auto_model_selection:
+            return spec
+        return auto.select(spec, task, difficulty or auto.classify(task))
+
+    def permits(self, name: str, task: Task) -> bool:
+        return self.config.affords(self.effective(name, task))
+
     def _tiers(self, rule, task):
         providers = self.config.providers
         if task.provider and task.provider not in providers:
@@ -91,11 +101,12 @@ class TaskRouter:
             order = providers[name].fallback_order
             if isinstance(order, list):
                 fallback.extend(order)
+        difficulty = auto.classify(task) if self.config.router.auto_model_selection else None
         groups = {}
         for i, name in enumerate(dict.fromkeys([*rule.providers, *fallback])):
-            spec = self.config.resolve(name, task)
+            spec = self.effective(name, task, difficulty)
             paid = spec.cost == "paid"
-            if not self.config.permits(name, task):
+            if not self.config.affords(spec):
                 continue
             rank = spec.fallback_order if isinstance(spec.fallback_order, int) else 0
             secondary = name not in rule.providers
@@ -109,12 +120,13 @@ class TaskRouter:
         # A picked provider goes first, whatever its fallbacks would score.
         if not self.config.router.auto_model_selection or task.provider:
             return tiers
+        difficulty = auto.classify(task)
         groups: dict[tuple[bool, bool], list[str]] = {}
         for name in (n for tier in tiers for n in tier):
             left = auto.read_quota(self.quota.get(name)).remaining
             low = left is not None and left <= self.config.router.quota_reserve_pct
-            groups.setdefault((low, self.config.providers[name].cost == "paid"), []).append(name)
-        difficulty = auto.classify(task)
+            paid = self.effective(name, task, difficulty).cost == "paid"
+            groups.setdefault((low, paid), []).append(name)
         return [sorted(groups[k], key=lambda n: self._rank(n, difficulty)) for k in sorted(groups)]
 
     def _rank(self, name: str, difficulty: str) -> tuple:
