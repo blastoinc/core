@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__, auth, human, presets, reviews
 from .connections import SecretStore, redact
 from .events import recent
+from .component_updates import API, ComponentUpdates
 from .fleet import Conflict, Denied, Fleet, LocalJob
 from .updater import SelfUpdater
 
@@ -101,12 +102,15 @@ def artifacts(directory, limit=-1):
 
 
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
+    from .control_plane import component_request
+
     fleet = Fleet(runner.state.root, lease_ttl)
 
     def stop_for_restart():
         httpd.restarting = True
         httpd.shutdown()
 
+    components = ComponentUpdates(runner.state.root)
     updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
 
     class Handler(BaseHTTPRequestHandler):
@@ -135,7 +139,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                 case "GET", "/api/update/check":
                     self.send(updates.check("refresh" in self.path.partition("?")[2]))
                 case "GET", "/api/update/status":
-                    self.send(updates.status())
+                    self.send(updates.status() | API)
                 case "POST", "/api/update":
                     if not updates.start():
                         raise Conflict()
@@ -157,6 +161,10 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             else:
                 base = "http://" + self.headers.get("Host", "")
             try:
+                if path in ("/api/health", "/api/status") or path.startswith(("/api/updates/", "/api/recovery/")):
+                    code, result = component_request(components, fleet, self.command, path, data, self.headers, base)
+                    self.send(result, code=code)
+                    return True
                 if path == "/api/update" or path.startswith("/api/update/"):
                     self.update(path, cookies)
                     return True
@@ -199,7 +207,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     local["provider_metrics"].update(result["provider_metrics"])
                     for j in result["jobs"]:
                         local["counts"][j["status"]] = local["counts"].get(j["status"], 0) + 1
-                    result = redact(dict(local, nodes=result["nodes"]), SecretStore(runner.state.root).values(), keys=False)
+                    result = redact(dict(local, nodes=result["nodes"], **API), SecretStore(runner.state.root).values(), keys=False)
                 if result is None:
                     return False
                 self.send(result)
@@ -564,6 +572,16 @@ button:disabled{opacity:.55;cursor:default}
 <input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<article><h2>Updates, Migrations &amp; Recovery</h2>
+<p id="watchdog"></p><div id="componentList"></div>
+<details><summary>Migration history</summary><div id="migrationList"></div></details>
+<h3>Snapshots</h3><div class="row">
+<select id="restoreScope" aria-label="Recovery component"></select>
+<select id="snapshotList" aria-label="Recovery snapshot"></select>
+<button id="makeSnapshot">Create Snapshot</button>
+<button class="primary" id="safeRollout">Start Safe Rollout</button>
+<button id="recover">Rollback / Recover</button></div>
+<p role="status" id="recoveryResult"></p></article>
 <article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
 <div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
@@ -1492,7 +1510,45 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function recoveryPanel(action){
+  const buttons=[$('makeSnapshot'),$('safeRollout'),$('recover')]
+  const result=$('recoveryResult')
+  buttons.forEach(b=>b.disabled=true)
+  try{
+    if(action){
+      result.textContent='Working…'
+      const r=await api(action,action==='updates/rollback'?{snapshot_id:$('snapshotList').value,component:$('restoreScope').value||undefined}:{})
+      result.textContent=!r.ok?r.incident.reason+' · Check recovery status':
+        r.steps?'Updated '+r.steps.filter(x=>x.status==='updated').length+' components · '+r.steps.filter(x=>x.status==='skipped').length+' skipped':'Done'
+    }
+    const {components,migrations,snapshots,watchdog,active,incidents}=await api('recovery/status')
+    const labels={core:'Blasto Core',admin:'Blasto Admin',bots:'Blasto Bots',vibe:'Blasto Vibe',pulse:'Blasto Pulse',
+      worker_regular:'Regular worker',worker_ai:'AI worker'}
+    const line=text=>Object.assign(document.createElement('p'),{textContent:text})
+    $('watchdog').textContent='Watchdog · '+watchdog.threshold+' crashes in '+watchdog.window_seconds/60+' minutes'+
+      (active?' · Update in progress':incidents.length?' · Last incident · '+incidents.at(-1).reason:'')
+    $('componentList').replaceChildren(...components.map(c=>line(labels[c.component]+' · '+c.current_version+
+      ' → '+c.target_version+' · Schema '+c.schema_version+' · '+c.health_status+' · Crashes '+c.crash_count+
+      (c.safe_mode?' · Safe mode':'')+(c.update_adapter_configured?'':' · No adapter'))))
+    $('migrationList').replaceChildren(...(migrations.length?migrations.slice().reverse().map(m=>
+      line(labels[m.component]+' · Schema '+m.version+' · '+m.checksum.slice(0,12))):[line('No migrations yet')]))
+    $('snapshotList').replaceChildren(...snapshots.reverse().map(s=>new Option(new Date(s.created_at*1000).toLocaleString()+' · '+s.id.slice(0,8),s.id)))
+    $('snapshotList').onchange=()=>{
+      const scope=snapshots.find(s=>s.id===$('snapshotList').value)?.component
+      $('restoreScope').replaceChildren(...(scope?[new Option(labels[scope],scope)]:[new Option('Entire rollout',''),
+        ...components.filter(c=>c.update_adapter_configured).map(c=>new Option(labels[c.component],c.component))]))
+    }
+    $('snapshotList').onchange()
+    buttons.forEach(b=>b.disabled=!!active)
+    $('recover').disabled=!!active||!snapshots.length
+    if(active)setTimeout(()=>recoveryPanel(),3000)
+  }catch(e){result.textContent=e.status===409?'An update is already running.':e.message;buttons.forEach(b=>b.disabled=false)}
+}
+$('makeSnapshot').onclick=()=>recoveryPanel('recovery/snapshots')
+$('safeRollout').onclick=()=>recoveryPanel('updates/rollout')
+$('recover').onclick=()=>recoveryPanel('updates/rollback')
 async function settings(){
+  recoveryPanel()
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)

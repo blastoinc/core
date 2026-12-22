@@ -5,6 +5,7 @@ import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./index"
 import { Fleet, transition } from "./fleet"
 import { taskTitle } from "./titles"
+import { API, Busy, ComponentUpdates } from "./component_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 
@@ -51,6 +52,16 @@ export class ForemanState extends DurableObject<Env> {
     this.fleet = new Fleet(this.sql, env)
     this.updater = new Updater(env, this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
+  }
+
+  private componentUpdates() {
+    return new ComponentUpdates(this.fleet, JSON.parse(this.env.BLASTO_UPDATE_ADAPTERS || "{}"),
+      undefined, undefined, expires => this.ctx.waitUntil(this.ctx.storage.setAlarm(Math.ceil(expires * 1000) + 1000)),
+      this.env.BLASTO_ALERT_HOOK)
+  }
+
+  async alarm() {
+    await this.componentUpdates().expire()
   }
 
   private ready: boolean
@@ -194,6 +205,7 @@ export class ForemanState extends DurableObject<Env> {
         return job
       })
     return {
+      ...API,
       provider_metrics,
       version,
       providers,
@@ -255,6 +267,19 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin)
+      if (path === "/api/health" || path === "/api/status" || path.startsWith("/api/updates/") || path.startsWith("/api/recovery/")) {
+        try {
+          const result = await this.componentUpdates().handle(request.method, path.slice(5), body)
+          return Response.json(result, { headers: { "Cache-Control": "no-store" } })
+        } catch (e) {
+          if (e instanceof Busy) return Response.json({error: "Update in progress"}, {status: 409})
+          throw e
+        }
+      }
+      if (get && path === "/api/update/status") {
+        const response = await this.updater.handle(url, request.method, admin)
+        return Response.json({ ...await response.json<object>(), ...API }, { headers: response.headers })
+      }
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.updater.handle(url, request.method, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))

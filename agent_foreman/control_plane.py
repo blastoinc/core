@@ -15,7 +15,23 @@ from .connections import redact
 from .events import event_sink
 from .human import answer, append, now
 from .sources import digest
+from .component_updates import Busy, READ, WRITE
 from .ui import artifacts, control, snapshot
+
+
+def component_request(updates, fleet, method, path, body, headers, base):
+    from .fleet import Conflict
+    auth = headers.get("Authorization", "")
+    fleet.authorize(auth, headers.get("Cookie", ""), headers.get("Cf-Access-Jwt-Assertion", ""))
+    if method != "GET" and not auth.startswith("Bearer ") and headers.get("Origin") != base.rstrip("/"):
+        return 403, {}
+    endpoint = path.removeprefix("/api/")
+    if endpoint not in (READ if method == "GET" else WRITE if method == "POST" else ()):
+        return 404, {}
+    try:
+        return 200, updates.handle(method, endpoint, body)
+    except Busy as exc:
+        raise Conflict() from exc
 
 
 def fetch_node_secrets(api, job):

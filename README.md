@@ -456,6 +456,8 @@ on their next sync.
 
 ## Updates
 
+See [Blasto component updates and recovery](docs/component-updates.md) for coordinated rollouts, migration checks and backup adapters.
+
 ```sh
 agent-foreman update --check
 agent-foreman update --dry-run
