@@ -668,7 +668,9 @@ export class Fleet {
     }
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
-      const task_ids = []
+      const { serial = false, depends_on: common = [] } = d
+      valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
+      const task_ids: string[] = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty }]) {
         const {
           id = crypto.randomUUID(),
@@ -678,6 +680,7 @@ export class Fleet {
           tags = [],
           role = null,
           difficulty = "auto",
+          depends_on: dependencies = [],
         } = raw
         valid(
           safe(id) &&
@@ -690,10 +693,12 @@ export class Fleet {
             (role === null || typeof role === "string"),
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
-        const depends_on = raw.depends_on ?? d.depends_on ?? []
         valid((repo === null || repository(repo)) && (!projects[pid].repos.length || projects[pid].repos.includes(repo)))
-        valid(Array.isArray(depends_on) && depends_on.every(safe) && !depends_on.includes(id))
+        valid(Array.isArray(dependencies) && dependencies.every(safe))
         if (jobs[id]) return fail(409)
+        const depends_on = new Set([...dependencies, ...common])
+        if (serial && task_ids.length) depends_on.add(task_ids[task_ids.length - 1])
+        valid(!depends_on.has(id))
         jobs[id] = {
           id,
           task_id: id,
@@ -708,7 +713,7 @@ export class Fleet {
           events: [],
           labels: d.labels ?? [],
           provider: d.provider,
-          repo, depends_on, project: pid,
+          repo, depends_on: [...depends_on], project: pid,
         }
         task_ids.push(id)
       }
@@ -783,7 +788,7 @@ export class Fleet {
           if (full.has(j.project ?? "default")) continue
           if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
           const queue = queues[j.project ?? "default"]
-          if (j.depends_on?.some((id: string) => queue[id]?.status !== "review")) continue
+          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
           if (j.repo && j.repo !== n.repo) continue
           const rule = c.routes?.find(
             (r: Data) =>

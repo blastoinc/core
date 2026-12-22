@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .human import now as timestamp
-from .models import Project, QueueConfig, Task, _check_name, check_repo, task_title, with_additions
+from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, with_additions
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -431,7 +431,7 @@ class Fleet:
             strings(data.get("labels", []))
             if data.get("provider") and data["provider"] not in s["config"]["providers"]:
                 raise ValueError()
-            ids = []
+            tasks = []
             for raw in data.get(
                 "tasks",
                 [
@@ -444,12 +444,17 @@ class Fleet:
                     }
                 ],
             ):
-                fields = {"id": secrets.token_hex(8), "depends_on": data.get("depends_on", [])} | raw
+                fields = {"id": secrets.token_hex(8)} | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
                 task = Task(**fields)
                 if project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
+                tasks.append(task)
+            if not tasks:
+                raise ValueError()
+            apply_dependencies(tasks, data)
+            for task in tasks:
                 if task.id in jobs:
                     raise Conflict()
                 jobs[task.id] = dict(
@@ -461,10 +466,7 @@ class Fleet:
                     provider=data.get("provider"),
                     project=pid,
                 )
-                ids.append(task.id)
-            if not ids:
-                raise ValueError()
-            return {"task_ids": ids}
+            return {"task_ids": [task.id for task in tasks]}
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
@@ -537,10 +539,11 @@ class Fleet:
                 for j in all_jobs:
                     if j.get("project", "default") in full:
                         continue
-                    queue = queues[j.get("project", "default")]
-                    if any(queue.get(dep, {}).get("status") != "review" for dep in j.get("depends_on", [])):
-                        continue
                     if j["status"] != "waiting" or not set(j["labels"]) <= set(node.get("labels", [])):
+                        continue
+                    queue = queues[j.get("project", "default")]
+                    if any(queue.get(dep, {}).get("status") not in ("review", "completed")
+                           for dep in j.get("depends_on", [])):
                         continue
                     if j["repo"] and j["repo"] != node.get("repo"):
                         continue

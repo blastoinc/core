@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import defaultdict, deque
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
@@ -61,6 +62,11 @@ class StateStore:
         with (self.root / "state.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
+    def enqueue(self, tasks: list[Task]) -> None:
+        """Make newly runnable jobs visible without overwriting prior attempts or answers."""
+        for task in tasks:
+            if self.load(task.id) is None:
+                self.save(JobRecord.from_task(task))
 
     def write_json(self, path: Path, data: dict[str, Any]) -> None:
         """Atomically write a file below the state directory."""
@@ -75,6 +81,59 @@ class StateStore:
     def all(self) -> list[JobRecord]:
         paths = sorted((self.root / "jobs").glob("*/job.json"))
         return [record for path in paths if (record := self.load(path.parent.name))]
+
+
+class TaskSchedule:
+    """Track unmet prerequisites for one pass. Only a successful job releases its children."""
+
+    def __init__(
+        self, tasks: list[Task], state: StateStore | None, limit: int | None = None
+    ) -> None:
+        self._limit = limit
+        self._ready: list[Task] = []
+        self._children: dict[str, list[Task]] = defaultdict(list)
+        self._remaining: dict[str, int] = {}
+        ids = {task.id for task in tasks}
+        if len(ids) != len(tasks):
+            raise ValueError("duplicate task id")
+        ids.update(dep for task in tasks for dep in task.depends_on)
+        records = {key: state.load(key) for key in ids} if state else {}
+        # The coordinator can advance a successful job beyond review between passes.
+        succeeded = {
+            key for key, job in records.items()
+            if job and job.status in ("review", "completed", "validated", "pr", "merged")
+        }
+        for task in tasks:
+            record = records.get(task.id)
+            changed = record is not None and (record.prompt, record.kind) != (task.prompt, task.kind)
+            if changed and record.status != "blocked":
+                raise ValueError(
+                    f"task {task.id} already has a result for a different prompt; "
+                    "give the new task its own id or use another state_dir"
+                )
+            if record and record.status not in ("waiting", "running") and not changed:
+                continue
+            unmet = set(task.depends_on) - succeeded
+            if not unmet:
+                self._ready.append(task)
+            else:
+                self._remaining[task.id] = len(unmet)
+                for dep in unmet:
+                    self._children[dep].append(task)
+
+    def take_ready(self) -> list[Task]:
+        """Count tasks against the pass limit only when all their prerequisites are met."""
+        ready, self._ready = self._ready, []
+        if self._limit is not None:
+            ready = ready[:self._limit]
+            self._limit -= len(ready)
+        return ready
+
+    def succeed(self, task_id: str) -> None:
+        for task in self._children.pop(task_id, []):
+            self._remaining[task.id] -= 1
+            if not self._remaining[task.id]:
+                self._ready.append(task)
 
 
 class QueueRunner:
@@ -99,26 +158,21 @@ class QueueRunner:
         self._git_lock = threading.Lock()  # worktree add/remove touch shared metadata
 
     def pending(self, tasks: list[Task], limit: int | None = None) -> list[Task]:
-        """Return tasks still to run: new, waiting, or blocked with an edited prompt."""
-        pending = []
-        for task in tasks:
-            if any(not (dep := self.state.load(key)) or dep.status != "review" for key in task.depends_on):
-                continue
-            record = self.state.load(task.id)
-            changed = record is not None and (record.prompt, record.kind) != (task.prompt, task.kind)
-            if changed and record.status != "blocked":
-                raise ValueError(
-                    f"task {task.id} already has a result for a different prompt; "
-                    "give the new task its own id or use another state_dir"
-                )
-            if record is None or record.status in ("waiting", "running") or changed:
-                pending.append(task)
-        return pending[:limit]
+        """Return only tasks that can start now."""
+        return TaskSchedule(tasks, self.state, limit).take_ready()
 
-    def plan(self, tasks: list[Task], limit: int | None = None) -> list[tuple[Task, list[str]]]:
-        """Preview the provider order for each pending task without side effects."""
+    def plan(
+        self, tasks: list[Task], limit: int | None = None, *, fresh: bool = False
+    ) -> list[tuple[Task, list[str]]]:
+        """Preview reachable tasks in dependency order, assuming their prerequisites succeed."""
         router = TaskRouter(self.config)
-        return [(task, router.preview(task)) for task in self.pending(tasks, limit)]
+        schedule = TaskSchedule(tasks, None if fresh else self.state, limit)
+        plan = []
+        while ready := schedule.take_ready():
+            for task in ready:
+                plan.append((task, router.preview(task)))
+                schedule.succeed(task.id)
+        return plan
 
     def resolve_ref(self) -> str:
         """Return the commit SHA that the configured ref points to."""
@@ -133,27 +187,35 @@ class QueueRunner:
         if not execute:
             return [self._planned(task, chain) for task, chain in self.plan(tasks, limit)]
 
-        if (self.state.root / "STOP").exists():
+        stop = self.state.root / "STOP"
+        if stop.exists():
             return []
-        pending = self.pending(tasks, limit)
+        schedule = TaskSchedule(tasks, self.state, limit)
         sha = sha or self.resolve_ref()
-        for task in pending:
-            if not self.state.load(task.id):
-                self.state.save(JobRecord.from_task(task))
-
+        queue: deque[Task] = deque()
         cancel = threading.Event()
         with ThreadPoolExecutor(max_workers=self.pool_size) as pool:
             try:
                 futures = []
                 active = set()
-                for task in pending:
-                    while len(active) >= self.config.max_jobs:
-                        _, active = wait(active, return_when=FIRST_COMPLETED)
-                    if (self.state.root / "STOP").exists():
+                while True:
+                    ready = schedule.take_ready()
+                    self.state.enqueue(ready)
+                    queue.extend(ready)
+                    while queue and len(active) < self.config.max_jobs and not stop.exists():
+                        future = pool.submit(self.run_task, queue.popleft(), sha, cancel)
+                        futures.append(future)
+                        active.add(future)
+                    if not active:
                         break
-                    future = pool.submit(self.run_task, task, sha, cancel)
-                    futures.append(future)
-                    active.add(future)
+                    if len(active) == 1:
+                        done, active = active, set()
+                    else:
+                        done, active = wait(active, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        record = future.result()
+                        if record.status == "review":
+                            schedule.succeed(record.task_id)
                 return [future.result() for future in futures]
             except BaseException:  # e.g. Ctrl-C: stop agents, leave their tasks waiting
                 cancel.set()
