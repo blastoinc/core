@@ -339,6 +339,14 @@ class JobRecord:
     pr: str | None = None
     base_sha: str | None = None
     pr_head: str | None = None
+    additions: list[dict[str, Any]] = field(default_factory=list)  # appended while queued
+
+
+def with_additions(prompt: str, additions: list[dict[str, Any]] | None) -> str:
+    """Return the prompt followed by the instructions appended while the task was queued."""
+    if not additions:
+        return prompt
+    return "\n\n".join([prompt, "Additional instructions:", *(a["text"] for a in additions)])
 
 
 def parse_tasks(data: Any) -> list[Task]:

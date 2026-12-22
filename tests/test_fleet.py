@@ -138,11 +138,15 @@ class FleetTests(RepoTestCase):
         self.assertFalse(worker.runner.config.providers["codex"].included_only)
         self.assertEqual({"a": [1]}, merge_config({"a": [0, 2]}, {"a": [1]}))
         self.api("tasks/submit", {"tasks": [{"id": "run", "prompt": "test"}]})
+        self.rejected(400, "jobs/run/append", {"text": " "})
+        self.api("jobs/run/append", {"text": "appended text"})
         worker.tick()
+        self.rejected(409, "jobs/run/append", {"text": "late"})
         future, _, _ = next(iter(worker.active.values()))
         future.result(timeout=5)
         worker.tick()
         self.assertIn("tracked.txt", self.api("jobs/run")["patch"])
+        self.assertIn("appended text", self.api("jobs/run")["patch"])
         self.assertEqual(1, self.api("state")["provider_metrics"]["test/codex"]["completed"])
 
     def test_github(self):
