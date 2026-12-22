@@ -259,9 +259,22 @@ class Fleet:
     @contextlib.contextmanager
     def _lock(self):
         self.root.mkdir(parents=True, exist_ok=True)
+        from .connections import _held
+        depth = getattr(_held, "depth", 0)
+        if depth:
+            _held.depth = depth + 1
+            try:
+                yield
+            finally:
+                _held.depth -= 1
+            return
         with (self.root / "fleet.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+            _held.depth = 1
+            try:
+                yield
+            finally:
+                _held.depth = 0
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None):
         path = self.root / "fleet.json"

@@ -28,6 +28,10 @@ export function definition(provider: string) {
   return entry
 }
 
+export const NON_SECRET_FIELDS = new Set(["AWS_DEFAULT_REGION", "CLOUDFLARE_ACCOUNT_ID", "AZURE_CLIENT_ID",
+  "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "GOOGLE_CLOUD_PROJECT", "JIRA_BASE_URL", "JIRA_EMAIL", "DD_SITE",
+  "TWILIO_ACCOUNT_SID"])
+
 export function oauthClient(env: Env, origin: string, provider: string, app?: Data) {
   const oauth = definition(provider).oauth
   const base = (env.FOREMAN_PUBLIC_URL || origin).replace(/\/+$/, "")
@@ -220,7 +224,8 @@ export class Connections {
   }
 
   redact<T>(data: T, keys = false): T {
-    const raw = [...this.extraValues, ...this.accounts.flatMap(a => Object.values(a.env))]
+    const raw = [...this.extraValues, ...this.accounts.flatMap(a =>
+      Object.entries(a.env).filter(([k]) => !NON_SECRET_FIELDS.has(k)).map(([, v]) => v))]
     const patterns = new Set<string>()
     for (const value of raw) {
       if (value.length < 6) continue

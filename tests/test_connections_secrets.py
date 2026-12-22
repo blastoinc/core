@@ -412,3 +412,27 @@ class OAuthRefreshTests(ConnectionsTests):
             "owner": {"username": "owner", "github": {"id": "owner-app", "secret": "owner-secret", "user": "owner"}}}))
         catalog = self.api("connections/catalog")["catalog"]
         self.assertTrue(next(c for c in catalog if c["provider"] == "github")["oauth_available"])
+
+    def test_refresh_inside_fleet_lock_does_not_deadlock(self):
+        import time
+        from agent_foreman.fleet import Fleet
+        os.environ.update(FOREMAN_PUBLIC_URL="https://foreman.example.org",
+                          FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
+        store = SecretStore(self.root)
+        store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},
+                      "oauth": {"refresh_token": "gitlab-refresh", "expires_at": time.time() - 1}})
+        fleet = Fleet(self.root)
+        done = []
+
+        def run():
+            with fleet._lock():
+                with fleet._lock():
+                    SecretStore(self.root).resolve()
+            done.append(True)
+
+        with patch.object(auth, "exchange", return_value={"access_token": "new-gitlab-token", "expires_in": 7200}):
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            t.join(10)
+        self.assertEqual(done, [True])
+        self.assertEqual(SecretStore(self.root)._items[0]["env"]["GITLAB_TOKEN"], "new-gitlab-token")
