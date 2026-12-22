@@ -99,7 +99,7 @@ export class ForemanState extends DurableObject<Env> {
       stored.size === jobs.length &&
       jobs.every((job: any) => stored.get(prefix + job.task_id) === JSON.stringify(job))
     if (same) {
-      return Response.json({ ok: true })
+      return this.pendingReply(worker)
     }
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
@@ -136,6 +136,10 @@ export class ForemanState extends DurableObject<Env> {
       for (const id of ack) this.sql.exec("DELETE FROM pending WHERE id=? AND worker=?", id, worker)
     })
     this.broadcast(body.project)
+    return this.pendingReply(worker)
+  }
+
+  private pendingReply(worker: string) {
     const pending = (kind: string) =>
       this.sql
         .exec("SELECT * FROM pending WHERE worker=? AND kind=? ORDER BY rowid", worker, kind)

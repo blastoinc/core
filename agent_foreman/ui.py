@@ -310,6 +310,11 @@ header,nav,article,aside,dialog{background:var(--card);color:inherit;border:1px 
 header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{border-radius:0;padding:12px 3vw}strong{font-size:19px;margin-right:auto}
 button,input,select,textarea{background:var(--card);color:inherit;border:1px solid var(--line);padding:9px 13px;border-radius:9px;font:inherit;max-width:100%}
 button,summary{cursor:pointer}button:hover,.selected{color:var(--accent);border-color:var(--accent)}.primary{background:#ac4628;color:white;border-color:transparent}.primary:hover{color:white;filter:brightness(1.13)}
+#send{min-width:132px}#send:disabled{cursor:default;filter:none;background:var(--line);color:var(--muted)}
+#send[aria-busy=true]{cursor:progress;background:#ac4628;color:white}
+#send[aria-busy=true]::before{content:"";display:inline-block;width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;margin-right:7px;vertical-align:-.12em}
+@media(prefers-reduced-motion:no-preference){#send[aria-busy=true]::before{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}}
+#queueStatus{font-weight:600}
 textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--muted)}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 .layout{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 3vw}
 nav{align-self:start;padding:10px;position:sticky;top:12px}nav button,aside button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
@@ -391,7 +396,8 @@ button:disabled{opacity:.55;cursor:default}
 <datalist id="taskIds"></datalist>
 <label><input type="checkbox" id="serial"> Run JSON tasks in order</label></div>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
-<small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
+<span class="row" id="workPick"></span><small id="target">Current checkout</small><button id="send" class="primary" disabled>Queue work</button>
+<span id="queueStatus" role="status"></span></div></article></section>
 <article id="inbox" hidden>
 <div class="row"><div class="row" id="reviewTabs" role="group" aria-label="Review status">
 <button data-view="ready" data-icon="inbox" aria-pressed="true">Ready <span class="badge" id="readyCount"></span></button>
@@ -436,8 +442,10 @@ button:disabled{opacity:.55;cursor:default}
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
 <article><h2>Project</h2><div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
-<button id="saveProject">Save project</button> <small id="projectSaved"></small></div>
-<p>Limits how many of this project's fleet tasks run at once across all machines. Leave blank for no limit.</p></article>
+<span class="row" id="projectPick"></span>
+<button id="saveProject">Save project model and limit</button> <small id="projectSaved" role="status"></small></div>
+<p>Limits how many of this project's fleet tasks run at once across all machines. Leave blank for no limit.</p>
+<p>The project model applies to new work unless the task picks its own.</p></article>
 <article><h2>Global AI Config</h2><div class="row">
 <label>Routing <select id="policy"><option value="round_robin">Take turns</option><option value="least_busy">Least busy</option><option value="weighted">Weighted</option></select></label>
 <label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
@@ -455,6 +463,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
 <label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
 <label>Tasks URL (optional)<input id="tasksUrl" type="url"></label>
+<div>Default model<span class="row" id="createPick"></span></div>
 <label>Max active tasks (optional)<input id="newProjectCap" type="number" min="1" step="1" placeholder="No limit"></label>
 <div class="row"><button class="primary">Create project</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
 <dialog id="cloud"><h2>Add Cloudflare Container Worker</h2>
@@ -475,7 +484,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 const $=id=>document.getElementById(id), form=$('answerForm'), input=form.querySelector('input')
 const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
-let current, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
+let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
 const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
@@ -504,9 +513,9 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
-  if(r.status===409)throw Error('Not saved. The task already started, or that name or ID is taken.')
-  if(r.status===409 && path==='review')throw Error('Work changed. Nothing was updated. Check your selection and try again.')
-  if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
+  if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
+  if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
+  if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
   $('error').textContent=''
   return path==='events'?r.body:r.json()
 }
@@ -551,14 +560,15 @@ async function inspect(id){
   const serialized=JSON.stringify(j)
   if(serialized===lastJob)return
   lastJob=serialized
+  const ran=j.result_provider?[j.result_provider,j.result_model]:[j.provider,j.model]
   const reviewing=page===2
-  showJobTitle($('title'),j,j.repo,!reviewing&&statusText(j))
+  showJobTitle($('title'),j,j.repo,!reviewing&&ran.filter(Boolean).join(" / "),!reviewing&&statusText(j))
   if(reviewing){
     inspected=j
     $('reviewStatus').hidden=false
     $('reviewStatus').dataset.status=view
     $('reviewStatus').textContent=view==='trash'?'From '+(j.review.cleared?'Cleared':'Ready'):statusText(j)
-    $('reviewMeta').textContent=[j.node_id||j.stream,j.result_provider||j.provider,j.model].filter(Boolean).join(' · ')
+    $('reviewMeta').textContent=[j.node_id||j.stream,...ran].filter(Boolean).join(' · ')
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
@@ -898,7 +908,7 @@ $('projectForm').onsubmit=async e=>{
   e.preventDefault()
   const repos=list($('repos').value)
   const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null,
-    max_active_tasks:optionalNumber($('newProjectCap'))})
+    ...picked('createPick'),max_active_tasks:optionalNumber($('newProjectCap'))})
   switchProject(p.id)
 }
 $('container').onclick=async()=>{
@@ -919,6 +929,39 @@ $('cloudForm').onsubmit=async e=>{
 $('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
 $('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+const suggested={claude:['opus','sonnet','haiku']}
+function picker(id,blank,pick={}){
+  const box=$(id);box.replaceChildren()
+  const provider=add(box,'select',''), model=add(box,'input',''), options=add(box,'datalist','')
+  provider.setAttribute('aria-label','Provider');model.setAttribute('aria-label','Model')
+  options.id=id+'Models';model.setAttribute('list',options.id)
+  const names=Object.keys(providers)
+  if(pick.provider&&!names.includes(pick.provider))names.push(pick.provider)
+  provider.append(new Option(blank,''),...names.map(n=>new Option(n,n)))
+  const update=()=>{
+    const p=providers[provider.value]||{}
+    model.disabled=!provider.value
+    model.placeholder=provider.value?'Model · '+(p.model||'provider default'):'Model'
+    options.replaceChildren(...[...new Set([p.model,...suggested[p.type]||[]])].filter(Boolean).map(m=>new Option(m,m)))
+  }
+  provider.value=pick.provider||'';model.value=pick.model||''
+  provider.onchange=()=>{model.value='';update()}
+  update()
+}
+function picked(id){
+  const [provider,model]=$(id).children||[];if(!provider)return {}
+  return {provider:provider.value||null,model:model.value.trim()||null}
+}
+async function loadPicks(){
+  const result=await api('projects')
+  providers=result.providers
+  current=result.projects.find(p=>p.id===result.active_project)
+  const own=[current.provider,current.model].filter(Boolean).join(' / ')
+  picker('workPick',own?'Project default · '+own:'Automatic')
+  picker('projectPick','Automatic',current)
+  picker('createPick','Automatic')
+  return result
+}
 function showRepo(){
   $('target').textContent=repo||'Current checkout'
   const repos=current?.repos.length?current.repos:repo?[repo]:[]
@@ -933,13 +976,13 @@ function showRepo(){
   }
 }
 async function start(){
-  const {projects,active_project}=await api('projects')
+  const {projects,active_project}=await loadPicks()
   for(const p of projects)$('projects').add(new Option(p.name,p.id))
   $('projects').value=active_project
-  current=projects.find(p=>p.id===active_project)
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
   showRepo()
-  $('spec').value=current.tasks_url||''
+  if(!draft.value)draft.value=current.tasks_url||''
+  updateQueueButton()
   if(location.hash==='#settings')$('nav').lastElementChild.click()
 }
 async function refresh(){
@@ -1017,15 +1060,24 @@ $('appendForm').onsubmit=async e=>{
   catch(error){if($('appendForm').dataset.job===id)box.value=text;throw error}
   refresh()
 }
-$('send').onclick=async()=>{
-  const spec=$('spec').value.trim()
-  let body={spec,kind:$('kind').value,repo}
+const draft=$('spec'), send=$('send'), queueStatus=$('queueStatus')
+function updateQueueButton(){
+  send.disabled=draft.readOnly||!draft.value.trim()
+  send.setAttribute('aria-busy',draft.readOnly)
+  send.textContent=draft.readOnly?'Queueing…':'Queue work'
+}
+draft.oninput=()=>{queueStatus.textContent='';updateQueueButton()}
+send.onclick=async()=>{
+  const spec=draft.value.trim()
+  if(send.disabled||!spec)return
+  const pick=picked('workPick')
+  let body={spec,kind:$('kind').value,repo,...pick}
   if(spec.startsWith('[')||spec.startsWith('{')){
     try{
       const v=JSON.parse(spec)
       body=v.tasks
-        ? {tasks:v.tasks,serial:v.serial,depends_on:v.depends_on,repo}
-        : {tasks:Array.isArray(v)?v:[v],repo}
+        ? {tasks:v.tasks,serial:v.serial,depends_on:v.depends_on,repo,...pick}
+        : {tasks:Array.isArray(v)?v:[v],repo,...pick}
     }catch{}
   }
   const ids=list($('dependsOn').value)
@@ -1037,9 +1089,28 @@ $('send').onclick=async()=>{
     if(!body.tasks)throw Error('Paste a JSON task array to run tasks in order.')
     body.serial=true
   }
-  await api('tasks/submit',body)
-  $('spec').value=$('dependsOn').value=''
-  $('serial').checked=false
+  draft.readOnly=$('kind').disabled=true
+  updateQueueButton()
+  queueStatus.textContent=''
+  try{
+    const {task_ids}=await api('tasks/submit',body)
+    queueStatus.className='plus'
+    queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued')
+    draft.value=$('dependsOn').value=''
+    $('serial').checked=false
+  }catch(error){
+    queueStatus.className='minus'
+    const messages={
+      400:'Could not queue work. Check the task details and repository.',
+      401:'Could not queue work. Check your admin token.',
+      409:'Duplicate task ID. Check Workers or choose a different ID.'
+    }
+    queueStatus.textContent=messages[error.status]||'Could not confirm submission. Check Workers before retrying.'
+    return
+  }finally{
+    draft.readOnly=$('kind').disabled=false
+    updateQueueButton()
+  }
   refresh()
 }
 $('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{})).join_command;$('modal').showModal()}
@@ -1076,7 +1147,8 @@ $('paid').onchange=()=>{
   $('json').value=JSON.stringify(cfg,null,2)
 }
 $('saveProject').onclick=async()=>{
-  current=await api('projects/'+project,{max_active_tasks:optionalNumber($('projectCap'))},'PUT')
+  await api('projects/'+project,{...picked('projectPick'),max_active_tasks:optionalNumber($('projectCap'))},'PUT')
+  await loadPicks()
   $('projectSaved').textContent='Saved'
 }
 async function settings(){
@@ -1115,7 +1187,7 @@ $('save').onclick=async()=>{
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   }
-  await api('config',cfg,'PUT');settings()
+  await api('config',cfg,'PUT');await loadPicks();settings()
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
 $('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';showRepo();settings()}
