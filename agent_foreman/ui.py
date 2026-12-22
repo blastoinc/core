@@ -414,12 +414,8 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
-<<<<<<< HEAD
+  if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
-=======
-  if(r.status===409)throw Error('Not saved. The task already started, or that name or ID is taken.')
-  if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
->>>>>>> origin/main
   $('error').textContent=''
   return path==='events'?r.body:r.json()
 }
@@ -551,14 +547,9 @@ async function start(){
   $('projects').value=active_project
   current=projects.find(p=>p.id===active_project)
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
-<<<<<<< HEAD
-  $('target').textContent=repo||'Current checkout'
+  showRepo()
   if(!draft.value)draft.value=current.tasks_url||''
   updateQueueButton()
-=======
-  showRepo()
-  $('spec').value=current.tasks_url||''
->>>>>>> origin/main
   if(location.hash==='#settings')$('nav').lastElementChild.click()
 }
 async function refresh(){
@@ -614,7 +605,14 @@ async function refresh(){
 }
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
-<<<<<<< HEAD
+$('appendForm').onsubmit=async e=>{
+  e.preventDefault()
+  const id=$('appendForm').dataset.job, box=$('appendText'), text=box.value
+  box.value=''
+  try{await api('jobs/'+id+'/append',{text})}
+  catch(error){if($('appendForm').dataset.job===id)box.value=text;throw error}
+  refresh()
+}
 const draft=$('spec'), send=$('send'), queueStatus=$('queueStatus')
 function updateQueueButton(){
   send.disabled=draft.readOnly||!draft.value.trim()
@@ -625,18 +623,6 @@ draft.oninput=()=>{queueStatus.textContent='';updateQueueButton()}
 send.onclick=async()=>{
   const spec=draft.value.trim()
   if(send.disabled||!spec)return
-=======
-$('appendForm').onsubmit=async e=>{
-  e.preventDefault()
-  const id=$('appendForm').dataset.job, box=$('appendText'), text=box.value
-  box.value=''
-  try{await api('jobs/'+id+'/append',{text})}
-  catch(error){if($('appendForm').dataset.job===id)box.value=text;throw error}
-  refresh()
-}
-$('send').onclick=async()=>{
-  const spec=$('spec').value.trim()
->>>>>>> origin/main
   let body={spec,kind:$('kind').value,repo}
   if(spec.startsWith('[')||spec.startsWith('{')){
     try{const v=JSON.parse(spec);body={tasks:Array.isArray(v)?v:v.tasks||[v],repo}}catch{}
