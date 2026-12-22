@@ -31,7 +31,6 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #browserDialog{width:min(1000px,94vw)}#browserFrame{display:block;width:100%;border:1px solid var(--line)}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
-#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
 #vault h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
 #accounts>div{padding:14px 0;border-top:1px solid var(--line)}
 #accounts .identity{flex:1 1 320px;min-width:0}#accounts small{display:block;margin:4px 0 8px}
@@ -152,7 +151,27 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div><h2>Browser Sessions</h2><div id="browsers"></div>
-<h3>Workspaces</h3><div id="workspaces"></div></section>
+<h3>Workspaces</h3><div id="workspaces"></div>
+<article><h2>Storage &amp; recovery</h2><p id="storageStatus" role="status"></p>
+<details id="storageOptions"><summary>Configure storage</summary>
+<div class="row"><label>Database <select id="database"><option value="durable_object">Durable Object / standalone</option>
+<option value="d1">D1</option><option value="hyperdrive">Hyperdrive</option></select></label>
+<label>SQL dialect <select id="dialect"><option>postgres</option><option>mysql</option></select></label>
+<label>Objects <select id="objects"><option>local</option><option>r2</option><option>s3</option><option>azure_blob</option><option>gcs</option></select></label></div>
+<p>For S3 or standalone R2, configure credentials on the server and enter the matching endpoint.</p>
+<div class="row"><label>Endpoint <input id="endpoint"></label><label>Bucket <input id="bucket"></label>
+<label>Region <input id="region"></label><label>Prefix <input id="prefix"></label>
+</div><div class="row"><label>Azure account <input id="azureAccount"></label><label>Container <input id="containerName"></label>
+<label>GCS project <input id="project_id"></label></div>
+<details><summary>Azure / GCS credential variable names (never enter secrets)</summary><div class="row">
+<label>sas token env <input id="sas_token_env"></label>
+<label>shared key env <input id="shared_key_env"></label>
+<label>credential env <input id="credential_env"></label>
+<label>hmac access key env <input id="hmac_access_key_env"></label>
+<label>hmac secret env <input id="hmac_secret_env"></label>
+<label>service account env <input id="service_account_env"></label>
+</div></details><div class="row"><button id="testStorage">Test</button><button id="saveStorage">Save storage</button></div></details>
+<div id="storageRules"></div><h3>Recent recoveries</h3><div id="recoveries"></div></article></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
@@ -822,7 +841,7 @@ async function checkUpdate(refresh){
   release=await api('update/check'+(refresh?'?refresh=1':''))
   const r=release, found=r.update_available
   $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
-    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
+    (found&&!r.method?' · Configure the update repository or deploy hook URL on the Worker to update Blasto here':'')
   $('updateHint').textContent='Update '+r.latest_version
   $('updateHint').hidden=$('updateBadge').hidden=!found
   $('releaseLink').hidden=!r.release_url
@@ -863,6 +882,43 @@ $('updateStart').onclick=async()=>{
   await watchUpdate()
 }
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
+const storageFields=['database','dialect','objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
+const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAccount':k)
+function storageVisibility(){
+  const type=$('objects').value
+  const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
+  const show={dialect:$('database').value==='hyperdrive',endpoint:type!=='local',prefix:type!=='local',
+    bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
+    shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
+  for(const [k,visible] of Object.entries(show)){
+    const field=storageField(k)
+    field.disabled=!visible
+    field.parentElement.hidden=!visible
+  }
+  storageField('credential_env').closest('details').hidden=!(azure||google)
+}
+$('objects').onchange=()=>{
+  $('endpoint').value=''
+  $('credential_env').value=''
+  storageVisibility()
+}
+$('database').onchange=storageVisibility
+async function storagePanel(action){
+  try{
+    const input=action&&Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))
+    const {config,policy:p}=await api(action==='test'?'storage/test':'storage/config',input,action==='save'?'PUT':undefined)
+    $('storageStatus').textContent=(action==='test'?'Test passed · ':'Configured · ')+config.database+' · '+config.objects
+    if(!action)for(const k of storageFields)storageField(k).value=config[k]||(k==='dialect'?'postgres':'')
+    storageVisibility()
+    const rules=$('storageRules')
+    rules.replaceChildren()
+    add(rules,'p','Ephemeral · '+p.ephemeral.join(', ')+' · '+p.ttl_seconds/3600+' h TTL')
+    add(rules,'p','Durable · '+p.durable.join(', ')+' and payloads over '+p.max_bytes+' bytes')
+    add(rules,'p','Warn below '+p.warn_pct+'% free disk. Block allocations and clean up below '+p.block_pct+'%.')
+  }catch(e){$('storageStatus').textContent=e.message}
+}
+$('testStorage').onclick=()=>storagePanel('test')
+$('saveStorage').onclick=()=>storagePanel('save')
 const gib=bytes=>(bytes/2**30).toFixed(1)+' GiB'
 function showTelemetry(a,{capabilities:c={},telemetry:t={}}){
   if(t.disk_total_bytes){
@@ -918,6 +974,13 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    if(!$('storageStatus').textContent)storagePanel()
+    api('health/fleet').then(({events})=>{
+      const log=$('recoveries')
+      log.replaceChildren()
+      if(!events.length)add(log,'p','No recoveries recorded.')
+      for(const e of events.slice(-5).reverse())add(log,'p',new Date(e.at*1000).toLocaleString()+' · '+e.node_id+' · '+e.reason+' · '+e.scopes.length+' released')
+    }).catch(()=>{$('recoveries').textContent='Recovery history unavailable.'})
     const {sessions}=await api('browser/sessions?status=active')
     if(request!==refreshId)return
     $('browsers').replaceChildren()
@@ -945,7 +1008,11 @@ async function refresh(){
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
-      add(a,'strong',n.node_id+' · '+n.status)
+      add(a,'strong',[n.node_id,n.status,n.health!==n.status&&n.health].filter(Boolean).join(' · '))
+      if(n.disk_free_pct!=null)add(a,'p',Math.round(n.disk_free_pct)+'% disk free · '+Math.round(n.ram_pressure_pct)+'% RAM used · '+n.failure_streak+' failures')
+      if(!n.revoked)add(a,'button','Recover').onclick=async()=>{
+        if(confirm('Release active tasks for reassignment?')){await api('workers/'+n.node_id+'/recover',{});refresh()}
+      }
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
       if(n.toolchains?.length)add(a,'p','Toolchains · '+n.toolchains.join(', '))
       const leases=n.active_leases.map(l=>{
@@ -1805,7 +1872,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
 <label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
-<label hidden id="upgrade">Existing FOREMAN_API_TOKEN<input type="password" id="setupToken" autocomplete="off"></label>
+<label hidden id="upgrade">Existing Blasto API token<input type="password" id="setupToken" autocomplete="off"></label>
 <div id="options" hidden>
 <section><label><input type="checkbox" id="gh"> Enable GitHub sign-in</label>
 <div id="github" hidden>GitHub OAuth app callback URL<code id="callback"></code>

@@ -1,3 +1,7 @@
+import { metadata, failure } from "./contract"
+import { WORKER_STORAGE_RULES } from "./storage_policy"
+import { Storage } from "./storage"
+import { latestCheckpoint, saveCheckpoint } from "./state_sync"
 import { Access, MFA_COOKIE } from "./access"
 import { account, cookie, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { Refused, hasPermission } from "./rbac"
@@ -5,7 +9,7 @@ import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
-import { BrowserSessions, CORE_CAPABILITIES, reply } from "./browser"
+import { BrowserSessions, reply } from "./browser"
 import { Fleet, transition } from "./fleet"
 import { workerReport } from "./routing"
 import { taskTitle } from "./titles"
@@ -232,6 +236,15 @@ export class ForemanState extends DurableObject<Env> {
     )
   }
 
+  async alarm() {
+    const config = this.fleet.get("storage")
+    if (!config || config.database === "durable_object") return
+    const storage = new Storage(this.env, this.ctx.storage, config)
+    const { state, health } = this.fleet.snapshot()
+    await storage.save("state", "fleet", state)
+    await storage.save("health", "fleet", health)
+  }
+
   async fetch(request: Request) {
     const url = new URL(request.url)
     const path = url.pathname
@@ -240,8 +253,9 @@ export class ForemanState extends DurableObject<Env> {
     const auth = request.headers.get("Authorization") ?? ""
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
     const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
-    const refuse = (status: number) => contract ? reply({}, status) : new Response(null, { status })
+    const refuse = (status: number) => contract ? reply({}, status) : failure(status)
     try {
+      if (get && path === "/api/capabilities") return reply(metadata)
       const digest = await hash(token)
       const owner: Owner | null = this.fleet.get("owner")
       const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
@@ -264,9 +278,10 @@ export class ForemanState extends DurableObject<Env> {
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
-      if (!admin && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+      const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
+      const checkpoint = latest || (post && path === "/api/state/checkpoints")
+      if (!admin && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return refuse(401)
-      if (get && path === "/api/capabilities") return reply({ service: "core", capabilities: CORE_CAPABILITIES })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
       const pid = url.searchParams.get("project") || body.project || "default"
@@ -279,6 +294,41 @@ export class ForemanState extends DurableObject<Env> {
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
       const prefix = pid === "default" ? "" : pid + "/"
+      if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
+      if (path === "/api/storage/config" || path === "/api/storage/test") {
+        const current = this.fleet.get("storage") ?? {}
+        const input = get || !Object.keys(body).length ? current : body.config ?? body
+        const storage = new Storage(this.env, this.ctx.storage, input)
+        if (request.method === "PUT" && path === "/api/storage/config") {
+          await storage.test()
+          this.fleet.put("storage", storage.config)
+          if (storage.config.database !== "durable_object") await this.ctx.storage.setAlarm(Date.now() + 1000)
+        } else if (post && path === "/api/storage/test") await storage.test()
+        else if (!get || path !== "/api/storage/config") return failure(405)
+        return Response.json(storage.status())
+      }
+      if (checkpoint) {
+        const scope = latest ? latest[1] : body.scope_id
+        const allowed = () => admin || ((get || !!body.lease_id) &&
+          this.fleet.ownsCheckpoint(token, digest, scope, get ? undefined : body.lease_id))
+        if (!allowed()) return failure(401)
+        const key = "checkpoint:" + scope
+        const vault = this.fleet.connections(token)
+        if (latest) {
+          const pointer = this.fleet.get(key)
+          if (!pointer) return failure(404)
+          const record = await latestCheckpoint(this.env, this.ctx.storage, pointer)
+          if (!allowed()) return failure(409)
+          return Response.json({ ...metadata, ...vault.redact(record) })
+        }
+        const storage = new Storage(this.env, this.ctx.storage, this.fleet.get("storage") ?? {})
+        const previous = this.fleet.get(key)?.id
+        const pointer = await saveCheckpoint(storage, vault.redact(body, true))
+        // The lease can be revoked during an object upload.
+        if (!allowed() || previous !== this.fleet.get(key)?.id) return failure(409)
+        this.fleet.put(key, pointer)
+        return Response.json({ ...metadata, id: pointer.id, scope_id: scope })
+      }
       if (path.startsWith("/api/vcs/")) {
         if (post) await this.fleet.refreshOAuth(url.origin)
         return await this.fleet.vcs(url, request.method, body, pid)
@@ -319,6 +369,9 @@ export class ForemanState extends DurableObject<Env> {
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
+      const database = res?.ok && !get && this.fleet.get("storage")?.database
+      if (database && database !== "durable_object" && await this.ctx.storage.getAlarm() === null)
+        await this.ctx.storage.setAlarm(Date.now() + 1000)
       if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.env.FOREMAN_WORKSPACE_EXECUTOR)
         return await this.executeWorkspace(res, this.env.FOREMAN_WORKSPACE_EXECUTOR)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
@@ -329,12 +382,12 @@ export class ForemanState extends DurableObject<Env> {
       if (res?.ok && !get)
         this.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)
       if (res && (!res.ok || path !== "/api/control")) return res
-      if (!admin) return new Response(null, { status: 401 })
+      if (!admin) return failure(401)
       return this.legacy(prefix, path, get, post, body)
     } catch (e) {
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
-      const failure = { error: "Invalid request or upstream failure" }
-      return contract ? reply(failure, 400) : Response.json(failure, { status: 400 })
+      const error = "Invalid request or upstream failure"
+      return contract ? reply({ error }, 400) : failure(400, error)
     }
   }
 

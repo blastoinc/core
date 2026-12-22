@@ -7,6 +7,7 @@ import functools
 import hashlib
 import hmac
 import json
+import logging
 import os
 import platform
 import re
@@ -30,6 +31,11 @@ from . import USER_AGENT, __version__, access, auth as browser_auth, events, rev
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, tier_models
+from .contract import metadata
+from .health import heartbeat, recover_offline_workers, worker_metrics
+from .state_sync import latest_checkpoint, save_checkpoint, scope_id
+from .storage import Storage
+from .storage_policy import check_worker_storage_policy
 from .human import now as timestamp
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
@@ -53,11 +59,8 @@ DEFAULT = {
 }
 
 # The contract with other services. Keep in sync with browser.ts.
-API_VERSION = "2026-12-22"
-CORE_CAPABILITIES = {
-    "worker_telemetry": True, "capability_routing": True, "browser_control": True, "human_takeover": True,
-    "browser_stream": True,
-}
+API_VERSION = metadata()["api_version"]
+CORE_CAPABILITIES = metadata()["capabilities"]
 _ERRORS = {401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict"}
 
 
@@ -361,7 +364,7 @@ def worker_report(data):
 
 def node_status(node, now, ttl):
     age = now - node["last_heartbeat"]
-    if node.get("revoked") or age >= ttl:
+    if node.get("revoked") or node.get("health") == "offline" or age >= ttl:
         return "offline"
     return "stale" if age > ttl / 2 else "online"
 
@@ -492,6 +495,10 @@ class Fleet:
                     state.pop(key, None)
             after = json.dumps(state, allow_nan=False)
             if before != after:
+                if state.get("storage", {}).get("database", "durable_object") != "durable_object":
+                    storage = Storage(self.root, state["storage"])
+                    storage.save("state", "fleet", {k: state.get(k) for k in ("projects", "queues", "checkpoints")})
+                    storage.save("health", "fleet", dict(nodes=state["nodes"], events=state.get("recoveries", [])))
                 with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
                     tmp.write(after.encode())
                     tmp.flush()
@@ -520,6 +527,8 @@ class Fleet:
             return "github" if owner["github"] else "login"
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, {}, ""
+        if method == "GET" and path == "/api/capabilities":
+            return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path)
         caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
@@ -559,7 +568,9 @@ class Fleet:
             return 404, {}, ""
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         fetch_secrets = path == "/api/nodes/secrets" and method == "POST"
-        if (fetch_secrets or worker or path == "/api/nodes/register"
+        latest = re.fullmatch(r"/api/state/checkpoints/([\w.:-]+)/latest", path)
+        checkpoint = (latest and method == "GET") or (path == "/api/state/checkpoints" and method == "POST")
+        if (fetch_secrets or worker or (checkpoint and not privileged) or path == "/api/nodes/register"
                 or (path == "/api/config" and method == "GET" and not privileged)):
             if not auth.startswith("Bearer "):
                 raise Denied()
@@ -569,21 +580,26 @@ class Fleet:
                 raise Denied()
             if fetch_secrets:
                 return node_secrets(s, store, entry.get("node_id"), data, now)
+            if checkpoint:
+                node_id = entry.get("node_id")
+                if not node_id or nodes[node_id].get("revoked"):
+                    raise Denied()
             if worker or path == "/api/nodes/register":
                 data = redact(data, [token, *store.values()])
-            node_id = worker[1] if worker else data.get("node_id")
+            node_id = entry.get("node_id") if checkpoint else worker[1] if worker else data.get("node_id")
             if path != "/api/config":
                 _check_name("node", node_id)
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
         elif not privileged:
             raise Denied()
-        if path == "/api/capabilities" and method == "GET":
-            return {"service": "core", "capabilities": CORE_CAPABILITIES}
         if "projects" not in s:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
         projects, queues = s["projects"], s["queues"]
+        if path.startswith("/api/storage/"):
+            from .control_plane import storage_request
+            return storage_request(s, self.root, method, path, data)
         configured = s["config"].get("providers", {})
         if path == "/api/projects" and method == "POST":
             project = Project(
@@ -622,6 +638,19 @@ class Fleet:
                 s.update(config={**s["config"], "voice_models": settings}, config_version=s["config_version"] + 1)
             return voice.resolve(settings)
         all_jobs = [job for queue in queues.values() for job in queue.values()]
+        manual = re.fullmatch(r"/api/workers/([\w.-]+)/recover", path) if method == "POST" else None
+        if manual and manual[1] not in nodes:
+            return 404, {}, ""
+        if worker and worker[2] == "heartbeat":
+            # A late heartbeat cannot renew leases that expired while the worker was away.
+            if now - nodes[node_id]["last_heartbeat"] >= self.ttl:
+                recover_offline_workers(s, all_jobs, now, self.ttl, release)
+            heartbeat(nodes[node_id], data, now)
+        if worker and worker[2] == "claim":
+            nodes[node_id]["last_heartbeat"] = now
+        health = recover_offline_workers(s, all_jobs, now, self.ttl, release, manual[1] if manual else None)
+        if manual or (method == "GET" and path == "/api/health/fleet"):
+            return metadata() | health
         for j in all_jobs:
             migrate_result_model(j)
             if not j.get("title"):
@@ -629,6 +658,16 @@ class Fleet:
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
         running = [j for j in all_jobs if j["status"] == "running"]
+        if checkpoint:
+            scope = latest[1] if latest else data["scope_id"]
+            if not privileged and not any(
+                j.get("node_id") == node_id and scope_id(j) == scope
+                and (latest or j["lease_id"] == data.get("lease_id")) for j in running
+            ):
+                raise Denied()
+            if latest:
+                return latest_checkpoint(s, self.root, scope)
+            return save_checkpoint(s, self.root, redact(data, [auth[7:], *store.values()]), now)
         paused = (self.root / "STOP").exists()
         if path == "/api/config" and method in ("GET", "PUT"):
             if method == "PUT":
@@ -865,7 +904,8 @@ class Fleet:
             node.update(advertisement(data))
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
-            nodes[node_id] = dict(node, node_id=node_id, last_heartbeat=now)
+            heartbeat(node, data, now)
+            nodes[node_id] = dict(node, node_id=node_id)
             return {"ok": True, "config_version": s["config_version"]}
         if not worker:
             return None
@@ -890,7 +930,7 @@ class Fleet:
                 "ttl": self.ttl,
             }
         if worker[2] == "claim":
-            if not paused and len(own) < node.get("max_concurrency", 1):
+            if node["health"] == "healthy" and not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
                 active = Counter(j.get("project", "default") for j in running)
                 full = {
@@ -951,6 +991,8 @@ class Fleet:
                     )
                     snippet = store.context(project_id, selected=True)["prompt_snippet"]
                     claimed = j | {"prompt_snippet": snippet} if snippet else j
+                    if scope_id(j) in s.get("checkpoints", {}):
+                        claimed = claimed | {"checkpoint_scope": scope_id(j)}
                     return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
             return {"task": None}
         j = next((j for j in own if j["lease_id"] == data["lease_id"]), None)
@@ -1061,6 +1103,8 @@ class Worker:
         self.prefix = "nodes/" + self.name + "/"
         self.version = 0
         self.active = {}
+        self.sessions = {}
+        self.failures = 0
         self.pool = None
 
     def api(self, path, data=None):
@@ -1156,6 +1200,12 @@ class Worker:
             )
         sha = runner.resolve_ref()
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
+        if scope := job.get("checkpoint_scope"):
+            previous = self.api("state/checkpoints/" + scope + "/latest")
+            task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
+            if previous.get("diff"):
+                task.prompt += "\nPrevious workspace diff:\n" + previous["diff"]
+        job["git_ref"] = sha
         record = runner.run_task(task, sha, cancel, secrets=credentials)
         directory = runner.state.job_dir(task.id)
         result = dict(
@@ -1194,10 +1244,21 @@ class Worker:
             self.reload()
         metrics = merge_config(self.runner.router.metrics(), self.quota)
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
+        root = self.runner.state.root
+        health = dict(worker_metrics(root), failure_streak=self.failures)
+        policy = check_worker_storage_policy("git_checkout", disk_free_pct=health["disk_free_pct"])
+        leases = root / "leases"
+        if leases.is_dir():
+            for path in leases.iterdir():
+                if path.name in self.active or path.is_symlink() or not path.is_dir():
+                    continue
+                age = max(0, time.time() - path.stat().st_mtime)
+                if check_worker_storage_policy("scratch_tmp", age_seconds=age)["evict"]:
+                    shutil.rmtree(path, ignore_errors=True)
         hb = self.api(
             self.prefix + "heartbeat",
             {**self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
-             "lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
+             "health": health, "lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
         )
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:
@@ -1208,15 +1269,21 @@ class Worker:
                     if future.exception()
                     else future.result()
                 )
+                self.checkpoint(lid, streams[lid], result)
+                self.failures = self.failures + 1 if result["status"] == "blocked" else 0
                 self.api(self.prefix + "complete", dict(result, lease_id=lid, provider_metrics=metrics))
             else:
+                self.checkpoint(lid, streams[lid])
                 continue
+            self.sessions.pop(lid, None)
             del self.active[lid]
         if hb["config_version"] != self.version:
             if self.active:
                 return hb["ttl"]
             self.reload()
-        if not hb["paused"] and self.args.execute:
+        if self.failures and self.failures == health["failure_streak"] and not self.active:
+            self.failures -= 1
+        if not self.failures and policy["allowed"] and not hb["paused"] and self.args.execute:
             while len(self.active) < self.runner.config.max_jobs:
                 claim = self.api(self.prefix + "claim", {})
                 job = claim["task"]
@@ -1226,12 +1293,33 @@ class Worker:
                 runner = copy.copy(self.runner)
                 runner.state = StateStore(runner.state.root / "leases" / lid)
                 cancel = threading.Event()
+                self.sessions[lid] = (job, runner)
                 self.active[lid] = (
                     self.pool.submit(self.execute, job, runner, cancel),
                     runner.state.job_dir(job["id"]),
                     cancel,
                 )
+                if not job.get("checkpoint_scope"):
+                    self.checkpoint(lid, [])
         return hb["ttl"]
+
+    def checkpoint(self, lid, stream, result=None):
+        job, runner = self.sessions[lid]
+        if not result and time.monotonic() < job.get("next_sync", 0):
+            return
+        try:
+            sha = job.get("git_ref") or runner.resolve_ref()
+            diff = (result or {}).get("patch", "")
+            tree = getattr(runner, "active_tree", None)
+            if tree and tree.exists():
+                diff = _git(tree, "diff", "--no-ext-diff", "--no-textconv", sha).decode(errors="replace")
+            summary = job["prompt"][:2048] + "\n" + "\n".join(str(e.get("summary", "")) for e in stream[-8:])[-4096:]
+            self.api("state/checkpoints", dict(scope_id=scope_id(job), lease_id=lid,
+                     task_state=(result or {}).get("status", "running"), context_summary=summary,
+                     workspace={"git_ref": sha}, session={"worker": self.name, "task_id": job["id"]}, diff=diff))
+            job["next_sync"] = time.monotonic() + 30
+        except (OSError, ValueError, GitError):
+            logging.warning("Checkpoint sync failed for %s", job["id"])
 
     def run(self):
         try:

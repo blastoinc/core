@@ -229,6 +229,9 @@ class ContractTests(ServerTests):
     def test_capabilities_endpoint(self):
         self.assertEqual(self.api("capabilities"), {
             "ok": True, "service": "core", "api_version": "2026-12-22", "capabilities": {
+                "db_backends": ["durable_object", "d1", "hyperdrive"],
+                "object_backends": ["local", "r2", "s3", "azure_blob", "gcs"],
+                "health_recovery": True, "state_sync": True, "storage_policy": True,
                 "worker_telemetry": True, "capability_routing": True, "browser_control": True,
                 "human_takeover": True, "browser_stream": True}})
 

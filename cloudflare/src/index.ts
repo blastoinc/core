@@ -3,6 +3,17 @@ import { ForemanState } from "./foreman_do"
 export { ForemanState }
 
 export interface Env {
+  DB?: D1Database
+  HYPERDRIVE?: Hyperdrive
+  STORAGE_BUCKET?: R2Bucket
+  R2_BUCKET?: R2Bucket
+  GCS_ENDPOINT?: string
+  AZURE_BLOB_ENDPOINT?: string
+  S3_ENDPOINT?: string
+  S3_ACCESS_KEY_ID?: string
+  S3_SECRET_ACCESS_KEY?: string
+  S3_SESSION_TOKEN?: string
+  querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_WORKSPACE_EXECUTOR?: Fetcher

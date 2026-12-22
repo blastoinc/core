@@ -1,0 +1,64 @@
+"""Additive core API discovery metadata."""
+
+from typing import Literal, Required, TypedDict
+
+Database = Literal["durable_object", "d1", "hyperdrive"]
+Objects = Literal["local", "r2", "s3", "azure_blob", "gcs"]
+
+
+class StorageConfig(TypedDict, total=False):
+    database: Required[Database]
+    objects: Required[Objects]
+    dialect: Literal["postgres", "mysql"]
+    endpoint: str
+    region: str
+    bucket: str
+    prefix: str
+    account: str
+    container: str
+    project_id: str
+    sas_token_env: str
+    shared_key_env: str
+    credential_env: str
+    hmac_access_key_env: str
+    hmac_secret_env: str
+    service_account_env: str
+
+
+class Checkpoint(TypedDict, total=False):
+    scope_id: Required[str]
+    lease_id: str
+    task_state: object
+    context_summary: str
+    workspace: object
+    session: object
+    diff: str
+
+
+class Capabilities(TypedDict):
+    db_backends: list[Database]
+    object_backends: list[Objects]
+    health_recovery: bool
+    state_sync: bool
+    storage_policy: bool
+    worker_telemetry: bool
+    capability_routing: bool
+    browser_control: bool
+    human_takeover: bool
+    browser_stream: bool
+
+
+class Metadata(TypedDict):
+    api_version: str
+    service: Literal["core"]
+    capabilities: Capabilities
+    ok: bool
+
+
+def metadata() -> Metadata:
+    return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        db_backends=["durable_object", "d1", "hyperdrive"],
+        object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
+        health_recovery=True, state_sync=True, storage_policy=True,
+        worker_telemetry=True, capability_routing=True, browser_control=True,
+        human_takeover=True, browser_stream=True))

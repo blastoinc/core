@@ -324,7 +324,7 @@ export function workerReport(d: Data) {
 
 export function nodeStatus(n: Data, now: number, ttl: number) {
   const age = now - n.last_heartbeat
-  return n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online"
+  return n.revoked || n.health === "offline" || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online"
 }
 
 const version = (text: string) => (text.match(/\d+/g) ?? []).map(Number)

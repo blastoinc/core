@@ -1,3 +1,4 @@
+import { metadata } from "./contract"
 import { equal } from "./auth"
 import type { Fleet } from "./fleet"
 import { selectWorker } from "./routing"
@@ -7,10 +8,8 @@ type Data = Record<string, any>
 type Controller = "ai" | "human"
 
 // The contract with other services. Keep in sync with fleet.py.
-export const API_VERSION = "2026-12-22"
-export const CORE_CAPABILITIES = {
-  worker_telemetry: true, capability_routing: true, browser_control: true, human_takeover: true, browser_stream: true,
-}
+export const API_VERSION = metadata.api_version
+export const CORE_CAPABILITIES = metadata.capabilities
 const ERRORS: Record<number, string> = { 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict" }
 
 /** Add the contract fields to a response. Fields it already has win. */
