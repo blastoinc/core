@@ -5,7 +5,7 @@ import ts from "typescript"
 
 const source = readFileSync(new URL("../src/routing.ts", import.meta.url), "utf8")
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } })
-const { isPaid } = await import("data:text/javascript," + encodeURIComponent(outputText))
+const { classify, detectWork, isPaid, resolveRoute } = await import("data:text/javascript," + encodeURIComponent(outputText))
 
 const mixed = {
   type: "openrouter", cost: "free", model: "base:free",
@@ -35,4 +35,43 @@ test("Manual routing and explicit picks keep their cost", () => {
     assert.equal(isPaid("api", { type: "openai_compatible" }, {}, auto), true)
     assert.equal(isPaid("api", { type: "openai_compatible", cost: "free" }, {}, auto), false)
   }
+})
+
+const auto = { providers: { claude: {}, codex: {} }, router: { auto_model_selection: true } }
+
+test("Work types come from the prompt unless stated", () => {
+  for (const [prompt, work, difficulty] of [
+    ["Restyle the login button", "ui_ux", "medium"], ["Fix the login API endpoint", "backend_code", "medium"],
+    ["Fix a typo", "quick_edit", "low"], ["Review the auth changes", "review_analysis", "medium"],
+    ["What does this repository do?", "chat", "low"], ["Start a voice call", "voice", "low"], ["Continue", null, "medium"],
+  ]) assert.deepEqual([detectWork({ prompt }), classify({ prompt })], [work, difficulty], prompt)
+  assert.equal(detectWork({ prompt: "Fix a typo", work_type: "ui_ux" }), "ui_ux")
+  assert.equal(detectWork({ prompt: "Fix a typo", work_type: "auto" }), "quick_edit")
+  assert.equal(classify({ prompt: "Hi", work_type: "chat", difficulty: "high" }), "high")
+})
+
+test("Routes always name a provider, model, family and speed", () => {
+  const route = (job, c = auto, voice) => {
+    const r = resolveRoute(c, job, voice)
+    return r && [r.provider, r.model, r.family, r.speed, r.work_type]
+  }
+  const openai = "Codex / OpenAI"
+  assert.deepEqual(route({ prompt: "Restyle the login button" }), ["claude", "sonnet", "Claude", "standard", "ui_ux"])
+  assert.deepEqual(route({ prompt: "Fix the login API endpoint" }), ["codex", "gpt-6.2-sol", openai, "standard", "backend_code"])
+  assert.deepEqual(route({ prompt: "Fix a typo" }), ["claude", "haiku", "Claude", "fast", "quick_edit"])
+  const voice = { default_model: "v", models: [{ id: "v", provider: "codex", model: "gpt-realtime" }] }
+  assert.deepEqual(route({ prompt: "x", work_type: "voice" }, auto, voice), ["codex", "gpt-realtime", openai, "fast", "voice"])
+  // Picks and spending rules win over strengths.
+  assert.deepEqual(route({ prompt: "Restyle the button", provider: "codex", model: "gpt-6.3-astra" }),
+    ["codex", "gpt-6.3-astra", openai, "deep", "ui_ux"])
+  const paid = { ...auto, providers: { claude: { cost: "paid" }, codex: {} } }
+  assert.equal(route({ prompt: "Restyle the button" }, paid)[0], "codex")
+  assert.equal(route({ prompt: "x" }, { providers: { claude: { cost: "paid" } } }), null)
+  // Manual routing keeps the configured model, and finished jobs show what ran.
+  assert.deepEqual(route({ prompt: "Fix a typo" }, { providers: { claude: { model: "opus" } } }),
+    ["claude", "opus", "Claude", "deep", "quick_edit"])
+  assert.deepEqual(route({ prompt: "x" }, { providers: { claude: {} } }),
+    ["claude", "default", "Claude", "standard", "backend_code"])
+  assert.deepEqual(route({ prompt: "x", result_provider: "codex", result_model: "gpt-6-luna" }),
+    ["codex", "gpt-6-luna", openai, "fast", "backend_code"])
 })
