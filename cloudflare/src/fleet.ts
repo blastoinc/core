@@ -208,12 +208,12 @@ export class Fleet {
     this.liveJobs.clear()
     this.flushPending = false
   }
-  private get(id: string) {
+  get(id: string) {
     return JSON.parse(
       String(this.sql.exec("SELECT data FROM credentials WHERE id=?", id).toArray()[0]?.data ?? "null"),
     )
   }
-  private put(id: string, value: unknown) {
+  put(id: string, value: unknown) {
     this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
   }
   async openrouter(url: URL, request: Request, admin: boolean) {
