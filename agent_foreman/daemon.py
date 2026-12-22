@@ -16,8 +16,7 @@ from typing import Any
 
 from .coordinator import Coordinator
 from .models import JobRecord, Task, parse_tasks_json
-from .router import TaskRouter
-from .runner import GitError, QueueRunner
+from .runner import GitError, QueueRunner, TaskSchedule
 from .sources import SourceCache, digest, display
 
 _TICK_S = 0.2  # how often stop requests and free slots are checked
@@ -79,8 +78,7 @@ class Daemon:
         tasks = parse_tasks_json(text)
         action = self._next_action(tasks)
         if action == "rollover":
-            router = TaskRouter(self.config)
-            return [(task, router.preview(task)) for task in tasks]
+            return self.runner.plan(tasks, fresh=True)
         active = tasks if action == "adopt" else self._tasks or []
         return self.runner.plan(self.coordinator.expand(active) if self.coordinator else active)
 
@@ -133,22 +131,21 @@ class Daemon:
             return False
         active = {task.id for task in self._jobs.values()}
         tasks = self.coordinator.expand(self._tasks) if self.coordinator else self._tasks
-        queue = [task for task in self.runner.pending(tasks) if task.id not in active]
+        schedule = TaskSchedule(tasks, self.runner.state)
+        queue = [task for task in schedule.take_ready() if task.id not in active]
         if not queue and not active:
             if self.coordinator and synced and self._preflight():
                 self.coordinator.advance(tasks)
             self._note("queue finished; waiting for new tasks")
             return False
-        for task in queue:
-            if self.runner.state.load(task.id) is None:  # let `status` show it
-                self.runner.state.save(JobRecord(task.id, task.stream, task.prompt, kind=task.kind))
+        self.runner.state.enqueue(queue)
         self._hold = not (synced and self._preflight())
-        finished = self._drain(queue)
+        finished = self._drain(queue, schedule)
         if self.coordinator and not self._hold and not self._stopping():
             self.coordinator.advance(tasks)
         return finished
 
-    def _drain(self, queue: list[Task]) -> bool:
+    def _drain(self, queue: list[Task], schedule: TaskSchedule) -> bool:
         """Launch tasks as slots free up, until none is running or can start.
 
         A task that ends without a result is retried at most once per poll interval. Hooks
@@ -175,10 +172,16 @@ class Daemon:
                 if future is refresh:
                     continue
                 task = self._jobs.pop(future)
-                if self._finish(task, future):
-                    finished = True
-                else:
+                status = self._finish(task, future)
+                if status == "waiting":
                     retry.append(task)
+                    continue
+                finished = True
+                if status == "review":
+                    schedule.succeed(task.id)
+            if ready := schedule.take_ready():
+                self.runner.state.enqueue(ready)
+                queue.extend(ready)
         return finished
 
     def _launch(self, queue: list[Task]) -> None:
@@ -193,15 +196,15 @@ class Daemon:
                 self._jobs[future] = task
                 self._note(f"{task.id}: started on {sha[:12]}")
 
-    def _finish(self, task: Task, future: Future[JobRecord]) -> bool:
+    def _finish(self, task: Task, future: Future[JobRecord]) -> str:
         try:
             record = future.result()
         except Exception as exc:  # e.g. the state directory is not writable
             self._note(f"{task.id}: {type(exc).__name__}: {exc}")
-            return False
+            return "waiting"
         detail = " ".join((record.error or record.patch_path or "no changes").split())[:200]
         self._note(f"{task.id}: {record.status} ({record.provider or '-'}): {detail}")
-        return record.status != "waiting"
+        return record.status
 
     def _refresh(self) -> None:
         self._hold = not (self._refresh_base() and self._preflight())

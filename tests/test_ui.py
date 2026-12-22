@@ -7,7 +7,7 @@ from unittest.mock import patch
 from test_runner import RepoTestCase, agent
 
 from agent_foreman import JobRecord
-from agent_foreman.ui import server
+from agent_foreman.ui import HTML, server
 
 
 def serve(case, httpd):
@@ -23,6 +23,10 @@ def serve(case, httpd):
 
 
 class DashboardTests(RepoTestCase):
+    def test_submission_options(self):
+        self.assertIn('Depends on <input id="dependsOn"', HTML)
+        self.assertIn('<input type="checkbox" id="serial"> Run JSON tasks in order', HTML)
+
     def test_dashboard(self):
         runner = self.runner({"a": agent("pass")})
         url = serve(self, server(runner, port=0))
