@@ -1,5 +1,22 @@
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
 
+
+## Screenshots
+
+*Rendered from the built-in Web UI (`cloudflare/src/ui.ts`) with example data — Light and Dark themes supported.*
+
+| Live Workers (Thinking, Tools & Diff) | Settings & Provider Presets (Dark Mode) |
+| --- | --- |
+| ![Workers tab](docs/screenshots/workers-light.png) | ![Settings tab in Dark mode](docs/screenshots/settings-dark.png) |
+
+| Needs Your Input (Human-in-the-Loop) | Ready for Review (Patches & PRs) |
+| --- | --- |
+| ![Needs Your Input tab](docs/screenshots/needs-input-light.png) | ![Ready for Review tab](docs/screenshots/ready-for-review-light.png) |
+
+| AI Usage & Load | Connected Worker Machines |
+| --- | --- |
+| ![AI Usage & Load tab](docs/screenshots/ai-usage-light.png) | ![Machines tab](docs/screenshots/machines-light.png) |
+
 ## 60-Second Setup
 
 1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. The API stays disabled until you set it.
