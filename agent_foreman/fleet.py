@@ -21,8 +21,9 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, auth as browser_auth, events
+from . import USER_AGENT, __version__, auth as browser_auth, events
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo
+from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 
