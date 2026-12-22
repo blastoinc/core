@@ -51,6 +51,7 @@ class FleetTests(RepoTestCase):
         with patch("hmac.compare_digest", wraps=hmac.compare_digest) as secure:
             a = self.node("one")
             self.assertTrue(secure.called)
+        self.assertEqual((self.local.state.root / "fleet.json").stat().st_mode & 0o777, 0o600)
         self.rejected(401, "nodes/tokens", {}, a)
         self.rejected(401, "nodes/one/claim", {}, a + "x")
         self.rejected(401, "nodes/two/claim", {}, a)
@@ -216,14 +217,14 @@ class FleetTests(RepoTestCase):
 
     def test_github(self):
         token = "offline-placeholder"
-        with patch("agent_foreman.fleet.request_json", return_value={"login": "tester"}):
-            self.api("github/connect", {"token": token})
+        entry = self.api("connections", {"provider": "github", "account_label": "tester",
+                                         "env": {"GITHUB_TOKEN": token}})
         status = self.api("github/status")
         self.assertTrue(status["connected"])
         self.assertNotIn(token, json.dumps(status))
         self.assertIn("****", status["token_masked"])
-        self.assertEqual((self.local.state.root / "fleet.json").stat().st_mode & 0o777, 0o600)
-        self.api("github/disconnect", {})
+        self.assertEqual((self.local.state.root / "secrets.json").stat().st_mode & 0o777, 0o600)
+        self.api("connections/" + entry["id"], method="DELETE")
         self.assertFalse(self.api("github/status")["connected"])
 
     def test_metrics(self):

@@ -11,6 +11,9 @@ import urllib.request
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, quote, urlencode
 
+from .connections import CATALOG, OAUTH_REASON, account_options, oauth_client
+from .models import _check_name
+
 
 def configured():
     return all(os.getenv(k) for k in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "ALLOWED_GITHUB_USERS"))
@@ -74,17 +77,16 @@ def read_cookie(header, name):
     return item.value if item else ""
 
 
-def exchange(url, data):
+def exchange(url, data, *, form=False, basic=None):
     from .fleet import NoRedirect
 
-    req = urllib.request.Request(url, json.dumps(data).encode(), {
-        "Accept": "application/json", "Content-Type": "application/json",
-    })
+    mime = "application/x-www-form-urlencoded" if form else "application/json"
+    body = urlencode(data) if form else json.dumps(data)
+    req = urllib.request.Request(url, body.encode(), {"Accept": "application/json", "Content-Type": mime})
+    if basic:
+        req.add_unredirected_header("Authorization", "Basic " + base64.b64encode(basic.encode()).decode())
     with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
         return json.load(response)
-
-
-OPENROUTER_KEYS = "https://openrouter.ai/api/v1/auth/keys"
 
 
 def begin(s, flow, **extra):
@@ -96,7 +98,7 @@ def begin(s, flow, **extra):
 def finish(s, flow, query, cookies):
     """Consume a pending flow. Returns (pending, code), or None if the state does not match."""
     params, pending = parse_qs(query), s.get(flow)
-    if (not pending or pending["expires"] <= time.time() or params.get("state") != [pending["state"]]
+    if (not pending or len(params.get("code", [])) != 1 or pending["expires"] <= time.time() or params.get("state") != [pending["state"]]
             or read_cookie(cookies, flow) != pending["state"]):
         return None
     del s[flow]
@@ -106,8 +108,6 @@ def finish(s, flow, query, cookies):
 def github_login(s, base, link=False):
     state, header = begin(s, "gh_flow", link=link)
     params = dict(client_id=client(s)[0], state=state, redirect_uri=base + "/auth/github/callback")
-    if configured():
-        params["scope"] = "repo"
     return "https://github.com/login/oauth/authorize?" + urlencode(params), header
 
 
@@ -124,7 +124,7 @@ def github_setup(s, base):
         "url": base,
         "hook_attributes": {"url": base + "/auth/github/hook", "active": False},
         "redirect_url": base + "/auth/github/app",
-        "callback_urls": [base + "/auth/github/callback"],
+        "callback_urls": [base + "/auth/github/callback", base + "/api/connections/oauth/github/callback"],
         "public": True,  # lets teammates authorize it, access still requires linking
         "default_permissions": {},
         "default_events": [],
@@ -148,7 +148,7 @@ def browser(s, method, path, query, base, cookies, privileged, login, bearer=Fal
             raise ValueError("GitHub sign-in is managed by environment variables")
         if path == "/auth/github/setup":
             return github_setup(s, base)
-        for key in ("gh_app", "gh_users", "gh_setup", "gh_flow"):
+        for key in ("gh_app", "gh_users", "gh_setup", "gh_flow", "connection_github"):
             s.pop(key, None)
         return {"ok": True}
     if get and path == "/auth/github/app":
@@ -158,63 +158,85 @@ def browser(s, method, path, query, base, cookies, privileged, login, bearer=Fal
         app = exchange(f"https://api.github.com/app-manifests/{quote(done[1], safe='')}/conversions", {})
         s["gh_app"] = {"id": app["client_id"], "secret": app["client_secret"]}
         return 302, *github_login(s, base, link=True)
-    github = path.startswith("/auth/github/")
-    prefix = "/auth/github/" if github else "/api/openrouter/oauth/"
-    if github and not client(s):
+    if not get or not client(s):
         raise Denied()
-    if not github and not privileged and path != prefix + "callback":
-        raise Denied()
-    if path == "/api/openrouter/status" and get:
-        connected = bool(s.get("openrouter"))
-        return {"connected": connected, "key_masked": "sk-or-****" if connected else None}
-    if path == "/api/openrouter/disconnect" and method == "POST":
-        s.pop("openrouter", None)
-        s.pop("or_flow", None)
-        return {"ok": True}
-    if not get:
-        raise Denied()
-    callback = base + prefix + "callback"
-    flow = "gh_flow" if github else "or_flow"
-    if path == prefix + ("login" if github else "start"):
-        if github:
-            target, header = github_login(s, base)
-        else:
-            verifier = secrets.token_urlsafe(48)
-            state, header = begin(s, flow, verifier=verifier)
-            target = "https://openrouter.ai/auth?" + urlencode(dict(
-                callback_url=callback + "?state=" + state, code_challenge=challenge(verifier),
-                code_challenge_method="S256",
-            ))
+    if path == "/auth/github/login":
+        target, header = github_login(s, base)
         if "json" in parse_qs(query, keep_blank_values=True):
             return 200, {"url": target}, header
         return 302, target, header
-    done = finish(s, flow, query, cookies) if path == prefix + "callback" else None
+    done = finish(s, "gh_flow", query, cookies) if path == "/auth/github/callback" else None
     if not done:
         return 403, {}, ""
     pending, code = done
-    if github:
-        client_id, client_secret = client(s)
-        token = exchange("https://github.com/login/oauth/access_token", dict(
-            client_id=client_id, client_secret=client_secret, code=code, redirect_uri=callback,
-        ))["access_token"]
-        account = request_json("https://api.github.com/user", token)
-        user = account["login"]
-        if configured():
-            if not allowed(user):
-                return 403, {}, ""
-            s.update(github=token, login=user, github_mode="oauth")
-        else:
-            # Match on the numeric ID: a released username can be claimed by someone else.
-            users, key = s.setdefault("gh_users", {}), str(account["id"])
-            if pending.get("link") or key in users:
-                users[key] = user
-            elif not allowed(user):  # only ALLOWED_GITHUB_USERS, not linked names
-                return 302, "/#unlinked", cookie(flow, "", 0)
-        return 302, "/", cookie("foreman", sign_session(user), 86400)
-    key = exchange(OPENROUTER_KEYS, dict(
-        code=code, code_verifier=pending["verifier"], code_challenge_method="S256",
-    ))["key"]
-    if not isinstance(key, str) or not key:
-        raise ValueError()
-    s["openrouter"] = key
-    return 302, "/#settings", cookie(flow, "", 0)
+    client_id, client_secret = client(s)
+    token = exchange("https://github.com/login/oauth/access_token", dict(
+        client_id=client_id, client_secret=client_secret, code=code, redirect_uri=base + "/auth/github/callback",
+    ))["access_token"]
+    account = request_json("https://api.github.com/user", token)
+    user = account["login"]
+    if configured():
+        if not allowed(user):
+            return 403, {}, ""
+    else:
+        # Match on the numeric ID: a released username can be claimed by someone else.
+        users, key = s.setdefault("gh_users", {}), str(account["id"])
+        if pending.get("link") or key in users:
+            users[key] = user
+        elif not allowed(user):  # only ALLOWED_GITHUB_USERS, not linked names
+            return 302, "/#unlinked", cookie("gh_flow", "", 0)
+    return 302, "/", cookie("foreman", sign_session(user), 86400)
+
+
+def connection_oauth(s, store, provider, action, method, data, query, cookies, privileged):
+    """Start with an administrator POST. Bind the callback to that browser and provider."""
+    from .fleet import Denied
+
+    start = method == "POST" and action == "start"
+    if not (start and privileged or method == "GET" and action == "callback"):
+        raise Denied()
+    client_info = oauth_client(provider, s.get("gh_app"))
+    if not client_info:
+        return 400, {"error": OAUTH_REASON}, ""
+    client_id, secret, callback = client_info
+    spec = CATALOG[provider]
+    oauth = spec["oauth"]
+    style = oauth.get("style")
+    flow = "connection_" + provider
+    if start:
+        params = dict(client_id=client_id, response_type="code", redirect_uri=callback)
+        if oauth["scope"]:
+            params["scope"] = oauth["scope"]
+        if style == "basic":
+            params["owner"] = "user"
+        verifier = None
+        if style == "pkce":
+            verifier = secrets.token_urlsafe(48)
+            params.update(code_challenge=challenge(verifier), code_challenge_method="S256")
+        options = account_options(data, spec["display_name"])
+        project = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        _check_name("project", project)
+        params["state"], header = begin(s, flow, options=options, verifier=verifier, project=project)
+        return 200, {"url": oauth["authorize"] + "?" + urlencode(params)}, header
+
+    done = finish(s, flow, query, cookies)
+    if not done:
+        return 403, {}, ""
+    pending, code = done
+    payload = dict(code=code, redirect_uri=callback, grant_type="authorization_code")
+    if style != "basic":
+        payload.update(client_id=client_id, client_secret=secret)
+    if pending["verifier"]:
+        payload["code_verifier"] = pending["verifier"]
+    clear = cookie(flow, "", 0)
+    try:
+        result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
+                          basic=f"{client_id}:{secret}" if style == "basic" else None)
+        store.create(dict(provider=provider, auth_mode="oauth", **pending["options"],
+                          env={oauth["env_var"]: result["access_token"]}))
+    except (OSError, ValueError, KeyError, TypeError):
+        # Persist consumption of state even when the upstream exchange fails.
+        return 400, {"error": "Could not connect account"}, clear
+    project = pending["project"]
+    target = "/" if project == "default" else "/?" + urlencode({"project": project})
+    return 302, target + "#settings", clear

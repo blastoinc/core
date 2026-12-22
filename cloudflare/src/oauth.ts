@@ -1,0 +1,51 @@
+import type { oauthClient } from "./connections"
+
+type Client = NonNullable<ReturnType<typeof oauthClient>>
+
+// OAuth providers redirect with GET. A same-origin form submits the exact callback
+// (including its query) via POST so only that POST consumes state or stores tokens.
+export function continueWithPost() {
+  return new Response(
+    '<!doctype html><title>Continue authorization</title><form method="post"><button>Continue</button></form>' +
+    '<script>document.forms[0].submit()</script>',
+    { headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
+    } },
+  )
+}
+
+export async function authorize(client: Client, state: string) {
+  const { id, oauth, redirect_uri } = client
+  const params = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri, state })
+  if (oauth.scope) params.set("scope", oauth.scope)
+  if (oauth.style === "basic") params.set("owner", "user")
+  let verifier
+  if (oauth.style === "pkce") {
+    verifier = crypto.randomUUID() + crypto.randomUUID()
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+    params.set("code_challenge", challenge)
+    params.set("code_challenge_method", "S256")
+  }
+  return { url: oauth.authorize + "?" + params, verifier }
+}
+
+export async function exchange(client: Client, code: string, verifier?: string) {
+  const { id, secret, oauth, redirect_uri } = client
+  const data: Record<string, string> = { code, redirect_uri, grant_type: "authorization_code" }
+  const headers = new Headers({ Accept: "application/json", "User-Agent": "agent-foreman" })
+  if (oauth.style === "basic") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
+  else Object.assign(data, { client_id: id, client_secret: secret })
+  if (verifier) data.code_verifier = verifier
+  const json = oauth.style === "json" || oauth.style === "basic"
+  headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
+  const res = await fetch(oauth.token, {
+    method: "POST", redirect: "manual", headers, body: json ? JSON.stringify(data) : new URLSearchParams(data),
+  })
+  const { access_token } = await res.json<{ access_token?: string }>()
+  if (!res.ok || typeof access_token !== "string" || !access_token.trim()) throw Error("OAuth exchange failed")
+  return access_token
+}

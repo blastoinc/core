@@ -45,18 +45,21 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
-    // Schema writes count against the rows-written quota; skip once the tables exist.
-    try {
-    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length)
+    this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
+  }
+
+  private ready: boolean
+
+  private initialize() {
+    this.fleet.initialize()
+    if (this.ready) return
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, seen TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, worker TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, worker TEXT, kind TEXT, data TEXT);
     `)
-    } catch (e) {
-      console.error("do schema", String(e))
-    }
+    this.ready = true
   }
 
   private broadcast(project?: string) {
@@ -150,7 +153,7 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   private snapshot(prefix: string) {
-    const workers = this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
+    const workers = !this.ready ? [] : this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
     const provider_metrics: Record<string, unknown> = {}
     const providers: Record<string, unknown> = {}
     let version = "0.2.2",
@@ -170,7 +173,7 @@ export class ForemanState extends DurableObject<Env> {
     const counts: Record<string, number> = {
       waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
     }
-    const jobs = this.sql
+    const jobs = !this.ready ? [] : this.sql
       .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
       .toArray()
       .map((row) => {
@@ -214,13 +217,17 @@ export class ForemanState extends DurableObject<Env> {
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
     const url = new URL(request.url)
     try {
+      if (!get && !["POST", "PATCH", "PUT", "DELETE"].includes(request.method))
+        return new Response(null, { status: 405 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
+      if (!get) this.initialize()
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
         return await this.fleet.github(url, request, body, admin)
-      if (path.startsWith("/api/openrouter/")) return await this.fleet.openrouter(url, request, admin)
-      if (admin && post && path === "/api/sync/heartbeat") return this.sync(body)
+      if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
+        return await this.fleet.connectionRequest(url, request, body, admin)
+      if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))
 
       const digest = await hash(token)
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
@@ -238,7 +245,7 @@ export class ForemanState extends DurableObject<Env> {
           digest,
           path === "/api/state" ? this.snapshot(prefix) : {},
         )
-      // GET runs outside a transaction so a failed housekeeping write cannot roll back the read.
+      // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
@@ -268,7 +275,7 @@ export class ForemanState extends DurableObject<Env> {
       return Response.json({ ok: true })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
-    if (match) {
+    if (match && this.ready) {
       const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
       if (!row) return new Response(null, { status: 404 })
@@ -280,7 +287,7 @@ export class ForemanState extends DurableObject<Env> {
           .toArray()
           .reverse()
           .map((e) => JSON.parse(String(e.data)))
-        return Response.json({ ...job, events })
+        return Response.json(this.fleet.connections().redact({ ...job, events }))
       }
       if (post && match[2] === "append") {
         const { text } = body

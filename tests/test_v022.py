@@ -1,12 +1,9 @@
-import base64
-import hashlib
 import json
 import os
 import secrets
 import unittest
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -200,7 +197,8 @@ class ProjectTests(RepoTestCase):
         self.assertIn("HttpOnly; Secure; SameSite=Lax", cookie)
         session = cookie.split(";")[0]
         self.assertEqual(json.loads(self.request("/api/auth/me", session)[1])["login"], "sam")
-        self.assertTrue(json.loads(self.request("/api/github/status", session)[1])["connected"])
+        self.assertFalse(json.loads(self.request("/api/github/status", session)[1])["connected"])
+        self.assertEqual(self.api("connections")["connections"], [])
         self.assertIn("Max-Age=0", self.request("/auth/logout", session, "POST")[0]["Set-Cookie"])
 
     def follow(self, target, headers, user, status=302):
@@ -225,7 +223,10 @@ class ProjectTests(RepoTestCase):
         setup = json.loads(body)
         manifest = setup["manifest"]
         self.assertEqual(manifest["default_permissions"], {})
-        self.assertEqual(manifest["callback_urls"], ["https://foreman.example.org/auth/github/callback"])
+        self.assertEqual(manifest["callback_urls"], [
+            "https://foreman.example.org/auth/github/callback",
+            "https://foreman.example.org/api/connections/oauth/github/callback",
+        ])
         self.assertLessEqual(len(manifest["name"]), 34)
         created = "/auth/github/app?code=abc&" + urlsplit(setup["action"]).query
         cookie = headers["Set-Cookie"].split(";")[0]
@@ -278,40 +279,14 @@ class ProjectTests(RepoTestCase):
         self.assertIn('data-mode="token"', self.request("/")[1])
         self.request("/auth/github/setup", method="POST", admin=True, status=400)
 
-    def test_openrouter_pkce(self):
-        key, received = secrets.token_hex(), {}
-
-        class Exchange(BaseHTTPRequestHandler):
-            def do_POST(self):
-                received.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps({"key": key}).encode())
-
-            def log_message(self, *args):
-                pass
-
-        mock = serve(self, ThreadingHTTPServer(("127.0.0.1", 0), Exchange))
-        self.enterContext(patch.object(auth, "OPENROUTER_KEYS", mock))
-        headers, _ = self.request("/api/openrouter/oauth/start", admin=True, status=302)
-        params = parse_qs(urlsplit(headers["Location"]).query)
-        self.assertEqual(params["code_challenge_method"], ["S256"])
-        callback = urlsplit(params["callback_url"][0])
-        url = callback.path + "?" + callback.query + "&code=test"
-        cookie = headers["Set-Cookie"].split(";")[0]
-        self.request(url, status=403)
-        self.request(url.replace("state=", "state=x"), cookie, status=403)
-        headers, body = self.request(url, cookie, status=302)
-        self.assertEqual(headers["Location"], "/#settings")
-        self.assertNotIn(key, body)
-        self.request(url, cookie, status=403)
-        digest = hashlib.sha256(received["code_verifier"].encode()).digest()
-        self.assertEqual(params["code_challenge"], [base64.urlsafe_b64encode(digest).decode().rstrip("=")])
-        self.assertEqual(self.api("openrouter/status"), {"connected": True, "key_masked": "sk-or-****"})
-        for path in ("state", "config", "openrouter/status"):
+    def test_openrouter_connection(self):
+        key = secrets.token_hex()
+        entry = self.api("connections", {"provider": "openrouter", "env": {"OPENROUTER_API_KEY": key}})
+        self.assertEqual(entry["masked_preview"], {"OPENROUTER_API_KEY": "****" + key[-4:]})
+        for path in ("state", "config", "connections", "connections/context"):
             self.assertNotIn(key, json.dumps(self.api(path)))
-        self.api("openrouter/disconnect", {})
-        self.assertFalse(self.api("openrouter/status")["connected"])
+        self.api("connections/" + entry["id"], method="DELETE")
+        self.assertFalse(self.api("connections")["connections"])
 
 
 class DisplayTests(unittest.TestCase):
@@ -326,7 +301,7 @@ class DisplayTests(unittest.TestCase):
     def test_dashboard(self):
         for item in ("Project Switcher", "+ New Project", ".track", ".fill", "% quota remaining",
                      "formatQuotaReset", "Add Cloudflare Container Worker", "Containers are ephemeral",
-                     "Sign in with GitHub", "Sign in with OpenRouter", "claude login",
+                     "Connections &amp; Secrets", "Custom Secret", "Add Connection", "claude auth login",
                      'id="github"', "'https://github.com/'+r", "a.target='_blank'"):
             self.assertIn(item, HTML)
         self.assertNotIn("'progress'", HTML)

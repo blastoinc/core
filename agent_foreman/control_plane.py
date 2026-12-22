@@ -11,10 +11,17 @@ from socket import gethostname
 from urllib.parse import urlsplit
 
 from . import USER_AGENT
+from .connections import redact
 from .events import event_sink
 from .human import answer, append, now
 from .sources import digest
 from .ui import artifacts, control, snapshot
+
+
+def fetch_node_secrets(api, job):
+    """Resolve credentials against the claim, never a worker-supplied project."""
+    lease = {"task_id": job["id"], "lease_id": job["lease_id"]}
+    return api("nodes/secrets", lease)["env"]
 
 
 class ControlPlane:
@@ -50,8 +57,9 @@ class ControlPlane:
                     while len(events) < 100 and (line := log.readline()).endswith(b"\n"):
                         events.append(json.loads(line))
                         offsets[key] = log.tell()
+        secrets = self.runner.local_secrets()
         return dict(project=self.project, worker=self.worker, heartbeat=now(),
-                    state=state, events=events, ack=self.ack), offsets
+                    state=secrets.clean(state), events=redact(events, secrets.values), ack=self.ack), offsets
 
     def sync(self):
         if time.monotonic() < self.retry_at:
@@ -80,7 +88,7 @@ class ControlPlane:
                 except ValueError as exc:  # it started before the text arrived; show that
                     directory = self.runner.state.job_dir(task_id)
                     if directory.is_dir():
-                        event_sink(directory, task_id, None)(
+                        event_sink(directory, task_id, None, self.runner.local_secrets().values)(
                             "error", f"Instructions not added, {exc}: {item['text']}"
                         )
                 self.ack.append(item["id"])

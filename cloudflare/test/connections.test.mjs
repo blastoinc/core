@@ -1,0 +1,202 @@
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import test from "node:test"
+
+// Use Wrangler's local runtime and bundler. Watch SQLite for writes even when a GET
+// is the very first request or follows a buffered heartbeat.
+const wrangler = createRequire(import.meta.resolve("wrangler"))
+const { Miniflare } = wrangler("miniflare")
+const { buildSync } = wrangler("esbuild")
+const script = buildSync({
+  stdin: { resolveDir: process.cwd(), contents: `
+    import worker, { ForemanState } from "./src/index"
+    export default worker
+    const stats = ctx => JSON.stringify(ctx.storage.sql.exec(
+      "SELECT total_changes() AS changes, count(*) AS tables FROM sqlite_master"
+    ).toArray())
+    export class CheckedState extends ForemanState {
+      constructor(ctx, env) {
+        const before = stats(ctx)
+        super(ctx, env)
+        if (before !== stats(ctx)) throw Error("Constructor wrote to SQLite")
+      }
+      async fetch(request) {
+        const before = stats(this.ctx)
+        const response = await super.fetch(request)
+        if (request.method === "GET" && before !== stats(this.ctx)) throw Error("GET wrote to SQLite")
+        return response
+      }
+    }
+  ` },
+  bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+}).outputFiles[0].text
+
+function worker(t, bindings = {}, outboundService = () => Response.error()) {
+  const mf = new Miniflare({
+    script, modules: true, compatibilityDate: "2026-01-01", outboundService,
+    bindings: { FOREMAN_API_TOKEN: "admin", ...bindings },
+    durableObjects: { FOREMAN_STATE: { className: "CheckedState", useSQLite: true } },
+  })
+  t.after(() => mf.dispose())
+  return async (path, data, { token = "admin", status = 200, method = data ? "POST" : "GET", cookie = "" } = {}) => {
+    const response = await mf.dispatchFetch("https://foreman.test" + path, {
+      method, body: data && JSON.stringify(data), redirect: "manual",
+      headers: { Authorization: "Bearer " + token, Cookie: cookie, Origin: "https://foreman.test" },
+    })
+    assert.equal(response.status, status, path)
+    return response
+  }
+}
+
+test("connections, scope, lease ownership and redaction", async t => {
+  const request = worker(t)
+  const api = async (...args) => (await request(...args)).json()
+  const catalog = (await api("/api/connections/catalog")).catalog
+  assert.equal(catalog.find(c => c.provider === "github").oauth_available, false)
+  await api("/api/state")
+  await api("/api/connections")
+  await request("/api/connections", undefined, { token: "invalid", status: 401 })
+  const key = "sk-fake-vault-12345", other = "sk-fake-123456", value = 'custom\n"secret"'
+  const first = await api("/api/connections", { provider: "openai", token: key, projects: ["default"] })
+  assert.equal(first.is_default, true)
+  assert.equal(first.masked_preview.OPENAI_API_KEY, "****2345")
+  const second = await api("/api/connections", { provider: "openai", values: { OPENAI_API_KEY: other },
+    account_label: "Shared AI", projects: ["default"] })
+  await api("/api/connections/" + second.id, { is_default: true }, { method: "PATCH" })
+  const custom = await api("/api/secrets", { name: "CUSTOM", value, label: "Testing" })
+  const privateKey = await api("/api/secrets", { name: "PRIVATE", value: "private-key", projects: ["other"] })
+  await request("/api/secrets", { name: "OPENAI_API_KEY", value }, { status: 400 })
+  const context = await api("/api/connections/context")
+  assert.equal(context.connections.length, 2)
+  assert.equal(context.custom_secrets.length, 1)
+  assert.match(context.prompt_snippet, /Shared AI.*OPENAI_API_KEY/)
+  assert.match(context.prompt_snippet, /Testing.*CUSTOM/)
+  assert.doesNotMatch(context.prompt_snippet, /PRIVATE/)
+
+  const node = async name => {
+    const { token } = await api("/api/nodes/tokens", {})
+    await api("/api/nodes/register", {
+      node_id: name, providers: ["codex"], requires_env: { codex: "OPENAI_API_KEY" },
+    }, { token })
+    return token
+  }
+  const token = await node("one"), wrong = await node("two")
+  await api("/api/tasks/submit", { id: "fix", prompt: "Fix tests" })
+  const get = "/api/nodes/secrets", task = { task_id: "fix" }
+  await request(get, task, { status: 401 })
+  await request(get, task, { token, status: 403 })
+  const { lease_id, task: claimed } = await api("/api/nodes/one/claim", {}, { token })
+  assert.match(claimed.prompt_snippet, /Shared AI/)
+  assert.equal(JSON.stringify(claimed).includes(other), false)
+  await request(get, task, { token: wrong, status: 403 })
+  await request(get, { ...task, lease_id: "invalid" }, { token, status: 403 })
+  await request(get, { ...task, secret_ids: [privateKey.id] }, { token, status: 403 })
+  assert.deepEqual(await api(get, { ...task, lease_id, project: "other" }, { token }),
+    { env: { OPENAI_API_KEY: other, CUSTOM: value } })
+  assert.deepEqual(await api(get, { lease_id, connection_ids: [first.id] }, { token }),
+    { env: { OPENAI_API_KEY: key } })
+
+  const streams = { [lease_id]: [{ data: { msg: value, token }, summary: key + JSON.stringify(value) }] }
+  for (let i = 0; i < 2; i++)
+    await api("/api/nodes/one/heartbeat", { lease_id, streams }, { token })
+  for (const path of ["jobs/fix", "state", "config", "connections", "secrets", "connections/context"]) {
+    const text = await (await request("/api/" + path)).text()
+    for (const secret of [key, other, "private-key", JSON.stringify(value).slice(1, -1)])
+      assert.equal(text.includes(secret), false, path)
+  }
+  const event = (await api("/api/jobs/fix")).events[0]
+  assert.equal(event.data.msg, "[REDACTED]")
+  assert.equal(event.data.token, "[REDACTED]")
+  assert.equal(event.summary, '[REDACTED]"[REDACTED]"')
+  await api("/api/nodes/one/complete", { lease_id, status: "blocked", error: other }, { token })
+  await request(get, task, { token, status: 403 })
+  await api("/api/sync/heartbeat", {
+    project: "default", worker: "legacy", heartbeat: new Date().toISOString(), ack: [],
+    events: [{ task_id: "synced", summary: key }],
+    state: { providers: {}, jobs: [{ task_id: "synced", status: "blocked", error: other }] },
+  })
+  for (const { id } of [custom, first, second]) await api("/api/connections/" + id, {}, { method: "DELETE" })
+  assert.equal((await api("/api/jobs/fix")).error, "[REDACTED]")
+  const synced = await api("/api/jobs/synced")
+  assert.equal(synced.error, "[REDACTED]")
+  assert.equal(synced.events[0].summary, "[REDACTED]")
+  await api("/api/tasks/submit", { id: "more", prompt: "Fix more tests" })
+  assert.equal((await api("/api/nodes/one/claim", {}, { token })).task, null)
+})
+
+test("GitHub OAuth callback is read-only until POST and repository selection uses the named account", async t => {
+  const calls = []
+  const request = worker(t, {
+    GITHUB_CLIENT_ID: "client", GITHUB_CLIENT_SECRET: "client-secret", ALLOWED_GITHUB_USERS: "tester",
+  }, req => {
+    calls.push([req.url, req.headers.get("authorization")])
+    if (req.url.endsWith("/access_token")) return Response.json({ access_token: "oauth-token" })
+    if (req.url.endsWith("/user")) return Response.json({ login: "tester" })
+    return Response.json([])
+  })
+  const start = await request("/api/connections/oauth/github/start", { account_label: "Team" })
+  const state = new URL((await start.json()).url).searchParams.get("state")
+  const cookie = start.headers.get("set-cookie").split(";")[0]
+  const callback = "/api/connections/oauth/github/callback?code=fake&state=" + state
+  await request(callback, undefined, { status: 403 })
+  await request(callback + "x", {}, { cookie, status: 403 })
+  assert.match(await (await request(callback, undefined, { cookie })).text(), /method="post"/)
+  assert.equal(calls.length, 0)
+  await request(callback, {}, { cookie, status: 302, token: "" })
+  await request(callback, {}, { cookie, status: 403 })
+  const added = await (await request("/api/connections", { provider: "github",
+    account_label: "Personal", env: { GH_TOKEN: "personal-token" } })).json()
+  await request("/api/github/repos")
+  assert.equal(calls.at(-1)[1], "Bearer oauth-token")
+  await request("/api/github/pulls?repo=demo/app&account_id=" + added.id)
+  assert.equal(calls.at(-1)[1], "Bearer personal-token")
+  await request("/api/github/pulls/merge", { repo: "demo/app", account_id: added.id, number: 1, sha: "abc" })
+  assert.equal(calls.at(-1)[1], "Bearer personal-token")
+
+  await request("/auth/github/login")
+  const login = await request("/auth/github/login", {}, { status: 302, token: "" })
+  const loginState = new URL(login.headers.get("location")).searchParams.get("state")
+  const loginCookie = login.headers.get("set-cookie").split(";")[0]
+  const loginPath = "/auth/github/callback?code=abc&state=" + loginState
+  await request(loginPath, undefined, { cookie: loginCookie })
+  const done = await request(loginPath, {}, { cookie: loginCookie, token: "", status: 302 })
+  assert.match(done.headers.get("set-cookie"), /foreman=/)
+  const { connections } = await (await request("/api/connections")).json()
+  assert.deepEqual(connections.map(c => c.auth_mode), ["oauth", "api_key"])
+})
+
+test("GitHub setup callbacks and login preserve the vault and use a POST to consume state", async t => {
+  const request = worker(t, {}, req => {
+    if (req.url.endsWith("/conversions")) return Response.json({ client_id: "app", client_secret: "app-secret" })
+    if (req.url.endsWith("/access_token")) return Response.json({ access_token: "sign-in-token" })
+    return Response.json({ id: 1, login: "tester" })
+  })
+  const setup = await request("/auth/github/setup", {})
+  const { action, manifest } = await setup.json()
+  assert.ok(manifest.callback_urls.includes("https://foreman.test/api/connections/oauth/github/callback"))
+  const cookie = setup.headers.get("set-cookie").split(";")[0]
+  const path = "/auth/github/app" + new URL(action).search + "&code=test"
+  await request(path, undefined, { cookie })
+  const login = await request(path, {}, { cookie, token: "", status: 302 })
+  await request(path, undefined, { cookie, status: 403 })
+  const state = new URL(login.headers.get("location")).searchParams.get("state")
+  const redirect = await request("/auth/github/callback?state=" + state + "&code=test", {}, {
+    cookie: login.headers.get("set-cookie").split(";")[0], status: 302, token: "",
+  })
+  const session = { cookie: redirect.headers.get("set-cookie").split(";")[0], token: "" }
+  const { catalog } = await (await request("/api/connections/catalog", undefined, session)).json()
+  assert.equal(catalog.find(c => c.provider === "github").oauth_available, true)
+  assert.deepEqual(await (await request("/api/connections", undefined, session)).json(), { connections: [] })
+  await request("/auth/github/reset", {}, { ...session, status: 401 })
+})
+
+test("an invalid callback origin leaves token setup available", async t => {
+  const request = worker(t, {
+    FOREMAN_PUBLIC_URL: "https://[invalid", GITHUB_CLIENT_ID: "app", GITHUB_CLIENT_SECRET: "client-secret",
+  })
+  const { catalog } = await (await request("/api/connections/catalog")).json()
+  const github = catalog.find(c => c.provider === "github")
+  assert.equal(github.oauth_available, false)
+  assert.match(github.oauth_reason, /API Key/)
+  await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "manual-token" } })
+})

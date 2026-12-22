@@ -8,9 +8,11 @@ import subprocess
 import threading
 import time
 from abc import ABC, abstractmethod
+from copy import copy
 from pathlib import Path
 from typing import ClassVar
 
+from ..connections import make_redactor
 from ..events import current_sink, parse_line
 from ..models import ProviderConfig, ProviderResult
 
@@ -38,12 +40,40 @@ def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
     return quota, not quota and bool(_RATE.search(text))
 
 
+def execution_env(env, control_token_env=None):
+    """Never forward vault, browser-session or control-plane credentials to a child."""
+    private = {
+        control_token_env, "AGENT_FOREMAN_TOKEN", "FOREMAN_API_TOKEN", "FOREMAN_SECRET_KEY",
+        "FOREMAN_WORKER_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET",
+    }
+    return {k: v for k, v in env.items() if k not in private and not k.startswith("FOREMAN_OAUTH_")}
+
+
+def credential_values(env):
+    return {v for k, v in env.items() if k.endswith(("_KEY", "_TOKEN", "_PASSWORD", "_SECRET"))}
+
+
+class TaskSecrets:
+    """A single task's credentials, never part of its persisted task or provider config."""
+
+    def __init__(self, env, prompt_snippet="", known=()):
+        self.env = dict(env)
+        if token := self.env.get("GITHUB_TOKEN"):
+            self.env["GH_TOKEN"] = token  # gh prefers this alias over GITHUB_TOKEN
+        self.prompt_snippet = prompt_snippet
+        self.values = set(known) | set(env.values()) | credential_values(os.environ)
+        # A PEM file or pretty-printed JSON may arrive over multiple stdout events.
+        self.values |= {line for v in self.values if "\n" in v for line in v.splitlines()}
+        self.clean = make_redactor(self.values, keys=False)
+
+
 class CodingProvider(ABC):
     """Runs one coding agent CLI. Subclasses usually only define build_command()."""
 
     control_token_env = "AGENT_FOREMAN_TOKEN"
     api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
+    secrets: TaskSecrets | None = None
 
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
@@ -56,15 +86,18 @@ class CodingProvider(ABC):
     def build_command(self, prompt: str) -> list[str]:
         """Return the argv that runs prompt in the current directory."""
 
+    def with_secrets(self, secrets: TaskSecrets):
+        """Keep concurrent leases isolated even when they use the same provider."""
+        provider = copy(self)
+        provider.secrets = secrets
+        return provider
+
     def build_env(self) -> dict[str, str]:
         config = self.config
-        env = {**os.environ, **config.env}
-        env.pop(self.control_token_env, None)
-        env.pop("FOREMAN_API_TOKEN", None)
-        env.pop("GITHUB_CLIENT_SECRET", None)
-
+        explicit = {**config.env, **(self.secrets.env if self.secrets else {})}
+        env = {**os.environ, **explicit}
         # CLIs disagree on proxy variable case, so export both. Explicit config wins.
-        sources = [config.env, os.environ] if config.proxy_passthrough else [config.env]
+        sources = [explicit, os.environ] if config.proxy_passthrough else [explicit]
         for name in PROXY_VARS:
             keys = (name, name.lower())
             value = next((src[k] for src in sources for k in keys if k in src), None)
@@ -76,7 +109,7 @@ class CodingProvider(ABC):
         if config.included_only:
             for key in self.api_key_vars:
                 env.pop(key, None)
-        return env
+        return execution_env(env, self.control_token_env)
 
     def check_available(self) -> bool:
         return shutil.which(self.build_command("")[0], path=self.build_env().get("PATH")) is not None
@@ -113,15 +146,12 @@ class CodingProvider(ABC):
         emit = event_sink or current_sink.get()
         output = {"stdout": [], "stderr": []}
 
-        secrets = [v for k, v in os.environ.items() if v and (
-            k.endswith("_API_KEY") or k in self.api_key_vars
-        )]
+        secrets = self.secrets or TaskSecrets({}, known=credential_values(self.config.env))
 
         def drain(channel):
             with getattr(proc, channel) as pipe:
                 for line in pipe:
-                    for secret in secrets:
-                        line = line.replace(secret, "[redacted]")
+                    line = secrets.clean(line)
                     output[channel].append(line)
                     if emit:
                         text = line.rstrip("\n")

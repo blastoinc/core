@@ -31,6 +31,15 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+#vault h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
+#accounts>div{padding:14px 0;border-top:1px solid var(--line)}
+#accounts .identity{flex:1 1 320px;min-width:0}#accounts small{display:block;margin:4px 0 8px}
+#accounts button{min-height:36px;padding:6px 10px}#accounts code{font-size:12px}
+#connectionForm h2,#connectionForm h3,#connectionForm p{margin:0}
+#connectionForm label{gap:4px}#connectionForm .row{display:flex}
+#connectionForm input[type=checkbox]{width:auto}#connectionForm .row:last-child{justify-content:flex-end}
+#credentials{display:grid;gap:10px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
+#repoSettings{margin-bottom:14px}#repoSettings label{min-width:0}
 #submit .row+.row{margin-top:10px}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
@@ -134,13 +143,20 @@ button:disabled{opacity:.55;cursor:default}
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
-<article><h2>Provider sign-in</h2><div class="row"><button id="orLogin">Sign in with OpenRouter</button>
-<span id="orStatus"></span><button hidden id="orDisconnect">Disconnect</button></div>
-<p>Use the official CLIs on persistent machines · <code>codex login</code> · <code>claude login</code> · <code>gemini</code></p></article>
-<article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
-<input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
-<select id="repo"><option value="">Current checkout</option></select></div></article>
-<article><h2>Project</h2><div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
+<article id="vault">
+<div class="row"><h2>Connections &amp; Secrets</h2>
+<button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
+<small>Workers use the default account for each service when available, otherwise the first account in scope.</small>
+<div class="row" id="vaultFilters">
+<select id="category" aria-label="Filter by category"><option value="">All categories</option></select>
+<input id="connectionSearch" type="search" aria-label="Search connections and secrets" placeholder="Search connections and secrets"></div>
+<div id="accounts"></div><small id="vaultStatus" role="status"></small>
+</article>
+<article><h2>Project</h2>
+<div class="row" id="repoSettings"><label>GitHub account <select id="githubAccount"></select></label>
+<label>Repository <select id="repo"><option value="">Current checkout</option></select></label>
+<small id="repoStatus" role="status"></small></div>
+<div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
 <span class="row" id="projectPick"></span>
 <button id="saveProject">Save project model and limit</button> <small id="projectSaved" role="status"></small></div>
 <p>Limits how many of this project's fleet tasks run at once across all machines. Leave blank for no limit.</p>
@@ -154,8 +170,26 @@ button:disabled{opacity:.55;cursor:default}
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
 <p>Add provider preset</p><div class="row" id="presets"></div>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
+<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<button id="logout">Sign out</button></section>
 </div></div>
+<dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
+<h2 id="connectionTitle">Add Connection</h2>
+<label>Service<select id="service"></select></label>
+<label id="secretNameLabel">Environment variable<input id="secretName" placeholder="MY_API_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*" spellcheck="false"></label>
+<label><span id="labelCaption">Account label</span><input id="accountLabel" maxlength="100"></label>
+<label>Project scope<input id="connectionProjects" required list="projectIds" spellcheck="false">
+<small>Enter comma-separated project IDs or * for all current and future projects.</small></label>
+<datalist id="projectIds"></datalist>
+<label class="row" id="defaultLabel"><input id="defaultAccount" type="checkbox">Use as default for this service</label>
+<button type="button" id="connectionOAuth" hidden></button>
+<h3 id="authMode">API Key / Token</h3>
+<small id="oauthReason"></small><small id="serviceHint"></small>
+<div id="credentials"></div>
+<p class="minus" role="alert" id="connectionError"></p>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+<button class="primary" id="saveConnection">Save connection</button></div>
+</form></dialog>
 <dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
 <dialog id="newProject"><h2>New Project</h2><form id="projectForm">
@@ -171,7 +205,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <label>Parallel jobs<input id="capacity" type="number" min="1" required value="1"></label>
 <label>API providers from Settings<input id="cloudProviders" list="apiProviders" required placeholder="openrouter_free, openai_compatible"></label>
 <datalist id="apiProviders"></datalist>
-<small>Save provider presets in Settings first. Connect OpenRouter or set API keys in Cloudflare secrets. Uses the project's primary public repository.</small>
+<small>Save provider presets and add API keys in Settings under Connections &amp; Secrets first. Uses the project's primary public repository.</small>
 <label>Labels<input id="nodeLabels" placeholder="linux, cloud"></label>
 <div class="row"><button class="primary">Add worker</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
 <dialog id="reviewDialog" aria-labelledby="actionTitle"><form id="reviewForm">
@@ -221,7 +255,7 @@ async function api(path,data,method=data?'POST':'GET'){
 Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   page=i;selected='';lastJob='';$('nav').classList.remove('open')
   checked.clear();lastList='';shown=[];inspected=null
-  $('quick').hidden=i===2||!!localStorage.dismiss
+  $('quick').hidden=i===2||i===5||!!localStorage.dismiss
   $('panes').classList.toggle('reviewing',i===2)
   $('listTitle').hidden=i===2
   $('selection').hidden=$('shortcuts').hidden=$('inbox').hidden=i!==2
@@ -625,8 +659,6 @@ $('cloudForm').onsubmit=async e=>{
   $('hint').textContent=result.hint||'Starting '+result.node.node_id
   refresh()
 }
-$('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
-$('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
 const suggested={claude:['opus','sonnet','haiku']}
 function picker(id,blank,pick={}){
@@ -850,9 +882,157 @@ $('saveProject').onclick=async()=>{
   await loadPicks()
   $('projectSaved').textContent='Saved'
 }
+let connections=[], catalog=[], editing=null
+const serviceFor=id=>catalog.find(c=>c.provider===id)
+function renderConnections(){
+  const rows=$('accounts'), query=$('connectionSearch').value.trim().toLowerCase(), category=$('category').value
+  rows.replaceChildren()
+  for(const c of connections){
+    const service=serviceFor(c.provider)
+    if(category&&category!==service.category)continue
+    if(![service.display_name,c.provider,c.account_label,...c.env_vars,...c.projects].join(' ').toLowerCase().includes(query))continue
+    const row=add(rows,'div',''), info=add(row,'div',''), name=add(info,'div','')
+    row.className=name.className='row';info.className='identity'
+    add(name,'b',c.account_label)
+    if(c.is_default)add(name,'span','Default').className='badge plus'
+    const scope=c.projects.includes('*')?'All projects':'Projects · '+c.projects.join(', ')
+    const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?'OAuth':'API Key / Token'
+    add(info,'small',[service.display_name,mode,scope,c.status].filter(Boolean).join(' · '))
+    const fields=add(info,'div','');fields.className='row'
+    for(const key of c.env_vars)add(fields,'code',key+' '+c.masked_preview[key])
+    if(!c.is_default)
+      add(row,'button','Set default').onclick=()=>changeConnection(c,{is_default:true})
+    add(row,'button','Edit').onclick=()=>openConnection(c.provider,c)
+    add(row,'button','Delete').onclick=()=>{
+      if(confirm('Delete '+c.account_label+' and its stored credentials?'))return changeConnection(c)
+    }
+  }
+  if(!rows.childElementCount)add(rows,'p',connections.length?'No matches. Try another search or category.':
+    'Add a service account or a custom environment variable to get started.')
+}
+$('category').onchange=$('connectionSearch').oninput=renderConnections
+async function reloadConnections(message='',provider='github'){
+  connections=(await api('connections')).connections
+  renderConnections()
+  $('vaultStatus').textContent=message
+  $('newConnection').disabled=$('newSecret').disabled=false
+  if(provider!=='github')return
+  const accounts=connections.filter(c=>c.provider==='github'&&(c.projects.includes('*')||c.projects.includes(project)))
+  const selected=accounts.find(a=>a.id===localStorage[accountKey])
+  const automatic=accounts.find(a=>a.is_default)||accounts[0]
+  if(!selected)localStorage.removeItem(accountKey)
+  $('githubAccount').replaceChildren(new Option(automatic?'Automatic · '+automatic.account_label:'No GitHub account',''),
+    ...accounts.map(a=>new Option(a.account_label,a.id)))
+  $('githubAccount').value=selected?.id||''
+  $('githubAccount').disabled=!accounts.length
+  loadRepos()
+}
+async function changeConnection(c,update){
+  await api('connections/'+c.id,update,update?'PATCH':'DELETE')
+  await reloadConnections(update?'Default account updated.':'Deleted '+c.account_label+'.',c.provider)
+}
+function openConnection(provider,c=null){
+  editing=c
+  $('connectionForm').reset()
+  $('service').value=provider
+  $('service').disabled=!!c
+  $('connectionProjects').value=c?c.projects.join(', '):project
+  $('secretName').value=c?.provider==='custom'?c.env_vars[0]:''
+  $('accountLabel').value=c?.account_label===$('secretName').value?'':c?.account_label||''
+  renderCredentials()
+  $('connectionDialog').showModal()
+}
+function renderCredentials(){
+  const s=serviceFor($('service').value), custom=s.provider==='custom'
+  const oauth=editing?.auth_mode==='oauth'
+  $('connectionTitle').textContent=(editing?'Edit ':'Add ')+(custom?'Custom Secret':'Connection')
+  $('labelCaption').textContent=custom?'Label (optional)':'Account label'
+  $('accountLabel').required=!custom
+  $('accountLabel').placeholder=custom?'Short description':'My '+s.display_name
+  $('defaultLabel').hidden=custom
+  $('secretNameLabel').hidden=$('secretName').disabled=!custom
+  $('secretName').required=custom
+  const first=!connections.some(c=>c.provider===s.provider)
+  $('defaultAccount').checked=$('defaultAccount').disabled=first||!!editing?.is_default
+  $('connectionOAuth').hidden=!!editing||!s.oauth_available
+  $('connectionOAuth').textContent='Connect '+s.display_name+' with OAuth'
+  $('authMode').hidden=custom
+  $('authMode').textContent=oauth?'OAuth':'API Key / Token'
+  $('oauthReason').hidden=!!editing||s.oauth_available||!s.auth_modes.includes('oauth')
+  $('oauthReason').textContent=s.oauth_reason||''
+  $('serviceHint').textContent=!editing?s.hint:oauth?'Edit the label or scope of this OAuth account.':'Leave a value blank to keep it unchanged.'
+  $('saveConnection').textContent=editing?'Save changes':custom?'Save secret':'Save connection'
+  $('connectionError').textContent=''
+  const fields=$('credentials');fields.replaceChildren()
+  if(oauth)return
+  for(const key of custom?['value']:s.env_vars){
+    if(s.provider==='github'&&key==='GH_TOKEN')continue // alias for GITHUB_TOKEN
+    const optional=s.optional.includes(key)
+    const label=add(fields,'label',custom?'Value':key+(optional?' (optional)':''))
+    // Password inputs strip line breaks from pasted keys and JSON.
+    const multiline=custom||key==='GOOGLE_APPLICATION_CREDENTIALS_JSON'
+    const field=add(label,multiline?'textarea':'input','')
+    if(!multiline)field.type='password'
+    field.spellcheck=false;field.autocomplete='off';field.dataset.key=key
+    field.required=!editing&&!optional
+    const preview=editing?.masked_preview[custom?editing.env_vars[0]:key]
+    field.placeholder=preview||''
+    if(optional&&preview){
+      const clear=add(fields,'label',''), box=add(clear,'input','')
+      clear.className='row';box.type='checkbox'
+      clear.append('Remove '+key)
+      box.onchange=()=>field.disabled=box.checked
+    }
+  }
+}
+$('newConnection').onclick=()=>openConnection(catalog.find(c=>c.provider!=='custom').provider)
+$('newSecret').onclick=()=>openConnection('custom')
+$('service').onchange=renderCredentials
+$('connectionDialog').onclose=()=>{
+  $('credentials').replaceChildren()
+  $('connectionForm').reset()
+  editing=null
+}
+async function saveConnection(oauth){
+  if(!$('accountLabel').reportValidity()||!$('connectionProjects').reportValidity())return
+  const provider=$('service').value, projects=list($('connectionProjects').value)
+  if(!projects.length||projects.includes('*')&&projects.length>1){
+    $('connectionError').textContent='Enter project IDs or a single *.'
+    return
+  }
+  const data={provider,projects,account_label:$('accountLabel').value.trim()}
+  if(provider!=='custom')data.is_default=$('defaultAccount').checked
+  $('saveConnection').disabled=$('connectionOAuth').disabled=true
+  try{
+    if(oauth){
+      const {url}=await api('connections/oauth/'+provider+'/start',data)
+      $('credentials').replaceChildren()
+      return location.assign(url)
+    }
+    const env={}
+    for(const field of $('credentials').querySelectorAll('[data-key]')){
+      if(field.disabled)env[field.dataset.key]=null
+      else if(field.value)env[field.dataset.key]=field.value
+    }
+    if(provider==='custom')Object.assign(data,{name:$('secretName').value,...env})
+    else if(Object.keys(env).length)data.env=env
+    await api(editing?'connections/'+editing.id:'connections',data,editing?'PATCH':'POST')
+    $('connectionDialog').close()
+  }catch(error){
+    $('connectionError').textContent=error.message
+    return
+  }finally{
+    $('saveConnection').disabled=$('connectionOAuth').disabled=false
+  }
+  $('connectionSearch').value=$('category').value=''
+  await reloadConnections(provider==='custom'?'Secret saved.':'Connection saved.',provider)
+}
+$('connectionOAuth').onclick=()=>saveConnection(true)
+$('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
 async function settings(){
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
+  $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option('All projects','*'))
   $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''
   const doc=await api('config');cfg=doc.config
   $('json').value=JSON.stringify(cfg,null,2);$('advanced').open=false
@@ -864,18 +1044,15 @@ async function settings(){
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
-  const status=await api('openrouter/status')
-  $('orStatus').textContent=status.connected?'Connected · '+status.key_masked:''
-  $('orLogin').hidden=status.connected
-  $('orDisconnect').hidden=!status.connected
-  const g=await api('github/status')
-  $('connection').textContent=g.connected?g.login+' · '+g.token_masked:'Disconnected'
-  $('oauth').hidden=!g.oauth_configured
-  $('oauth').dataset.browser=g.browser_login?'yes':''
-  $('repo').replaceChildren(new Option('Current checkout',''))
-  if(current?.repos.length)$('repo').replaceChildren(...current.repos.map(r=>new Option(r,r)))
-  else if(g.connected)for(const r of await api('github/repos'))$('repo').add(new Option(r.full_name,r.full_name))
-  $('repo').value=repo
+  catalog=(await api('connections/catalog')).catalog
+  const categories=[...new Set(catalog.map(s=>s.category))]
+  $('category').replaceChildren(new Option('All categories',''),...categories.map(c=>new Option(c,c)))
+  $('service').replaceChildren()
+  for(const name of categories){
+    const group=add($('service'),'optgroup','');group.label=name
+    for(const s of catalog.filter(s=>s.category===name))group.append(new Option(s.display_name,s.provider))
+  }
+  await reloadConnections()
 }
 $('save').onclick=async()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
@@ -888,18 +1065,49 @@ $('save').onclick=async()=>{
   }
   await api('config',cfg,'PUT');await loadPicks();settings()
 }
-$('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
-$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';showRepo();settings()}
-$('oauth').onclick=async()=>location.assign($('oauth').dataset.browser?'/auth/github/login':(await api('github/oauth/start')).url)
+const accountKey='githubAccount:'+project
+const githubSelection=()=>localStorage[accountKey]?{account_id:localStorage[accountKey]}:{}
+let repoRequest=0
+async function loadRepos(){
+  const request=++repoRequest
+  $('prs').replaceChildren()
+  $('repoStatus').textContent=''
+  $('repo').replaceChildren(new Option('Current checkout',''))
+  if(current.repos.length)$('repo').replaceChildren(...current.repos.map(r=>new Option(r,r)))
+  else if(!$('githubAccount').disabled){
+    $('repoStatus').textContent='Loading repositories…'
+    try{
+      const repos=await api('github/repos?'+new URLSearchParams(githubSelection()))
+      if(request!==repoRequest)return
+      for(const r of repos)$('repo').add(new Option(r.full_name,r.full_name))
+      $('repoStatus').textContent=''
+    }catch{
+      if(request===repoRequest)$('repoStatus').textContent='Could not list repositories. Check GitHub access.'
+      return
+    }
+  }
+  $('repo').value=repo
+  if($('repo').selectedIndex<0){
+    repo=localStorage[repoKey]=current.primary_repo||''
+    $('repo').value=repo
+    showRepo()
+  }
+}
+$('githubAccount').onchange=()=>{
+  localStorage[accountKey]=$('githubAccount').value
+  loadRepos()
+}
 showRepo()
-$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo()}
+$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo();$('prs').replaceChildren()}
 $('pulls').onclick=async()=>{
   if(!repo)throw Error('Choose a repository in Settings')
   $('prs').replaceChildren()
-  const targetRepo=repo
-  for(const p of await api('github/pulls?repo='+encodeURIComponent(targetRepo))){
+  const target={repo,...githubSelection()}, request=repoRequest
+  const pulls=await api('github/pulls?'+new URLSearchParams(target))
+  if(request!==repoRequest||repo!==target.repo)return
+  for(const p of pulls){
     const a=add($('prs'),'p','');add(a,'a',p.title+' · '+p.head.sha.slice(0,8)+' ').href=p.html_url
-    add(a,'button','Merge #'+p.number).onclick=async()=>{if(confirm('Merge '+p.title+'?')){await api('github/pulls/merge',{repo:targetRepo,number:p.number,sha:p.head.sha});a.remove()}}
+    add(a,'button','Merge #'+p.number).onclick=async()=>{if(confirm('Merge '+p.title+'?')){await api('github/pulls/merge',{...target,number:p.number,sha:p.head.sha});a.remove()}}
   }
 }
 window.onunhandledrejection=e=>{

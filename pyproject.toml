@@ -21,3 +21,6 @@ include = ["agent_foreman*"]
 
 [project.urls]
 Repository = "https://github.com/blasto333/agent-foreman"
+
+[tool.setuptools.package-data]
+agent_foreman = ["catalog.json"]

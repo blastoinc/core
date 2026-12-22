@@ -16,6 +16,7 @@ from typing import Any
 
 from .coordinator import Coordinator
 from .models import JobRecord, Task, parse_tasks_json
+from .providers.base import execution_env
 from .runner import GitError, QueueRunner, TaskSchedule
 from .sources import SourceCache, digest, display
 
@@ -253,6 +254,7 @@ class Daemon:
                 command,
                 shell=isinstance(command, str),
                 cwd=self.runner.repo,
+                env=execution_env(os.environ, (self.config.control_plane or {}).get("token_env")),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 start_new_session=True,
@@ -314,18 +316,17 @@ class Daemon:
         return "keep" if self.runner.pending(active) else "rollover"
 
     def _archive(self) -> None:
-        """Rename the state directory, keeping files that are still in use."""
+        """Archive queue data only. Fleet state, vault and locks must remain live."""
         if not (self.root / "jobs").exists():
             return
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         archive = self.root.with_name(f"{self.root.name}-archive-{stamp}")
-        self.root.rename(archive)
-        for path in (self.root / "STOP", self.root / "sources", self.pid_file, self.log_file):
-            if path and path.is_relative_to(self.root):
-                moved = archive / path.relative_to(self.root)
-                if moved.exists():
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    moved.rename(path)
+        archive.mkdir()
+        (archive / ".gitignore").write_text("*\n", encoding="utf-8")
+        with self.runner.state.lock():
+            for path in (self.root / "jobs", self.root / "cooldowns", self._meta_path):
+                if path.exists():
+                    path.rename(archive / path.name)
         self._log.info("archived the finished queue to %s", archive)
 
     def _save_meta(self, **changes: str) -> None:
@@ -381,4 +382,13 @@ class Daemon:
         formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s", "%Y-%m-%dT%H:%M:%S")
         formatter.converter = time.gmtime
         handler.setFormatter(formatter)
+        handler.addFilter(self._redact)
         return handler
+
+    def _redact(self, record: logging.LogRecord) -> bool:
+        try:
+            record.msg = self.runner.local_secrets().clean(record.getMessage())
+        except (ValueError, OSError):
+            record.msg = "Cannot read secret store, log message withheld"
+        record.args = ()
+        return True
