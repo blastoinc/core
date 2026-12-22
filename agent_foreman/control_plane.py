@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from socket import gethostname
 from urllib.parse import urlsplit
 
+from . import USER_AGENT
 from .events import event_sink
 from .human import answer, append, now
 from .sources import digest
