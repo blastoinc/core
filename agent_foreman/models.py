@@ -13,6 +13,27 @@ from .sources import read_text
 
 POLICIES = ("round_robin", "weighted", "least_busy")
 
+# Per-task controls: action -> (statuses it applies to, resulting status).
+# "delete" is separate because it applies to every status. Keep in sync with fleet.ts.
+ACTIONS = {
+    "pause": (("waiting", "running"), "paused"),
+    "resume": (("paused", "stopped"), "waiting"),
+    "stop": (("waiting", "running", "paused", "needs_human"), "stopped"),
+}
+HELD = ("paused", "stopped", "deleted")  # set by a person; runners must not overwrite these
+
+
+def transition(action: str, status: str) -> str:
+    """Return the status a task gets from a pause, resume, stop or delete."""
+    if action == "delete":
+        return "deleted"
+    if action not in ACTIONS:
+        raise ValueError(f"unknown action {action!r}")
+    sources, result = ACTIONS[action]
+    if status not in sources:
+        raise ValueError(f"cannot {action} a task that is {status}")
+    return result
+
 # Task IDs and provider names become file names inside the state directory.
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -442,7 +463,9 @@ class JobRecord:
     """Persisted state of one task.
 
     waiting: not finished, picked up by the next run; review: succeeded, output is
-    ready for a human; blocked: failed on every provider tried.
+    ready for a human; blocked: failed on every provider tried; paused and stopped:
+    held by a person until resumed; deleted: a tombstone that keeps a task which is
+    still in the task list from running again.
     """
 
     task_id: str
@@ -471,6 +494,7 @@ class JobRecord:
     difficulty: str | None = None  # set by automatic model selection
     routing_reason: str | None = None
     depends_on: list[str] = field(default_factory=list)
+    generation: int = 0  # incremented when a running attempt is interrupted
 
     def __post_init__(self) -> None:
         # Records saved by earlier versions have no title.

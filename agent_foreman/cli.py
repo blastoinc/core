@@ -16,6 +16,12 @@ from .runner import GitError, QueueRunner
 from .sources import SourceCache, digest
 
 DESCRIPTION = "Route coding tasks across agent CLIs and collect reviewable patches."
+TASK_ACTIONS = {
+    "pause": "hold one task, interrupting it if it is running",
+    "resume": "queue a paused or stopped task again",
+    "stop": "cancel one task and keep its record",
+    "delete": "cancel one task and remove its record and output",
+}
 
 
 def _positive_int(value: str) -> int:
@@ -90,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     reply = commands.add_parser("answer", parents=[common])
     reply.add_argument("task_id")
     reply.add_argument("reply")
+    for action, text in TASK_ACTIONS.items():
+        commands.add_parser(action, parents=[common], help=text).add_argument("task_id")
     append = commands.add_parser("append", parents=[common], help="add instructions to a queued task")
     append.add_argument("task_id")
     append.add_argument("text")
@@ -178,7 +186,7 @@ def _run(args: argparse.Namespace) -> int:
         config.timeout_s = args.timeout or config.timeout_s
     runner = QueueRunner(config)
 
-    if getattr(args, "execute", False) or args.command in ("ui", "answer", "append"):
+    if getattr(args, "execute", False) or args.command in ("ui", "answer", "append", *TASK_ACTIONS):
         with syncing(runner):
             return _dispatch(args, runner)
     return _dispatch(args, runner)
@@ -188,6 +196,9 @@ def _dispatch(args, runner):
     config = runner.config
     if args.command == "answer":
         human.answer(runner.state, args.task_id, args.reply)
+        return 0
+    if args.command in TASK_ACTIONS:
+        print(args.task_id, runner.state.control(args.task_id, args.command).status)
         return 0
     if args.command == "append":
         human.append(runner.state, args.task_id, args.text)

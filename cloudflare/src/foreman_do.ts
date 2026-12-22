@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
-import { Fleet, equal, hash } from "./fleet"
+import { Fleet, equal, hash, transition } from "./fleet"
 import { taskTitle } from "./titles"
 import { ensureReview, type ReviewJob } from "./review"
 
@@ -99,7 +99,7 @@ export class ForemanState extends DurableObject<Env> {
       stored.size === jobs.length &&
       jobs.every((job: any) => stored.get(prefix + job.task_id) === JSON.stringify(job))
     if (same) {
-      return Response.json({ ok: true })
+      return this.pendingReply(worker)
     }
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
@@ -136,12 +136,17 @@ export class ForemanState extends DurableObject<Env> {
       for (const id of ack) this.sql.exec("DELETE FROM pending WHERE id=? AND worker=?", id, worker)
     })
     this.broadcast(body.project)
+    return this.pendingReply(worker)
+  }
+
+  private pendingReply(worker: string) {
     const pending = (kind: string) =>
       this.sql
         .exec("SELECT * FROM pending WHERE worker=? AND kind=? ORDER BY rowid", worker, kind)
         .toArray()
         .map((row) => ({ ...JSON.parse(String(row.data)), id: row.id }))
-    return Response.json({ answers: pending("answer"), appends: pending("append"), commands: pending("control") })
+    // Task actions have their own key: older workers would apply them to the whole queue.
+    return Response.json({ answers: pending("answer"), appends: pending("append"), commands: pending("control"), tasks: pending("task") })
   }
 
   private snapshot(prefix: string) {
@@ -162,7 +167,9 @@ export class ForemanState extends DurableObject<Env> {
         providers[String(row.id).slice(0, 8) + "/" + key] = value
       }
     }
-    const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
+    const counts: Record<string, number> = {
+      waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0, paused: 0, stopped: 0,
+    }
     const jobs = this.sql
       .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
       .toArray()
@@ -260,7 +267,7 @@ export class ForemanState extends DurableObject<Env> {
         this.enqueue(String(id), "control", { action, max_jobs })
       return Response.json({ ok: true })
     }
-    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
     if (match) {
       const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
@@ -275,11 +282,21 @@ export class ForemanState extends DurableObject<Env> {
           .map((e) => JSON.parse(String(e.data)))
         return Response.json({ ...job, events })
       }
-      if (post && match[2] === "/append") {
+      if (post && match[2] === "append") {
         const { text } = body
         if (typeof text !== "string" || !text.trim()) return new Response(null, { status: 400 })
         if (job.status !== "waiting") return new Response(null, { status: 409 })
         this.enqueue(String(row.worker), "append", { task_id: match[1], text })
+        return Response.json({ ok: true })
+      }
+      if (post && match[2] && match[2] !== "answer") {
+        const status = transition(match[2], job.status)
+        this.enqueue(String(row.worker), "task", { task_id: match[1], action: match[2] })
+        if (status === "deleted") {
+          // The worker owns the job and stops reporting it once it applies the command.
+          this.sql.exec("DELETE FROM jobs WHERE id=?", id)
+          this.sql.exec("DELETE FROM events WHERE job=?", id)
+        }
         return Response.json({ ok: true })
       }
       if (post && match[2]) {

@@ -117,6 +117,7 @@ button:disabled{opacity:.55;cursor:default}
 <article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
 <small id="routing"></small>
+<div class="row" id="actions"></div>
 <div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
 <button data-action="approve" data-icon="check" class="approve" title="Mark as cleared in this dashboard">Approve</button>
@@ -190,7 +191,8 @@ const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
-const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
+const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
+const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function showJobTitle(el,j,...details){
   const title=j.title||j.task_id
@@ -237,13 +239,21 @@ Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   if(i===5)await settings()
   await refresh()
 })
+async function control(id,action,status){
+  const warning=action==='delete'?'Delete '+id+' and its saved output? Tasks that depend on it will stay queued.':
+    status==='running'?'Interrupt '+id+'? The current attempt will be lost.':''
+  if(warning&&!confirm(warning))return
+  await api('jobs/'+id+'/'+action,{})
+  if(action==='delete'&&selected===id)selected=''
+  await refresh()
+}
 async function inspect(id){
   const request=++inspectId
   if(id!==selected||!id){
     inspected=null
     $('single').hidden=$('reviewMeta').hidden=$('reviewStatus').hidden=true
     lastJob=''
-    for(const key of ['activity','artifact','promptText'])$(key).replaceChildren()
+    for(const key of ['actions','activity','artifact','promptText'])$(key).replaceChildren()
     $('title').textContent=id||'No jobs here yet'
     form.hidden=$('appendForm').hidden=$('thinking').hidden=$('activityTitle').hidden=true
   }
@@ -268,6 +278,9 @@ async function inspect(id){
     selectionChanged()
   }
   $('routing').textContent=j.routing_reason||''
+  $('actions').replaceChildren()
+  for(const action of [...taskActions[j.status]||[],'delete'])
+    add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
   $('appendForm').hidden=j.status!=='waiting'

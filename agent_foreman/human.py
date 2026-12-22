@@ -59,7 +59,7 @@ def append(state, task_id, text, key=None):
             raise NotQueued(f"task {task_id} is not queued ({record.status if record else 'removed'})")
         addition = dict(text=text.strip(), added_at=now())
         record.additions.append(addition | ({"id": key} if key else {}))
-        state.save(record)
+        state._write(record)  # already holding the state lock
     return record
 
 

@@ -115,7 +115,7 @@ class AutoPRTests(RepoTestCase):
         self.assertEqual("foreman/fix", self.github.requests[0]["head"])
         headers = self.github.headers_seen[0]
         self.assertEqual("Bearer " + self.secret, headers["Authorization"])
-        self.assertEqual("agent-foreman/0.2.3", headers["User-Agent"])
+        self.assertEqual("agent-foreman/0.2.4", headers["User-Agent"])
         retry = worker.execute(job, worker.runner, threading.Event())
         self.assertEqual(PR, retry.get("pr_url"), retry)
         self.assertEqual(1, len(self.github.requests))

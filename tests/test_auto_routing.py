@@ -14,9 +14,9 @@ from test_ui import serve
 
 from agent_foreman import presets
 from agent_foreman.auto import classify, tier_models
-from agent_foreman.fleet import Worker, validate
+from agent_foreman.fleet import Worker, task_from, validate
 from agent_foreman.models import ProviderConfig, ProviderResult, QueueConfig, Task
-from agent_foreman.providers import ProviderRegistry
+from agent_foreman.providers import OpenAICompatibleProvider, ProviderRegistry
 from agent_foreman.router import TaskRouter
 from agent_foreman.ui import HTML, server
 
@@ -335,6 +335,65 @@ class AutoFleetTests(RepoTestCase):
             worker.reload()
         self.addCleanup(worker.pool.shutdown)
         self.assertEqual(worker.runner.router.acquire(HARD, cancel=threading.Event()), "codex")
+
+    def http_worker(self, auto, options):
+        """Return a worker whose only provider is an HTTP API with a key but no base model."""
+        spec = {"type": "openai_compatible", "cost": "free",
+                "options": {"base_url": "https://llm.example/v1", "api_key_env": "LLM_API_KEY", **options}}
+        self.api("config", {"providers": {"api": spec}, "router": {"auto_model_selection": auto}}, method="PUT")
+        token = self.api("nodes/tokens", {})["token"]
+        self.nodes = getattr(self, "nodes", 0) + 1  # a node ID belongs to the token that registered it
+        local = self.tmp / "machine.json"
+        local.write_text(json.dumps({"repo": str(self.repo)}))
+        worker = Worker(Namespace(control_plane="https://example.org", node_id=f"n{self.nodes}", token=token, labels="",
+                                  local_config=str(local), auto_pr=False, execute=True, poll_interval=1))
+        worker.api = lambda path, data=None: self.api(path, data, token)
+        with patch.dict(os.environ, LLM_API_KEY="k"):
+            worker.reload()
+        self.addCleanup(worker.pool.shutdown)
+        return worker
+
+    def run_claimed(self, worker):
+        """Claim and run one job. Return its id, result and the models that were called."""
+        lease = worker.api(worker.prefix + "claim", {})
+        models = []
+
+        def run(provider, *args, **kwargs):
+            models.append(provider.config.model)
+            return ProviderResult(ok=True)
+
+        with patch.object(OpenAICompatibleProvider, "run_task", run):
+            result = worker.execute(lease["task"], worker.runner, threading.Event())
+        worker.api(worker.prefix + "complete", {**result, "lease_id": lease["lease_id"]})
+        return lease["task"]["id"], result, models
+
+    def test_auto_supplies_the_model_for_a_provider_without_one(self):
+        known = {"base_url": "https://api.openai.com/v1"}
+        for options, expected in (
+            ({"tier_models": {"low": "small", "high": "big"}}, "big"),
+            ({"tier_models": {"low": "small"}}, "small"),  # one tier serves every difficulty
+            (known, tier_models(ProviderConfig("openai_compatible", options=known))["high"]),
+        ):
+            for pick in ({}, {"provider": "api"}):
+                with self.subTest(options=options, pick=pick):
+                    worker = self.http_worker(True, options)
+                    self.api("tasks/submit", {"prompt": "x", "difficulty": "high", **pick})
+                    _, result, models = self.run_claimed(worker)
+                    self.assertEqual((models, result["model"]), ([expected], expected))
+
+    def test_provider_without_any_model_needs_a_pick(self):
+        tiers = {"tier_models": {"low": "small", "high": "big"}}
+        for auto, options in ((False, tiers), (True, {})):
+            with self.subTest(auto=auto):
+                worker = self.http_worker(auto, options)
+                ids = [self.api("tasks/submit", {"prompt": "x", **pick})["task_ids"][0]
+                       for pick in ({}, {"provider": "api"}, {"provider": "api", "model": "own"})]
+                task_id, _, models = self.run_claimed(worker)
+                self.assertEqual((task_id, models), (ids[2], ["own"]))
+                self.assertIsNone(worker.api(worker.prefix + "claim", {})["task"])
+                # Even if such a job reached the worker, it would not run.
+                for task_id in ids[:2]:
+                    self.assertIsNone(worker.runner.router.acquire(task_from(self.api("jobs/" + task_id))))
 
 
 if __name__ == "__main__":

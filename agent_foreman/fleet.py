@@ -23,8 +23,9 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from .auto import tier_models
 from .human import now as timestamp
-from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, with_additions
+from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
@@ -385,12 +386,14 @@ class Fleet:
                     for j in jobs.values()
                 ],
             }
-        match = re.fullmatch(r"/api/jobs/([\w.-]+)(/answer|/append)?", path)
+        match = re.fullmatch(r"/api/jobs/([\w.-]+)(?:/(answer|append|pause|resume|stop|delete))?", path)
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
                 return reviews.present(j, pid, entries)
-            if method == "POST" and match[2] == "/append":
+            if method != "POST" or not match[2]:
+                raise ValueError()
+            if match[2] == "append":
                 text = data["text"].strip()
                 if not text:
                     raise ValueError()
@@ -398,7 +401,17 @@ class Fleet:
                     raise Conflict()
                 j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
                 return {"ok": True}
-            if method != "POST" or not match[2] or j["status"] != "needs_human" or not data["answer"].strip():
+            if match[2] != "answer":
+                status = transition(match[2], j["status"])
+                if status == "deleted":
+                    del jobs[match[1]]
+                    return {"ok": True}
+                if j["status"] == "needs_human":  # any earlier answer was to another question
+                    j.pop("human_answer", None)
+                release(j)  # the worker sees its lease is gone and kills the agent
+                j.update(status=status, error=None)
+                return {"ok": True}
+            if j["status"] != "needs_human" or not data["answer"].strip():
                 raise ValueError()
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
             return {"ok": True}
@@ -675,18 +688,23 @@ class Worker:
             if self.pool:
                 self.pool.shutdown()
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
-        # HTTP credentials are machine-specific, but a job can supply the model.
-        requires_model = [
+        # HTTP credentials are machine-specific, but a job or automatic routing can supply the model.
+        no_model = [
             n for n, p in runner.providers.items()
             if isinstance(p, OpenAICompatibleProvider) and not p.config.model and p.has_credentials()
         ]
-        available = [n for n, p in runner.providers.items() if n in requires_model or p.check_available()]
+        # Any tier model covers every difficulty, so only the rest need a job that picks a model.
+        requires_model = [
+            n for n in no_model
+            if not (cfg.router.auto_model_selection and tier_models(cfg.providers[n]))
+        ]
+        available = [n for n, p in runner.providers.items() if n in no_model or p.check_available()]
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
         runner.router.quota = self.quota
         gate = runner.router._gate
         runner.router._gate = lambda p, t: (
-            p.name in available and (p.name not in requires_model or bool(p.model)) and (not gate or gate(p, t))
+            p.name in available and (p.name not in no_model or bool(p.model)) and (not gate or gate(p, t))
         )
         repo = None
         with contextlib.suppress(GitError, OSError):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-foreman"
-version = "0.2.3"
+version = "0.2.4"
 description = "Route coding tasks across agent CLIs and collect reviewable patches"
 readme = "README.md"
 requires-python = ">=3.11"
