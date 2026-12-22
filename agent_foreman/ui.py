@@ -1169,6 +1169,7 @@ const parsePull=value=>/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 const workTypes={ui_ux:t('ui_ux'),backend_code:t('backend_code'),quick_edit:t('quick_edit'),review_analysis:t('review_analysis'),chat:t('chat'),voice:t('voice')}
 const routeText=r=>r?.model?[r.model,r.family,r.speed,workTypes[r.work_type]].filter(Boolean).join(' · '):''
+const detailSeparator=document.documentElement.lang==='es'?' · ':' — '
 function showJobTitle(el,j,...details){
   const title=j.title||j.task_id
   el.textContent=title
@@ -1432,7 +1433,7 @@ async function inspect(id){
   }
   showPull(j)
   const route=routeText(j.resolved)
-  $('routing').textContent=[route&&t('model_alt')+route,j.routing_reason].filter(Boolean).join(' — ')
+  $('routing').textContent=[route&&t('model_alt')+route,j.routing_reason].filter(Boolean).join(detailSeparator)
   $('actions').replaceChildren()
   for(const action of [...taskActions[j.status]||[],'delete'])
     add($('actions'),'button',({pause:t('pause_task'),resume:t('resume_task'),stop:t('stop_task'),delete:t('delete_task')})[action]).onclick=()=>control(id,action,j.status)
@@ -2849,7 +2850,7 @@ async function showGuide(change){
     box.title=t('mark_reviewed')
     box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
     const title=step.id==='email'?t('cloudflare_email_sending'):messages['guide_'+step.id]||step.title
-    label.append(box,' '+title+(step.id==='storage'?' ('+backend+')':'')+' — '+(messages['guide_'+step.status]||step.status))
+    label.append(box,' '+title+(step.id==='storage'?' ('+backend+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
     li.append(label)
     return li
   }))

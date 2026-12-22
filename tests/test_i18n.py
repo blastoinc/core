@@ -12,6 +12,21 @@ from agent_foreman import human, i18n, ui
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = re.compile(r"\{\{\s*[\w.]+\s*\}\}|\{\s*[\w.]+\s*\}")
 LITERAL = re.compile(r"""\bt\(\s*['"`]([\w.:-]+)['"`]\s*[,)]""")
+# Python word boundaries are Unicode-aware. Limit ambiguous commands to sentence
+# starts and typical objects so labels like "Prueba superada" remain valid.
+INFORMAL = re.compile(
+    r"\b(?:tú|tu|tus|ti|contigo|tuy[oa]s?|te|puedes|quieres|tienes|decides|necesitas|debes|sabes|haces|"
+    r"eliges|cambias|cambiáis|usas|cumples|recibirás|olvidaste|has|digas|puedas|quieras|tengas|hagas|"
+    r"necesites|compartas|introduzcas|muevas|inténtalo|pruébalo|déjalo|cópialo|pégalo|añádelo|haz|pon|mantén)\b"
+    r"|(?:^|[.!?…:·,(])\s*[¡¿]?(?:primero\s+)?"
+    r"(?:empieza|crea|elige|configura|contacta|instala|abre|selecciona|escribe|sincroniza|borra|"
+    r"revisa|guarda|pulsa|usa|vuelve|lee|descubre|conoce|conecta|activa|cambia|añade|"
+    r"agrega|envía|ejecuta|conserva|toma|observa|termina|ahorra|inicia|pregunta|omite|sigue|pide|recarga|"
+    r"vincula|comparte|comprueba|registra|investiga|indica|pega|actualiza|introduce|aprueba|sustituye|"
+    r"edita|deja|verifica|genera|busca|marca|copia(?! de\b)|(?:prueba|descarga|consulta|espera)"
+    r"(?=\s+(?:el|la|los|las|un|una|otro|otra|este|esta|eso|su|sus|ahora|gratis|Blasto)\b))\b",
+    re.IGNORECASE | re.MULTILINE,
+)
 ENGLISH_DATE = re.compile(
     r"""(?:toLocale(?:Date|Time)?String|Intl\.(?:DateTimeFormat|RelativeTimeFormat))\s*\(\s*['"`]en(?:-US)?['"`]"""
     r"""|['"`]Jan(?:uary)?['"`]\s*,\s*['"`]Feb(?:ruary)?['"`]|%[aAbBp]"""
@@ -19,6 +34,29 @@ ENGLISH_DATE = re.compile(
 
 
 class LocalizationTests(unittest.TestCase):
+    def assert_formal_spanish(self, text):
+        text = PLACEHOLDER.sub("{}", text)
+        self.assertNotRegex(text, INFORMAL)
+        if text not in ("—", "{} · —"):
+            self.assertNotIn("—", text)
+
+    def test_formal_spanish(self):
+        # The shared catalog includes the frozen articles and assistant fallbacks.
+        for key, text in i18n.CATALOGS["es"].items():
+            with self.subTest(key=key):
+                self.assert_formal_spanish(text)
+
+        # The SSO broker ships its own flat TypeScript catalog.
+        broker = (ROOT / "cloudflare/sso-broker/src/i18n.ts").read_text(encoding="utf8")
+        block = re.search(r"export const es\b[^=]*=\s*\{(.*?)\n\}", broker, re.S)
+        self.assertIsNotNone(block)
+        entries = re.findall(r'(\w+)\s*:\s*("(?:\\.|[^"\\])*")', block[1])
+        self.assertGreater(len(entries), 0)
+        self.assertEqual(len(entries), len(re.findall(r"(?:^|,)\s*\w+\s*:", block[1])))
+        for key, value in entries:
+            with self.subTest(broker=key):
+                self.assert_formal_spanish(json.loads(value))
+
     def test_catalogs(self):
         en, es = (i18n.CATALOGS[lang] for lang in ("en", "es"))
         self.assertEqual(en.keys(), es.keys())
@@ -30,12 +68,17 @@ class LocalizationTests(unittest.TestCase):
             self.assertIn("hint_" + service["provider"], en)
 
     def test_source(self):
-        for folder in ("agent_foreman", "cloudflare/src"):
+        for folder in ("agent_foreman", "cloudflare/src", "cloudflare/oauth-broker/src", "cloudflare/sso-broker/src"):
             for path in (ROOT / folder).rglob("*"):
                 if path.suffix not in (".py", ".ts", ".js", ".html", ".tsx"):
                     continue
                 source = path.read_text(encoding="utf8")
                 with self.subTest(path=path):
+                    # Inline language maps, Spanish ternary branches and language selectors.
+                    for _, value in re.findall(r"""\bes\b['"]?\s*[:?]\s*(['"`])(.*?)\1""", source):
+                        self.assert_formal_spanish(value)
+                    for value in re.findall(r"""lang=["']es["']>([^<]+)<""", source):
+                        self.assert_formal_spanish(value)
                     keys = LITERAL.findall(source) + re.findall(r"\[\[(\w+)\]\]", source)
                     for key in keys:
                         self.assertIn(key, i18n.CATALOGS["en"])
@@ -86,4 +129,4 @@ class LocalizationTests(unittest.TestCase):
         payload = json.loads(run.call_args.kwargs["input"])
         self.assertEqual(payload["asked_at"], question["asked_at"])
         self.assertIn("a las 16:05", payload["message"])
-        self.assertIn("requiere tu atención", payload["subject"])
+        self.assertIn("requiere su atención", payload["subject"])
