@@ -202,7 +202,11 @@ export class Connections {
   }
 
   github(project: string, id?: string) {
-    return this.selected(project, id ? [id] : undefined)?.find(a => a.provider === "github")
+    return this.vcs(project, "github", id)
+  }
+
+  vcs(project: string, provider: string, id?: string) {
+    return this.selected(project, id ? [id] : undefined)?.find(a => a.provider === provider)
   }
 
   context(project: string, attachedOnly = false) {

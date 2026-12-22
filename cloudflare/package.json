@@ -1,6 +1,6 @@
 {
   "name": "agent-foreman",
   "private": true,
-  "scripts": {"dev": "wrangler dev", "deploy": "wrangler deploy", "check": "tsc --noEmit", "test": "node --test"},
+  "scripts": {"dev": "wrangler dev", "deploy": "wrangler deploy", "check": "tsc --noEmit", "test": "node --test", "check:i18n": "node --test test/i18n.test.mjs test/queue.test.mjs"},
   "devDependencies": {"@cloudflare/workers-types": "^4.20260101.0", "esbuild": "0.27.3", "miniflare": "4.20260426.0", "typescript": "^5.8.0", "wrangler": "^4.50.0"}
 }

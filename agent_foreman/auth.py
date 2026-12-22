@@ -98,6 +98,7 @@ def providers(data, owner):
 
 def account(s, method, path, data, signed, privileged):
     from .fleet import Denied, digest
+    from .email_service import address, issue, queue
 
     owner = s.get("owner")
     if method == "GET" and path == "/api/auth/me" and privileged:
@@ -123,6 +124,7 @@ def account(s, method, path, data, signed, privileged):
         if not owner or data.get("username") != owner["username"] or not hmac.compare_digest(
                 password_hash(data["password"], owner["salt"]), owner["password"]):
             raise Denied()
+        queue(s, "security_alert", "New password login to Blasto Core.")
         return 200, {}, cookie("foreman", sign_session(owner), 86400)
     elif not signed:
         raise Denied()
@@ -143,6 +145,18 @@ def account(s, method, path, data, signed, privileged):
     salt = secrets.token_hex(16)
     owner.update(username=username, salt=salt, password=password_hash(data["password"], salt), key=secrets.token_hex(32))
     s["owner"] = owner
+    if path == "/auth/setup":
+        email = address(data.get("email")) or address(username) or address((owner["access"] or {}).get("email"))
+        if email:
+            owner["email"] = email
+            queue(s, "welcome_signup", "Your workspace is ready. Open Settings to finish setup.")
+            issue(s, "email_verification")
+    else:
+        if not owner.get("email") and address(data.get("email")):
+            owner["email"] = address(data["email"])
+            issue(s, "email_verification")
+        owner.pop("password_reset", None)
+        queue(s, "security_alert", "Your Blasto Core password changed.")
     s.pop("gh_flow", None)
     return 200, {}, cookie("foreman", sign_session(owner), 86400)
 
@@ -247,6 +261,8 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data):
         user = profile["login"]
         if user.lower() != client["user"].lower():
             return 403, {}, ""
+        from .email_service import queue
+        queue(s, "security_alert", "New GitHub login to Blasto Core.")
         return 302, "/", cookie("foreman", sign_session(s["owner"]), 86400)
     key = exchange(OPENROUTER_KEYS, dict(
         code=code, code_verifier=pending["verifier"], code_challenge_method="S256",
