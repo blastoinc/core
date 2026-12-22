@@ -51,6 +51,10 @@ class Capabilities(TypedDict):
     system_wide_bots: bool
     shared_spaces: bool
     vibe_bot_activity: bool
+    guided_setup: bool
+    cloudflare_email: bool
+    password_reset: bool
+    email_verification: bool
 
 
 class Metadata(TypedDict):
@@ -68,4 +72,5 @@ def metadata() -> Metadata:
         worker_telemetry=True, capability_routing=True, browser_control=True,
         human_takeover=True, browser_stream=True,
         multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,
-        shared_spaces=True, vibe_bot_activity=True))
+        shared_spaces=True, vibe_bot_activity=True,
+        guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))

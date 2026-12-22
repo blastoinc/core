@@ -398,6 +398,9 @@ class QueueRunner:
             emit("error" if record.error else "result", record.error or record.status)
         if record.status == "needs_human":
             human.notify(self.config.human_notify_command, record)
+        if record.status in ("needs_human", "review", "blocked"):
+            from .email_service import local_update
+            local_update(self.state.root, record)
         return record
 
     @staticmethod

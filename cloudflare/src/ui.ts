@@ -101,6 +101,14 @@ button:disabled{opacity:.55;cursor:default}
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
 <button>Ready for Review <span class="badge" id="reviewBadge">0</span></button><button>AI Usage &amp; Load</button><button>Machines</button><button>Settings</button></nav>
 <div>
+<article hidden id="guide"><h2>Setup Walkthrough</h2>
+<p>Check each step as you review it. Refresh to check connections.</p>
+<ol id="guideSteps"></ol>
+<a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">Deployment and pairing guide</a> ·
+<a href="/security">Verify email &amp; manage sign-in</a>
+<button id="guideMachines">Add a machine</button> <button id="guideSettings">Settings</button>
+<button id="guideTest">Send test email</button> <button id="guideRefresh">Refresh</button>
+<button id="guideDismiss">Dismiss</button><p role="status" id="guideResult"></p></article>
 <article id="quick"><button id="dismiss">Dismiss</button><h2>Quick Start</h2>
 <ol><li>Connect GitHub in Settings or paste your spec or repo URL below.</li>
 <li>Click Add Machine in Machines and paste one command on your laptop or VM.</li>
@@ -181,6 +189,12 @@ button:disabled{opacity:.55;cursor:default}
 </div></details><div class="row"><button id="testStorage">Test</button><button id="saveStorage">Save storage</button></div></details>
 <div id="storageRules"></div><h3>Recent recoveries</h3><div id="recoveries"></div></article></section>
 <section hidden id="settings">
+<article><h2>Cloudflare Email Sending</h2>
+<button id="guideOpen">Reopen Setup Walkthrough</button>
+<p id="mailStatus"></p><input type="email" id="testTo" placeholder="Test recipient" aria-label="Test recipient">
+<button id="mailTest">Send test email</button><p role="status" id="mailResult"></p>
+<h3>Email notification preferences</h3><div id="mailPrefs"></div>
+<p>Security alerts and account recovery emails are always enabled.</p></article>
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="license">
 <h2>License &amp; Trial</h2>
@@ -272,7 +286,7 @@ button:disabled{opacity:.55;cursor:default}
 <div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button>
 <button class="primary" id="saveConnection">Save connection</button></div>
 </form></dialog>
-<dialog id="modal"><h2>Add Machine</h2>Install the Blasto CLI, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
+<dialog id="modal"><h2>Add Machine</h2>Install the Blasto Core CLI, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
 <dialog id="newProject"><h2>New Project</h2><form id="projectForm">
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
@@ -859,7 +873,7 @@ async function checkUpdate(refresh){
   release=await api('update/check'+(refresh?'?refresh=1':''))
   const r=release, found=r.update_available
   $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
-    (found&&!r.method?' · Configure the update repository or deploy hook URL on the Worker to update Blasto here':'')
+    (found&&!r.method?' · Configure a release repository or deployment hook on the Worker to update from here':'')
   $('updateHint').textContent='Update '+r.latest_version
   $('updateHint').hidden=$('updateBadge').hidden=!found
   $('releaseLink').hidden=!r.release_url
@@ -1420,6 +1434,53 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function showGuide(change){
+  const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
+  const {progress,steps,backend}=walkthrough
+  $('guide').hidden=progress.dismissed
+  $('guideSteps').replaceChildren(...steps.map(step=>{
+    const li=document.createElement('li'),label=document.createElement('label'),box=document.createElement('input')
+    box.type='checkbox'
+    box.checked=progress.completed.includes(step.id)
+    box.title='Mark reviewed'
+    box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
+    label.append(box,' '+step.title+(step.id==='storage'?' ('+backend+')':'')+' — '+step.status)
+    li.append(label)
+    return li
+  }))
+}
+$('guideMachines').onclick=()=>$('nav').children[4].click()
+$('guideSettings').onclick=()=>$('nav').children[5].click()
+$('guideDismiss').onclick=()=>showGuide({dismissed:true})
+$('guideOpen').onclick=async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()}
+$('guideRefresh').onclick=()=>showGuide()
+async function mailSettings(){
+  const status=await api('email/status')
+  $('mailStatus').textContent=status.mode+' · '+(status.email||'No recovery email')+(status.verified?' (verified)':'')+
+    (status.tested?' · Last test accepted':'')
+  $('testTo').value=status.email||''
+  const prefs=await api('notifications/email/preferences')
+  $('mailPrefs').replaceChildren(...Object.entries(prefs).map(([key,value])=>{
+    const label=document.createElement('label'),box=document.createElement('input')
+    box.type='checkbox';box.checked=value
+    box.onchange=async()=>{
+      try{await api('notifications/email/preferences',{[key]:box.checked},'PUT')}
+      catch(e){box.checked=!box.checked;$('mailResult').textContent=e.message}
+    }
+    label.append(box,' '+key.replaceAll('_',' '));return label
+  }))
+}
+for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]){
+  $(id).onclick=async()=>{
+    try{
+      const r=await api('email/test',{to:id==='mailTest'?$('testTo').value:undefined})
+      $(result).textContent=!r.ok?'Delivery failed. Check sender configuration.':r.mode==='outbox'?'Saved to the development outbox.':'Accepted by Cloudflare.'
+      await showGuide()
+      if(id==='mailTest')await mailSettings()
+    }catch(e){$(result).textContent='Check the test recipient in Settings.'}
+  }
+}
+showGuide().catch(e=>$('error').textContent=e.message)
 async function licensePanel(action='status',data){
   const note=$('licenseNote')
   const buttons=$('license').querySelectorAll('button')
@@ -1711,6 +1772,7 @@ function unlock({user_id}){
 }
 async function settings(){
   licensePanel()
+  mailSettings().catch(e=>$('mailResult').textContent=e.message)
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
@@ -1954,6 +2016,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <a hidden href="/#settings" id="back">← Dashboard settings</a>
 <form id="account" method="post">
 <label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<label hidden id="signupAddress">Recovery email (optional)<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
 <label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
 <label hidden id="upgrade">Existing Blasto API token<input type="password" id="setupToken" autocomplete="off"></label>
@@ -1968,6 +2031,13 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>AUD tag<input id="aud"></label><label>Allowed email<input type="email" id="email"></label></div></section>
 </div>
 <button id="submit"></button></form>
+<details hidden id="recovery"><summary>Forgot password or verify email</summary>
+<label>Email<input id="recoveryEmail" type="email" autocomplete="email"></label>
+<button id="forgot">Send reset code</button> <button id="verifyRequest">Send verification code</button>
+<label>One-time code<input id="code" autocomplete="one-time-code"></label>
+<button id="confirmEmail">Verify email</button>
+<label>New password for reset<input id="replacement" type="password" autocomplete="new-password"></label>
+<button id="resetPassword">Reset password</button></details>
 <a hidden id="signin" href="/auth/github/login">Sign in with GitHub</a>
 <div id="security" hidden><form id="providers" method="post"><button>Save sign-in options</button></form>
 <section><h2>Programmatic API token</h2>For CLI clients and automation. Rotating or revoking stops the previous token immediately.
@@ -2016,10 +2086,28 @@ function action(element,fn){
     finally{button.disabled=false}
   }
 }
+$('signupAddress').hidden=!setup
+if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
+$('recovery').hidden=setup
+for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
+  action($(id),async()=>{
+    await request('/api/auth/'+path,{email:$('recoveryEmail').value})
+    $('message').textContent='If eligible, check your email for a code. It expires in 30 minutes.'
+  })
+}
+action($('confirmEmail'),async()=>{
+  await request('/api/auth/verify-email/confirm',{token:$('code').value.trim()})
+  $('message').textContent='Email verified.'
+  $('code').value=''
+})
+action($('resetPassword'),async()=>{
+  await request('/api/auth/reset-password',{token:$('code').value.trim(),password:$('replacement').value})
+  location.replace('/')
+})
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
-  if(settings)data.current=$('current').value
-  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value})
+  if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
+  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })

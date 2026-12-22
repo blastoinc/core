@@ -493,6 +493,7 @@ class Fleet:
             if store.changed:
                 for key in ("github", "login", "github_mode", "openrouter", "or_flow"):
                     state.pop(key, None)
+            messages = state.pop("_mail", [])
             after = json.dumps(state, allow_nan=False)
             if before != after:
                 if state.get("storage", {}).get("database", "durable_object") != "durable_object":
@@ -506,7 +507,9 @@ class Fleet:
                 os.replace(tmp.name, path)
                 if not (self.root / ".gitignore").exists():
                     (self.root / ".gitignore").write_text("*\n")
-            return result
+        from .email_service import deliver
+        deliver(messages)
+        return result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
         path, _, query = url.partition("?")
@@ -542,6 +545,14 @@ class Fleet:
         if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
                 and not admin and not browser_auth.legacy_github()):
             return tenants.route({}, method, path, data, "owner")
+        if path.startswith(("/api/setup/", "/api/email/", "/api/notifications/email/", "/api/auth/verify-email/")) or path in (
+                "/api/auth/forgot-password", "/api/auth/reset-password"):
+            from .email_service import handle
+
+            def connected():
+                return any(not n.get("revoked") and now - n["last_heartbeat"] < self.ttl for n in nodes.values())
+
+            return handle(s, method, path, data, privileged, connected, (self.root / "fleet.json").is_file())
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth:
@@ -872,6 +883,8 @@ class Fleet:
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
+            from .email_service import queue
+            queue(s, "notification", f"Worker access revoked for {name}. Check active jobs.", "worker_health")
             for tid in list(tokens):
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
@@ -1057,6 +1070,8 @@ class Fleet:
         ran = data.get("resolved")
         j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
         release(j)
+        from .email_service import task_update
+        task_update(s, j["task_id"], j["status"])
         return {"ok": True}
 
 

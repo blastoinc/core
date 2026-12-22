@@ -2,6 +2,8 @@
 
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
+**[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
+
 **[Website & Live Demo](https://core.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://core.blasto.dev/agent-foreman-demo.mp4)**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blastoinc/core/tree/main/cloudflare)
@@ -43,7 +45,7 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 ## 60-Second Setup
 
 1. Deploy with the button above. Protect first setup with a strong `FOREMAN_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
    agent-foreman worker --control-plane https://blasto.example.org --token <node-token> --execute
@@ -163,7 +165,7 @@ Open `/` on either dashboard and create the single owner with a username and pas
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
-Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and foreman-team. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. API requests require authentication even before setup.
+Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and Blasto Bots. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. Administrative API requests require authentication even before setup.
 
 ### Users, roles and 2FA
 
@@ -222,7 +224,7 @@ The UI starts with the current project. You can list several project IDs or ente
 
 Use `PATCH /api/connections/<id>` to change a label, scope or individual fields, or send `{"is_default":true}` to choose a default. Omitted values are retained. Use `DELETE` at the same URL to remove the entry. OAuth starts with `POST /api/connections/oauth/<provider>/start` and the label, scope and default fields. Follow the returned URL in the same browser.
 
-**Worker access** — For `foreman-team` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
+**Worker access** — For `Blasto Bots` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
 
 Only run trusted tasks and nodes. Agents can use the credentials in their environment. Blasto Core redacts known values of six or more characters from captured output and events, but encoded or transformed values may still be visible. Keep credentials out of prompts, source files and artifacts.
 
@@ -276,7 +278,7 @@ For automatic PRs the worker uses its leased GitHub credential, falling back to 
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 
-# Blasto CLI
+## Blasto Core CLI
 
 Plan, research and run coding tasks through several agent CLIs (Claude Code, Codex, Grok, or
 your own) and collect reviewable patches, reports and follow-up tasks.

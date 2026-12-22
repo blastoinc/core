@@ -1,3 +1,4 @@
+import type { Notify } from "./email"
 import { tenantRoute } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
@@ -395,7 +396,7 @@ export class Fleet {
       this.env.ORIGIN_API_URL)))
   }
 
-  async github(url: URL, request: Request, d: Data, admin: boolean) {
+  async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify) {
     const owner: Owner | null = this.get("owner")
     const method = request.method
     const browser = url.pathname.startsWith("/auth/")
@@ -462,6 +463,7 @@ export class Fleet {
         if (browser) {
           if (!owner || !app || login.toLowerCase() !== app.user.toLowerCase() ||
               JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return fail(403)
+          notify?.(owner, "security_alert", "New GitHub login to Blasto Core.")
           return redirect("/", setCookie("foreman", await session(owner), 86400))
         }
       }
@@ -500,6 +502,15 @@ export class Fleet {
     if (action === "pulls") return json(vault.redact(await githubApi(path + "?per_page=100", token)))
     valid(action === "pulls/merge" && positive(d.number) && d.sha)
     return json(vault.redact(await githubApi(path + "/" + d.number + "/merge", token, { sha: d.sha })))
+  }
+
+  get storageReady() { return this.ready }
+
+  connected() {
+    const { s } = this.read()
+    this.restore(s)
+    return Object.values<Data>(s.nodes).some(n => !n.revoked &&
+      Date.now() / 1000 - n.last_heartbeat < (Number(this.env.LEASE_TTL) || 120))
   }
 
   private read() {

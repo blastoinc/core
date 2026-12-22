@@ -1,9 +1,10 @@
+import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./foreman_do"
 import { metadata } from "./contract"
 export { ForemanState }
 
-export interface Env {
+export interface Env extends MailEnv {
   BLASTO_ADMIN_URL?: string
   BLASTO_LICENSE_KEY?: string
   BLASTO_LICENSE_SIGNING_SECRET?: string

@@ -235,7 +235,8 @@ class ContractTests(ServerTests):
                 "worker_telemetry": True, "capability_routing": True, "browser_control": True,
                 "human_takeover": True, "browser_stream": True,
                 "multi_tenant_workspaces": True, "project_sharing": True, "system_wide_bots": True,
-                "shared_spaces": True, "vibe_bot_activity": True}})
+                "shared_spaces": True, "vibe_bot_activity": True,
+                "guided_setup": True, "cloudflare_email": True, "password_reset": True, "email_verification": True}})
 
     def test_responses_are_versioned(self):
         for path in ("workers", "browser/sessions"):

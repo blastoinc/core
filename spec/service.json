@@ -851,7 +851,10 @@
         "cloudflare_send_email",
         "standalone_email_fallback",
         "email_preferences",
-        "transactional_alerts"
+        "transactional_alerts",
+        "cloudflare_email",
+        "password_reset",
+        "email_verification"
       ],
       "envelope": {
         "success_fields": [
@@ -889,6 +892,60 @@
           "path": "/api/email/preferences",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181. Updates the caller's own preferences. Optional notifications honor them; verification and security/2FA email is always sent."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/forgot-password",
+          "auth": "none",
+          "notes": "Implemented. Requests a password reset code."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/reset-password",
+          "auth": "none",
+          "notes": "Implemented. Consumes a reset code and invalidates browser sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify-email/request",
+          "auth": "none",
+          "notes": "Implemented. Requests an email verification code."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify-email/confirm",
+          "auth": "none",
+          "notes": "Implemented. Consumes a verification code."
+        },
+        {
+          "method": "GET",
+          "path": "/api/email/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns delivery mode, verification and test status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/email/test",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Sends a test message."
+        },
+        {
+          "method": "POST",
+          "path": "/api/email/event",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Sends a supported event using notification preferences."
+        },
+        {
+          "method": "GET",
+          "path": "/api/notifications/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads optional notification preferences. Verification and security messages are mandatory."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/notifications/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates optional notification preferences. Verification and security messages are mandatory."
         }
       ]
     },
@@ -898,7 +955,8 @@
       "discovery_endpoint": "/api/capabilities",
       "capabilities": [
         "guided_setup_wizard",
-        "architecture_walkthrough"
+        "architecture_walkthrough",
+        "guided_setup"
       ],
       "envelope": {
         "success_fields": [
@@ -930,6 +988,18 @@
           "path": "/api/onboarding/status",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181. Saves the caller's checklist/wizard and walkthrough progress."
+        },
+        {
+          "method": "GET",
+          "path": "/api/setup/walkthrough",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns setup steps, storage backend and saved progress."
+        },
+        {
+          "method": "POST",
+          "path": "/api/setup/walkthrough/progress",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Saves dismissal, completed steps or a paired client and returns the walkthrough."
         }
       ]
     }
