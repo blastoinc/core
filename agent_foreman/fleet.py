@@ -679,7 +679,7 @@ class Fleet:
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
-                return redact(result, store.redaction_values(), keys=False)
+                return redact(result, store.values(store.request_user_id), keys=False)
             # Keep application credentials out of fleet.json, including on upgrades.
             app = state.pop("gh_app", None)
             if app != store.app:
@@ -731,7 +731,7 @@ class Fleet:
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
         caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
-        current = current_user(caller, user_id)
+        current = store.request_user_id = current_user(caller, user_id)
         lang = user_language(s, current) or lang
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
@@ -829,7 +829,7 @@ class Fleet:
                 raise Denied()
             if (path == "/api/config" or checkpoint or fetch_secrets) and entry.get("role") == "model_server":
                 raise Denied()
-            current = entry.get("owner_user_id", "owner")
+            current = store.request_user_id = entry.get("owner_user_id", "owner")
             if infer:
                 node = nodes.get(entry.get("node_id"))
                 if not node or node.get("role") == "model_server" or node_status(node, now, self.ttl) == "offline":
@@ -1588,7 +1588,11 @@ class Worker(NodeClient):
                 provider.api = self.api
         # HTTP credentials can come from a lease, and a job or automatic routing can supply the model.
         http = {n: p for n, p in runner.providers.items() if isinstance(p, OpenAICompatibleProvider)}
-        available = [n for n, p in runner.providers.items() if n in http or p.check_available()]
+        # Tenant leases supply their own Workers AI configuration and proxy credentials.
+        available = [n for n, p in runner.providers.items()
+                     if n in http or p.config.type == "workers_ai" or p.check_available()]
+        if "workers_ai" not in runner.providers:
+            available.append("workers_ai")
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
         requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
@@ -1630,6 +1634,20 @@ class Worker(NodeClient):
                     runner.router.states[name] = old
         self.runner = runner
         self.version = doc["config_version"]
+
+    def job_runner(self, job):
+        runner = copy.copy(self.runner)
+        if "job_config" in job:
+            cfg = job["job_config"]
+            validate(cfg)
+            runner.config = QueueConfig.from_dict(cfg)
+            runner.router = TaskRouter(runner.config, self.runner.router._gate)
+            runner.router.quota = self.runner.router.quota
+            runner.providers = {n: runner._create(p) for n, p in runner.config.providers.items()}
+            for provider in runner.providers.values():
+                if provider.config.type in ("workers_ai", "model_server"):
+                    provider.api = self.api
+        return runner
 
     def execute(self, job, runner, cancel):
         from .control_plane import fetch_node_secrets
@@ -1765,16 +1783,7 @@ class Worker(NodeClient):
                 if not job:
                     break
                 lid = claim["lease_id"]
-                runner = copy.copy(self.runner)
-                if "job_config" in job:
-                    cfg = job["job_config"]
-                    validate(cfg)
-                    runner.config = QueueConfig.from_dict(cfg)
-                    runner.router = TaskRouter(runner.config)
-                    runner.providers = {n: runner._create(p) for n, p in runner.config.providers.items()}
-                    for provider in runner.providers.values():
-                        if provider.config.type in ("workers_ai", "model_server"):
-                            provider.api = self.api
+                runner = self.job_runner(job)
                 runner.state = StateStore(runner.state.root / "leases" / lid)
                 cancel = threading.Event()
                 self.sessions[lid] = (job, runner)

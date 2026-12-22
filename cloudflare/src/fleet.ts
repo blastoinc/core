@@ -510,7 +510,8 @@ export class Fleet {
     const oauth = path.match(/^\/api\/connections\/oauth\/(\w+)\/(start|callback)$/)
     if (!admin && oauth?.[2] !== "callback") return fail(401)
     if (oauth) {
-      const provider = oauth[1], flow = "connect_" + provider + (current === "owner" ? "" : "." + await hash(current))
+      const provider = oauth[1], prefix = "connect_" + provider
+      let flow = prefix + (current === "owner" ? "" : "." + await hash(current))
       const client = oauthClient(this.env, origin, provider, this.githubApp())
       if (!client) return fail(400)
       if (oauth[2] === "start") {
@@ -525,8 +526,20 @@ export class Fleet {
           "Set-Cookie": setCookie(flow, state, 600), "Cache-Control": "no-store",
         } })
       }
+      if (!admin) {
+        // The state cookie identifies the pending flow when the browser returns without a bearer.
+        const state = url.searchParams.get("state")
+        for (const pair of request.headers.get("Cookie")?.split(/; */) ?? []) {
+          const [name, value] = pair.split("=")
+          if (value === state && name.startsWith(prefix + ".") && /^[a-f0-9]{64}$/.test(name.slice(prefix.length + 1))) {
+            flow = name
+            break
+          }
+        }
+      }
       const pending = this.pending(flow, url, request)
-      if (!pending || (pending.owner_user_id ?? "owner") !== current) return fail(403)
+      if (!pending || (admin && (pending.owner_user_id ?? "owner") !== current)) return fail(403)
+      current = pending.owner_user_id ?? "owner"
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
       this.put(flow, null)
@@ -1398,7 +1411,12 @@ export class Fleet {
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       const loads = new Map<string, number>()
       for (const j of running) loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
-      const canRun = (n: Data, j: Data) => {
+      // Use token bindings even for workers registered before tenant-scoped scheduling.
+      const issuers = new Map<string, string>()
+      for (const token of Object.values<Data>(tokens))
+        if (token.node_id) issuers.set(token.node_id, token.owner_user_id ?? "owner")
+      const canRun = (n: Data, j: Data, issuer = issuers.get(n.node_id) ?? n.owner_user_id ?? "owner") => {
+        if (issuer !== "owner" && issuer !== (j.owner_user_id ?? "owner")) return false
         if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
         if (j.repo && j.repo !== n.repo) return false
         if (Object.keys(j.required_toolchains ?? {}).length &&
@@ -1428,7 +1446,7 @@ export class Fleet {
           if (full.has(project) || j.status !== "waiting") continue
           const queue = queues[project]
           if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
-          if (!canRun(n, j)) continue
+          if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           if (isRouted(j)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.

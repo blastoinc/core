@@ -2,8 +2,10 @@
 
 import json
 import os
+import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -14,7 +16,10 @@ from agent_foreman import voice
 from agent_foreman.browser import BrowserSessions
 from agent_foreman.connections import SecretStore
 from agent_foreman.control_plane import browser_api, workspace_request
-from agent_foreman.fleet import DEFAULT, Denied, Fleet
+from agent_foreman.fleet import DEFAULT, Denied, Fleet, Worker
+from agent_foreman.models import ProviderConfig
+from agent_foreman.providers.base import TaskSecrets
+from agent_foreman.providers.command import CommandProvider
 from agent_foreman.tenants import validate_user_id
 from agent_foreman.workspaces import WorkspaceManager
 
@@ -95,7 +100,12 @@ class IsolationCases:
             for uid in ("bob", "owner"):
                 self.assertEqual(self.api(uid, callback, cookies=cookie.split(";")[0])[0], 403)
             exchange.assert_not_called()
-            self.assertEqual(self.api("alice", callback, cookies=cookie.split(";")[0])[0], 302)
+
+            def redirect():
+                return self.fleet.handle("GET", "/api/" + callback, {}, "", "", cookie.split(";")[0])[0]
+
+            self.assertEqual(redirect(), 302)
+            self.assertEqual(redirect(), 403)
             store = SecretStore(self.root)
             self.assertEqual(store.resolve(owner_user_id="bob"), {})
             exchange.assert_called_once()
@@ -215,6 +225,13 @@ class IsolationCases:
         with self.assertRaises(ValueError):
             self.api("bob", "projects/sample", {"provider": "alice"}, "PUT")
 
+    def test_get_redaction_is_private(self):
+        self.api("alice", "connections", dict(name="PRIVATE_KEY", value="shared-phrase"))
+        for uid in ("alice", "bob"):
+            self.api(uid, "tasks/submit", dict(id=uid, prompt="shared-phrase"))
+        self.assertEqual(self.api("bob", "jobs/bob")["prompt"], "shared-phrase")
+        self.assertNotIn("shared-phrase", self.api("alice", "jobs/alice")["prompt"])
+
     def test_jobs_and_grants(self):
         self.api("alice", "tasks/submit", dict(id="private", prompt="private text"))
         for uid in ("bob", "owner"):
@@ -261,6 +278,67 @@ class IsolationCases:
 
 class ServiceIsolation(IsolationCases, unittest.TestCase):
     personal = False
+
+    def test_stream_view_token_with_language_cookie(self):
+        sessions = BrowserSessions(self.root)
+        alice = sessions.for_user("alice")
+        key = alice.create({}, lambda *_: {"node_id": "cpu"})["id"]
+        token = alice.view_token(key)
+        path = "/api/browser/sessions/" + key
+
+        def view(suffix):
+            return browser_api(self.fleet, sessions, "GET", path + suffix + "?view_token=" + token,
+                               {}, "", "", cookies="blasto_language=es")
+
+        status, frame = view("/stream")
+        self.assertEqual(status, 200)
+        self.assertEqual(frame["view_token"], token)
+        with self.assertRaises(Denied):
+            view("")
+
+    def test_isolated_cli_home(self):
+        script = ("import json, os; assert os.path.isdir(os.environ['HOME']); "
+                  "print(json.dumps([os.environ[k] for k in "
+                  "('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME')]))")
+        provider = CommandProvider(ProviderConfig("cli", command=[sys.executable, "-c", script, "{prompt}"]))
+        secrets = TaskSecrets({})
+        secrets.isolated = True
+        with patch.dict(os.environ, HOME=str(self.root)):
+            result = provider.with_secrets(secrets).run("hello", self.root)
+        self.assertTrue(result.ok, result.error)
+        home, *dirs = map(Path, json.loads(result.stdout))
+        self.assertNotEqual(home, self.root)
+        self.assertTrue(all(d.is_relative_to(home) for d in dirs))
+        self.assertFalse(home.exists())
+
+    def test_tenant_runner_keeps_worker_limits_and_proxies_workers_ai(self):
+        self.api("alice", "workers-ai/connect", dict(account_id="alice", token="alice-cloud"))
+        cfg = dict(providers={"workers_ai": {"model": "@cf/test"}, "codex": {}}, allow_paid_fallback=True)
+        self.api("alice", "config", cfg, "PUT")
+        self.api("alice", "tasks/submit", dict(id="chat", prompt="hello", provider="workers_ai"))
+        token = self.api("owner", "nodes/tokens", {})["token"]
+        local = self.root / "worker.json"
+        local.write_text(json.dumps(dict(repo=str(self.root), provider_metrics={"codex": {"quota_remaining_pct": 5}})))
+        worker = Worker(Namespace(control_plane="https://core.blasto.dev", node_id="cpu", token=token,
+                                  labels="", local_config=str(local), auto_pr=False))
+        worker.api = lambda path, data=None, **kw: self.api("owner", path, data, token=token)
+        with patch.dict(os.environ, FOREMAN_PROVIDERS="workers_ai"), \
+                patch("agent_foreman.providers.base.CodingProvider.check_available", return_value=True):
+            worker.reload()
+        self.addCleanup(worker.pool.shutdown)
+        job = worker.api("nodes/cpu/claim", {})["task"]
+        runner = worker.job_runner(job)
+        self.assertFalse(runner.router._gate(runner.config.providers["codex"], None))
+        self.assertTrue(runner.router._gate(runner.config.providers["workers_ai"], None))
+        self.assertIs(runner.router.quota, worker.quota)
+        secrets = TaskSecrets({})
+        secrets.isolated = True
+        secrets.lease_id = job["lease_id"]
+        provider = runner.providers["workers_ai"].with_secrets(secrets)
+        self.assertTrue(provider.check_available())
+        with patch("agent_foreman.fleet.request_json", return_value={"choices": [{"message": {"content": "ok"}}]}) as send:
+            provider._request(dict(model="@cf/test", messages=[dict(role="user", content="hello")]), 15, None)
+            self.assertEqual(send.call_args.args[1], "alice-cloud")
 
     def test_user_id_validation(self):
         for invalid in ("../other", "a..b", "a/b", "a\\b", "a\x00b", "a\nb", "a\x7fb", " ", 1, "x" * 129):

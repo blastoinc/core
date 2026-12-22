@@ -13,6 +13,7 @@ from socket import gethostname
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 from . import USER_AGENT
+from .auth import read_cookie
 from .browser import Refused
 from .connections import SecretStore, make_redactor, redact
 from .events import event_sink
@@ -74,7 +75,7 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
     match = re.fullmatch(r"/api/browser/sessions(?:/([\w-]+)(?:/(control|action|stream))?)?", path)
     key, verb = match.groups() if match else (None, None)
     token = params.get("view_token", "") if method == "GET" and verb == "stream" else ""
-    viewer = sessions.viewer(key, token) if not (auth or cookies or assertion or user_id) else None
+    viewer = sessions.viewer(key, token) if not (auth or read_cookie(cookies, "foreman") or assertion or user_id) else None
     if viewer:
         sessions = viewer
     else:

@@ -288,6 +288,13 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
     oauth = spec["oauth"]
     style = oauth.get("style")
     flow = "connection_" + provider
+    if not start and not privileged:
+        # Locate the initiating tenant, then let finish validate and consume the state.
+        state = read_cookie(cookies, flow)
+        for uid, flows in s.get("connection_flows", {}).items():
+            if flows.get(flow, {}).get("state") == state:
+                owner_user_id = uid
+                break
     if owner_user_id != "owner":
         s = s.setdefault("connection_flows", {}).setdefault(owner_user_id, {})
     if start:

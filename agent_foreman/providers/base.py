@@ -5,6 +5,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -143,12 +144,21 @@ class CodingProvider(ABC):
         cancel: threading.Event | None = None,
         event_sink=None,
     ) -> ProviderResult:
+        env = self.build_env()
+        if self.secrets and self.secrets.isolated:
+            with tempfile.TemporaryDirectory() as home:
+                env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config",
+                           XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+                return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+        return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+
+    def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
         start = time.monotonic()
         try:
             proc = subprocess.Popen(
                 self.build_command(prompt),
                 cwd=cwd,
-                env={**self.build_env(), "PWD": str(cwd)},
+                env={**env, "PWD": str(cwd)},
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

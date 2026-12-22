@@ -49,7 +49,7 @@ function server(t) {
     token = "admin", cookie = "" } = {}) => {
     const response = await mf.dispatchFetch("https://core.blasto.dev/api/" + path, {
       method, body: JSON.stringify(data), redirect: "manual",
-      headers: { Origin: "https://core.blasto.dev", Cookie: cookie, Authorization: "Bearer " + token,
+      headers: { Origin: "https://core.blasto.dev", Cookie: cookie, ...(token && { Authorization: "Bearer " + token }),
         ...(user !== undefined && { "X-Blasto-User-Id": user }) },
     })
     assert.equal(response.status, status, user + " " + method + " " + path)
@@ -117,14 +117,19 @@ test("Hub accounts, custom endpoints, Apple snapshots and PKCE state stay privat
 
 test("connection callbacks reject a copied cookie from a different tenant without consuming state", async t => {
   const { api, request, calls, join } = server(t)
-  const start = await request("alice", "connections/oauth/github/start", {})
+  await api(undefined, "users", { id: "alice", username: "alice", core_role: "owner" })
+  const personal = await api(undefined, "users/alice/token", {})
+  const start = await request(undefined, "connections/oauth/github/start", {}, { token: personal.token })
   const cookie = start.headers.get("set-cookie").split(";")[0]
   const state = new URL((await start.json()).url).searchParams.get("state")
   const path = "connections/oauth/github/callback?code=code&state=" + state
   await request("bob", path, {}, { cookie, status: 403 })
+  await request("owner", path, undefined, { cookie, status: 403 })
   assert.equal(calls.length, 0)
-  await request("alice", path, {}, { cookie, status: 302 })
-  await request("alice", path, {}, { cookie, status: 403 })
+  const browser = { cookie, token: "" }
+  await request(undefined, path, undefined, browser)
+  await request(undefined, path, {}, { ...browser, status: 302 })
+  await request(undefined, path, {}, { ...browser, status: 403 })
   assert.equal((await api("alice", "github/status")).connected, true)
   assert.equal((await api("bob", "github/status")).connected, false)
   const token = await join()
@@ -134,6 +139,24 @@ test("connection callbacks reject a copied cookie from a different tenant withou
     assert.equal(calls.length, user === "bob" ? 1 : 2)
   }
   assert.match(calls.at(-1).body, /refresh_token/)
+})
+
+test("tenant worker tokens can claim only their issuer's jobs", async t => {
+  const { api } = server(t)
+  const { token } = await api("alice", "nodes/tokens", {})
+  await api(undefined, "nodes/register", { node_id: "cpu", providers: ["codex"], owner_user_id: "owner" }, { token })
+  const claim = async () => (await api("bob", "nodes/cpu/claim", {}, { token })).task
+  await api("bob", "tasks/submit", { id: "bob", prompt: "private", preferred_worker_id: "cpu" })
+  await api("owner", "tasks/submit", { id: "owner", prompt: "private" })
+  assert.equal(await claim(), null)
+
+  // Bob's job should not be deferred to Alice's preferred but ineligible worker.
+  const owner = await api(undefined, "nodes/tokens", {})
+  await api(undefined, "nodes/register", { node_id: "shared", providers: ["codex"] }, { token: owner.token })
+  const { task } = await api(undefined, "nodes/shared/claim", {}, { token: owner.token })
+  assert.equal(task.owner_user_id, "bob")
+  await api("alice", "tasks/submit", { id: "alice", prompt: "mine" })
+  assert.equal((await claim()).owner_user_id, "alice")
 })
 
 test("provider defaults and Workers AI follow the unique live lease, including concurrent claims", async t => {

@@ -221,6 +221,7 @@ class SecretStore:
     """An atomic snapshot. Fleet serializes mutations under its existing process lock."""
 
     def __init__(self, root):
+        self.request_user_id = "owner"
         self.path = Path(root) / "secrets.json"
         self.changed = False
         self._key = os.getenv("FOREMAN_SECRET_KEY", "").encode()
