@@ -25,6 +25,7 @@ const defaults = {
     grok: {},
   },
   max_jobs: 4,
+  coordinator: { auto_pr: false, auto_merge: false },
 }
 const safe = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
@@ -127,7 +128,7 @@ function validate(c: Data) {
   )
   valid(["squash", "merge", "rebase"].includes(co.merge_method ?? "squash"))
   for (const key of ["auto_pr", "auto_merge", "fix_on_ci_failure"])
-    valid(typeof (co[key] ?? false) === "boolean")
+    valid(co[key] === undefined || typeof co[key] === "boolean")
   for (const n of [c.planner_provider, co.reviewer_provider]) valid(!n || Object.hasOwn(c.providers, n))
 }
 function release(j: Data) {
@@ -379,8 +380,15 @@ export class Fleet {
     const name = worker?.[1] ?? d.node_id
     const entry = tokens[token.split(".")[0]]
     const register = path === "/api/nodes/register"
-    if (worker || register || (!admin && path === "/api/config" && method === "GET")) {
+    const githubToken = path === "/api/nodes/github-token" && method === "GET"
+    if (githubToken || worker || register || (!admin && path === "/api/config" && method === "GET")) {
       if (!entry?.hash || !equal(digest, entry.hash)) return fail(401)
+      if (githubToken) {
+        const node = nodes[entry.node_id]
+        if (!entry.node_id || !node || node.revoked || now - node.last_heartbeat >= ttl) return fail(403)
+        const token = this.get("github")?.token
+        return token ? json({ token }) : Response.json({ error: "GitHub is not connected" }, { status: 404 })
+      }
       if (
         (worker || register) &&
         (!safe(name) || (entry.node_id && entry.node_id !== name) || (worker && !entry.node_id))
@@ -637,7 +645,9 @@ export class Fleet {
       d.human_question = typeof q === "string" ? { question: q } : q
       valid(d.human_question.question.trim() && strings(d.human_question.options ?? []))
     }
-    for (const k of "status patch report tasks human_question error events attempts duration_s model".split(
+    if ("pr_url" in d)
+      valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
+    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s model".split(
       " ",
     ))
       if (k in d) job[k] = d[k]
