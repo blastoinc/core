@@ -29,6 +29,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
+#browserDialog{width:min(1000px,94vw)}#browserFrame{display:block;width:100%;border:1px solid var(--line)}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
 #vault h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
@@ -145,7 +146,7 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
-<p id="hint" role="status"></p><div id="nodes"></div></section>
+<p id="hint" role="status"></p><div id="nodes"></div><h2>Browser Sessions</h2><div id="browsers"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
@@ -219,6 +220,11 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <small>Save provider presets and add API keys in Settings under Connections &amp; Secrets first. Uses the project's primary public repository.</small>
 <label>Labels<input id="nodeLabels" placeholder="linux, cloud"></label>
 <div class="row"><button class="primary">Add worker</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
+<dialog id="browserDialog" aria-labelledby="browserTitle"><h2 id="browserTitle"></h2><p id="browserStatus" role="status"></p>
+<img id="browserFrame" alt="Live browser view">
+<div id="browserInput"><form id="browserForm"><label>Type into the page<input id="browserText" required autocomplete="off"></label>
+<div class="row"><button>Send text</button><button type="button" id="browserEnter">Press Enter</button></div></form></div>
+<div class="row"><button class="primary" id="takeover"></button><button type="button" onclick="this.closest('dialog').close()">Close</button></div></dialog>
 <dialog id="reviewDialog" aria-labelledby="actionTitle"><form id="reviewForm">
 <h2 id="actionTitle"></h2><p id="actionSummary"></p>
 <div id="choices"></div><label id="nameLabel"><span></span><input id="reviewName" required autocomplete="off"></label>
@@ -255,6 +261,7 @@ async function api(path,data,method=data?'POST':'GET'){
   }
   if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
   if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
+  if(r.status===409&&path.startsWith('browser/'))throw Object.assign(Error('The session is closed, its worker is offline, or someone else has control.'),{status:r.status})
   if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
   $('error').textContent=''
@@ -772,6 +779,50 @@ $('updateStart').onclick=async()=>{
   await watchUpdate()
 }
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
+const gib=bytes=>(bytes/2**30).toFixed(1)+' GiB'
+function showTelemetry(a,{capabilities:c={},telemetry:t={}}){
+  if(t.disk_total_bytes){
+    const low=t.disk_free_pct<10
+    add(a,'p',(low?'⚠ Low disk: ':'Disk: ')+gib(t.disk_free_bytes)+' free of '+gib(t.disk_total_bytes)).className=low?'minus':''
+    meter(a,100-t.disk_free_pct,low?'var(--bad)':'var(--good)')
+  }
+  const free=t.mem_free_bytes==null?'':gib(t.mem_free_bytes)+' free of '
+  add(a,'p',[t.mem_total_bytes&&'RAM: '+free+gib(t.mem_total_bytes),t.cpu_count&&t.cpu_count+' CPUs',
+    t.load_avg&&'load '+t.load_avg.join(' ')].filter(Boolean).join(' · '))
+  if(!c.features)return
+  const tools=Object.entries(c.toolchains||{}).map(([name,version])=>(name+' '+version).trim())
+  add(a,'small',[c.os,c.arch,...tools,c.features.includes('browser')?'browser ready':'no browser',
+    ...c.features.filter(f=>f!=='browser'&&f!=='docker')].filter(Boolean).join(' · '))
+}
+let watched, frames
+const browserPost=(verb,data)=>api('browser/sessions/'+watched.session_id+'/'+verb,{...data,actor:'human'})
+function watchBrowser(id){
+  frames=new EventSource('/api/browser/sessions/'+id+'/stream?format=sse')
+  frames.onmessage=e=>{
+    watched=JSON.parse(e.data)
+    const human=watched.controller==='human'
+    $('browserTitle').textContent=watched.title||'Browser'
+    $('browserStatus').textContent=watched.url+' · '+(human?'You have control. Click the page or type below.':'AI has control')
+    if(watched.frame)$('browserFrame').src=watched.frame
+    $('browserInput').hidden=!human
+    $('takeover').textContent=human?'Hand back to AI':'Take control'
+    if(!$('browserDialog').open)$('browserDialog').showModal()
+    if(watched.status!=='active')$('browserDialog').close()
+  }
+}
+$('browserDialog').onclose=()=>{frames.close();$('browserText').value='';$('browserFrame').src=''}
+$('takeover').onclick=()=>browserPost('control',{controller:watched.controller==='human'?'ai':'human'})
+$('browserFrame').onclick=async e=>{
+  if(watched.controller!=='human')return
+  const {width,height}=watched.viewport, box=e.target
+  await browserPost('action',{action:'click',x:Math.round(e.offsetX*width/box.clientWidth),y:Math.round(e.offsetY*height/box.clientHeight)})
+}
+$('browserForm').onsubmit=async e=>{
+  e.preventDefault()
+  await browserPost('action',{action:'type',text:$('browserText').value})
+  $('browserText').value=''
+}
+$('browserEnter').onclick=()=>browserPost('action',{action:'key',key:'Enter'})
 async function refresh(){
   const request=++refreshId, s=await api('state')
   if(request!==refreshId||(page===2&&saving))return
@@ -783,6 +834,16 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    const {sessions}=await api('browser/sessions?status=active')
+    if(request!==refreshId)return
+    $('browsers').replaceChildren()
+    if(!sessions.length)add($('browsers'),'p','No active browser sessions')
+    for(const b of sessions){
+      const a=add($('browsers'),'article','')
+      add(a,'strong',b.title||b.url)
+      add(a,'p',[b.url,b.worker_id,b.bot_id,b.controller==='human'?'Human in control':'AI in control'].filter(Boolean).join(' · '))
+      add(a,'button','Watch').onclick=()=>watchBrowser(b.id)
+    }
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
@@ -793,6 +854,7 @@ async function refresh(){
         return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
       })
       add(a,'p',[leases.length+'/'+n.max_concurrency+' active',...leases].join(' · '))
+      showTelemetry(a,n)
       if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{if(confirm('Release jobs and revoke this machine?')){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
     }
   }

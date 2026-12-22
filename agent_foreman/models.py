@@ -154,6 +154,33 @@ def task_title(prompt: str, task_id: str, title: str | None = None) -> str:
     return text or task_id
 
 
+# What a fleet job needs from a worker. Local runs ignore these. Keep in sync with routing.ts.
+REQUIREMENTS = (
+    "required_capabilities", "required_features", "required_toolchains", "needs_browser",
+    "preferred_worker_id", "workspace_affinity", "min_disk_free_bytes",
+)
+
+
+def _check_requirements(task: "Task") -> None:
+    tools = task.required_toolchains
+    if isinstance(tools, dict):
+        if not all(isinstance(v, str) and re.fullmatch(r"\d+(\.\d+)*", v, re.ASCII) for v in tools.values()):
+            raise ValueError("required_toolchains must map names to minimum versions")
+        tools = list(tools)
+    for names in (task.required_capabilities, task.required_features, tools):
+        if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+            raise ValueError("worker requirements must be lists of names")
+    if type(task.needs_browser) is not bool:
+        raise ValueError("needs_browser must be a boolean")
+    if task.preferred_worker_id is not None:
+        _check_name("worker", task.preferred_worker_id)
+    if task.workspace_affinity is not None:
+        _check_name("workspace", task.workspace_affinity)
+    floor = task.min_disk_free_bytes
+    if floor is not None and (type(floor) is not int or floor < 0):
+        raise ValueError("min_disk_free_bytes must be a non-negative integer")
+
+
 @dataclass(slots=True)
 class Task:
     id: str
@@ -168,6 +195,13 @@ class Task:
     difficulty: str = "auto"  # auto, low, medium or high; used by router.auto_model_selection
     provider: str | None = None  # overrides the routes
     model: str | None = None  # overrides the provider's configured model
+    required_capabilities: list[str] = field(default_factory=list)  # OS, arch, features, tools or labels
+    required_features: list[str] = field(default_factory=list)
+    required_toolchains: list[str] | dict[str, str] = field(default_factory=list)  # names, or minimum versions
+    needs_browser: bool = False
+    preferred_worker_id: str | None = None  # used while healthy, capable and free
+    workspace_affinity: str | None = None  # prefers the worker that last ran this workspace
+    min_disk_free_bytes: int | None = None
 
     @property
     def pick(self) -> str | None:
@@ -196,6 +230,7 @@ class Task:
             raise ValueError("invalid tags")
         if self.role is not None and not isinstance(self.role, str):
             raise ValueError("invalid role")
+        _check_requirements(self)
 
 
 def _check_dependencies(dependencies: list[str]) -> None:

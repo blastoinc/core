@@ -3,7 +3,9 @@ import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
+import { BrowserSessions, CORE_CAPABILITIES, reply } from "./browser"
 import { Fleet, transition } from "./fleet"
+import { workerReport } from "./routing"
 import { taskTitle } from "./titles"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
@@ -37,11 +39,16 @@ interface Heartbeat {
   state: Snapshot
   events: { task_id: string }[]
   ack: string[]
+  capabilities?: Record<string, unknown>
+  telemetry?: Record<string, unknown>
 }
 
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
+  private browser: BrowserSessions
   private updater: Updater
+  // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
+  private synced = new Map<string, Record<string, unknown>>()
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
@@ -49,6 +56,7 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
+    this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
@@ -106,6 +114,11 @@ export class ForemanState extends DurableObject<Env> {
     const prefix = body.project === "default" ? "" : body.project + "/"
     const worker = prefix + body.worker
     const { jobs, ...summary } = state
+    const { capabilities = {}, telemetry = {} } = workerReport(body)
+    const { max_concurrency, active_jobs }: Record<string, unknown> = body.capabilities ?? {}
+    this.synced.set(worker, { node_id: worker, worker_id: worker, kind: "sync", version: state.version,
+      last_heartbeat: Date.now() / 1000, telemetry,
+      capabilities: { toolchains: {}, features: [], ...capabilities, max_concurrency, active_jobs } })
     const [prev] = this.sql.exec("SELECT data FROM workers WHERE id=?", worker).toArray()
     const stored = new Map(this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker).toArray()
       .map((r) => [String(r.id), String(r.data)]))
@@ -222,6 +235,8 @@ export class ForemanState extends DurableObject<Env> {
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+    const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
+    const refuse = (status: number) => contract ? reply({}, status) : new Response(null, { status })
     try {
       const digest = await hash(token)
       const owner: Owner | null = this.fleet.get("owner")
@@ -237,11 +252,13 @@ export class ForemanState extends DurableObject<Env> {
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
-        return new Response(null, { status: 403 })
+        return refuse(403)
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
-      if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
-        return new Response(null, { status: 401 })
+      const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
+      if (!admin && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+        return refuse(401)
+      if (get && path === "/api/capabilities") return reply({ service: "core", capabilities: CORE_CAPABILITIES })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
@@ -255,6 +272,11 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin)
+      if (path.startsWith("/api/browser/")) {
+        const response = await this.browser.handle(url, request.method, body, admin)
+        if (response.ok && !get) this.broadcast()
+        return response
+      }
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.updater.handle(url, request.method, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))
@@ -274,7 +296,8 @@ export class ForemanState extends DurableObject<Env> {
           admin,
           token,
           digest,
-          path === "/api/state" ? this.snapshot(prefix) : {},
+          path === "/api/state" ? this.snapshot(prefix) :
+            path === "/api/workers" ? { workers: [...this.synced.values()] } : {},
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
@@ -289,7 +312,8 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
     } catch {
-      return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
+      const failure = { error: "Invalid request or upstream failure" }
+      return contract ? reply(failure, 400) : Response.json(failure, { status: 400 })
     }
   }
 
