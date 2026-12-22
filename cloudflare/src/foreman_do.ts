@@ -329,7 +329,7 @@ export class ForemanState extends DurableObject<Env> {
       const verified = mfaToken ? await hash(mfaToken) : ""
       const caller = this.access.identify(token && digest, bearer, signed)
       const current = validateUserId(caller?.kind === "token" ? caller.user.id :
-        bearer ? request.headers.get("X-Blasto-User-Id") ?? "owner" : "owner")
+        bearer && request.headers.has("X-Blasto-User-Id") ? request.headers.get("X-Blasto-User-Id") : "owner")
       if (get && path === "/api/capabilities") return reply(metadata)
       const preferences = this.fleet.get("user_preferences") ?? {}
       const saved = Object.hasOwn(preferences, current) ? preferences[current].preferred_language :

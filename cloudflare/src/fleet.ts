@@ -439,11 +439,11 @@ export class Fleet {
     const url = "https://api.cloudflare.com/client/v4/accounts/" + ai.account_id + "/ai/v1/chat/completions"
     try {
       const response = await fetch(url, {
-        method: "POST", redirect: "error",
+        method: "POST", redirect: "manual",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + ai.token },
         body: JSON.stringify({ model, messages }),
       })
-      if (!response.ok) return fail(response.status)
+      if (!response.ok) return fail(response.status < 400 ? 502 : response.status)
       const result = await response.json<Data>()
       const message = result.choices?.[0]?.message
       if (typeof message?.content !== "string" || JSON.stringify(message).includes(ai.token)) return fail(502)

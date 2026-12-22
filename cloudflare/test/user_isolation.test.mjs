@@ -74,9 +74,9 @@ test("only service credentials can select a tenant", async t => {
   })
   const cookie = setup.headers.get("set-cookie").split(";")[0]
   assert.equal((await api("alice", "tenants/me", undefined, { token: "", cookie })).user.id, "owner")
-  for (const id of ["", "a/b", "a\\b", "a..b", "x".repeat(129)])
+  for (const id of ["a/b", "a\\b", "a..b", "x".repeat(129)])
     await request(id, "preferences", undefined, { status: 400 })
-  for (const user_id of ["a\0b", "a\nb", "a\x7fb", " ", 1])
+  for (const user_id of ["", " ", "a\0b", "a\nb", "a\x7fb", 1])
     await request(undefined, "tenants/provision", { user_id }, { status: 400 })
   assert.equal((await api("x".repeat(128), "tenants/me")).user.id.length, 128)
   await api(undefined, "users", { id: "sam", username: "sam", core_role: "admin" })
