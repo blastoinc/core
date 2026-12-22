@@ -15,14 +15,16 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events
-from .models import Project, QueueConfig, Task, _check_name, check_repo, transition
+from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from .human import now as timestamp
+from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -123,6 +125,14 @@ class Conflict(Exception):
     pass
 
 
+@dataclass
+class LocalJob:
+    """Defer reading the local job, artifacts and logs until the fleet lock is released."""
+
+    task_id: str
+    reviews: dict
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -202,6 +212,14 @@ class Fleet:
         self.root = Path(root)
         self.ttl = ttl
 
+    def sign_in(self, cookies):
+        """Sign-in page mode for this browser, or None to open the dashboard."""
+        path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), state):
+            return None
+        return browser_auth.mode(state)
+
     def handle(self, *args):
         self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / "fleet.json"
@@ -230,11 +248,11 @@ class Fleet:
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        privileged = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
-        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"))
-        privileged = privileged or bool(login)
+        bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), s)
+        privileged = bearer or bool(login)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login)
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login, bearer)
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         github_token = path == "/api/nodes/github-token" and method == "GET"
         if (
@@ -262,7 +280,7 @@ class Fleet:
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
         elif not privileged and (
-            admin or browser_auth.configured()
+            admin or browser_auth.client(s)
             or (path.startswith("/api/projects") and method != "GET")
             or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
         ):
@@ -274,7 +292,8 @@ class Fleet:
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if path == "/api/projects" and method == "POST":
             project = Project(
-                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url")
+                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
+                max_active_tasks=data.get("max_active_tasks"),
             )
             if project.id in projects:
                 raise Conflict()
@@ -283,7 +302,7 @@ class Fleet:
             return projects[project.id]
         if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
             key = update[1]
-            if data.keys() - {"name", "repos", "primary_repo", "tasks_url"}:
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks"}:
                 raise ValueError()
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
@@ -292,6 +311,8 @@ class Fleet:
             return {"projects": list(projects.values()), "active_project": pid}
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         for j in all_jobs:
+            if not j.get("title"):
+                j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
         running = [j for j in all_jobs if j["status"] == "running"]
@@ -310,6 +331,13 @@ class Fleet:
                     if repo not in project["repos"]:
                         raise ValueError()
                 return github(s, action, data, query)
+        entries = s.get("reviews", {}).get(pid, {})
+        if method == "POST" and path == "/api/review":
+            updated = reviews.update(data, pid, entries, jobs, StateStore(self.root))
+            if updated is None:
+                raise Conflict()
+            s.setdefault("reviews", {})[pid] = entries
+            return {"ok": True, "count": len(updated), "items": updated}
         if method == "GET" and path in ("/api/state", "/api/nodes"):
             listing = []
             metrics = {}
@@ -325,6 +353,7 @@ class Fleet:
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
                     | {"project": j.get("project", "default")}
+                    | ({"title": j["title"]} if j.get("project", "default") == pid else {})
                     for j in running
                     if j["node_id"] == name
                 ]
@@ -339,18 +368,28 @@ class Fleet:
                 "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,
+                "reviews": entries,
                 "jobs": [
-                    {k: v for k, v in j.items() if k not in ("events", "patch", "report", "tasks")}
+                    {k: v for k, v in reviews.present(j, pid, entries).items()
+                     if k not in ("events", "patch", "report", "tasks")}
                     for j in jobs.values()
                 ],
             }
-        match = re.fullmatch(r"/api/jobs/([\w.-]+)(?:/(answer|pause|resume|stop|delete))?", path)
+        match = re.fullmatch(r"/api/jobs/([\w.-]+)(?:/(answer|append|pause|resume|stop|delete))?", path)
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return j
+                return reviews.present(j, pid, entries)
             if method != "POST" or not match[2]:
                 raise ValueError()
+            if match[2] == "append":
+                text = data["text"].strip()
+                if not text:
+                    raise ValueError()
+                if j["status"] != "waiting":
+                    raise Conflict()
+                j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
+                return {"ok": True}
             if match[2] != "answer":
                 status = transition(match[2], j["status"])
                 if status == "deleted":
@@ -367,6 +406,8 @@ class Fleet:
             return {"ok": True}
         if match and pid != "default":
             return 404, {}, ""
+        if match and method == "GET" and not match[2]:
+            return LocalJob(match[1], entries)
         if method != "POST":
             return None
         if path == "/api/nodes/container":
@@ -401,23 +442,29 @@ class Fleet:
             strings(data.get("labels", []))
             if data.get("provider") and data["provider"] not in s["config"]["providers"]:
                 raise ValueError()
-            ids = []
+            tasks = []
             for raw in data.get(
                 "tasks",
                 [
                     {
                         **({"id": data["id"]} if "id" in data else {}),
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
+                        "title": data.get("title"),
                         "kind": data.get("kind", "code"),
                     }
                 ],
             ):
-                fields = {"id": secrets.token_hex(8), "depends_on": data.get("depends_on", [])} | raw
+                fields = {"id": secrets.token_hex(8)} | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
                 task = Task(**fields)
                 if project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
+                tasks.append(task)
+            if not tasks:
+                raise ValueError()
+            apply_dependencies(tasks, data)
+            for task in tasks:
                 if task.id in jobs:
                     raise Conflict()
                 jobs[task.id] = dict(
@@ -429,10 +476,7 @@ class Fleet:
                     provider=data.get("provider"),
                     project=pid,
                 )
-                ids.append(task.id)
-            if not ids:
-                raise ValueError()
-            return {"task_ids": ids}
+            return {"task_ids": [task.id for task in tasks]}
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
@@ -497,11 +541,19 @@ class Fleet:
         if worker[2] == "claim":
             if not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
+                active = Counter(j.get("project", "default") for j in running)
+                full = {
+                    key for key, p in projects.items()
+                    if p.get("max_active_tasks") and active[key] >= p["max_active_tasks"]
+                }
                 for j in all_jobs:
-                    queue = queues[j.get("project", "default")]
-                    if any(queue.get(dep, {}).get("status") != "review" for dep in j.get("depends_on", [])):
+                    if j.get("project", "default") in full:
                         continue
                     if j["status"] != "waiting" or not set(j["labels"]) <= set(node.get("labels", [])):
+                        continue
+                    queue = queues[j.get("project", "default")]
+                    if any(queue.get(dep, {}).get("status") not in ("review", "completed")
+                           for dep in j.get("depends_on", [])):
                         continue
                     if j["repo"] and j["repo"] != node.get("repo"):
                         continue
@@ -636,6 +688,7 @@ class Worker:
             from .sources import read_text
 
             task.prompt = read_text(task.prompt.strip())
+        task.prompt = with_additions(task.prompt, job.get("additions"))
         if job.get("human_answer"):
             task.prompt += (
                 "\nQuestion: "

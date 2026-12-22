@@ -111,6 +111,33 @@ class DaemonTestCase(RepoTestCase):
 
 
 class WaveTests(DaemonTestCase):
+    def test_unlocks_dependents_while_unrelated_work_is_still_running(self):
+        deps = {"last": ["middle", "slow"], "middle": ["first"], "slow": [], "first": []}
+        self.source.write_text(json.dumps([
+            {"id": name, "prompt": name, "depends_on": ids} for name, ids in deps.items()
+        ]))
+
+        def behave(prompt, cwd, cancel):
+            at_start[prompt] = self.status(daemon.root)
+            if prompt in ("slow", "middle"):
+                together.wait(WAIT_S)
+
+        for mode in ("run", "watch"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                at_start = {}
+                together = threading.Barrier(2)
+                daemon = self.daemon(behave, max_cycles=1, max_jobs=2, state_dir=f".{mode}")
+                if mode == "run":
+                    daemon.runner.run(load_tasks(self.source), execute=True)
+                else:
+                    daemon.run()
+                self.assertCountEqual(self.prompts(), deps)
+                self.assertEqual(self.status(daemon.root), dict.fromkeys(deps, "review"))
+                for name, ids in deps.items():
+                    for dep in ids:
+                        self.assertEqual(at_start[name][dep], "review")
+
     def test_refills_slots_without_waiting_for_a_wave_and_respects_caps(self):
         names = [f"T{i}" for i in range(9)]
         self.tasks("slow", *names)
@@ -359,6 +386,21 @@ class RolloverTests(DaemonTestCase):
         self.source.write_text(json.dumps(json.loads(self.source.read_text()), indent=4))
         self.daemon(max_cycles=2).run()  # a restart with only the formatting changed
         self.assertEqual((self.prompts(), self.archives()), (["T1"], []))
+
+    def test_title_is_visible_during_work_and_does_not_trigger_rollover(self):
+        task = {"id": "T1", "prompt": "Fix signup. Cover invalid emails."}
+        self.source.write_text(json.dumps([task]))
+        running = []
+
+        def inspect(prompt, cwd, cancel):
+            running.append(json.loads((self.state / "jobs/T1/job.json").read_text()))
+
+        self.daemon(inspect, max_cycles=1).run()
+        self.assertEqual(running[0]["status"], "running")
+        self.assertEqual(running[0]["title"], "Fix signup")
+        self.source.write_text(json.dumps([dict(task, title="Signup validation")]))
+        self.daemon(max_cycles=1).run()
+        self.assertEqual((self.prompts(), self.archives()), ([task["prompt"]], []))
 
     def test_rollover_waits_for_unfinished_tasks_even_after_a_restart(self):
         self.tasks("T1", "T2")

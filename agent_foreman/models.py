@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .sources import read_text
 
@@ -79,9 +79,13 @@ class Project:
     primary_repo: str | None = None
     tasks_url: str | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    max_active_tasks: int | None = None  # running fleet tasks across all nodes, None for no cap
 
     def __post_init__(self) -> None:
         _check_name("project", self.id)
+        cap = self.max_active_tasks
+        if cap is not None and (type(cap) is not int or cap < 1):
+            raise ValueError("max_active_tasks must be a positive integer")
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("invalid project name")
         if not isinstance(self.repos, list) or (not self.repos and self.id != "default"):
@@ -98,6 +102,41 @@ class Project:
                 raise ValueError("invalid tasks URL")
 
 
+def _url_label(match: re.Match) -> str:
+    """Use the spec host and filename without fetching it or showing credentials."""
+    try:
+        url = urlsplit(match[0])
+        filename = unquote(url.path.rstrip("/").split("/")[-1])
+        return "/".join(filter(None, (url.hostname, filename)))
+    except ValueError:
+        return ""
+
+
+def task_title(prompt: str, task_id: str, title: str | None = None) -> str:
+    """Use the first meaningful line for untitled work. Keep in sync with cloudflare/src/titles.ts."""
+    limit = 72
+    if title is not None and not isinstance(title, str):
+        raise ValueError("invalid task title")
+    text = (title or "").strip()
+    if not text:
+        for match in re.finditer(r"[^\r\n]+", prompt):
+            line = match[0].strip()
+            if line.startswith(("```", "~~~")) or line in ("---", "***", "___", "..."):
+                continue
+            line = re.sub(r"^(?:#{1,6}|>|[-+*]|\d+[.)])(?:\s+|$)", "", line)
+            line = re.sub(r"^\[[ xX]\]\s+", "", line).replace("**", "").replace("`", "")
+            line = re.sub(r"https?://\S+", _url_label, line, flags=re.I)
+            text = re.split(r"(?<=[.!?])\s+", line, maxsplit=1)[0].removesuffix(".")
+            if text:
+                break
+    text = re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", text).strip()
+    if len(text) > limit:
+        # Keep part of a long identifier if a word break would leave only a few words.
+        end = text.rfind(" ", limit // 2, limit)
+        text = text[:end if end >= 0 else limit - 1] + "…"
+    return text or task_id
+
+
 @dataclass(slots=True)
 class Task:
     id: str
@@ -108,14 +147,14 @@ class Task:
     kind: str = "code"
     repo: str | None = None
     depends_on: list[str] = field(default_factory=list)
+    title: str | None = field(default=None, compare=False)  # display only, never trigger queue rollover
 
     def __post_init__(self) -> None:
         if self.repo is not None:
             check_repo(self.repo)
-        if not isinstance(self.depends_on, list) or self.id in self.depends_on:
-            raise ValueError("invalid dependencies")
-        for dep in self.depends_on:
-            _check_name("dependency", dep)
+        _check_dependencies(self.depends_on)
+        if self.id in self.depends_on:
+            raise ValueError(f"task {self.id} cannot depend on itself")
         if self.kind not in ("code", "research", "plan"):
             raise ValueError("invalid task kind")
         if not isinstance(self.stream, str) or not self.stream.strip():
@@ -123,12 +162,36 @@ class Task:
         _check_name("task id", self.id)
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise ValueError(f"task {self.id}: prompt must be a non-empty string")
+        self.title = task_title(self.prompt, self.id, self.title)
         if isinstance(self.tags, str):
             self.tags = [self.tags]
         if not isinstance(self.tags, list) or not all(isinstance(t, str) for t in self.tags):
             raise ValueError("invalid tags")
         if self.role is not None and not isinstance(self.role, str):
             raise ValueError("invalid role")
+
+
+def _check_dependencies(dependencies: list[str]) -> None:
+    if not isinstance(dependencies, list):
+        raise ValueError("depends_on must be a list of task IDs")
+    for dep in dependencies:
+        _check_name("dependency", dep)
+
+
+def apply_dependencies(tasks: list[Task], options: dict[str, Any]) -> None:
+    """Add shared prerequisites and link serial tasks after IDs have been assigned."""
+    serial = options.get("serial", False)
+    if not isinstance(serial, bool):
+        raise ValueError("tasks: serial must be a boolean")
+    shared = options.get("depends_on", [])
+    _check_dependencies(shared)
+    for i, task in enumerate(tasks):
+        if task.id in shared:
+            raise ValueError(f"task {task.id} cannot depend on itself")
+        dependencies = task.depends_on + shared
+        if serial and i:
+            dependencies.append(tasks[i - 1].id)
+        task.depends_on = list(dict.fromkeys(dependencies))
 
 
 @dataclass(slots=True)
@@ -362,21 +425,43 @@ class JobRecord:
     pr: str | None = None
     base_sha: str | None = None
     pr_head: str | None = None
+    additions: list[dict[str, Any]] = field(default_factory=list)  # appended while queued
+    title: str | None = None
+    depends_on: list[str] = field(default_factory=list)
+    generation: int = 0  # incremented when a running attempt is interrupted
+
+    def __post_init__(self) -> None:
+        # Records saved by earlier versions have no title.
+        self.title = task_title(self.prompt, self.task_id, self.title)
+
+    @classmethod
+    def from_task(cls, task: Task, **kwargs: Any) -> "JobRecord":
+        return cls(
+            task.id, task.stream, task.prompt, kind=task.kind,
+            title=task.title, depends_on=task.depends_on, **kwargs,
+        )
+
+
+def with_additions(prompt: str, additions: list[dict[str, Any]] | None) -> str:
+    """Return the prompt followed by the instructions appended while the task was queued."""
+    if not additions:
+        return prompt
+    return "\n\n".join([prompt, "Additional instructions:", *(a["text"] for a in additions)])
 
 
 def parse_tasks(data: Any) -> list[Task]:
-    """Parse a task list (or {"tasks": [...]}) of objects and/or [stream, prompt] pairs.
+    """Parse tasks, optionally with shared depends_on IDs or serial execution.
 
     Entries without an ID get "<STREAM>-<position>", e.g. APP-001, SPEC-002.
     """
-    if isinstance(data, dict):
-        data = data.get("tasks")
-    if not isinstance(data, list):
+    options = data if isinstance(data, dict) else {"tasks": data}
+    items = options.get("tasks")
+    if not isinstance(items, list):
         raise ValueError("tasks: expected a list or an object with a 'tasks' list")
 
     tasks: list[Task] = []
     seen: set[str] = set()
-    for i, item in enumerate(data, 1):
+    for i, item in enumerate(items, 1):
         if isinstance(item, (list, tuple)):
             if len(item) != 2 or not all(isinstance(part, str) for part in item):
                 raise ValueError(f"task {i}: expected a [stream, prompt] pair of strings")
@@ -389,6 +474,7 @@ def parse_tasks(data: Any) -> list[Task]:
             raise ValueError(f"task {i}: duplicate id {task.id}")
         seen.add(task.id)
         tasks.append(task)
+    apply_dependencies(tasks, options)
     return tasks
 
 

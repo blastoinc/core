@@ -3,11 +3,12 @@ import os
 import threading
 import urllib.request
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from test_runner import RepoTestCase, agent
 
 from agent_foreman import JobRecord
-from agent_foreman.ui import server
+from agent_foreman.ui import HTML, server
 
 
 def serve(case, httpd):
@@ -23,10 +24,15 @@ def serve(case, httpd):
 
 
 class DashboardTests(RepoTestCase):
+    def test_submission_options(self):
+        self.assertIn('Depends on <input id="dependsOn"', HTML)
+        self.assertIn('<input type="checkbox" id="serial"> Run JSON tasks in order', HTML)
+
     def test_dashboard(self):
         runner = self.runner({"a": agent("pass")})
         url = serve(self, server(runner, port=0))
-        job = JobRecord("T", "S", "prompt", status="needs_human", human_question={"question": "why?"})
+        prompt = "# Fix signup\nAdd a regression test."
+        job = JobRecord("T", "S", prompt, status="needs_human", human_question={"question": "why?"})
         runner.state.save(job)
         (runner.state.job_dir("T") / "report.md").write_text("memo")
 
@@ -41,11 +47,22 @@ class DashboardTests(RepoTestCase):
                 return json.load(response)
 
         self.assertIn(b"Agent Foreman", request("/"))
-        self.assertEqual(request("/api/state")["counts"]["needs_human"], 1)
+        state = request("/api/state")
+        self.assertEqual(state["counts"]["needs_human"], 1)
+        self.assertEqual(state["jobs"][0]["title"], "Fix signup")
         self.assertTrue(request("/api/events").startswith(b"data:"))
-        self.assertEqual(request("/api/jobs/T")["report"], "memo")
+        detail = request("/api/jobs/T")
+        self.assertEqual(detail["title"], "Fix signup")
+        self.assertEqual(detail["prompt"], prompt)
+        self.assertEqual(detail["report"], "memo")
         request("/api/jobs/T/answer", answer="because")
         self.assertEqual(request("/api/jobs/T")["status"], "waiting")
+        request("/api/jobs/T/append", text="more")
+        self.assertEqual(request("/api/jobs/T")["additions"][0]["text"], "more")
+        runner.state.save(JobRecord("T", "S", "prompt", status="running"))
+        with self.assertRaises(HTTPError) as caught:
+            request("/api/jobs/T/append", text="late")
+        self.assertEqual(caught.exception.code, 409)
         for action in ("pause", "resume"):
             request("/api/control", action=action)
             self.assertEqual(request("/api/state")["paused"], action == "pause")

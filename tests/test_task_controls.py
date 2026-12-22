@@ -61,6 +61,30 @@ class StateTests(RepoTestCase):
         [record] = self.local.run([task], execute=True)
         self.assertEqual(record.status, "review")
 
+    def test_resume_during_http_request_discards_old_attempt(self):
+        runner = self.runner({"a": dict(type="openai_compatible", model="demo", cost="free",
+                                        options={"base_url": "https://example.test"})})
+        task = Task("T", "edit")
+
+        def respond(request, timeout):
+            runner.state.control("T", "pause")
+            runner.state.control("T", "resume")
+            return response("stale")
+
+        def response(text):
+            content = json.dumps({"files": {"tracked.txt": text}})
+            return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
+        with patch("urllib.request.urlopen", respond), patch("agent_foreman.providers.http.apply_files") as apply:
+            [first] = runner.run([task], execute=True)
+            apply.assert_not_called()
+        self.assertEqual(first.status, "waiting")
+        self.assertFalse((runner.state.job_dir("T") / "change.patch").exists())
+        with patch("urllib.request.urlopen", return_value=response("fresh")):
+            [second] = runner.run([task], execute=True)
+        self.assertEqual(second.status, "review")
+        self.assertIn("+fresh", Path(second.patch_path).read_text())
+
     def test_delete_leaves_a_hidden_tombstone(self):
         task = Task("T", "x")
         self.local.run([task], execute=True)

@@ -12,7 +12,7 @@ from test_ui import serve
 
 from agent_foreman.cli import build_parser
 from agent_foreman.fleet import Worker, merge_config
-from agent_foreman.ui import HTML, server
+from agent_foreman.ui import HTML, LOGIN, server
 
 
 class FleetTests(RepoTestCase):
@@ -61,6 +61,30 @@ class FleetTests(RepoTestCase):
         self.rejected(401, "config", None, a)
         self.assertEqual("waiting", self.api("state")["jobs"][0]["status"])
 
+    def test_titles_on_submit_claim_and_upgrade(self):
+        token = self.node("one")
+        prompt = "# Fix signup\nAdd form validation."
+        [key] = self.api("tasks/submit", {"spec": prompt})["task_ids"]
+        self.api("tasks/submit", {"tasks": [
+            {"id": "docs", "prompt": "Write setup docs.", "title": "Quick start"},
+            {"id": "plan", "prompt": "Plan deployment. Split into steps.", "kind": "plan"},
+        ]})
+        self.assertEqual([j["title"] for j in self.api("state")["jobs"]],
+                         ["Fix signup", "Quick start", "Plan deployment"])
+        lease = self.api("nodes/one/claim", {}, token)
+        self.assertEqual(lease["task"]["title"], "Fix signup")
+        self.assertEqual(lease["task"]["prompt"], prompt)
+
+        # Simulate an existing lease from before titles were stored.
+        path = self.local.state.root / "fleet.json"
+        state = json.loads(path.read_text())
+        del state["queues"]["default"][key]["title"]
+        path.write_text(json.dumps(state))
+        [active] = self.api("nodes")["nodes"][0]["active_leases"]
+        self.assertEqual((active["task_id"], active["title"]), (key, "Fix signup"))
+        self.api("nodes/one/complete", {"lease_id": lease["lease_id"], "status": "review"}, token)
+        self.assertEqual(self.api("jobs/" + key)["title"], "Fix signup")
+
     def test_atomic(self):
         a, b = self.node("a"), self.node("b")
         self.api("tasks/submit", {"spec_url": "https://example.org/spec.md"})
@@ -71,6 +95,46 @@ class FleetTests(RepoTestCase):
                 )
             )
         self.assertEqual(sum(bool(x["task"]) for x in results), 1)
+
+    def test_serial_submission_across_workers(self):
+        a, b = self.node("a"), self.node("b")
+        ids = self.api("tasks/submit", {
+            "serial": True,
+            "tasks": [{"prompt": "one"}, {"id": "two", "prompt": "two"}, {"prompt": "three"}],
+        })["task_ids"]
+        first = self.api("nodes/a/claim", {}, a)
+        self.assertEqual(first["task"]["id"], ids[0])
+        self.assertIsNone(self.api("nodes/b/claim", {}, b)["task"])
+        self.api("tasks/submit", {"id": "other", "prompt": "independent"})
+        self.assertEqual(self.api("nodes/b/claim", {}, b)["task"]["id"], "other")
+        self.api("nodes/a/complete", {"lease_id": first["lease_id"], "status": "completed"}, a)
+        second = self.api("nodes/b/claim", {}, b)
+        self.assertEqual(second["task"]["id"], "two")
+        self.assertEqual(second["task"]["depends_on"], [ids[0]])
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        self.api("nodes/b/complete", {"lease_id": second["lease_id"], "status": "blocked"}, b)
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        self.assertEqual(self.api("jobs/" + ids[2])["depends_on"], ["two"])
+
+    def test_serial_submission_combines_dependencies(self):
+        self.api("tasks/submit", {
+            "serial": True, "depends_on": ["shared"],
+            "tasks": [
+                {"id": "one", "prompt": "one"},
+                {"id": "two", "prompt": "two", "depends_on": ["extra"]},
+                {"id": "three", "prompt": "three", "depends_on": ["two", "shared"]},
+            ],
+        })
+        self.assertEqual(self.api("jobs/one")["depends_on"], ["shared"])
+        self.assertCountEqual(self.api("jobs/two")["depends_on"], ["extra", "shared", "one"])
+        self.assertCountEqual(self.api("jobs/three")["depends_on"], ["two", "shared"])
+
+    def test_invalid_serial_submission_is_atomic(self):
+        tasks = [{"id": "one", "prompt": "one"}, {"id": "two", "prompt": "two"}]
+        for options in ({"serial": "true"}, {"serial": 1}, {"depends_on": "one"}, {"depends_on": ["two"]}):
+            with self.subTest(options):
+                self.rejected(400, "tasks/submit", {"tasks": tasks, **options})
+        self.assertEqual(self.api("state")["jobs"], [])
 
     def test_reassignment(self):
         a, b = self.node("a"), self.node("b")
@@ -91,6 +155,7 @@ class FleetTests(RepoTestCase):
             self.assertEqual("waiting", self.api("jobs/ask")["status"])
             new = self.api("nodes/b/claim", {}, b)
             self.assertEqual("Yes", new["task"]["human_answer"]["answer"])
+            self.assertEqual(new["task"]["title"], old["task"]["title"])
             self.assertNotEqual(new["lease_id"], old["lease_id"])
             self.rejected(409, "nodes/a/complete", {"status": "review", "lease_id": old["lease_id"]}, a)
         self.assertEqual("+line", self.api("jobs/done")["patch"])
@@ -138,11 +203,15 @@ class FleetTests(RepoTestCase):
         self.assertFalse(worker.runner.config.providers["codex"].included_only)
         self.assertEqual({"a": [1]}, merge_config({"a": [0, 2]}, {"a": [1]}))
         self.api("tasks/submit", {"tasks": [{"id": "run", "prompt": "test"}]})
+        self.rejected(400, "jobs/run/append", {"text": " "})
+        self.api("jobs/run/append", {"text": "appended text"})
         worker.tick()
+        self.rejected(409, "jobs/run/append", {"text": "late"})
         future, _, _ = next(iter(worker.active.values()))
         future.result(timeout=5)
         worker.tick()
         self.assertIn("tracked.txt", self.api("jobs/run")["patch"])
+        self.assertIn("appended text", self.api("jobs/run")["patch"])
         self.assertEqual(1, self.api("state")["provider_metrics"]["test/codex"]["completed"])
 
     def test_github(self):
@@ -169,6 +238,7 @@ class FleetTests(RepoTestCase):
             self.assertIn(text, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
         self.assertIn(HTML, ts.read_text())
+        self.assertIn(LOGIN, ts.read_text())
 
     def test_capabilities_stream_and_pause(self):
         a = self.node("a")
