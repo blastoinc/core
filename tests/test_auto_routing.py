@@ -137,7 +137,25 @@ class SelectionTests(unittest.TestCase):
     def test_routes_and_pins_still_limit_choice(self):
         r = router(self.PAIR, {"claude": 90, "codex": 20}, routes=[{"stream": "S", "providers": ["codex"]}])
         self.assertEqual(r.preview(Task("T", "x", stream="S")), ["codex"])
-        self.assertEqual(r.acquire(HARD, provider="codex"), "codex")
+        self.assertEqual(r.acquire(Task("T", "x", difficulty="high", provider="codex")), "codex")
+
+    def test_task_pick_wins(self):
+        providers = {"claude": {"fallback_order": ["codex"], "options": {"tier_models": {"high": "tier"}}},
+                     "codex": {}, "grok": {}}
+        r = router(providers, {"claude": 5, "codex": 90})
+        seen = []
+        r._gate = lambda spec, task: seen.append(spec.model) or True
+        task = Task("T", "x", difficulty="high", provider="claude", model="mine")
+        # The picked provider goes first even at its reserve; only its own fallbacks may follow.
+        self.assertEqual(r.preview(task), ["claude", "codex"])
+        self.assertEqual(r.acquire(task), "claude")
+        self.assertEqual(seen, ["mine"])
+        route = r.route(task, "claude")
+        self.assertEqual(route.config, r.config.resolve("claude", task))
+        self.assertTrue(route.reason.startswith("picked: high difficulty -> claude/mine "))
+        # The picked model is for that provider only; without one the tier model applies.
+        self.assertEqual(r.route(task, "codex").config.model, "gpt-6.2-sol")
+        self.assertEqual(r.route(Task("T", "x", difficulty="high", provider="claude"), "claude").config.model, "tier")
 
     def test_gate_sees_selected_model(self):
         seen = []
@@ -182,6 +200,15 @@ class RunTests(RepoTestCase):
             self.assertEqual(runner.state.load(record.task_id).routing_reason, record.routing_reason)
         self.assertEqual(runner.providers["a"].config.model, "base")
 
+    def test_picked_model_is_not_replaced(self):
+        code = "import sys; open('out', 'w').write(sys.argv[2])"
+        runner = self.runner({"a": self.tiered(code, high="big"), "b": self.tiered(code, high="big")}, router=AUTO)
+        task = Task("T", "x", difficulty="high", provider="b", model="mine")
+        for execute in (False, True):
+            [record] = runner.run([task], execute=execute)
+            self.assertEqual((record.provider, record.model, record.pick), ("b", "mine", "b/mine"))
+        self.assertIn("+mine", Path(record.patch_path).read_text())
+
     def test_concurrent_jobs_get_their_own_model(self):
         # Both agents wait for each other, so the models are in use at the same time.
         code = ("import pathlib, sys, time\n"
@@ -222,7 +249,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_tier_models(self):
         validate({"providers": {"claude": {"options": {"tier_models": {"high": "opus"}}}}})
-        for bad in ({"huge": "x"}, {"low": ""}, {"low": 1}, ["x"]):
+        for bad in ({"huge": "x"}, {"low": ""}, {"low": 1}, ["x"], None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate({"providers": {"claude": {"options": {"tier_models": bad}}}})
 

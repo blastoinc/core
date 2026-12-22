@@ -112,9 +112,11 @@ class Route:
 
 
 def route(spec: ProviderConfig, task: Task, quota: Quota, active: int) -> Route:
+    """Choose the model for task on spec. A model the task picked is used as it is."""
     difficulty = classify(task)
-    config = tune(spec, difficulty)
+    picked = bool(task.model) and task.provider == spec.name
+    config = spec if picked else tune(spec, difficulty)
     left = "quota unknown" if quota.remaining is None else f"{quota.remaining:g}% quota remaining"
-    reason = (f"auto: {difficulty} difficulty -> {spec.name}/{config.model or 'default'} "
+    reason = (f"{'picked' if picked else 'auto'}: {difficulty} difficulty -> {spec.name}/{config.model or 'default'} "
               f"({left}, {active}/{spec.max_concurrency} slots)")
     return Route(difficulty, config, reason)
