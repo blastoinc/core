@@ -53,3 +53,7 @@ node "$BLASTO/spec/contracts.mjs" check spec/service.json ../vibe/spec/service.j
 Use [the Blasto v5 connector contract](spec/connectors.blasto.json) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.
 
 Encrypt credentials, redact errors and responses, validate destinations at configuration and dispatch, and require literal boolean send confirmation. Keep OAuth verifier and token exchange in Core. Run Python discovery and both Cloudflare packages' checks and tests before delivery.
+
+## Help & Docs
+
+Keep the six article IDs and both translations in the shared catalogs in sync with the shipped features. Match the Worker help version to the Python package on release. Keep retrieval, validation and dashboard behavior aligned. Use only the authenticated help scope for provider lookup and session history. Never mix product corpora or fall back to fleet credentials.

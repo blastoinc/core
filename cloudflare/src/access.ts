@@ -115,6 +115,7 @@ export class Access {
           (path === own && (status.verified || !user.mfa.length)))
     if (kind !== "service" && !status.permitted && !open) throw new Refused("MFA required", 403, { mfa: status })
     if (path === "/api/users" || path.startsWith("/api/users/")) return // handle() decides per user
+    if ((method === "GET" && path === "/api/help/docs") || (method === "POST" && path === "/api/help/ask")) return
     const [project, needed] = needs(method, path, pid)
     if (!needed && user.core_role !== "owner") throw new Refused("Only an owner can do this")
     for (const permission of needed ?? []) requirePermission(user, permission, project)

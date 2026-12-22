@@ -239,6 +239,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     code, body = workspace_request(workspaces, self.command, self.path, data or {})
                     self.send(body, code=code)
                     return True
+                lang = None
+                if path.startswith("/api/help/"):
+                    lang = resolve_language(header=self.headers.get("Accept-Language"))
+                elif path.startswith("/api/connectors/") or path == "/api/connections/providers":
+                    lang = self.language()
                 result = fleet.handle(
                     self.command,
                     self.path,
@@ -247,7 +252,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
                     self.headers.get("X-Foreman-MFA", ""),
                     self.headers.get("X-Blasto-User-Id", ""),
-                    lang=self.language() if path.startswith("/api/connectors/") or path == "/api/connections/providers" else None,
+                    lang=lang,
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
@@ -555,6 +560,15 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics,#nodes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 #metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
+#helpPanel{width:min(760px,95vw);background:var(--bg);max-height:90vh}
+#helpPanel .row{margin-bottom:14px}#helpSearch{flex:1;min-width:160px}
+#helpList,#helpLog{max-height:36vh;overflow:auto;margin:12px 0}
+#helpList button{display:block;width:100%;text-align:left;margin-bottom:6px;font-weight:600}
+#helpList small{display:block;font-weight:400}
+#helpPanel p{white-space:pre-wrap;margin:8px 0}
+#helpLog article{padding:10px 14px;margin:6px 0 6px 0}
+#helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
+#helpLog button{border-radius:24px;font-size:13px;margin:3px;color:var(--accent)}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #browserDialog{width:min(1000px,94vw)}#browserFrame{display:block;width:100%;border:1px solid var(--line)}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
@@ -627,7 +641,23 @@ button:disabled{opacity:.55;cursor:default}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
-<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<dialog id="helpPanel" aria-labelledby="helpHeading">
+<div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
+<div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
+<div id="helpReader">
+<div class="row"><input type="search" id="helpSearch" placeholder="[[help_search]]" aria-label="[[help_search]]">
+<select id="helpFilter" aria-label="[[help_all]]"></select></div>
+<div id="helpList"></div><article hidden id="helpArticle" tabindex="-1"></article>
+</div>
+<div hidden id="helpConversation">
+<small>[[help_notice]]</small><div id="helpLog" role="log"></div>
+<form id="helpForm"><textarea id="helpQuestion" required maxlength="4000" placeholder="[[help_ask]]" aria-label="[[help_ask]]"></textarea>
+<button class="primary" id="helpSend">[[help_send]]</button></form>
+</div>
+<div id="helpStatus" role="status"></div>
+</dialog>
+
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">[[workers]]</button><button>[[needs_your_input]] <span class="badge" id="badge">0</span></button>
@@ -1076,6 +1106,110 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!r.ok)throw Object.assign(Error(t('request_failed',{status:r.status})),{status:r.status})
   $('error').textContent=''
   return path==='events'?r.body:r.json()
+}
+{
+  const panel=$('helpPanel'), list=$('helpList'), reader=$('helpArticle'), log=$('helpLog')
+  const search=$('helpSearch'), filter=$('helpFilter'), question=$('helpQuestion'), status=$('helpStatus')
+  const prefix='blasto.help.', fold=value=>value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+  let bundle, key, history=[]
+  function mode(chat){
+    $('helpReader').hidden=chat
+    $('helpConversation').hidden=!chat
+    for(const [id,active] of [['helpChat',chat],['helpBrowse',!chat]]){
+      $(id).classList.toggle('selected',active)
+      $(id).setAttribute('aria-pressed',String(active))
+    }
+    if(chat){log.scrollTop=log.scrollHeight;question.focus()}
+  }
+  function read(id){
+    const article=bundle.articles.find(a=>a.id===id)
+    if(!article)return
+    mode(false)
+    reader.replaceChildren()
+    add(reader,'h2',article.title)
+    add(reader,'p',article.body)
+    reader.hidden=false
+    reader.focus()
+  }
+  function browse(){
+    reader.hidden=true
+    list.replaceChildren()
+    const terms=fold(search.value.trim()).split(/\s+/)
+    for(const a of bundle.articles){
+      const text=fold([a.title,a.summary,a.body].join(' '))
+      if((filter.value&&filter.value!==a.category)||!terms.every(w=>text.includes(w)))continue
+      const button=add(list,'button',a.title)
+      add(button,'small',a.summary)
+      button.onclick=()=>read(a.id)
+    }
+    if(!list.children.length)list.textContent=t('help_empty')
+  }
+  function renderChat(){
+    log.replaceChildren()
+    for(const message of history){
+      const box=add(log,'article','')
+      if(message.role==='user')box.className='question'
+      add(box,'p',message.content)
+      for(const citation of message.citations||[]){
+        add(box,'button',citation.title).onclick=()=>{
+          search.value=filter.value=''
+          browse()
+          read(citation.id)
+        }
+      }
+    }
+    log.scrollTop=log.scrollHeight
+  }
+  $('helpOpen').onclick=async()=>{
+    try{
+      bundle=await api('help/docs?lang='+document.documentElement.lang)
+      const next=prefix+bundle.user_id+'.'+bundle.language+'.'+bundle.app_version
+      if(key!==next)question.value=''
+      key=next
+      history=[]
+      try{
+        for(const name of Object.keys(sessionStorage))if(name.startsWith(prefix)&&name!==key)sessionStorage.removeItem(name)
+        const saved=JSON.parse(sessionStorage.getItem(key)||'[]')
+        if(Array.isArray(saved))history=saved.slice(-24)
+      }catch{}
+      $('helpVersion').textContent='v'+bundle.app_version
+      filter.replaceChildren(new Option(t('help_all'),''))
+      for(const category of bundle.categories)filter.append(new Option(category,category))
+      search.value=status.textContent=''
+      browse()
+      renderChat()
+      mode(false)
+      panel.showModal()
+    }catch{$('error').textContent=t('help_error')}
+  }
+  $('helpClose').onclick=()=>panel.close()
+  $('helpBrowse').onclick=()=>mode(false)
+  $('helpChat').onclick=()=>mode(true)
+  search.oninput=filter.onchange=browse
+  $('helpForm').onsubmit=async event=>{
+    event.preventDefault()
+    const content=question.value.trim(), send=$('helpSend')
+    if(!content||content.length>4000||send.disabled)return
+    send.disabled=question.disabled=$('helpOpen').disabled=true
+    status.textContent=t('help_wait')
+    history.push({role:'user',content})
+    renderChat()
+    try{
+      const messages=history.slice(-24).map(({role,content})=>({role,content:[...content].slice(0,4000).join('')}))
+      const reply=await api('help/ask',{messages,language:bundle.language,platform:'web',expected_user:bundle.user_id})
+      history.push({role:'assistant',content:reply.answer,citations:reply.citations})
+      history=history.slice(-24)
+      try{sessionStorage.setItem(key,JSON.stringify(history))}catch{}
+      question.value=status.textContent=''
+    }catch{
+      history.pop()
+      status.textContent=t('help_error')
+    }finally{
+      renderChat()
+      send.disabled=question.disabled=$('helpOpen').disabled=false
+      question.focus()
+    }
+  }
 }
 Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   page=i;selected='';lastJob='';$('nav').classList.remove('open')
@@ -1554,7 +1688,12 @@ $('cloudForm').onsubmit=async e=>{
   $('hint').textContent=result.hint?t('container_hint'):t('starting')+result.node.node_id
   refresh()
 }
-$('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+$('logout').onclick=async()=>{
+  await fetch('/auth/logout',{method:'POST'})
+  sessionStorage.removeItem('foreman')
+  for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
+  location.reload()
+}
 let serverModels=[], aiConnected=false
 function modelOptions(options,name,p={}){
   const preset=presets.find(item=>item.id===name)||presets.find(item=>item.id===p.type)

@@ -123,6 +123,8 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
+    if (method, path) in (("GET", "/api/help/docs"), ("POST", "/api/help/ask")):
+        return
     project, needed = _needs(method, path, pid)
     if needed is None and caller.user["core_role"] != "owner":
         raise Refused("Only an owner can do this")

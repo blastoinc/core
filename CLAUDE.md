@@ -14,3 +14,7 @@ For both runtimes and the OAuth broker, follow the [connector rules](AGENTS.md#c
 - Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Keep Python and Worker templates synchronized.
 - Use `agent_foreman.i18n` or the Worker date/time helpers and locale-aware Intl formatting. Never display raw ISO timestamps or hardcode English month names, clocks or locales in UI code.
 - Run `python -m unittest discover -s tests` and `cd cloudflare && npm run check:i18n`. Both must pass.
+
+## Help & Docs
+
+Follow [the help rules](AGENTS.md#help--docs). Update the frozen English and Spanish guides with product changes. Cover both the authenticated provider path and the offline excerpt path in Python and Worker tests.
