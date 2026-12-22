@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Chris Muench" }]
-dependencies = []
+dependencies = ["cryptography>=41"]
 
 [project.scripts]
 agent-foreman = "agent_foreman.cli:main"

@@ -15,7 +15,7 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 - **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Agent Foreman breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
 - **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
-- **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
+- **Works with or without Cloudflare.** Run 100% standalone on a single machine using Python 3.11+, or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
 
 ## Demo
@@ -42,7 +42,7 @@ Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL, enter it once and choose **Sign in with GitHub**. After that you sign in with GitHub alone.
+1. Deploy with the button above. Protect first setup with a strong `FOREMAN_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
 2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
@@ -79,7 +79,7 @@ Each machine makes outbound HTTPS requests only. No inbound port, VPN or public 
 
 Claims are atomic within a project. Heartbeats renew specific leases. Expired jobs return to the queue on the next claim, heartbeat or state read. The default TTL is 120 seconds (Worker variable `LEASE_TTL`, local `server(..., lease_ttl=120)`). Retries can repeat external side effects. Completed artifacts and human replies survive reassignment. Use separate IDs for fleet and legacy sync jobs.
 
-For the local dashboard set `FOREMAN_API_TOKEN` and `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
+For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
 
 ### Global settings and local overrides
 
@@ -134,15 +134,11 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-**Sign in with GitHub** is the default. On the first visit, enter `FOREMAN_API_TOKEN` once. GitHub asks you to create a small GitHub App for this deployment. It requests no repository permissions and only identifies you. Foreman stores its credentials server-side and links your account, so no client ID or secret needs configuring. On the Python dashboard set `FOREMAN_PUBLIC_URL` to your HTTPS origin first.
+Open `/` on either dashboard and create the single owner with a username and password. **Without FOREMAN_API_TOKEN the first visitor can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `FOREMAN_PUBLIC_URL` to the external HTTPS origin.
 
-To add a teammate, have them open **Use the API token → Link a GitHub account** and enter the token once. Linked accounts are administrators. **Continue with API token** signs in without GitHub for the current tab. **Reset GitHub sign-in** unlinks everyone and starts again, for example after changing the deployment's address or deleting the app on GitHub. Keep `FOREMAN_API_TOKEN` set: it signs browser sessions (unless `SESSION_SECRET` is set) and is your way back in. This sign-in does not grant repository access. Connect a token in Settings to list repositories and review PRs.
+During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
-#### Use your own OAuth app
-
-To let sign-in also connect repositories, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
-
-These variables take precedence over the automatic setup. Allowed users are administrators. Sign-in with your own OAuth app connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
+Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and foreman-team. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. API requests require authentication even before setup.
 
 In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
 
@@ -181,7 +177,7 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 - Uses subscription logins by default: API keys are stripped from the agent's environment.
 - Can run continuously: `watch` keeps every slot busy and picks up new tasks as they land.
 - Reads configs and task lists from files or URLs, including private GitHub repositories.
-- Dry run by default. Python 3.11+ standard library only. Linux and macOS.
+- Dry run by default. Python 3.11+ with `cryptography` for Cloudflare Access verification. Linux and macOS.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
@@ -381,7 +377,7 @@ agent-foreman ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
 Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
-terminal using the same state directory. Without `FOREMAN_API_TOKEN` or browser login, legacy dashboard routes are unauthenticated and fleet administration is disabled. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
+terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
 
@@ -404,10 +400,7 @@ and the most recent 2,000 legacy events.
 1. Use the deploy button or run `npm install`, `npm run check` and `npm run deploy`
    in `cloudflare/`. Use `npm run dev` for local development. The optional manual
    GitHub workflow uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
-2. **Before connecting any worker**, set `FOREMAN_API_TOKEN` with
-   `npx wrangler secret put FOREMAN_API_TOKEN` or the Cloudflare dashboard. In bearer-only mode, the dashboard prompts on HTTP 401 and stores the bearer
-   token in sessionStorage. For legacy watch sync only, set the same value in the execution worker's environment
-   as `AGENT_FOREMAN_TOKEN`. Keep secrets out of configs and logs.
+2. For legacy watch sync, set `AGENT_FOREMAN_TOKEN` on the execution worker to the generated API token or the control plane's `FOREMAN_API_TOKEN`. Keep secrets out of configs and logs.
 3. Add this section to the execution worker's config and run `watch --execute`.
 
 ```json

@@ -1,7 +1,9 @@
+import { account, equal, hash, signedIn, type Owner } from "./auth"
+import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
-import { Fleet, equal, hash, transition } from "./fleet"
+import { Fleet, transition } from "./fleet"
 import { taskTitle } from "./titles"
 import { ensureReview, type ReviewJob } from "./review"
 
@@ -201,20 +203,34 @@ export class ForemanState extends DurableObject<Env> {
     )
   }
 
-  signIn() {
-    return this.fleet.signIn()
-  }
-
   async fetch(request: Request) {
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
     const get = request.method === "GET"
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
-    const admin = request.headers.get("X-Foreman-Session") === "1" || !!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN)
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
-    const url = new URL(request.url)
     try {
+      const digest = await hash(token)
+      const owner: Owner | null = this.fleet.get("owner")
+      const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
+        || (!!owner?.token && equal(digest, owner.token))
+      const apiClient = token && path.startsWith("/api/") && !path.startsWith("/api/auth/")
+      const signed = !apiClient && await signedIn(owner, request)
+      const admin = signed || bearer
+      if (path === "/" || path === "/security") {
+        const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
+          : this.env.FOREMAN_API_TOKEN ? "protected" : "setup"
+        return new Response(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+          { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
+      }
+      if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
+        return new Response(null, { status: 403 })
+      if (!admin && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+        return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
+      if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
+        return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN)
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
@@ -222,7 +238,6 @@ export class ForemanState extends DurableObject<Env> {
       if (path.startsWith("/api/openrouter/")) return await this.fleet.openrouter(url, request, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(body)
 
-      const digest = await hash(token)
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()

@@ -1,0 +1,150 @@
+import type { Fleet } from "./fleet"
+
+export const equal = (a: string, b: string) => {
+  let diff = a.length ^ b.length
+  for (let i = 0; i < b.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+export async function hash(token: string) {
+  return Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("")
+}
+
+type Data = Record<string, any>
+type Access = { domain: string; aud: string; email: string }
+export interface Owner {
+  username: string
+  salt: string
+  password: string
+  key: string
+  github: { id: string; secret: string; user: string } | null
+  access: Access | null
+  token?: string
+}
+
+const encoder = new TextEncoder()
+const encode = (bits: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bits)))
+const decode = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))
+const random = (size: number) => encode(crypto.getRandomValues(new Uint8Array(size)).buffer)
+
+export function cookie(request: Request, name: string) {
+  return request.headers.get("Cookie")?.split(/; */).find(c => c.startsWith(name + "="))?.slice(name.length + 1)
+}
+
+export function setCookie(name: string, value: string, age: number) {
+  return name + "=" + value + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + age
+}
+
+export async function session(owner: Owner, expires = String(Date.now() + 86400000)) {
+  const key = await crypto.subtle.importKey("raw", decode(owner.key),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(expires))
+  return expires + "." + btoa(String.fromCharCode(...new Uint8Array(signature)))
+}
+
+async function passwordHash(password: string, salt: string) {
+  if (!password || typeof password !== "string") throw Error()
+  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"])
+  return encode(await crypto.subtle.deriveBits({
+    name: "PBKDF2", hash: "SHA-256", iterations: 210000, salt: decode(salt),
+  }, key, 256))
+}
+
+let cached: { issuer: string; expires: number; keys: (JsonWebKey & { kid: string })[] } | undefined
+
+async function accessLogin(config: Access, assertion: string) {
+  try {
+    const parts = assertion.split(".")
+    if (parts.length !== 3) return false
+    const [header, claims] = parts.slice(0, 2).map(p => JSON.parse(new TextDecoder().decode(decode(p))))
+    const issuer = "https://" + config.domain
+    const now = Date.now() / 1000
+    if (header.alg !== "RS256" || !header.kid || claims.iss !== issuer ||
+        !(Array.isArray(claims.aud) ? claims.aud : [claims.aud]).includes(config.aud) ||
+        !Number.isFinite(claims.exp) || claims.exp <= now ||
+        ("nbf" in claims && (!Number.isFinite(claims.nbf) || claims.nbf > now)) ||
+        claims.email.toLowerCase() !== config.email.toLowerCase()) return false
+    if (!cached || cached.issuer !== issuer || cached.expires <= now) {
+      const res = await fetch(issuer + "/cdn-cgi/access/certs", { redirect: "manual" })
+      if (!res.ok) return false
+      cached = { issuer, expires: now + 300, keys: (await res.json<Data>()).keys }
+    }
+    const jwk = cached.keys.find(k => k.kty === "RSA" && k.kid === header.kid)
+    if (!jwk) return false
+    const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
+    const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"])
+    return await crypto.subtle.verify(algorithm, key, decode(parts[2]), encoder.encode(parts[0] + "." + parts[1]))
+  } catch {
+    return false
+  }
+}
+
+export async function signedIn(owner: Owner | null, request: Request) {
+  if (!owner) return false
+  const value = cookie(request, "foreman") || ""
+  const expires = value.split(".")[0]
+  if (Number(expires) > Date.now() && equal(value, await session(owner, expires))) return true
+  const assertion = request.headers.get("Cf-Access-Jwt-Assertion")
+  return !!(assertion && owner.access && await accessLogin(owner.access, assertion))
+}
+
+function providers(data: Data, owner: Owner | null) {
+  const gh = data.github, cf = data.access
+  const github = gh ? { id: gh.id.trim(), user: gh.user.trim(), secret: (gh.secret || owner?.github?.secret).trim() } : null
+  const access = cf ? { domain: cf.domain.trim().toLowerCase(), aud: cf.aud.trim(), email: cf.email.trim() } : null
+  if (github && !(github.id && github.user && github.secret)) throw Error()
+  if (access && (!access.aud || !access.email ||
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(access.domain))) throw Error()
+  return { github, access }
+}
+
+const fail = (status: number) => new Response(null, { status })
+const success = (value: string) => Response.json({}, {
+  headers: { "Set-Cookie": setCookie("foreman", value, value ? 86400 : 0), "Cache-Control": "no-store" },
+})
+
+export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
+                              signed: boolean, admin: boolean, setupToken?: string) {
+  if (method === "GET" && path === "/api/auth/me" && admin)
+    return Response.json({ authenticated: true, login: signed ? owner?.username : null })
+  if (method === "GET" && path === "/api/auth/settings" && signed && owner) {
+    const { username, github, access, token } = owner
+    return Response.json({ username, github: github && { id: github.id, user: github.user }, access, token: !!token },
+      { headers: { "Cache-Control": "no-store" } })
+  }
+  if (method !== "POST") return fail(401)
+  // Recheck after asynchronous crypto. No await between comparison and SQLite write.
+  const save = (next: Owner) => {
+    if (JSON.stringify(fleet.get("owner")) !== JSON.stringify(owner)) return false
+    fleet.put("owner", next)
+    return true
+  }
+  if (path === "/auth/logout") return success("")
+  if (path === "/auth/setup") {
+    if (owner) return fail(409)
+    if (setupToken && (typeof data.setup_token !== "string" || !equal(data.setup_token, setupToken))) return fail(401)
+  } else if (path === "/auth/login") {
+    if (!owner || owner.username !== data.username ||
+        !equal(await passwordHash(data.password, owner.salt), owner.password)) return fail(401)
+    return success(await session(owner))
+  } else if (!signed || !owner) return fail(401)
+  else if (path === "/api/auth/providers") {
+    if (!save({ ...owner, ...providers(data, owner) })) return fail(409)
+    fleet.put("gh_flow", null)
+    return Response.json({})
+  } else if (path === "/api/auth/token") {
+    const token = data.revoke ? null : random(32)
+    if (!save({ ...owner, token: token ? await hash(token) : undefined })) return fail(409)
+    return Response.json({ token }, { headers: { "Cache-Control": "no-store" } })
+  } else if (path !== "/api/auth/password" ||
+      !equal(await passwordHash(data.current, owner.salt), owner.password)) return fail(403)
+  const username = data.username.trim(), salt = random(16)
+  if (!username) return fail(400)
+  const next = { ...(owner || providers(data, null)), username, salt, key: random(32),
+    password: await passwordHash(data.password, salt) }
+  if (!save(next)) return fail(409)
+  fleet.put("gh_flow", null)
+  return success(await session(next))
+}

@@ -29,6 +29,7 @@ class DashboardTests(RepoTestCase):
         self.assertIn('<input type="checkbox" id="serial"> Run JSON tasks in order', HTML)
 
     def test_dashboard(self):
+        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
         runner = self.runner({"a": agent("pass")})
         url = serve(self, server(runner, port=0))
         prompt = "# Fix signup\nAdd a regression test."
@@ -38,7 +39,7 @@ class DashboardTests(RepoTestCase):
 
         def request(path, **data):
             body = json.dumps(data).encode() if data else None
-            req = urllib.request.Request(url + path, body, {"Content-Type": "application/json"})
+            req = urllib.request.Request(url + path, body, {"Content-Type": "application/json", "Authorization": "Bearer offline-test"})
             with urllib.request.urlopen(req, timeout=3) as response:
                 if path == "/":
                     return response.read()
