@@ -677,7 +677,9 @@ export class Fleet {
       d.human_question = typeof q === "string" ? { question: q } : q
       valid(d.human_question.question.trim() && strings(d.human_question.options ?? []))
     }
-    for (const k of "status patch report tasks human_question error events attempts duration_s".split(" "))
+    if ("pr_url" in d)
+      valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
+    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s".split(" "))
       if (k in d) job[k] = d[k]
     // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider
