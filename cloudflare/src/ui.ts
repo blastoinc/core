@@ -196,6 +196,21 @@ button:disabled{opacity:.55;cursor:default}
 <h3>Email notification preferences</h3><div id="mailPrefs"></div>
 <p>Security alerts and account recovery emails are always enabled.</p></article>
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
+<article id="systemContext">
+<div class="row"><h2>System Context</h2><label><input type="checkbox" id="ctxAuto"> Learn from successful jobs</label></div>
+<p>Shared across all projects. Pinned entries appear first.</p>
+<div class="row"><input type="search" id="ctxSearch" placeholder="Search learned context" aria-label="Search context">
+<select id="ctxFilter" aria-label="Filter by category"><option value="">All categories</option></select></div>
+<div id="ctxList"></div>
+<form class="row" id="ctxForm"><select id="ctxCategory" aria-label="New entry category"></select>
+<input id="ctxContent" required placeholder="What should we remember?" aria-label="New context"><button>Add entry</button></form>
+<details><summary>Sync with other services</summary>
+<p>Enter service base URLs. Sync shares all entries, including forgotten records, with the selected services.</p>
+<div class="row"><label>Core URL <input type="url" id="ctx_core_url"></label>
+<label>Vibe URL <input type="url" id="ctx_vibe_url"></label>
+<label>Bots URL <input type="url" id="ctx_bots_url"></label></div>
+<div class="row"><button id="ctxSave">Save URLs</button><button id="ctxSync">Sync now</button></div></details>
+<small role="status" id="ctxStatus"></small></article>
 <article id="license">
 <h2>License &amp; Trial</h2>
 <p id="licenseStatus" aria-live="polite"></p>
@@ -1434,6 +1449,79 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+const ctxPath='context/system',ctxKeys=['core_url','vibe_url','bots_url']
+let contextState
+for(const category of ['preference','convention','background','interest','project_learning','goal']){
+  for(const id of ['ctxFilter','ctxCategory'])add($(id),'option',category.replace('_',' ')).value=category
+}
+function drawContext(){
+  const list=$('ctxList'),q=$('ctxSearch').value.trim().toLowerCase(),cat=$('ctxFilter').value
+  list.replaceChildren()
+  const entries=(contextState?.entries||[]).filter(e=>(!cat||e.category===cat)&&e.content.toLowerCase().includes(q))
+  for(const e of entries.sort((a,b)=>b.pinned-a.pinned)){
+    const row=add(list,'p',''),path=ctxPath+'/'+encodeURIComponent(e.id)
+    add(row,'small',e.category.replace('_',' ')+' · '+e.source_service+(e.pinned?' · Pinned':''))
+    add(row,'div',e.content)
+    const actions=add(row,'div','');actions.className='row'
+    add(actions,'button','Edit').onclick=()=>{
+      const content=prompt('Edit context',e.content)?.trim()
+      if(content)contextAction(()=>api(path,{content},'PATCH'))
+    }
+    add(actions,'button',e.pinned?'Unpin':'Pin').onclick=()=>contextAction(()=>api(path,{pinned:!e.pinned},'PATCH'))
+    add(actions,'button','Forget').onclick=()=>{
+      if(confirm('Forget this entry across services on the next sync?'))contextAction(()=>api(path,{},'DELETE'))
+    }
+  }
+  if(!entries.length)add(list,'p',q||cat?'No matching entries.':'No learned entries yet.')
+}
+$('ctxSearch').oninput=$('ctxFilter').onchange=drawContext
+async function contextAction(action,loadPeers=false){
+  const status=$('ctxStatus')
+  status.textContent='Working…'
+  try{
+    const result=await action?.()
+    contextState=await api(ctxPath)
+    $('ctxAuto').checked=contextState.auto_learn
+    if(loadPeers)for(const key of ctxKeys)$('ctx_'+key).value=contextState.peers[key]
+    drawContext()
+    status.textContent=typeof result==='string'?result:action?'Saved.':''
+  }catch(err){
+    if(contextState)$('ctxAuto').checked=contextState.auto_learn
+    status.textContent=err.message
+  }
+}
+$('ctxAuto').onchange=()=>contextAction(()=>api(ctxPath+'/settings',{auto_learn:$('ctxAuto').checked},'PUT'))
+$('ctxForm').onsubmit=event=>{
+  event.preventDefault()
+  contextAction(async()=>{
+    await api(ctxPath+'/learn',{explicit:true,entry:{category:$('ctxCategory').value,content:$('ctxContent').value}})
+    $('ctxContent').value=''
+  })
+}
+function savePeers(){
+  const peers=Object.fromEntries(ctxKeys.map(k=>[k,$('ctx_'+k).value.trim()]))
+  return api(ctxPath+'/settings',{peers},'PUT')
+}
+$('ctxSave').onclick=()=>contextAction(savePeers,true)
+$('ctxSync').onclick=()=>contextAction(async()=>{
+  const {peers}=await savePeers()
+  const targets=[...new Set(Object.values(peers).filter(Boolean))]
+  if(!targets.length)return 'Enter a peer URL first.'
+  if(!confirm('Share all context including forgotten entries with '+targets.join(', ')+'?'))return 'Sync canceled.'
+  const messages=[]
+  for(const target of targets){
+    try{
+      const {entries}=await api(ctxPath+'?include_forgotten=true')
+      const response=await fetch(target+'/api/context/system/sync',{method:'POST',credentials:'include',redirect:'error',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({source_service:'core',entries})})
+      const remote=await response.json()
+      if(!response.ok||!remote.ok||!Array.isArray(remote.entries))throw Error()
+      await api(ctxPath+'/sync',{source_service:remote.service,entries:remote.entries})
+      messages.push(target+' synced.')
+    }catch{messages.push(target+' failed. Check the URL, sign-in and cross-origin access.')}
+  }
+  return messages.join(' ')
+},true)
 async function showGuide(change){
   const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
   const {progress,steps,backend}=walkthrough
@@ -1773,6 +1861,7 @@ function unlock({user_id}){
 async function settings(){
   licensePanel()
   mailSettings().catch(e=>$('mailResult').textContent=e.message)
+  contextAction(null,true)
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)

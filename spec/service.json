@@ -725,7 +725,7 @@
           "method": "GET",
           "path": "/api/context/system",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Owner only. Lists system context entries, revision and settings."
         },
         {
           "method": "PUT",
@@ -737,7 +737,7 @@
           "method": "POST",
           "path": "/api/context/system/sync",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Owner only. Merges entries and returns changes for peer synchronization."
         },
         {
           "method": "POST",
@@ -749,7 +749,25 @@
           "method": "DELETE",
           "path": "/api/context/system/{id}",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Owner only. Marks an entry as forgotten for synchronization."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/learn",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Learns one or more entries."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/context/system/settings",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates automatic learning or peer URLs."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/context/system/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Edits an entry, including its pinned status."
         }
       ]
     },

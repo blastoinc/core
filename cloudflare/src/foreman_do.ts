@@ -1,3 +1,4 @@
+import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, type Notify } from "./email"
 import { Licensing } from "./licensing"
 import { metadata, failure } from "./contract"
@@ -262,6 +263,7 @@ export class ForemanState extends DurableObject<Env> {
   async fetch(request: Request) {
     const url = new URL(request.url)
     const path = url.pathname
+    const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
@@ -288,7 +290,7 @@ export class ForemanState extends DurableObject<Env> {
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
-        return refuse(403)
+        return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
       const recovery = post && publicMail.includes(path)
@@ -299,7 +301,7 @@ export class ForemanState extends DurableObject<Env> {
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       if (!admin && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
-        return refuse(401)
+        return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
         throw new TypeError()
@@ -308,6 +310,7 @@ export class ForemanState extends DurableObject<Env> {
       const pid = url.searchParams.get("project") || body.project || "default"
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
+        if (context) return systemContext(this.fleet, request.method, url, body)
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)
@@ -417,6 +420,7 @@ export class ForemanState extends DurableObject<Env> {
       return this.legacy(prefix, path, get, post, body)
     } catch (e) {
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
+      if (context) return contextError(400, "invalid_request", "Invalid system context request")
       if (path.startsWith("/api/updates/"))
         return Response.json({ ok: false, api_version: "1", error: {
           code: "invalid_request", message: "Invalid request body" } }, { status: 400 })

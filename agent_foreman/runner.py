@@ -24,6 +24,7 @@ from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig
 from .providers import CodingProvider, ProviderRegistry
 from .providers.base import TaskSecrets, credential_values, execution_env
 from .router import QuotaGate, TaskRouter
+from .system_context import record_job
 
 
 class GitError(RuntimeError):
@@ -71,6 +72,8 @@ class StateStore:
                 if attempt:  # include instructions appended before the task started
                     record.additions = disk.additions
             self._write(record)
+            if record.status in ("review", "completed") and (not disk or disk.status != record.status):
+                record_job(self.root, record)
 
     def held(self, record: JobRecord) -> bool:
         disk = self.load(record.task_id)

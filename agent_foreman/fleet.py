@@ -47,6 +47,7 @@ from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .rbac import has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
+from .system_context import BASE, failure, record_job
 
 DEFAULT = {
     "providers": {
@@ -528,8 +529,9 @@ class Fleet:
             if not owner:
                 return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
+        context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
-            return 403, {}, ""
+            return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
@@ -542,6 +544,12 @@ class Fleet:
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
         privileged = bool(caller)
+        if context:
+            from .control_plane import system_context_route
+
+            if not privileged:
+                return 401, failure("unauthorized", "Authentication required"), ""
+            return system_context_route(self.root, method, path, query, data)
         if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
                 and not admin and not browser_auth.legacy_github()):
             return tenants.route({}, method, path, data, "owner")
@@ -1069,6 +1077,7 @@ class Fleet:
         j.update(result_provider=data.get("provider"), result_model=data.get("model"))
         ran = data.get("resolved")
         j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
+        record_job(self.root, j)
         release(j)
         from .email_service import task_update
         task_update(s, j["task_id"], j["status"])

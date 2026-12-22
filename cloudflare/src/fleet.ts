@@ -1,3 +1,4 @@
+import { autoLearnFromJob } from "./system_context"
 import type { Notify } from "./email"
 import { tenantRoute } from "./tenants"
 import * as updates from "./worker_updates"
@@ -811,7 +812,7 @@ export class Fleet {
         counts[j.status] = (counts[j.status] ?? 0) + 1
       }
       return visible({
-        ...legacy, project: pid, counts,
+        ...legacy, project: pid, counts, capabilities: ["system_context"],
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,
@@ -1098,6 +1099,7 @@ export class Fleet {
       ["provider", "model", "family", "speed", "work_type"].filter((k) => k in d.resolved)
         .map((k) => [k, String(d.resolved[k]).slice(0, 200)])) : null
     ensureReview(job)
+    autoLearnFromJob(this, job)
     release(job)
     return json({ ok: true })
   }
