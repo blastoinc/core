@@ -869,6 +869,13 @@ class Fleet:
             if not auth.startswith("Bearer "):
                 raise Denied()
             token = auth.removeprefix("Bearer ")
+            if token.startswith("local."):
+                if (os.getenv("BLASTO_ENABLE_LOCAL_WORKER") != "true"
+                        or not hmac.compare_digest(token.encode(), os.getenv("FOREMAN_NODE_TOKEN", "").encode())
+                        or (path == "/api/nodes/register" and data.get("node_id") != "local")):
+                    raise Denied()
+                if "local" not in nodes and "local" not in tokens:
+                    tokens["local"] = {"hash": digest(token), "role": "worker", "owner_user_id": "owner"}
             entry = tokens.get(token.partition(".")[0])
             if not entry or not hmac.compare_digest(entry["hash"], digest(token)):
                 raise Denied()
@@ -1274,6 +1281,14 @@ class Fleet:
                 nodes[node_id] = model_server(data, now)
                 return {"ok": True, "config_version": s["config_version"]}
             strings(data["providers"])
+            if token.startswith("local.") and cfg == DEFAULT:
+                from .presets import PRESETS, provider_config
+                # Seed only known provider metadata on the first local registration.
+                for preset in PRESETS:
+                    name = preset["id"]
+                    if (preset["category"] == "cloud_api" and name in data["providers"]
+                            and not preset["command"] and name not in configured):
+                        configured[name] = provider_config(preset)
             strings(data.get("requires_model", []))
             for name, variable in data.get("requires_env", {}).items():
                 _check_name("provider", name)
@@ -1369,6 +1384,8 @@ class Fleet:
                     if j["repo"] and j["repo"] != worker_node.get("repo"):
                         return False
                     uid = j.get("owner_user_id", "owner")
+                    if worker_node.get("node_id") == "local" and "local" in tokens and uid != "owner":
+                        return False
                     router = job_router(uid)
                     task = task_from(j)
                     pool = [task.provider] if task.provider else router.preview(task)
@@ -1551,7 +1568,9 @@ class NodeClient:
         self.update_result = None
         self.args = args
         url = urlsplit(args.control_plane)
-        if url.scheme != "https" or not url.hostname or url.username is not None or url.fragment:
+        local = (os.getenv("BLASTO_LOCAL_MODE") == "true" and url.scheme == "http"
+                 and url.hostname in ("localhost", "127.0.0.1"))
+        if (url.scheme != "https" and not local) or not url.hostname or url.username is not None or url.fragment:
             raise ValueError("worker requires an HTTPS control plane")
         self.base = args.control_plane.split("?")[0].rstrip("/") + "/api/"
         self.query = "?" + url.query if url.query else ""
@@ -1576,7 +1595,10 @@ class NodeClient:
                 except HTTPError as exc:
                     if exc.code in (401, 403):
                         raise ValueError(t("server_node_rejected")) from None
-                    if exc.code == 409:
+                    if exc.code == 402:
+                        for _, _, cancel in self.active.values():
+                            cancel.set()
+                    elif exc.code == 409:
                         if not self.version:
                             raise ValueError("node ID in use, choose a unique --node-id") from None
                     elif exc.code < 500:
@@ -1617,12 +1639,22 @@ class Worker(NodeClient):
     def reload(self):
         doc = self.api("config")
         local = json.loads(Path(self.args.local_config).read_text()) if self.args.local_config else {}
+        if self.args.token.startswith("local."):
+            from .presets import PRESETS, provider_config
+            providers = local.setdefault("providers", {})
+            for preset in PRESETS:
+                name = preset["id"]
+                if (preset["category"] == "cloud_api" and os.getenv(preset["api_key_env"] or "")
+                        and name not in doc["config"]["providers"] and not preset["command"]):
+                    providers.setdefault(name, provider_config(preset))
         self.quota = local.pop("provider_metrics", {})
         validate(doc["config"])
         cfg = QueueConfig.from_dict(merge_config(doc["config"], local))
         if self.args.auto_pr:
             cfg.coordinator.auto_pr = True
         runner = QueueRunner(cfg)
+        # The authenticated Core lease and heartbeat enforce payment for remote jobs.
+        runner.licensed = self.lease_licensed
         if self.pool is None or not hasattr(self, "runner") or self.runner.config.max_jobs != cfg.max_jobs:
             if self.pool:
                 self.pool.shutdown()
@@ -1679,6 +1711,9 @@ class Worker(NodeClient):
                     runner.router.states[name] = old
         self.runner = runner
         self.version = doc["config_version"]
+
+    def lease_licensed(self):
+        return time.monotonic() < getattr(self, "licensed_until", 0)
 
     def job_runner(self, job):
         runner = copy.copy(self.runner)
@@ -1788,6 +1823,7 @@ class Worker(NodeClient):
         if self.update_result:
             payload["update_result"] = self.update_result
         hb = self.api(self.prefix + "heartbeat", payload)
+        self.licensed_until = time.monotonic() + hb["ttl"]
         self.update_result = None
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:

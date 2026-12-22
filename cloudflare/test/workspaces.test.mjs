@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "miniflare"
+import { Miniflare, Response } from "./licensed.mjs"
 
 const bundle = contents => buildSync({
   stdin: { resolveDir: process.cwd(), contents }, bundle: true, format: "esm",

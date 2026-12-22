@@ -28,3 +28,7 @@ Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/S
 ## Help & Docs
 
 Follow [the help rules](AGENTS.md#help--docs). Update the frozen English and Spanish guides with product changes. Cover both the authenticated provider path and the offline excerpt path in Python and Worker tests.
+
+Follow [Self-hosting](docs/self-hosting.md) for commercial deployments. Keep
+the installer, Compose profiles, Cloudflare settings and license tests aligned.
+Every deployment enforces signed entitlements and payment status.

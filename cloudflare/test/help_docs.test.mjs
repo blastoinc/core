@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "miniflare"
+import { Miniflare } from "./licensed.mjs"
 
 const build = entry => buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
   external: ["cloudflare:workers"] }).outputFiles[0].text

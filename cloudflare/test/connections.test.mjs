@@ -5,7 +5,7 @@ import test from "node:test"
 // Use Wrangler's local runtime and bundler. Watch SQLite for writes even when a GET
 // is the very first request or follows a buffered heartbeat.
 const wrangler = createRequire(import.meta.resolve("wrangler"))
-const { Miniflare } = wrangler("miniflare")
+import { Miniflare } from "./licensed.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
   stdin: { resolveDir: import.meta.dirname + "/..", contents: `

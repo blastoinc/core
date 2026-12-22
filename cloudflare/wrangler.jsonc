@@ -1,5 +1,6 @@
 {
   "name": "agent-foreman",
+  "upload_source_maps": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
   // Optional: run npx wrangler email sending enable blasto.dev and verify DNS before uncommenting.

@@ -1,0 +1,34 @@
+(local) {
+    tls internal
+}
+(public) {
+    tls {
+        issuer acme {
+            ca https://acme-v02.api.letsencrypt.org/directory
+        }
+    }
+}
+{$BLASTO_DOMAIN:localhost}, app.{$BLASTO_DOMAIN:localhost} {
+    import {$TLS_POLICY:local}
+    reverse_proxy core:8765
+}
+admin.{$BLASTO_DOMAIN:localhost} {
+    import {$TLS_POLICY:local}
+    reverse_proxy admin:8080
+}
+bots.{$BLASTO_DOMAIN:localhost} {
+    import {$TLS_POLICY:local}
+    reverse_proxy bots:8080
+}
+vibe.{$BLASTO_DOMAIN:localhost} {
+    import {$TLS_POLICY:local}
+    reverse_proxy vibe:8080
+}
+pulse.{$BLASTO_DOMAIN:localhost} {
+    import {$TLS_POLICY:local}
+    reverse_proxy pulse:8080
+}
+command.{$BLASTO_DOMAIN:localhost} {
+    import {$TLS_POLICY:local}
+    reverse_proxy command-center:8080
+}

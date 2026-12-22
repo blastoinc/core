@@ -47,6 +47,16 @@ class FleetTests(RepoTestCase):
             self.api(*args)
         self.assertEqual(status, caught.exception.code)
 
+    def test_local_worker_pairing_and_opt_out(self):
+        token = "local.test"
+        with patch.dict(os.environ, FOREMAN_NODE_TOKEN=token, BLASTO_ENABLE_LOCAL_WORKER="true"):
+            self.api("config", token=token)
+            self.rejected(401, "nodes/register", {"node_id": "other"}, token)
+            self.api("nodes/register", {"node_id": "local", "providers": ["codex"]}, token)
+            self.api("nodes/local/heartbeat", {}, token)
+            os.environ["BLASTO_ENABLE_LOCAL_WORKER"] = "false"
+            self.rejected(401, "nodes/local/claim", {}, token)
+
     def test_auth_revoke(self):
         with patch("hmac.compare_digest", wraps=hmac.compare_digest) as secure:
             a = self.node("one")

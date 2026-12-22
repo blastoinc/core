@@ -3,7 +3,7 @@ import { createRequire } from "node:module"
 import test from "node:test"
 
 const wrangler = createRequire(import.meta.resolve("wrangler"))
-const { Miniflare } = wrangler("miniflare")
+import { Miniflare } from "./licensed.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
   entryPoints: ["src/index.ts"],

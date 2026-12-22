@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 4,
+  "revision": 5,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -65,7 +65,7 @@
       "invariants": [
         "API routes require authentication unless declared auth none.",
         "Worker tokens are limited to worker routes, stored hashed and revocable.",
-        "Cookie-authenticated writes require a same-origin request.",
+        "Cookie-authenticated writes require a same-origin request or explicit loopback CORS in local mode.",
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
         "Secrets are redacted from responses and never logged.",
@@ -86,6 +86,11 @@
     }
   },
   "invariants": [
+    {
+      "id": "commercial-license",
+      "rule": "Python and Cloudflare require Ed25519 entitlements and Admin verification including local installs. An outage permits up to 72 hours by default, bounded by expiry. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "severity": "must"
+    },
     {
       "id": "connector-safety",
       "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.json. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
@@ -632,7 +637,7 @@
           "method": "GET",
           "path": "/api/license/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns license and trial status. Self-hosted mode is the default. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. Returns unwrapped license state including mode, valid and status."
         },
         {
           "method": "POST",

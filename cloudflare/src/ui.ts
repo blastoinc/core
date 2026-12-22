@@ -2290,6 +2290,11 @@ async function licensePanel(action='status',data){
   note.textContent=t('checking_license')
   try{
     const s=await api('license/'+action,data)
+    if(s.code==='LICENSE_SUSPENDED'){
+      $('licenseStatus').textContent=t('license_suspended')
+      note.textContent=''
+      return
+    }
     if(action!=='status'&&!s.valid){
       note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
       return

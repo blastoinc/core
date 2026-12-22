@@ -7,7 +7,10 @@ export { ForemanState }
 export interface Env extends MailEnv {
   BLASTO_ADMIN_URL?: string
   BLASTO_LICENSE_KEY?: string
-  BLASTO_LICENSE_SIGNING_SECRET?: string
+  LICENSE_ED25519_PUBLIC_KEY?: string
+  ADMIN_PUBLIC_URL?: string
+  LICENSE_OFFLINE_GRACE_HOURS?: string
+  BLASTO_LOCAL_MODE?: string
   BLASTO_LICENSE_GRACE_HOURS?: string
   DB?: D1Database
   HYPERDRIVE?: Hyperdrive
@@ -58,6 +61,31 @@ export default {
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)
-    return env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default")).fetch(request)
+    const state = env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default"))
+    const url = new URL(request.url)
+    const loopback = /^(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)$/
+    if (env.BLASTO_LOCAL_MODE !== "true" || !loopback.test(url.hostname)) return state.fetch(request)
+    const origin = request.headers.get("Origin") || ""
+    const allow = /^https?:\/\/(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)(?::[0-9]+)?$/.test(origin)
+    if (allow) {
+      request = new Request(request)
+      request.headers.set("Origin", url.origin)
+    }
+    const response = allow && request.method === "OPTIONS" ? new Response(null, { status: 204 }) : await state.fetch(request)
+    if (response.webSocket) return response
+    const headers = new Headers(response.headers)
+    if (allow) {
+      headers.append("Vary", "Origin")
+      headers.set("Access-Control-Allow-Origin", origin)
+      headers.set("Access-Control-Allow-Credentials", "true")
+      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Foreman-MFA")
+      headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
+    }
+    if (url.protocol === "http:") {
+      const cookies = headers.getAll("Set-Cookie")
+      headers.delete("Set-Cookie")
+      for (const cookie of cookies) headers.append("Set-Cookie", cookie.replace(/; Secure/gi, ""))
+    }
+    return new Response(response.body, { status: response.status, headers })
   },
 } satisfies ExportedHandler<Env>
