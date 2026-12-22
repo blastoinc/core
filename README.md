@@ -117,7 +117,7 @@ Use `?project=store` on state, events, submissions, job details and answers, or 
 ]
 ```
 
-The service task targets the primary repository. Checkout waits until every dependency in this project reaches `review`. Missing IDs and cycles stay waiting. A dependency controls scheduling only. It does not apply a patch or merge a PR. Standalone runs use the configured checkout and check dependencies in the local state directory on each run or watch cycle. Use fleet submissions for automatic checkout selection.
+The service task targets the primary repository. Checkout waits for service to succeed in this project. Use fleet submissions for automatic checkout selection. Standalone runs use the configured checkout and resolve dependencies in the local state directory. See [Running tasks in order](#running-tasks-in-order) for serial batches and dependency rules.
 
 Cloudflare uses one shared Durable Object named `default`. Existing default data stays in place. Legacy sync heartbeats repopulate other projects. Before upgrading, export any queues, credentials or pending replies in older non-default Durable Objects. They are not migrated automatically.
 
@@ -439,6 +439,42 @@ in the job details.
 Entries without an `id` are numbered by position in the file: `BLASTO-001`, `SPEC-002`.
 Append new tasks rather than inserting them, or set ids. If an id that already has a result
 shows up with a different prompt, the run stops instead of overwriting it.
+
+### Running tasks in order
+
+To run a whole batch one task at a time, use `"serial": true` in `tasks.json` or in a
+`POST /api/tasks/submit` request. In **Workers → New work**, you can also paste the
+array alone and check **Run JSON tasks in order**.
+
+```json
+{
+  "serial": true,
+  "tasks": [
+    {"id": "audit", "kind": "research", "prompt": "Identify risks in the CSV exporter."},
+    {"id": "export", "prompt": "Stream CSV rows in bounded batches."},
+    {"id": "docs", "prompt": "Document the CSV format and column names."}
+  ]
+}
+```
+
+Foreman adds the preceding task's ID to each task after the first, including when
+IDs are generated. Here, `export` waits for `audit`, then `docs` waits for `export`.
+Unrelated tasks can still run in parallel.
+
+For more control, put `"depends_on": ["audit", "schema"]` on a task. It waits for
+**both** IDs, regardless of their positions in the list. Enter comma-separated IDs
+in **Depends on** or set `depends_on` on the enclosing object to add prerequisites
+to every task. These combine with each task's own dependencies and any serial order.
+
+- `plan` previews the order assuming success. `run --execute` and `watch --execute`
+  start newly eligible tasks in the same run or watch cycle as slots become available.
+  `run --limit` counts tasks across the whole chain. Run again to resume.
+- A successful agent result (`review`, or `completed` from a fleet worker) releases
+  dependents. Jobs already advanced to `validated`, `pr` or `merged` by the coordinator
+  also satisfy prerequisites. Failed jobs, pending questions, missing IDs and cycles
+  leave dependent tasks waiting.
+- Dependencies control scheduling only. Each agent starts in an isolated worktree.
+  Foreman does not pass along reports, apply earlier patches or wait for a PR merge.
 
 ## Tasks and configs from URLs
 

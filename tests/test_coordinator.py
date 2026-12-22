@@ -13,6 +13,16 @@ EDIT = "open('app','w').write('new')"
 
 
 class CoordinatorTests(RepoTestCase):
+    def test_serial_tasks_resume_after_validation(self):
+        runner = self.runner({"a": agent(EDIT)})
+        coordinator = Coordinator(runner)
+        first = Task("first", "edit")
+        [job] = coordinator.run([first], execute=True)
+        self.assertEqual(job.status, "validated")
+        follow = Task("follow", "investigate", kind="research", depends_on=["first"])
+        coordinator.run([first, follow], execute=True)
+        self.assertEqual(runner.state.load(follow.id).status, "review")
+
     def test_safe_defaults(self):
         self.assertFalse(CoordinatorConfig().auto_merge)
         with self.assertRaises(ValueError):
@@ -40,8 +50,10 @@ class CoordinatorTests(RepoTestCase):
         plan = '[{"id":"child","prompt":"investigate","kind":"research"}]'
         runner = self.runner({"a": agent("print('memo')"), "p": agent(f"print({plan!r})")},
                              planner_provider="p", default_providers=["a"])
-        Coordinator(runner).run([Task("plan", "spec", kind="plan")], execute=True)
+        tasks = [Task("plan", "spec", kind="plan"), Task("follow", "follow", depends_on=["child"])]
+        Coordinator(runner).run(tasks, execute=True)
         self.assertEqual(runner.state.load("child").kind, "research")
+        self.assertEqual(runner.state.load("follow").status, "review")
 
     def test_pr_fix_merge_publish(self):
         remote = self.tmp / "origin.git"

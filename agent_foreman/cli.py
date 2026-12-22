@@ -112,8 +112,11 @@ def _table(header: Sequence[str], rows: list[Sequence[object]]) -> None:
 
 
 def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
-    rows = [(t.id, t.stream, " -> ".join(chain), t.title) for t, chain in plan]
-    _table(("TASK", "STREAM", "PROVIDERS", "TITLE"), rows)
+    rows = [
+        (t.id, t.stream, " -> ".join(chain), ", ".join(t.depends_on) or "-", t.title)
+        for t, chain in plan
+    ]
+    _table(("TASK", "STREAM", "PROVIDERS", "DEPENDS ON", "TITLE"), rows)
 
 
 def _load_tasks(runner: QueueRunner, source: str, *, save: bool) -> list[Task]:

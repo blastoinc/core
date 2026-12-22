@@ -131,10 +131,9 @@ class Task:
     def __post_init__(self) -> None:
         if self.repo is not None:
             check_repo(self.repo)
-        if not isinstance(self.depends_on, list) or self.id in self.depends_on:
-            raise ValueError("invalid dependencies")
-        for dep in self.depends_on:
-            _check_name("dependency", dep)
+        _check_dependencies(self.depends_on)
+        if self.id in self.depends_on:
+            raise ValueError(f"task {self.id} cannot depend on itself")
         if self.kind not in ("code", "research", "plan"):
             raise ValueError("invalid task kind")
         if not isinstance(self.stream, str) or not self.stream.strip():
@@ -149,6 +148,29 @@ class Task:
             raise ValueError("invalid tags")
         if self.role is not None and not isinstance(self.role, str):
             raise ValueError("invalid role")
+
+
+def _check_dependencies(dependencies: list[str]) -> None:
+    if not isinstance(dependencies, list):
+        raise ValueError("depends_on must be a list of task IDs")
+    for dep in dependencies:
+        _check_name("dependency", dep)
+
+
+def apply_dependencies(tasks: list[Task], options: dict[str, Any]) -> None:
+    """Add shared prerequisites and link serial tasks after IDs have been assigned."""
+    serial = options.get("serial", False)
+    if not isinstance(serial, bool):
+        raise ValueError("tasks: serial must be a boolean")
+    shared = options.get("depends_on", [])
+    _check_dependencies(shared)
+    for i, task in enumerate(tasks):
+        if task.id in shared:
+            raise ValueError(f"task {task.id} cannot depend on itself")
+        dependencies = task.depends_on + shared
+        if serial and i:
+            dependencies.append(tasks[i - 1].id)
+        task.depends_on = list(dict.fromkeys(dependencies))
 
 
 @dataclass(slots=True)
@@ -384,6 +406,7 @@ class JobRecord:
     merge_status: str | None = None
     merge_commit: str | None = None
     title: str | None = None
+    depends_on: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Older job files tracked the PR state only in the job status.
@@ -395,7 +418,10 @@ class JobRecord:
 
     @classmethod
     def from_task(cls, task: Task, **kwargs: Any) -> "JobRecord":
-        return cls(task.id, task.stream, task.prompt, kind=task.kind, title=task.title, **kwargs)
+        return cls(
+            task.id, task.stream, task.prompt, kind=task.kind,
+            title=task.title, depends_on=task.depends_on, **kwargs,
+        )
 
 
 def with_additions(prompt: str, additions: list[dict[str, Any]] | None) -> str:
@@ -406,18 +432,18 @@ def with_additions(prompt: str, additions: list[dict[str, Any]] | None) -> str:
 
 
 def parse_tasks(data: Any) -> list[Task]:
-    """Parse a task list (or {"tasks": [...]}) of objects and/or [stream, prompt] pairs.
+    """Parse tasks, optionally with shared depends_on IDs or serial execution.
 
     Entries without an ID get "<STREAM>-<position>", e.g. APP-001, SPEC-002.
     """
-    if isinstance(data, dict):
-        data = data.get("tasks")
-    if not isinstance(data, list):
+    options = data if isinstance(data, dict) else {"tasks": data}
+    items = options.get("tasks")
+    if not isinstance(items, list):
         raise ValueError("tasks: expected a list or an object with a 'tasks' list")
 
     tasks: list[Task] = []
     seen: set[str] = set()
-    for i, item in enumerate(data, 1):
+    for i, item in enumerate(items, 1):
         if isinstance(item, (list, tuple)):
             if len(item) != 2 or not all(isinstance(part, str) for part in item):
                 raise ValueError(f"task {i}: expected a [stream, prompt] pair of strings")
@@ -430,6 +456,7 @@ def parse_tasks(data: Any) -> list[Task]:
             raise ValueError(f"task {i}: duplicate id {task.id}")
         seen.add(task.id)
         tasks.append(task)
+    apply_dependencies(tasks, options)
     return tasks
 
 

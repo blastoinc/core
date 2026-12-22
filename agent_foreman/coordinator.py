@@ -29,12 +29,17 @@ class Coordinator:
         return expanded
 
     def run(self, tasks, *, execute=False):
-        if not execute:
-            return self.runner.run(self.expand(tasks))
-        self.runner.run(tasks, execute=True)
         expanded = self.expand(tasks)
-        if len(expanded) > len(tasks):
-            self.runner.run(expanded[len(tasks):], execute=True)
+        if not execute:
+            return self.runner.run(expanded)
+        attempted = set()
+        while True:
+            jobs = self.runner.run([task for task in expanded if task.id not in attempted], execute=True)
+            if not any(job.kind == "plan" and job.status == "review" for job in jobs):
+                break
+            # New children may satisfy dependencies of tasks in the original list.
+            attempted.update(job.task_id for job in jobs)
+            expanded = self.expand(tasks)
         self.advance(expanded)
         return self.state.all()
 

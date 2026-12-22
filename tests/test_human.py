@@ -17,6 +17,18 @@ else:
 
 
 class HumanTests(RepoTestCase):
+    def test_dependent_waits_for_success_after_answer(self):
+        runner = self.runner({"a": agent(ASK)})
+        tasks = [Task("ask", "ask"), Task("next", "continue", depends_on=["ask"])]
+        [question] = runner.run(tasks, execute=True)
+        self.assertEqual(question.status, "needs_human")
+        self.assertFalse(runner.pending(tasks))
+        answer(runner.state, "ask", "blue")
+        self.assertEqual(runner.pending(tasks), [tasks[0]])
+        records = runner.run(tasks, execute=True)
+        self.assertEqual([(job.task_id, job.status) for job in records],
+                         [("ask", "review"), ("next", "review")])
+
     def test_resume(self):
         dest = self.tmp / "notification"
         hook = [sys.executable, "-c", "import sys;open(sys.argv[1],'w').write(sys.stdin.read())", str(dest)]
