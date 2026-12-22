@@ -33,6 +33,13 @@ interface Job extends ReviewJob {
   human_question?: { asked_at: string }
 }
 
+// PR metadata and an absent or null route do not identify a new execution result.
+const pullFields = new Set(["pr", "pr_url", "pr_unlinked", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"])
+function reviewResult(job: Job) {
+  return JSON.stringify(Object.entries(job).filter(([key, value]) =>
+    !pullFields.has(key) && !(key === "resolved" && value == null)))
+}
+
 function readJob(data: unknown): Job {
   const job: Job = JSON.parse(String(data))
   job.title ||= taskTitle(job.prompt ?? "", job.task_id)
@@ -183,6 +190,7 @@ export class ForemanState extends DurableObject<Env> {
         else {
           const { review, ...old } = JSON.parse(String(row.data))
           if (JSON.stringify(old) === JSON.stringify(job)) incoming.delete(id)
+          else if (review && reviewResult(old) === reviewResult(job)) job.review = review
         }
       }
       for (const id of removed) this.sql.exec("DELETE FROM jobs WHERE id=?", id)
@@ -411,7 +419,13 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
-        return await this.fleet.github(url, request, body, admin, notify, lang)
+        const res = await this.fleet.github(url, request, body, admin, notify, lang)
+        if (res.ok && post && path.startsWith("/api/github/pulls/")) {
+          this.broadcast(pid)
+          const database = this.fleet.get("storage")?.database
+          if (database && database !== "durable_object") await this.scheduleAlarm(Date.now() + 1000)
+        }
+        return res
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin, lang)

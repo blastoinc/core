@@ -184,7 +184,7 @@ def request_json(url, token, data=None, method=None):
         return json.load(response)
 
 
-def github(store, project, path, data, query):
+def github(store, project, path, data, query, jobs, repos):
     params = parse_qs(query)
     account_id = data.get("account_id") or params.get("account_id", [None])[0]
     try:
@@ -204,9 +204,9 @@ def github(store, project, path, data, query):
             "browser_login": browser_auth.legacy_github(),
         }
     api = "https://api.github.com/"
-    if not token:
-        raise ValueError()
     if path == "repos":
+        if not token:
+            raise ValueError()
         result = []
         for page in range(1, 101):
             batch = request_json(api + f"user/repos?per_page=100&page={page}", token)
@@ -214,16 +214,70 @@ def github(store, project, path, data, query):
             if len(batch) < 100:
                 break
         return result
+    return github_pulls(jobs, repos, token, path, data, query)
+
+
+def github_pulls(jobs, repos, token, path, data, query):
+    if path == "pulls/link":
+        task = jobs[data["task_id"]]
+        if task.get("kind", "code") != "code" or task["status"] not in ("review", "completed"):
+            raise ValueError()
+        if data["number"] is None:
+            if task.get("pr_url"):
+                task["pr_unlinked"] = True
+            for key in ("pr", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"):
+                task.pop(key, None)
+            return {"ok": True}
     repo = data.get("repo") or parse_qs(query)["repo"][0]
     check_repo(repo)
-    url = api + "repos/" + repo + "/pulls"
+    if not token or (repos and repo not in repos):
+        raise ValueError()
+    url = f"https://api.github.com/repos/{repo}/pulls"
     if path == "pulls":
         return request_json(url + "?per_page=100", token)
-    if path == "pulls/merge":
+    number = data["number"]
+    if path == "pulls/merge" and isinstance(number, str):
+        number = int(number)
+    if type(number) is not int or not 0 < number < 2**53:
+        raise ValueError()
+    pr = f"https://github.com/{repo}/pull/{number}"
+    url += f"/{number}"
+    if path == "pulls/link":
+        if task.get("repo") and task["repo"] != repo:
+            raise ValueError()
+        if task.get("pr") and task["pr"].lower() != pr.lower():
+            raise Conflict()
+        info = request_json(url, token)
+        head = info["head"]
+        if (info["number"] != number or info["state"] not in ("open", "closed")
+                or type(info["merged"]) is not bool or not isinstance(head["sha"], str) or not head["sha"]):
+            raise ValueError()
+        task.pop("pr_unlinked", None)
+        task["pr"] = pr
+        fields = dict(
+            pr_head=head["sha"],
+            pr_title=info["title"] if isinstance(info.get("title"), str) else None,
+            branch=head["ref"] if isinstance(head.get("ref"), str) else None,
+            merge_status="merged" if info["merged"] else info["state"],
+            merge_commit=info.get("merge_commit_sha") if info["merged"] else None,
+        )
+        result = {"ok": True}
+    elif path == "pulls/merge":
         if not isinstance(data["sha"], str) or not data["sha"]:
             raise ValueError()
-        return request_json(url + f"/{int(data['number'])}/merge", token, {"sha": data["sha"]}, "PUT")
-    raise ValueError()
+        result = request_json(url + "/merge", token, {"sha": data["sha"]}, "PUT")
+        if not isinstance(result, dict) or result.get("merged") is not True:
+            return result
+        fields = dict(pr_head=data["sha"], merge_status="merged", merge_commit=result.get("sha"))
+    else:
+        raise ValueError()
+    # One pull request can cover several tasks. Keep their scheduling status intact.
+    linked = [job for job in jobs.values() if (job.get("pr") or "").lower() == pr.lower()]
+    if fields["merge_status"] != "merged" and any(j.get("merge_status") == "merged" for j in linked):
+        raise Conflict()
+    for job in linked:
+        job.update(fields)
+    return result
 
 
 def digest(token):
@@ -711,6 +765,14 @@ class Fleet:
                 j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
+        entries = s.get("reviews", {}).get(pid, {})
+        for j in jobs.values():
+            auto = j.get("pr_url") and not j.get("pr") and not j.get("pr_unlinked")
+            if (auto or path.startswith("/api/github/pulls/")) and j["task_id"] in entries:
+                # Upgrade full-job fingerprints before changing any linked PR fields.
+                reviews.present(j, pid, entries)
+            if auto:
+                j.update(pr=j["pr_url"], merge_status=j.get("merge_status") or "open")
         running = [j for j in all_jobs if j["status"] == "running"]
         if path.startswith("/api/updates/"):
             if method == "GET" and path == "/api/updates/policy" and "worker_id" in parse_qs(query):
@@ -745,14 +807,9 @@ class Fleet:
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
-                    or method == "POST" and action == "pulls/merge"):
-                if action.startswith("pulls") and project["repos"]:
-                    repo = data.get("repo") or parse_qs(query)["repo"][0]
-                    if repo not in project["repos"]:
-                        raise ValueError()
-                result = github(store, pid, action, data, query)
+                    or method == "POST" and action in ("pulls/merge", "pulls/link")):
+                result = github(store, pid, action, data, query, jobs, project["repos"])
                 return redact(result, store.values(), keys=False) if action == "pulls/merge" else result
-        entries = s.get("reviews", {}).get(pid, {})
         if method == "POST" and path == "/api/review":
             updated = reviews.update(data, pid, entries, jobs, StateStore(self.root))
             if updated is None:
@@ -1104,6 +1161,8 @@ class Fleet:
         )
         # What ran, kept apart from the job's own pick so that a retry still honors the pick.
         j.update(result_provider=data.get("provider"), result_model=data.get("model"))
+        if j.get("pr_url") and not j.get("pr") and not j.get("pr_unlinked"):
+            j.update(pr=j["pr_url"], merge_status=j.get("merge_status") or "open")
         ran = data.get("resolved")
         j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
         record_job(self.root, j)

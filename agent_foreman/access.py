@@ -98,7 +98,7 @@ def _needs(method, path, pid):
             return pid, ("tasks:read",)
         case ["nodes" | "control" | "sync", *_]:
             return pid, ("fleet:manage",)
-        case ["review"] | ["github", "pulls", "merge"]:
+        case ["review"] | ["github", "pulls", "merge" | "link"]:
             return pid, ("tasks:write", "project:approve")
         case ["state" | "events" | "jobs" | "tasks" | "github", *_]:
             return pid, tasks

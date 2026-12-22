@@ -494,9 +494,10 @@ export class Fleet {
       }
       return fail(403)
     }
-    valid(method === (action === "pulls/merge" ? "POST" : "GET"))
+    valid(method === (action === "pulls/merge" || action === "pulls/link" ? "POST" : "GET"))
     const pid = url.searchParams.get("project") || d.project || "default"
-    const p = this.read().s.projects[pid]
+    const { s } = this.read()
+    const p = s.projects[pid]
     valid(safe(pid) && p)
     const vault = this.connections()
     const accountId = url.searchParams.get("account_id") || d.account_id
@@ -509,6 +510,17 @@ export class Fleet {
         oauth_configured: !!oauthClient(this.env, url.origin, "github", this.githubApp()),
         browser_login: legacyGithub(this.env),
       }))
+    const link = action === "pulls/link"
+    const job = link && s.queues[pid][d.task_id]
+    if (link) {
+      valid(safe(d.task_id) && job && (job.kind ?? "code") === "code" && ["review", "completed"].includes(job.status))
+      if (d.number === null) {
+        if (job.pr_url) job.pr_unlinked = true
+        for (const k of ["pr", "pr_head", "branch", "pr_title", "merge_status", "merge_commit"]) delete job[k]
+        this.write(JSON.stringify(s))
+        return json({ ok: true })
+      }
+    }
     if (!account) return fail(403)
     const token = account.env.GITHUB_TOKEN
     if (action === "repos") {
@@ -522,11 +534,50 @@ export class Fleet {
       return json(vault.redact(repos))
     }
     const repo = d.repo ?? url.searchParams.get("repo")
-    valid(repository(repo) && (!p.repos.length || p.repos.includes(repo)))
+    const allowedRepo = (p: Data) => !p.repos.length || p.repos.includes(repo)
+    valid(repository(repo) && allowedRepo(p))
     const path = "repos/" + repo + "/pulls"
     if (action === "pulls") return json(vault.redact(await githubApi(path + "?per_page=100", token)))
-    valid(action === "pulls/merge" && positive(d.number) && d.sha)
-    return json(vault.redact(await githubApi(path + "/" + d.number + "/merge", token, { sha: d.sha })))
+    valid(positive(d.number))
+    const pr = "https://github.com/" + repo + "/pull/" + d.number
+    const same = (j: Data) => j.pr?.toLowerCase() === pr.toLowerCase()
+    let update: Data, result: Data
+    if (link) {
+      valid(!job.repo || job.repo === repo)
+      if (job.pr && !same(job)) return fail(409)
+      const pull = await githubApi(path + "/" + d.number, token)
+      valid(pull.number === d.number && ["open", "closed"].includes(pull.state) &&
+        typeof pull.merged === "boolean" && typeof pull.head?.sha === "string" && pull.head.sha)
+      update = {
+        pr_head: pull.head.sha,
+        branch: typeof pull.head.ref === "string" ? pull.head.ref : null,
+        pr_title: typeof pull.title === "string" ? vault.redact(pull.title) : null,
+        merge_status: pull.merged ? "merged" : pull.state,
+        merge_commit: pull.merged ? pull.merge_commit_sha ?? null : null,
+      }
+      result = { ok: true }
+    } else {
+      valid(action === "pulls/merge" && typeof d.sha === "string" && d.sha)
+      result = await githubApi(path + "/" + d.number + "/merge", token, { sha: d.sha })
+      if (result.merged !== true) return json(vault.redact(result))
+      update = { merge_status: "merged", merge_commit: result.sha ?? null, pr_head: d.sha }
+    }
+
+    // Other requests can change the queue while GitHub responds.
+    const { s: latest } = this.read()
+    const jobs = latest.queues[pid]
+    if (link) {
+      const current = jobs[d.task_id]
+      if (!current || !allowedRepo(latest.projects[pid]) || current.pr !== job.pr || current.pr_head !== job.pr_head)
+        return fail(409)
+      delete current.pr_unlinked
+      current.pr = pr
+    }
+    const linked = Object.values<Data>(jobs).filter(same)
+    if (update.merge_status !== "merged" && linked.some(j => j.merge_status === "merged")) return fail(409)
+    for (const j of linked) Object.assign(j, update)
+    if (linked.length) this.write(JSON.stringify(latest))
+    return json(vault.redact(result))
   }
 
   get storageReady() { return this.ready }
@@ -560,6 +611,10 @@ export class Fleet {
         delete s.workspaces[id]
       }
     }
+    // GitHub requests read the queues directly, outside the normal task dispatch.
+    for (const queue of Object.values<Data>(s.queues))
+      for (const j of Object.values<Data>(queue))
+        if (j.pr_url && !j.pr && !j.pr_unlinked) Object.assign(j, { pr: j.pr_url, merge_status: j.merge_status ?? "open" })
     return { before, s }
   }
 
@@ -1121,6 +1176,7 @@ export class Fleet {
     // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider
     job.result_model = d.model ?? null
+    if (job.pr_url && !job.pr && !job.pr_unlinked) Object.assign(job, { pr: job.pr_url, merge_status: job.merge_status ?? "open" })
     job.resolved = d.resolved && typeof d.resolved === "object" ? Object.fromEntries(
       ["provider", "model", "family", "speed", "work_type"].filter((k) => k in d.resolved)
         .map((k) => [k, String(d.resolved[k]).slice(0, 200)])) : null

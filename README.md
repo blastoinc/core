@@ -280,6 +280,14 @@ For automatic PRs the worker uses its leased GitHub credential, falling back to 
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 
+### Link a pull request to a task
+
+In **Workers** or **Ready for Review**, select a finished fleet code task. Paste a GitHub pull request URL or enter the PR number for the task's repository, then choose **Link pull request**. If the task has no repository, use a full URL or select a repository in Settings first. Linking records the association and leaves the patch and dependency scheduling unchanged.
+
+The task shows the PR link and its last known state, **Open**, **Merged** or **Closed without merge**. Use **Refresh status** after changes on GitHub. You can also confirm a merge against the displayed head commit. A confirmed merge updates all fleet tasks linked to that PR in the current project. **Unlink** removes the association from just that task.
+
+Administrators can link or refresh with `POST /api/github/pulls/link?project=demo` and a JSON body such as `{"task_id":"checkout","repo":"team/web","number":42}`. Send `{"task_id":"checkout","number":null}` to unlink. The job detail and state APIs include `pr`, `pr_head`, `merge_status` and `merge_commit` when available.
+
 ## Blasto Core CLI
 
 Plan, research and run coding tasks through several agent CLIs (Claude Code, Codex, Grok, or
@@ -478,6 +486,10 @@ Add this section to a config with a configured `claude` provider.
 - Subsequent passes read checks, reviews and comments. Failed CI or requested changes
   trigger a fix job on the PR head when enabled. Fixes go through the same gates before
   pushing to the same branch. Treat review text as untrusted agent input.
+- The coordinator links each bundled task and pushed fix to its PR automatically.
+  Both dashboards and `agent-foreman status` show the link and merge status.
+  Run another coordinator pass or use `watch --coordinate --execute` to pick up a
+  merge or closure on GitHub.
 - **Automatic merging defaults to off.** With `--execute` and `auto_merge`, merging
   requires successful checks, a clear review decision and an unchanged tested head.
   Choose `squash`, `merge` or `rebase`. Optional `publish_command` runs after confirmed
