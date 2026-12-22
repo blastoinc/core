@@ -3,7 +3,7 @@
 ## One-click local machine install
 
 Use a trusted checkout, Bash, OpenSSL, Docker with Compose v2, and credentials
-for the private Blasto Inc images. Obtain a signed license and the corresponding
+for the private Blasto Inc images. Obtain a license key and the manifest
 public verification key from Blasto Admin. Keep the signing key in Admin.
 
 Run `./install.sh` for interactive setup. For unattended setup, authenticate
@@ -108,20 +108,22 @@ bytecode. Bytecode and bundled JavaScript can still be inspected.
 
 ## License and renewal protocol
 
-Replace old shared-secret licenses before upgrading. The public key is the
-base64url encoding of 32 raw Ed25519 public key bytes. A license is
-`BLASTO-<payload>.<signature>`. The payload is base64url UTF-8 JSON with
-an active, trial, trialing or comped status and an expiry in `exp` (Unix
-seconds) or `expires_at` (ISO 8601 UTC). Sign the ASCII payload segment.
-The signature is base64url. Keep time synchronized.
+Core sends the Admin-issued HMAC license key as `license_key` in a JSON
+POST to `/api/v1/licenses/checkin` at `ADMIN_PUBLIC_URL` (default
+https://admin.blasto.dev). Set `LICENSE_TENANT_ID` to send `tenant_id`
+and require the signed tenant to match.
 
-Core posts `{"license_key":"…"}` to `/api/licenses/verify` at
-`ADMIN_PUBLIC_URL` (default https://admin.blasto.dev). Admin must affirm
-`valid: true` and may shorten grace with `grace_until`. Active writes and
-worker heartbeats refresh payment at least once per minute during use.
+Set `LICENSE_ED25519_PUBLIC_KEY` to the base64url-encoded SPKI DER public
+key. Core verifies Admin's `signed` manifest using the UTF-8 bytes of the
+base64url payload segment. The manifest must grant `core` or `*` and
+permit active access. A null `expires_at` means no fixed expiry.
+Keep time synchronized.
+
+Active writes and worker heartbeats refresh payment at least once per
+minute during use.
 Owner status requests force a refresh. A network outage or 5xx permits
 only a previously confirmed license until the earliest of signed expiry,
-Admin's deadline or `LICENSE_OFFLINE_GRACE_HOURS` since confirmation
+`nextCheckInAt` plus `offlineGraceHours` or `LICENSE_OFFLINE_GRACE_HOURS` since confirmation
 (default 72). Explicit denial cancels grace.
 
 Suspension returns HTTP 402 with `status: suspended_unpaid`,
@@ -131,4 +133,4 @@ workers stop at lease expiry. Customer volumes remain intact. Renew through
 Admin and refresh `GET /api/license/status`. Owners can also use
 `POST /api/license/activate` with a replacement `license_key` or
 `POST /api/license/redeem` with a `code`. Admin redemption must return a
-signed license key. No data restore is required.
+license key for check-in. No data restore is required.

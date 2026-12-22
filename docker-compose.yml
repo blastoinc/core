@@ -25,6 +25,7 @@ services:
       ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-https://admin.blasto.dev}
       BLASTO_LICENSE_KEY: ${BLASTO_LICENSE_KEY:-}
       LICENSE_ED25519_PUBLIC_KEY: ${LICENSE_ED25519_PUBLIC_KEY:-}
+      LICENSE_TENANT_ID: ${LICENSE_TENANT_ID:-}
       LICENSE_OFFLINE_GRACE_HOURS: ${LICENSE_OFFLINE_GRACE_HOURS:-72}
   worker:
     image: blastoinc/core-worker:${BLASTO_TAG:-latest}

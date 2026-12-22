@@ -8,6 +8,7 @@ export interface Env extends MailEnv {
   BLASTO_ADMIN_URL?: string
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
+  LICENSE_TENANT_ID?: string
   ADMIN_PUBLIC_URL?: string
   LICENSE_OFFLINE_GRACE_HOURS?: string
   BLASTO_LOCAL_MODE?: string

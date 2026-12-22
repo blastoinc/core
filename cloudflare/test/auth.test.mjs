@@ -128,23 +128,40 @@ test("Access verifies signed claims against cached team JWKS", async t => {
 })
 
 test("local suspension, owner activation and revoked grace", async t => {
-  const { key } = await import("./licensed.mjs")
+  const { key, signed } = await import("./licensed.mjs")
   let status = 200
-  const request = server(t, { FOREMAN_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
+  let token = signed()
+  const request = server(t, { LICENSE_TENANT_ID: "t1", FOREMAN_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
     ADMIN_PUBLIC_URL: "https://admin.test" }, async req => {
     if (req.url.endsWith("/redeem")) return Response.json({ license_key: key })
-    assert.deepEqual(await req.json(), { license_key: key })
-    return status === 200 ? Response.json({ valid: true }) : new Response(null, { status })
+    assert.equal(req.url, "https://admin.test/api/v1/licenses/checkin")
+    assert.deepEqual(await req.json(), { license_key: key, tenant_id: "t1" })
+    return Response.json({ ok: status === 200, signed: status === 403 ? undefined : token }, { status })
   })
   const headers = bearer("admin")
   const api = async (path, body) => (await request("/api/license/" + path, body, headers)).json()
   await request("/api/license/status", undefined, bearer("worker"), 401)
   const blocked = await request("/api/nodes/register", {}, headers, 402)
   assert.equal((await blocked.json()).code, "LICENSE_SUSPENDED")
-  assert.equal((await api("activate", { key: key + "bad" })).valid, false)
+  const bad = signed().split(".")[0] + "." + signed({ plan: "other" }).split(".")[1]
+  for (token of [bad, signed({ expires_at: "2000-01-01T00:00:00Z" }),
+    signed({ tenant_id: "other" }), signed({ entitlements: { products: ["bots"] } }), signed({ state: "revoked" })]) {
+    assert.equal((await api("activate", { key })).valid, false)
+  }
+  token = signed()
   assert.equal((await api("redeem", { code: "invite" })).plan, "team")
   status = 503
   assert.equal((await api("status")).mode, "grace")
+  status = 402
+  token = signed({ access: "suspended_unpaid", state: "suspended_unpaid" })
+  assert.equal((await api("status")).renewUrl, "https://admin.test/pay")
+  const denied = await request("/api/nodes/register", {}, headers, 402)
+  assert.equal((await denied.json()).code, "LICENSE_SUSPENDED")
+  status = 503
+  assert.equal((await api("status")).valid, false)
+  status = 200
+  token = signed({ entitlements: { products: ["*"] } })
+  assert.equal((await api("status")).valid, true)
   status = 403
   assert.equal((await api("status")).status, "suspended_unpaid")
   status = 503

@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from test_runner import RepoTestCase, agent
@@ -20,16 +22,22 @@ from agent_foreman.ui import server
 
 
 PRIVATE = Ed25519PrivateKey.generate()
-PUBLIC = base64.urlsafe_b64encode(PRIVATE.public_key().public_bytes_raw()).decode()
+PUBLIC = base64.urlsafe_b64encode(PRIVATE.public_key().public_bytes(
+    Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).rstrip(b"=").decode()
 
 
 def signed(**claims):
     def encode(data):
         return base64.urlsafe_b64encode(data).rstrip(b"=")
 
-    payload = encode(json.dumps({"exp": 4102444800, **claims}).encode())
+    payload = encode(json.dumps({
+        "access": "active", "state": "active", "tenant_id": "t1", "license_id": "l1",
+        "plan": "team", "entitlements": {"products": ["core"]}, "expires_at": None,
+        "issuedAt": "1970-01-01T00:00:00Z", "nextCheckInAt": "2100-01-01T00:00:00Z",
+        "offlineGraceHours": 72, "renewUrl": "https://admin.test/pay", **claims,
+    }).encode())
     signature = encode(PRIVATE.sign(payload))
-    return "BLASTO-" + (payload + b"." + signature).decode()
+    return (payload + b"." + signature).decode()
 
 
 class LicenseTests(unittest.TestCase):
@@ -38,15 +46,21 @@ class LicenseTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manager = LicenseManager(self.root)
 
-        os.environ.update(LICENSE_ED25519_PUBLIC_KEY=PUBLIC, BLASTO_LICENSE_KEY=signed(plan="team"))
+        os.environ.update(LICENSE_ED25519_PUBLIC_KEY=PUBLIC, BLASTO_LICENSE_KEY="issued-key", LICENSE_TENANT_ID="t1")
 
-    @patch("agent_foreman.licensing._post", return_value={"valid": True})
+    @patch("agent_foreman.licensing._post", return_value={"ok": True, "signed": signed()})
     def test_signature_activation_and_expiry(self, post):
         self.assertEqual(self.manager.status()["plan"], "team")
-        self.assertFalse(self.manager.activate(signed() + "bad")["valid"])
-        self.assertFalse(self.manager.activate(signed(exp=1))["valid"])
-        self.assertFalse(self.manager.activate(signed(status="unpaid"))["valid"])
-        self.assertTrue(self.manager.activate(signed(plan="pro"))["valid"])
+        post.assert_called_once_with("https://admin.blasto.dev", "checkin",
+                                     {"license_key": "issued-key", "tenant_id": "t1"})
+        for token in (signed(expires_at="2000-01-01T00:00:00Z"), signed(tenant_id="other"),
+                      signed(entitlements={"products": ["bots"]}), signed(state="revoked"),
+                      signed(issuedAt="2099-01-01T00:00:00Z"), signed().split(".")[0] + "." + signed(plan="other").split(".")[1]):
+            with self.subTest(token=token):
+                post.return_value = {"ok": True, "signed": token}
+                self.assertFalse(self.manager.activate("replacement")["valid"])
+        post.return_value = {"ok": True, "signed": signed(plan="pro", entitlements={"products": ["*"]})}
+        self.assertTrue(self.manager.activate("replacement")["valid"])
         self.assertEqual(LicenseManager(self.root).status()["plan"], "pro")
         self.assertEqual((self.root / "license.json").stat().st_mode & 0o777, 0o600)
         self.assertNotIn("BLASTO_LICENSE_KEY", execution_env(os.environ))
@@ -54,18 +68,41 @@ class LicenseTests(unittest.TestCase):
     @patch("agent_foreman.licensing._post")
     def test_grace_and_revocation(self, post):
         with patch("agent_foreman.licensing.time.time", return_value=1000) as clock:
-            post.return_value = {"valid": True}
+            post.return_value = {"ok": True, "signed": signed()}
             self.assertTrue(self.manager.status()["valid"])
             post.side_effect = TimeoutError()
             clock.return_value += 72 * 3600 - 1
             self.assertEqual(LicenseManager(self.root).status()["mode"], "grace")
             clock.return_value += 1
             self.assertFalse(self.manager.status()["valid"])
-            post.side_effect = [{"valid": True}, {"valid": False}, TimeoutError(), {"valid": True}]
+            post.side_effect = [{"ok": True, "signed": signed()}, {"valid": False}, TimeoutError(), {"ok": True, "signed": signed()}]
             self.assertTrue(self.manager.status()["valid"])
             self.assertFalse(self.manager.status()["valid"])
             self.assertFalse(self.manager.status()["valid"])
             self.assertTrue(self.manager.status()["valid"])
+
+    @patch("agent_foreman.licensing._post")
+    def test_signed_grace_boundary(self, post):
+        post.return_value = {"signed": signed(nextCheckInAt="1970-01-01T01:00:00Z", offlineGraceHours=1)}
+        with patch("agent_foreman.licensing.time.time", return_value=3600) as clock:
+            self.assertEqual(self.manager.status()["status"], "grace")
+            post.side_effect = TimeoutError()
+            clock.return_value = 7200
+            self.assertFalse(self.manager.status()["valid"])
+
+    @patch("urllib.request.build_opener")
+    def test_signed_denial_cancels_grace(self, opener):
+        request = opener.return_value.open
+        request.return_value.__enter__.return_value.read.return_value = json.dumps({"signed": signed()}).encode()
+        self.assertTrue(self.manager.status()["valid"])
+        url = "https://admin.blasto.dev/api/v1/licenses/checkin"
+        self.assertEqual(request.call_args.args[0].full_url, url)
+        body = json.dumps({"ok": False, "code": "LICENSE_SUSPENDED",
+                           "signed": signed(access="suspended_unpaid", state="suspended_unpaid")})
+        request.side_effect = HTTPError(url, 402, "blocked", {}, io.BytesIO(body.encode()))
+        self.assertEqual(self.manager.status()["renewUrl"], "https://admin.test/pay")
+        request.side_effect = TimeoutError()
+        self.assertFalse(self.manager.status()["valid"])
 
     def test_installer(self):
         root = Path(__file__).resolve().parents[1]
@@ -79,11 +116,12 @@ class LicenseTests(unittest.TestCase):
 class EndpointTests(RepoTestCase):
     mock_license = False
 
-    @patch("agent_foreman.licensing._post", return_value={"valid": False, "status": "suspended_unpaid"})
+    @patch("agent_foreman.licensing._post", return_value={
+        "ok": False, "signed": signed(access="suspended_unpaid", state="suspended_unpaid")})
     def test_denied_license_blocks_registration(self, post):
         for local in ("false", "true"):
             with self.subTest(local=local), patch.dict(os.environ, BLASTO_LOCAL_MODE=local,
-                    LICENSE_ED25519_PUBLIC_KEY=PUBLIC, BLASTO_LICENSE_KEY=signed(),
+                    LICENSE_ED25519_PUBLIC_KEY=PUBLIC, BLASTO_LICENSE_KEY="issued-key",
                     ADMIN_PUBLIC_URL="https://admin.test"):
                 url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
                 with self.assertRaises(HTTPError) as blocked:
@@ -107,7 +145,7 @@ class EndpointTests(RepoTestCase):
                 self.assertEqual("Secure" in response.headers["Set-Cookie"], not local)
                 self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), origin if local else None)
 
-    @patch("agent_foreman.licensing._post", return_value={"valid": True})
+    @patch("agent_foreman.licensing._post", return_value={"ok": True, "signed": signed()})
     def test_license_routes(self, post):
         self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="admin", BLASTO_LICENSE_KEY="",
                                      BLASTO_ADMIN_URL="https://admin.test", LICENSE_ED25519_PUBLIC_KEY=PUBLIC, BLASTO_LOCAL_MODE="true"))
@@ -128,8 +166,9 @@ class EndpointTests(RepoTestCase):
         body = json.load(blocked.exception)
         self.assertEqual(body["code"], "LICENSE_SUSPENDED")
         self.assertEqual(body["renewUrl"], "https://admin.test/renew")
-        self.assertEqual(api("activate", {"license_key": signed(plan="team")})["plan"], "team")
+        self.assertEqual(api("activate", {"license_key": "issued-key"})["plan"], "team")
         self.assertEqual(api("status")["plan"], "team")
-        with patch("agent_foreman.licensing._post", side_effect=[{"license_key": signed(is_trial=True)}, {"valid": True}]):
+        post.return_value = {"ok": True, "signed": signed(is_trial=True)}
+        with patch("agent_foreman.licensing._post", side_effect=[{"license_key": "trial"}, post.return_value]):
             self.assertTrue(api("redeem", {"code": "invite"})["is_trial"])
         self.assertTrue(api("status")["is_trial"])
