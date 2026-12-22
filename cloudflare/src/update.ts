@@ -1,3 +1,5 @@
+import { t } from "./i18n"
+import type { Language } from "./languages"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
 
@@ -22,6 +24,8 @@ interface Release {
 interface Job {
   state: "running" | "succeeded" | "failed"
   message: string
+  key?: Parameters<typeof t>[0]
+  value?: string
   method: Release["method"]
   from: string
   started: number
@@ -60,19 +64,24 @@ function github(path: string, token?: string, body?: Data) {
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } })
 
+// Keep the English message readable by older deployments sharing this storage.
+function notice(key: Parameters<typeof t>[0], value = "") {
+  return { key, value, message: t(key, "en", { value, version: value }) }
+}
+
 /** Checks for releases and redeploys this Worker. Errors never include the token or hook URL. */
 export class Updater {
   private cached?: { expires: number; release: Release }
 
   constructor(private env: Env, private fleet: Fleet) {}
 
-  async handle(url: URL, method: string, admin: boolean) {
-    if (!admin) return json({ error: "Request rejected" }, 401)
+  async handle(url: URL, method: string, admin: boolean, lang: Language = "en") {
+    if (!admin) return json({ error: t("rejected", lang) }, 401)
     if (method === "GET" && url.pathname === "/api/update/check")
-      return json(await this.check(url.searchParams.has("refresh")))
-    if (method === "GET" && url.pathname === "/api/update/status") return json(await this.status())
-    if (method === "POST" && url.pathname === "/api/update") return this.start()
-    return json({ error: "Not found" }, 404)
+      return json(await this.check(url.searchParams.has("refresh"), lang))
+    if (method === "GET" && url.pathname === "/api/update/status") return json(await this.status(lang))
+    if (method === "POST" && url.pathname === "/api/update") return this.start(lang)
+    return json({ error: t("not_found", lang) }, 404)
   }
 
   private get method(): Release["method"] {
@@ -83,8 +92,8 @@ export class Updater {
     return this.fleet.connections().github("default")?.env.GITHUB_TOKEN
   }
 
-  private async check(refresh: boolean) {
-    if (!refresh && this.cached && this.cached.expires > Date.now()) return this.cached.release
+  private async check(refresh: boolean, lang: Language = "en") {
+    if (!refresh && this.cached && this.cached.expires > Date.now()) return this.localize(this.cached.release, lang)
     const release: Release = {
       current_version: VERSION, latest_version: null, update_available: false, release_url: null, method: this.method,
     }
@@ -93,8 +102,8 @@ export class Updater {
       // Anonymous requests share a rate limit with other Workers, so prefer the connected account.
       let res = await github(path, token)
       if (token && [401, 403].includes(res.status)) res = await github(path)
-      if (res.status === 404) release.message = "No releases published yet"
-      else if (!res.ok) release.error = "Could not check GitHub for releases (HTTP " + res.status + ")"
+      if (res.status === 404) release.message = t("no_releases")
+      else if (!res.ok) release.error = t("release_error") + " (HTTP " + res.status + ")"
       else {
         const tag = String((await res.json<Data>()).tag_name)
         release.latest_version = tag.replace(/^v/, "")
@@ -102,9 +111,15 @@ export class Updater {
         release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
       }
     } catch {
-      release.error = "Could not check GitHub for releases"
+      release.error = t("release_error")
     }
     this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) }
+    return this.localize(release, lang)
+  }
+
+  private localize(release: Release, lang: Language) {
+    if (release.message) return { ...release, message: t("no_releases", lang) }
+    if (release.error) return { ...release, error: release.error.replace(t("release_error"), t("release_error", lang)) }
     return release
   }
 
@@ -112,23 +127,23 @@ export class Updater {
     this.fleet.put("update", Object.assign(job, change))
   }
 
-  private async start() {
+  private async start(lang: Language) {
     const { update_available, method } = await this.check(true)
-    if (!method) return json({ error: "Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL first" }, 400)
+    if (!method) return json({ error: t("deploy_config", lang) }, 400)
     await this.status() // settles a finished or abandoned deployment
     // No await between this check and the save, so concurrent requests cannot both deploy.
     if (!update_available || this.fleet.get("update")?.state === "running")
-      return json({ error: "Already up to date, or an update is running" }, 409)
+      return json({ error: t("already_up_to_date_or", lang) }, 409)
     const job: Job = {
-      state: "running", message: "Starting deployment", method, from: VERSION, started: Date.now(), after: null,
+      state: "running", ...notice("deploy_start"), method, from: VERSION, started: Date.now(), after: null,
     }
     this.save(job)
     try {
       this.save(job, method === "workflow" ? await this.dispatch() : await this.callHook())
     } catch {
-      this.save(job, { state: "failed", message: "Could not start the deployment. Check the update settings." })
+      this.save(job, { state: "failed", ...notice("deploy_error") })
     }
-    return json(this.report(job))
+    return json(this.report(job, lang))
   }
 
   private workflow() {
@@ -144,14 +159,13 @@ export class Updater {
   }
 
   private async dispatch(): Promise<Partial<Job>> {
-    if (!this.token) return { state: "failed", message: "Connect GitHub in Settings first" }
+    if (!this.token) return { state: "failed", ...notice("deploy_connect") }
     const after = Math.max(0, ...(await this.runs()).map((run) => run.id))
     const ref = this.env.FOREMAN_UPDATE_REF || "main"
     const res = await github(this.workflow().path + "/dispatches", this.token, { ref })
     return res.ok
-      ? { after, message: "Waiting for GitHub Actions" }
-      : { state: "failed", message: "GitHub rejected the deployment (HTTP " + res.status +
-          "). The connected token needs write access to Actions." }
+      ? { after, ...notice("deploy_wait") }
+      : { state: "failed", ...notice("deploy_rejected", String(res.status)) }
   }
 
   private async callHook(): Promise<Partial<Job>> {
@@ -159,25 +173,25 @@ export class Updater {
     if (url.protocol !== "https:") throw Error("invalid")
     const res = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000) })
     return res.ok
-      ? { message: "Cloudflare is building the new version" }
-      : { state: "failed", message: "The deploy hook was rejected (HTTP " + res.status + ")" }
+      ? { ...notice("deploy_build") }
+      : { state: "failed", ...notice("deploy_hook", String(res.status)) }
   }
 
-  private report({ state, message, run_url }: Pick<Job, "state" | "message" | "run_url">) {
+  private report({ state, message, key, value = "", run_url }: Job, lang: Language) {
+    if (key) message = t(key, lang, { value, version: value })
     return { state, message, run_url: run_url ?? null, current_version: VERSION }
   }
 
-  private async status() {
+  private async status(lang: Language = "en") {
     const job: Job | null = this.fleet.get("update")
     if (!job) return { state: "idle", message: "", run_url: null, current_version: VERSION }
     if (job.state === "running") {
-      if (VERSION !== job.from) this.save(job, { state: "succeeded", message: "Now running " + VERSION })
+      if (VERSION !== job.from) this.save(job, { state: "succeeded", ...notice("now_running", VERSION) })
       else if (Date.now() - job.started > DEPLOY_LIMIT)
-        this.save(job, { state: "failed", message: "Still running " + VERSION +
-          " after 20 minutes. Check the deployment, and that its repository contains the new release." })
+        this.save(job, { state: "failed", ...notice("deploy_timeout", VERSION) })
       else if (job.method === "workflow" && job.after !== null) await this.poll(job)
     }
-    return this.report(job)
+    return this.report(job, lang)
   }
 
   /** Follow the workflow run we dispatched: the first one newer than those seen before. */
@@ -194,12 +208,11 @@ export class Updater {
       this.save(job, {
         run_id: run.id, run_url: "https://github.com/" + this.workflow().repo + "/actions/runs/" + run.id,
       })
-    if (run.status !== "completed") job.message = "Deployment " + String(run.status).replaceAll("_", " ")
+    if (run.status !== "completed") Object.assign(job, notice("deploy_status", String(run.status).replaceAll("_", " ")))
     else if (run.conclusion !== "success")
-      this.save(job, { state: "failed", message: "Deployment ended with " + String(run.conclusion).replaceAll("_", " ") })
+      this.save(job, { state: "failed", ...notice("deploy_end", String(run.conclusion).replaceAll("_", " ")) })
     else if (Date.now() - Date.parse(run.updated_at) > ROLLOUT_LIMIT)
-      this.save(job, { state: "failed", message: "Deployed, but still running " + VERSION +
-        ". Sync the deployment repository with the new release and try again." })
-    else job.message = "Deployed, waiting for the new version"
+      this.save(job, { state: "failed", ...notice("deploy_old", VERSION) })
+    else Object.assign(job, notice("deploy_rollout"))
   }
 }

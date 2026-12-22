@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from agent_foreman import JobRecord
 from agent_foreman.runner import StateStore
 from agent_foreman.system_context import BASE, SystemContextStore
-from agent_foreman.ui import HTML, server
+from agent_foreman.ui import DASHBOARD_TEMPLATE, HTML, server
 
 
 class SystemContextTests(unittest.TestCase):
@@ -113,4 +113,4 @@ class SystemContextTests(unittest.TestCase):
 
     def test_dashboard_parity(self):
         self.assertIn("System Context", HTML)
-        self.assertIn(HTML, (Path(__file__).parents[1] / "cloudflare/src/ui.ts").read_text())
+        self.assertIn(DASHBOARD_TEMPLATE, (Path(__file__).parents[1] / "cloudflare/src/ui.ts").read_text())

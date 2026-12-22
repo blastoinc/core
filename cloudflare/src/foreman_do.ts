@@ -1,3 +1,5 @@
+import { render, t } from "./i18n"
+import { normalizeLanguage, resolveLanguage } from "./languages"
 import { Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, type Notify } from "./email"
@@ -270,8 +272,10 @@ export class ForemanState extends DurableObject<Env> {
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+    const browser = normalizeLanguage(cookie(request, "blasto_language"))
+    const lang = resolveLanguage(this.fleet.get("preferred_language") ?? browser, request.headers.get("Accept-Language"))
     const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
-    const refuse = (status: number) => contract ? reply({}, status) : failure(status)
+    const refuse = (status: number) => contract ? reply({}, status) : failure(status, t("rejected", lang))
     try {
       if (get && path === "/api/capabilities") return reply(metadata)
       const digest = await hash(token)
@@ -288,7 +292,8 @@ export class ForemanState extends DurableObject<Env> {
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
-        return new Response(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+        return new Response(render(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+          signed ? lang : browser ?? lang),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
@@ -320,6 +325,13 @@ export class ForemanState extends DurableObject<Env> {
       const notify = notifier(this.env, promise => this.ctx.waitUntil(promise))
       if (recovery || (admin && /^\/api\/(setup\/|email\/|notifications\/email\/)/.test(path)))
         return await mailRoute(this.fleet, this.env, owner, request.method, path, body, notify)
+      if (path === "/api/preferences" && (get || post)) {
+        if (get) return Response.json({ preferred_language: lang })
+        const preferred_language = normalizeLanguage(body?.preferred_language ?? body?.locale)
+        if (!preferred_language) return Response.json({ error: t("invalid_language", lang) }, { status: 400 })
+        this.fleet.put("preferred_language", preferred_language)
+        return Response.json({ preferred_language })
+      }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env), notify)
@@ -370,21 +382,21 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (path.startsWith("/api/vcs/")) {
         if (post) await this.fleet.refreshOAuth(url.origin)
-        return await this.fleet.vcs(url, request.method, body, pid)
+        return await this.fleet.vcs(url, request.method, body, pid, lang)
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
-        return await this.fleet.github(url, request, body, admin, notify)
+        return await this.fleet.github(url, request, body, admin, notify, lang)
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
-        return await this.fleet.connectionRequest(url, request, body, admin)
+        return await this.fleet.connectionRequest(url, request, body, admin, lang)
       if (path.startsWith("/api/browser/")) {
         const response = await this.browser.handle(url, request.method, body, admin)
         if (response.ok && !get) this.broadcast()
         return response
       }
       if (path === "/api/update" || path.startsWith("/api/update/"))
-        return await this.updater.handle(url, request.method, admin)
+        return await this.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true), owner, notify)
 
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
@@ -402,10 +414,11 @@ export class ForemanState extends DurableObject<Env> {
           admin,
           token,
           digest,
-          path === "/api/state" ? this.snapshot(prefix) :
+          path === "/api/state" ? { ...this.snapshot(prefix), preferred_language: lang } :
             path === "/api/workers" ? { workers: [...this.synced.values()] } : {},
           caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
           current, owner?.username,
+          lang,
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
@@ -431,11 +444,11 @@ export class ForemanState extends DurableObject<Env> {
       return this.legacy(prefix, path, get, post, body)
     } catch (e) {
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
-      if (context) return contextError(400, "invalid_request", "Invalid system context request")
+      if (context) return contextError(400, "invalid_request", t("invalid_context", lang))
       if (path.startsWith("/api/updates/"))
         return Response.json({ ok: false, api_version: "1", error: {
-          code: "invalid_request", message: "Invalid request body" } }, { status: 400 })
-      const error = "Invalid request or upstream failure"
+          code: "invalid_request", message: t("invalid_body", lang) } }, { status: 400 })
+      const error = t("invalid_request", lang)
       return contract ? reply({ error }, 400) : failure(400, error)
     }
   }

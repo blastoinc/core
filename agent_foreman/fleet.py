@@ -37,6 +37,7 @@ from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
 from .human import now as timestamp
+from .i18n import normalize_language, t
 from . import remote_desktop
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
@@ -563,6 +564,15 @@ class Fleet:
                 return any(not n.get("revoked") and now - n["last_heartbeat"] < self.ttl for n in nodes.values())
 
             return handle(s, method, path, data, privileged, connected, (self.root / "fleet.json").is_file())
+        if path == "/api/preferences" and method in ("GET", "POST"):
+            if not privileged:
+                raise Denied()
+            if method == "POST":
+                language = normalize_language(data.get("preferred_language", data.get("locale")))
+                if not language:
+                    raise ValueError("invalid language")
+                s["preferred_language"] = language
+            return {"preferred_language": s.get("preferred_language", "en")}
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth:
@@ -841,7 +851,7 @@ class Fleet:
                                labels=strings(data.get("labels", [])), providers=providers,
                                repo=project["primary_repo"], max_concurrency=capacity)
             return {"node": nodes[name], "status": "setup_required",
-                    "hint": "Enable the Cloudflare container binding to launch this Blasto worker."}
+                    "hint": t("container_hint", s.get("preferred_language"))}
         if path == "/api/nodes/tokens":
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)

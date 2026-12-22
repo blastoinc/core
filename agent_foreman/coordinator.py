@@ -102,7 +102,7 @@ class Coordinator:
             if question := human.question(tree, text):
                 job.status, job.human_question, job.human_answer = "needs_human", secrets.clean(question), None
                 self.state.save(job)
-                human.notify(self.runner.config.human_notify_command, job)
+                human.notify(self.runner.config.human_notify_command, job, self.state.root)
                 return False
             if not result.ok or text.strip() != "APPROVE":
                 self.mark([job], "blocked", result.error or text or "review rejected")
