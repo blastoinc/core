@@ -1,6 +1,6 @@
 """Route coding tasks across agent CLIs and collect reviewable patches."""
 
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 USER_AGENT = f"agent-foreman/{__version__}"
 
 from .daemon import Daemon
