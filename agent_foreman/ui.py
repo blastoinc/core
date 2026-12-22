@@ -166,6 +166,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     data or {},
                     self.headers.get("Authorization", ""),
                     base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
+                    self.headers.get("X-Blasto-User-Id", ""),
                 )
                 if path in ("/", "/security"):
                     self.send(HTML if result == "dashboard" else LOGIN.replace("__MODE__", result), "text/html")

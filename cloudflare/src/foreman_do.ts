@@ -3,6 +3,7 @@ import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
+import { tenantRoute } from "./tenants"
 import { Fleet, transition } from "./fleet"
 import { taskTitle } from "./titles"
 import { Updater } from "./update"
@@ -240,6 +241,9 @@ export class ForemanState extends DurableObject<Env> {
         return new Response(null, { status: 403 })
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
+      const current = signed ? "owner" : request.headers.get("X-Blasto-User-Id") || "owner"
+      if (get && path === "/api/tenants/me" && !owner && !this.env.FOREMAN_API_TOKEN && !legacyGithub(this.env))
+        return tenantRoute({}, request.method, path, {}, current)!
       if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
@@ -275,6 +279,7 @@ export class ForemanState extends DurableObject<Env> {
           token,
           digest,
           path === "/api/state" ? this.snapshot(prefix) : {},
+          current, owner?.username,
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)

@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from . import USER_AGENT, __version__, auth as browser_auth, events, reviews, tenants
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import tier_models
 from .human import now as timestamp
@@ -276,7 +276,7 @@ class Fleet:
             finally:
                 _held.depth = 0
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, user_id=""):
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
@@ -291,7 +291,7 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin)
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, user_id)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -315,7 +315,7 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, user_id=""):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -334,6 +334,10 @@ class Fleet:
             return "github" if owner["github"] else "login"
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, {}, ""
+        if method == "GET" and path == "/api/capabilities":
+            return dict(api_version=tenants.VERSION, capabilities=tenants.CAPABILITIES)
+        public_me = (method == "GET" and path == "/api/tenants/me" and not owner
+                     and not admin and not browser_auth.legacy_github())
         privileged = bearer or signed
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
@@ -382,11 +386,16 @@ class Fleet:
                 _check_name("node", node_id)
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
-        elif not privileged:
+        elif not privileged and not public_me:
             raise Denied()
         if "projects" not in s:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
+        if privileged or public_me:
+            current = "owner" if signed else user_id or "owner"
+            result = tenants.route(s, method, path, data, current)
+            if result is not None:
+                return result
         projects, queues = s["projects"], s["queues"]
         configured = s["config"].get("providers", {})
         if path == "/api/projects" and method == "POST":

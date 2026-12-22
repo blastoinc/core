@@ -1,3 +1,4 @@
+import { tenantRoute } from "./tenants"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
@@ -475,11 +476,13 @@ export class Fleet {
     }
   }
 
-  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
+      current = "owner", ownerName?: string) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
-    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy)
     if (method === "GET" || url.pathname === "/api/nodes/secrets") return response
     if (heartbeat && response?.ok) {
       const now = Date.now() / 1000
