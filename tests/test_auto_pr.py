@@ -1,0 +1,180 @@
+import json
+import os
+import secrets
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from test_runner import EDIT, RepoTestCase, agent
+from test_ui import serve
+
+from agent_foreman import JobRecord
+from agent_foreman.cli import build_parser
+from agent_foreman.fleet import Worker, request_json
+from agent_foreman.pulls import check_pr_url
+from agent_foreman.ui import server
+
+PR = "https://github.com/team/demo/pull/7"
+
+
+class GitHub(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.headers_seen.append(self.headers)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(self.server.pulls).encode())
+
+    def do_POST(self):
+        self.server.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        if self.server.fail:
+            self.send_error(422, self.headers["Authorization"])
+            return
+        self.server.pulls.append({"html_url": PR})
+        self.send_response(201)
+        self.end_headers()
+        self.wfile.write(json.dumps(self.server.pulls[0]).encode())
+
+
+class AutoPRTests(RepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.secret = secrets.token_hex()
+        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="admin", GH_TOKEN="", GITHUB_TOKEN=""))
+        self.remote = self.tmp / "team/demo.git"
+        self.git("init", "--bare", str(self.remote))
+        self.git("remote", "add", "origin", "git@github.com:team/demo.git")
+        self.enterContext(patch("agent_foreman.pulls.ORIGIN", self.tmp.as_uri()))
+        self.github = HTTPServer(("127.0.0.1", 0), GitHub)
+        self.github.requests = []
+        self.github.headers_seen = []
+        self.github.pulls = []
+        self.github.fail = False
+        self.enterContext(patch("agent_foreman.pulls.API", serve(self, self.github)))
+        self.base = serve(self, server(self.runner({"fake": agent("pass")}), port=0)) + "/api/"
+        self.token = self.api("nodes/tokens", {})["token"]
+        self.api("config", {"providers": {"grok": {}}}, method="PUT")
+
+    def api(self, path, data=None, token="admin", method=None):
+        return request_json(self.base + path, token, data, method)
+
+    def connect(self):
+        with patch("agent_foreman.fleet.request_json", return_value={"login": "tester"}):
+            self.api("github/connect", {"token": self.secret})
+
+    def worker(self, *flags, **local):
+        config = self.tmp / "local.json"
+        config.write_text(json.dumps(self.config({"grok": agent(EDIT)}, **local)))
+        args = build_parser().parse_args([
+            "worker", "--control-plane", "https://example.org", "--token", self.token,
+            "--local-config", str(config), "--node-id", "node", "--execute", *flags,
+        ])
+        worker = Worker(args)
+        worker.base = self.base
+        worker.reload()
+        self.addCleanup(worker.pool.shutdown)
+        return worker
+
+    def submit(self, worker):
+        self.api("tasks/submit", {"id": "fix", "prompt": "  Fix tests  \nMore details"})
+        worker.tick()
+        future, _, _ = next(iter(worker.active.values()))
+        future.result(timeout=10)
+        worker.tick()
+        job = self.api("jobs/fix")
+        self.assertEqual("review", job["status"])
+        self.assertIn("tracked.txt", job["patch"])
+        return job
+
+    def test_default_off(self):
+        worker = self.worker()
+        self.assertFalse(worker.runner.config.coordinator.auto_pr)
+        self.assertFalse(worker.runner.config.coordinator.auto_merge)
+        self.assertNotIn("pr_url", self.submit(worker))
+        self.assertFalse(self.git("branch", cwd=self.remote))
+        self.assertFalse(self.github.requests)
+
+    def test_publish_and_retry(self):
+        self.connect()
+        self.api("config", {"providers": {"grok": {}}, "coordinator": {"auto_pr": True}}, method="PUT")
+        worker = self.worker()
+        with patch("subprocess.run", wraps=subprocess.run) as run:
+            job = self.submit(worker)
+        self.assertNotIn(self.secret, str([c.args for c in run.call_args_list]))
+        self.assertEqual(PR, job.get("pr_url"), job)
+        self.assertEqual(PR, self.api("state")["jobs"][0]["pr_url"])
+        self.assertEqual("foreman/fix", job["branch"])
+        self.assertEqual("changed\n", self.git("show", "foreman/fix:tracked.txt", cwd=self.remote))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "foreman/fix^", cwd=self.remote))
+        self.assertIn("Fix tests\n\nForeman-Task: fix", self.git("log", "-1", "--format=%B", "foreman/fix", cwd=self.remote))
+        self.assertIs(self.github.requests[0]["draft"], False)
+        self.assertEqual("foreman/fix", self.github.requests[0]["head"])
+        headers = self.github.headers_seen[0]
+        self.assertEqual("Bearer " + self.secret, headers["Authorization"])
+        self.assertEqual("agent-foreman/0.2.3", headers["User-Agent"])
+        retry = worker.execute(job, worker.runner, threading.Event())
+        self.assertEqual(PR, retry.get("pr_url"), retry)
+        self.assertEqual(1, len(self.github.requests))
+        self.assert_repo_untouched()
+
+    def test_flag_env_and_collision(self):
+        os.environ["GH_TOKEN"] = self.secret
+        self.git("push", str(self.remote), "HEAD:refs/heads/foreman/fix")
+        job = self.submit(self.worker("--auto-pr", coordinator={"auto_pr": False}))
+        self.assertEqual("foreman/fix-2", job.get("branch"), job)
+        self.assertEqual("original\n", self.git("show", "foreman/fix:tracked.txt", cwd=self.remote))
+
+    def test_failure(self):
+        os.environ["GITHUB_TOKEN"] = self.secret
+        self.github.fail = True
+        job = self.submit(self.worker(coordinator={"auto_pr": True}))
+        self.assertIn("422", job["pr_error"])
+        self.assertNotIn(self.secret, json.dumps(job))
+
+    def test_push_error_does_not_disclose_token(self):
+        os.environ["GH_TOKEN"] = self.secret
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text('#!/bin/sh\necho "$FOREMAN_GIT_TOKEN" >&2\nexit 1\n')
+        hook.chmod(0o700)
+        job = self.submit(self.worker("--auto-pr"))
+        self.assertIn("git push failed", job["pr_error"])
+        self.assertNotIn(self.secret, json.dumps(job))
+        self.assertFalse(self.github.requests)
+
+    def test_skip(self):
+        worker = self.worker("--auto-pr")
+        record = JobRecord("test", "default", "test", status="review")
+        with (patch.object(worker.runner, "run_task", return_value=record),
+              patch("agent_foreman.fleet.open_pr") as publish, patch.object(worker, "api") as api):
+            for kind in ("research", "plan", "code"):
+                with patch("agent_foreman.ui.artifacts", return_value={"patch": "" if kind == "code" else "patch"}):
+                    worker.execute({"id": kind, "kind": kind, "prompt": "test"}, worker.runner, threading.Event())
+            api.assert_not_called()
+            publish.assert_not_called()
+
+    def test_credentials(self):
+        path = "nodes/github-token"
+        for token in ("", "invalid", "admin", self.token):
+            with self.assertRaises(HTTPError) as error:
+                self.api(path, token=token)
+            self.assertEqual(401, error.exception.code)
+        self.worker()
+        with self.assertRaises(HTTPError) as error:
+            self.api(path, token=self.token)
+        self.assertEqual(404, error.exception.code)
+        self.connect()
+        self.assertEqual(self.secret, self.api(path, token=self.token)["token"])
+        self.assertNotIn(self.secret, json.dumps(self.api("github/status")))
+        self.api("nodes/node/revoke", {})
+        with self.assertRaises(HTTPError) as error:
+            self.api(path, token=self.token)
+        self.assertEqual(401, error.exception.code)
+
+    def test_reject_unsafe_links(self):
+        for url in ("javascript:alert(1)", PR.replace("https:", "http:"), PR.replace(".com", ".com.example")):
+            with self.assertRaises(ValueError):
+                check_pr_url(url)
