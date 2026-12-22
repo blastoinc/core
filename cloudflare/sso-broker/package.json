@@ -1,0 +1,9 @@
+{
+  "name": "blasto-sso-broker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "../node_modules/.bin/tsc --noEmit -p tsconfig.json",
+    "test": "node --test test/sso_broker.test.mjs"
+  }
+}

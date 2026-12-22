@@ -176,7 +176,7 @@ export class Access {
       if (method === "DELETE") {
         deleteUser(users, id)
         this.save(users)
-        for (const name of ["mfa_sessions", "mfa_challenges"]) {
+        for (const name of ["mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"]) {
           const items: Record<string, { user: string }> = this.fleet.get(name) ?? {}
           this.fleet.put(name, Object.fromEntries(Object.entries(items).filter(([, v]) => v.user !== id)))
         }

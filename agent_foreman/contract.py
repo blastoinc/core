@@ -63,6 +63,7 @@ class Capabilities(TypedDict):
     core_secrets_vault: bool
     remote_credential_fill: bool
     remote_webauthn_bridge: bool
+    sso_broker: bool
     guided_setup: bool
     cloudflare_email: bool
     password_reset: bool
@@ -89,4 +90,4 @@ def metadata() -> Metadata:
         shared_spaces=True, vibe_bot_activity=True,
         remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
         remote_credential_fill=True, remote_webauthn_bridge=True,
-        guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))
+        sso_broker=True, guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))

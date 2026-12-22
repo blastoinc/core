@@ -68,7 +68,8 @@
         "Cookie-authenticated writes require a same-origin request.",
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
-        "Secrets are redacted from responses and never logged."
+        "Secrets are redacted from responses and never logged.",
+        "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in."
       ]
     },
     "vcs_providers": [
@@ -149,6 +150,11 @@
       "id": "guided-setup",
       "rule": "Guided setup offers a resumable checklist and an end-to-end architecture walkthrough, kept current as components change.",
       "severity": "must"
+    },
+    {
+      "id": "sso-identity-isolation",
+      "severity": "must",
+      "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts or move user data. Local RBAC and MFA still apply."
     }
   ],
   "provides": [
@@ -1396,6 +1402,88 @@
           "path": "/api/setup/walkthrough/progress",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Saves dismissal, completed steps or a paired client and returns the walkthrough."
+        }
+      ]
+    },
+    {
+      "id": "core.sso.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "sso_broker"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/auth/sso/providers",
+          "auth": "none",
+          "notes": "Implemented. Returns sso_broker_enabled (default false), sso_only and enabled provider IDs."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/sso/start",
+          "auth": "none",
+          "notes": "Implemented. Starts a top-level code + S256 flow. Optional idp, prompt, ui_locales and native handoff request."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/sso/callback",
+          "auth": "none",
+          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/handoff",
+          "auth": "none",
+          "notes": "Implemented. Redeems code, state and verifier for a local bearer once within 60 seconds."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/link/confirm",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. An authenticated user explicitly starts a link. Returns url with a fresh browser binding."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/logout",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes local SSO session and returns logout_url for optional broker logout."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/backchannel-logout",
+          "auth": "none",
+          "notes": "Implemented. Requires a signed logout_token with a broker sid. Revokes associated local sessions and handoffs."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns settings without secrets."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/admin/sso/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections."
         }
       ]
     }

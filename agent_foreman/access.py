@@ -195,7 +195,7 @@ def _users(s, users, caller, method, parts, data, base, token, now):
         if method == "DELETE":
             delete_user(users, key)
             s["users"].pop(key, None)
-            for name in ("mfa_sessions", "mfa_challenges"):
+            for name in ("mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"):
                 s[name] = {k: v for k, v in s.get(name, {}).items() if v["user"] != key}
             return {"ok": True}
     if (method, rest) == ("POST", ["token"]):
