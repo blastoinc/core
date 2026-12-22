@@ -82,7 +82,8 @@ def snapshot(runner):
         "max_jobs": runner.config.max_jobs,
         "paused": (runner.state.root / "STOP").exists(),
         "jobs": [asdict(j) for j in jobs],
-        "counts": {key: counts[key] for key in ("waiting", "running", "review", "needs_human", "blocked")},
+        "counts": {key: counts[key] for key in (
+            "waiting", "running", "review", "needs_human", "blocked", "paused", "stopped")},
     }
 
 
@@ -180,7 +181,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                 except OSError:
                     return
             match = re.fullmatch(r"/api/jobs/([a-zA-Z0-9][\w.-]*)", path, re.ASCII)
-            if match and (job := runner.state.load(match[1])):
+            if match and (job := runner.state.load(match[1])) and job.status != "deleted":
                 directory = runner.state.job_dir(job.task_id)
                 return self.send(dict(**asdict(job), **artifacts(directory), events=recent(directory)))
             self.send_error(404)
@@ -204,6 +205,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     control(runner, data["action"])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/answer", path):
                     human.answer(runner.state, match[1], data.get("answer"))
+                elif match := re.fullmatch(r"/api/jobs/([^/]+)/(pause|resume|stop|delete)", path):
+                    runner.state.control(match[1], match[2])
                 else:
                     return self.send_error(404)
                 self.send({"ok": True})
@@ -270,7 +273,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
 <small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
 <section id="work"><main><aside><h2 id="listTitle">Workers</h2><div id="jobs"></div></aside>
-<article><h2 id="title">Select a job</h2><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
+<article><h2 id="title">Select a job</h2><div class="row" id="actions"></div><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <form hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
 <h3>Live activity</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
 <section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
@@ -318,7 +321,8 @@ const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, lastRefresh=0, lastJob=''
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
-const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
+const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
+const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?'☀ Light':'☾ Dark'}
 theme(localStorage.theme?localStorage.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)
@@ -349,12 +353,20 @@ Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   if(i===5)await settings()
   await refresh()
 })
+async function control(id,action,status){
+  const warning=action==='delete'?'Delete '+id+' and its saved output? Tasks that depend on it will stay queued.':
+    status==='running'?'Interrupt '+id+'? The current attempt will be lost.':''
+  if(warning&&!confirm(warning))return
+  await api('jobs/'+id+'/'+action,{})
+  if(action==='delete'&&selected===id)selected=''
+  await refresh()
+}
 async function inspect(id){
   selected=id
   if(!id){
     lastJob=""
     $('title').textContent='No jobs here yet'
-    for(const key of ['activity','artifact','promptText'])$(key).replaceChildren()
+    for(const key of ['actions','activity','artifact','promptText'])$(key).replaceChildren()
     form.hidden=$('thinking').hidden=true
     return
   }
@@ -364,6 +376,9 @@ async function inspect(id){
   if(serialized===lastJob)return
   lastJob=serialized
   $('title').textContent=[id,j.repo,labels[j.status]||j.status].filter(Boolean).join(' · ')
+  $('actions').replaceChildren()
+  for(const action of [...taskActions[j.status]||[],'delete'])
+    add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt
   const log=$('activity'), open=Array.from(log.children,x=>x.open)

@@ -148,9 +148,10 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 | `plan` | Previews local routing | Same local preview |
 | `plan-specs --execute` | Writes a validated task list locally | Also syncs planning job status and events |
 | `run --execute` | Runs local worktrees and saves artifacts | Also syncs progress and artifact previews |
-| `watch --execute` | Polls tasks locally | Also receives answers, pause/resume and concurrency changes |
+| `watch --execute` | Polls tasks locally | Also receives answers, queue and task controls, and concurrency changes |
 | `coordinate --execute` | Runs tasks, reviews and tests locally | Also syncs job results |
 | `answer` | Saves an answer for the next pass | Also syncs job state |
+| `pause`, `resume`, `stop`, `delete` | Controls one local task | Also syncs job state |
 | `ui` | Serves the local dashboard on loopback | Also syncs local jobs while open |
 | `status` | Reads local job records | Same local records |
 | `update` | Checks GitHub or reinstalls via pip | Same direct GitHub access |
@@ -238,6 +239,36 @@ enters `needs_human` and releases its provider slot. Other jobs continue. An opt
 Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
+
+### Pause, stop or delete one task
+
+Select a task in either dashboard and use its buttons, or use the command line for local
+queues. The commands work while `watch` or `run` is active in another terminal.
+
+```sh
+agent-foreman pause BLASTO-001
+agent-foreman resume BLASTO-001
+agent-foreman stop BLASTO-001
+agent-foreman delete BLASTO-001
+```
+
+| Action | Applies to | Effect |
+| --- | --- | --- |
+| Pause | waiting, running | Holds the task until you resume it. Also holds a `watch` rollover |
+| Resume | paused, stopped | Returns the task to `waiting` |
+| Stop | waiting, running, paused, needs_human | Cancels the task and keeps its record. Does not hold a rollover |
+| Delete | any | Cancels the task and removes its record, logs, patch and report |
+
+- Pausing or stopping a running task kills its agent and discards that attempt. Resuming
+  starts again in a fresh worktree. A request to an HTTP provider finishes in the
+  background first and its result is discarded.
+- Tasks that depend on a paused, stopped or deleted task stay `waiting`.
+- A deleted local task leaves a small `job.json` marker so that a task list which still
+  contains it does not run it again. Edit the prompt or remove the job directory to run it.
+  Tasks already produced by a deleted plan keep running. Deleting does not close a PR.
+- A local task can be controlled once it has a job record, as listed by `agent-foreman status`.
+- With legacy watch sync, actions reach the worker on its next heartbeat. Update the
+  worker first: older versions ignore them.
 
 ## Coordinator
 
@@ -336,6 +367,8 @@ Both servers expose GET `/api/state`, `/api/jobs/:id`, `/api/events` and JSON PO
 `/api/jobs/:id/answer` with `{"answer":"CSV"}` or `/api/control` with
 `{"action":"pause"}` or `{"action":"resume"}`. The remote endpoint also accepts
 `{"action":"max_jobs","max_jobs":2}` to adjust the live scheduling cap.
+For one task, POST `{}` to `/api/jobs/:id/pause`, `/resume`, `/stop` or `/delete`. An action
+that does not apply to the task's current status returns 400.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
 on their next sync.
 
@@ -436,7 +469,7 @@ retried with exponential backoff, up to 5 minutes. A hook's stdout is discarded.
 stays `waiting` and is tried again after the poll interval, or sooner if a cooldown ends.
 
 **Rollover.** The task list's SHA-256 is recorded in `daemon.json`. Once it changes and the current queue
-has no waiting or running jobs, unanswered questions or tracked open PRs, the state directory is renamed to
+has no waiting, running or paused jobs, unanswered questions or tracked open PRs, the state directory is renamed to
 `<state_dir>-archive-<UTC timestamp>` and the new list starts right away. Until then the old list
 is finished first, even across restarts.
 
@@ -479,6 +512,8 @@ resolved against the target repository.
 | `review` | An agent succeeded; read the patch (or the log if nothing changed) | Skips it |
 | `needs_human` | Waiting for an answer | Skips it |
 | `blocked` | No provider succeeded and at least one failed with a real error | Skips it |
+| `paused` | Held by you | Skips it until resumed |
+| `stopped` | Cancelled by you | Skips it until resumed or its prompt is edited |
 
 To retry a blocked task, edit its prompt or delete its job directory. Do not run two queues
 against the same state directory at once.

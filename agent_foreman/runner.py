@@ -1,12 +1,14 @@
 """Queue execution in isolated git worktrees with persistent JSON state."""
 
+import fcntl
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import events, human, planner
-from .models import JobRecord, ProviderResult, QueueConfig, Task, _check_name
+from .models import HELD, JobRecord, ProviderResult, QueueConfig, Task, _check_name, transition
 from .providers import ProviderRegistry
 from .router import QuotaGate, TaskRouter
 
@@ -49,8 +51,66 @@ class StateStore:
         return JobRecord(**json.loads(path.read_text(encoding="utf-8")))
 
     def save(self, record: JobRecord) -> None:
+        """Save a record, unless a person paused, stopped or deleted the task meanwhile.
+
+        Their decision wins: record.status is changed to it, and results are not kept
+        for a deleted task.
+        """
+        with self._lock():
+            if held := self.held(record):
+                record.status, record.error = held, None
+                if held == "deleted":
+                    self._purge(record.task_id)
+                    return
+            self._write(record)
+
+    def held(self, record: JobRecord) -> str | None:
+        """Return the status a person gave this task, if that keeps it from running."""
+        disk = self.load(record.task_id)
+        # A task whose prompt was edited is new work, so an old hold does not apply to it.
+        if disk and disk.status in HELD and (disk.prompt, disk.kind) == (record.prompt, record.kind):
+            return disk.status
+        return None
+
+    def control(self, task_id: str, action: str) -> JobRecord:
+        """Pause, resume, stop or delete one task, even while another process runs it."""
+        missing = f"no recorded job for task {task_id}"
+        if self.load(task_id) is None:
+            raise ValueError(missing)
+        with self._lock():
+            record = self.load(task_id)
+            if record is None or record.status == "deleted":
+                raise ValueError(missing)
+            status = transition(action, record.status)
+            if status == "deleted":
+                record = JobRecord(task_id, record.stream, record.prompt, kind=record.kind)
+            record.status, record.error = status, None
+            self._write(record)
+            if status == "deleted":
+                self._purge(task_id)
+        return record
+
+    def _write(self, record: JobRecord) -> None:
         record.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.write_json(self.job_dir(record.task_id) / "job.json", asdict(record))
+
+    def _purge(self, task_id: str) -> None:
+        """Remove a deleted task's output, except a plan's tasks, which are jobs of their own."""
+        for path in self.job_dir(task_id).iterdir():
+            if path.name in ("job.json", "tasks.json"):
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
+    @contextmanager
+    def _lock(self) -> Iterator[None]:
+        """Serialize record updates between threads and processes. Not reentrant."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        with (self.root / "state.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def write_json(self, path: Path, data: dict[str, Any]) -> None:
         """Atomically write a file below the state directory."""
@@ -64,7 +124,42 @@ class StateStore:
 
     def all(self) -> list[JobRecord]:
         paths = sorted((self.root / "jobs").glob("*/job.json"))
-        return [record for path in paths if (record := self.load(path.parent.name))]
+        records = [record for path in paths if (record := self.load(path.parent.name))]
+        return [record for record in records if record.status != "deleted"]
+
+
+class _TaskCancel(threading.Event):
+    """Set when the whole run is cancelled or when a person holds this one task."""
+
+    _POLL_S = 0.2
+
+    def __init__(self, parent: threading.Event, held: Callable[[], object]) -> None:
+        super().__init__()
+        self._parent = parent
+        self._held = held
+        self._next_check = 0.0
+
+    def is_set(self) -> bool:
+        if not super().is_set():
+            if self._parent.is_set():
+                self.set()
+            elif time.monotonic() >= self._next_check:
+                self._next_check = time.monotonic() + self._POLL_S
+                try:
+                    if self._held():
+                        self.set()
+                except (OSError, ValueError):
+                    pass  # unreadable state is reported when the record is saved
+        return super().is_set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            left = self._POLL_S if deadline is None else deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(left, self._POLL_S))
+        return True
 
 
 class QueueRunner:
@@ -89,14 +184,15 @@ class QueueRunner:
         self._git_lock = threading.Lock()  # worktree add/remove touch shared metadata
 
     def pending(self, tasks: list[Task], limit: int | None = None) -> list[Task]:
-        """Return tasks still to run: new, waiting, or blocked with an edited prompt."""
+        """Return tasks still to run: new, waiting, or with an edited prompt after
+        being blocked, stopped or deleted."""
         pending = []
         for task in tasks:
             if any(not (dep := self.state.load(key)) or dep.status != "review" for key in task.depends_on):
                 continue
             record = self.state.load(task.id)
             changed = record is not None and (record.prompt, record.kind) != (task.prompt, task.kind)
-            if changed and record.status != "blocked":
+            if changed and record.status not in ("blocked", "stopped", "deleted"):
                 raise ValueError(
                     f"task {task.id} already has a result for a different prompt; "
                     "give the new task its own id or use another state_dir"
@@ -168,6 +264,7 @@ class QueueRunner:
         if previous and previous.prompt == task.prompt:
             record.human_question = previous.human_question
             record.human_answer = previous.human_answer
+        cancel = _TaskCancel(cancel, lambda: self.state.held(record))
         tried: list[str] = []
         try:
             while name := self.router.acquire(task, tried, cancel, reserved, provider=provider):
@@ -191,6 +288,8 @@ class QueueRunner:
             record.status = "waiting" if cancel.is_set() else "blocked"
             record.error = f"{type(exc).__name__}: {exc}"
         self.state.save(record)
+        if record.status == "deleted":
+            return record
         if record.provider:
             emit = events.event_sink(self.state.job_dir(task.id), task.id, record.provider)
             emit("error" if record.error else "result", record.error or record.status)
@@ -217,6 +316,10 @@ class QueueRunner:
         record.provider = name
         record.status = "running"
         self.state.save(record)
+        if record.status != "running":  # held just before it started
+            record.status = "waiting"
+            cancel.set()
+            return ProviderResult(ok=False, error="cancelled")
         emit = events.event_sink(job_dir, task.id, name)
         emit("status", "running")
         prompt = task.prompt

@@ -46,6 +46,17 @@ const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "str
 const valid = (condition: unknown) => {
   if (!condition) throw Error("invalid")
 }
+// Per-task controls: statuses each action applies to, and the result. Keep in sync with models.py.
+const actions: Record<string, { from: string[]; to: string }> = {
+  pause: { from: ["waiting", "running"], to: "paused" },
+  resume: { from: ["paused", "stopped"], to: "waiting" },
+  stop: { from: ["waiting", "running", "paused", "needs_human"], to: "stopped" },
+}
+export function transition(action: string, status: string) {
+  if (action === "delete") return "deleted"
+  valid(actions[action].from.includes(status))
+  return actions[action].to
+}
 const fail = (status: number) => Response.json({ error: "Request rejected" }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
 function validate(c: Data) {
@@ -456,11 +467,23 @@ export class Fleet {
         jobs: [...legacy.jobs, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
-    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|pause|resume|stop|delete))?$/)
     if (match && Object.hasOwn(jobs, match[1])) {
       const j = jobs[match[1]]
       if (method === "GET") return json(j)
-      valid(method === "POST" && match[2] && j.status === "needs_human" && d.answer.trim())
+      valid(method === "POST" && match[2])
+      if (match[2] !== "answer") {
+        const status = transition(match[2], j.status)
+        if (status === "deleted") {
+          delete jobs[match[1]]
+          return json({ ok: true })
+        }
+        if (j.status === "needs_human") delete j.human_answer // it was to another question
+        release(j) // the worker sees its lease is gone and kills the agent
+        Object.assign(j, { status, error: null })
+        return json({ ok: true })
+      }
+      valid(j.status === "needs_human" && d.answer.trim())
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })
     }

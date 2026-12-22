@@ -76,6 +76,13 @@ class ControlPlane:
                 control(self.runner, command["action"], command.get("max_jobs"))
                 if "id" in command:
                     self.ack.append(command["id"])
+            for item in result.get("tasks", []):
+                try:
+                    self.runner.state.control(item["task_id"], item["action"])
+                except ValueError as exc:  # e.g. it finished first, or this is a redelivery
+                    logging.warning("Ignored task command: %s", exc)
+                if "id" in item:
+                    self.ack.append(item["id"])
             self.offsets.update(offsets)
             self.failures = 0
             return True

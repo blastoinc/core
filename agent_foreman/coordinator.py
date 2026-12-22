@@ -22,8 +22,12 @@ class Coordinator:
         expanded = list(tasks)
         for task in tasks:
             record = self.state.load(task.id)
-            if task.kind == "plan" and record and record.status == "review":
-                expanded.extend(load_tasks(self.state.job_dir(task.id) / "tasks.json"))
+            path = self.state.job_dir(task.id) / "tasks.json"
+            # Deleting a finished plan does not delete the tasks it already produced.
+            if task.kind == "plan" and record and (
+                record.status == "review" or (record.status == "deleted" and path.exists())
+            ):
+                expanded.extend(load_tasks(path))
         if len({t.id for t in expanded}) != len(expanded):
             raise ValueError("duplicate task id across plans")
         return expanded
