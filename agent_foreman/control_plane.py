@@ -8,8 +8,9 @@ import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import asdict
 from socket import gethostname
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import USER_AGENT
 from .browser import Refused
@@ -27,7 +28,7 @@ def fetch_node_secrets(api, job):
     return api("nodes/secrets", lease)["env"]
 
 
-def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None):
+def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
     """Serve /api/browser/sessions* without holding the fleet lock, because browsers can be slow.
 
     Return a status and a JSON object, or an iterator of frames for a server-sent event stream.
@@ -39,7 +40,7 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
     token = params.get("view_token", "") if method == "GET" and verb == "stream" else ""
     if not token or not sessions.may_view(key, token):
         token = ""
-        fleet.authorize(auth, cookies, assertion)
+        fleet.authorize(auth, cookies, assertion, method, path, mfa)
         if method != "GET" and not auth.startswith("Bearer ") and origin != base.rstrip("/"):
             return 403, {}
     if not match:
@@ -196,3 +197,31 @@ def syncing(runner):
         thread.join(timeout=6)
         if not thread.is_alive():
             client.sync()
+
+
+def workspace_request(manager, method, url, data):
+    parts = urlsplit(url)
+    path = parts.path.split("/")[3:]
+    manager.sweep()
+    if not path:
+        if method == "GET":
+            query = parse_qs(parts.query)
+            filters = {k: query[k][0] for k in ("worker_id", "project_id", "status") if k in query}
+            return 200, {"workspaces": [asdict(w) for w in manager.list(**filters)]}
+        if method == "POST":
+            return 200, asdict(manager.create(**data))
+    try:
+        match method, path:
+            case "GET", [key]:
+                return 200, asdict(manager.get(key))
+            case "DELETE", [key]:
+                manager.destroy(key)
+                return 200, {"ok": True}
+            case "POST", [key, "exec"]:
+                return 200, manager.exec(key, **data)
+            case "POST", [key, "reset"]:
+                operation = manager.snapshot if data.get("snapshot") else manager.reset
+                return 200, asdict(operation(key))
+    except KeyError:
+        pass
+    return 404, {}

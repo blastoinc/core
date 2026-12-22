@@ -21,22 +21,24 @@ import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, voice
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
-from .auto import tier_models
+from .auto import describe, tier_models
 from .human import now as timestamp
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
     transition, with_additions,
 )
+from .toolchains import advertisement, discover_toolchains, matches, registry
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
+from .rbac import has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 
@@ -117,6 +119,7 @@ def validate(cfg):
         "quota_cooldown_s",
         "rate_limit_cooldown_s",
         "router",
+        "voice_models",
     }:
         raise ValueError("unsupported global setting")
     for name, spec in cfg["providers"].items():
@@ -370,7 +373,9 @@ def _version(text):
 def meets(node, needs):
     """Tell whether a worker has what a job requires. Keep in sync with cloudflare/src/routing.ts."""
     capabilities = node.get("capabilities", {})
-    tools, features = capabilities.get("toolchains", {}), set(capabilities.get("features", []))
+    tools = {name: node.get("toolchain_versions", {}).get(name, "") for name in node.get("toolchains", [])}
+    tools.update(capabilities.get("toolchains", {}))
+    features = set(capabilities.get("features", []))
     known = {capabilities.get("os"), capabilities.get("arch"), *features, *tools, *node.get("labels", [])}
     required = needs.get("required_toolchains") or {}
     minimums = required if isinstance(required, dict) else dict.fromkeys(required, "")
@@ -423,18 +428,19 @@ class Fleet:
         return state, {name: node for name, node in state.get("nodes", {}).items()
                        if node_status(node, now, self.ttl) == "online"}
 
-    def authorize(self, auth, cookies, assertion=""):
-        """Require the signed-in owner, the admin token, or the owner's API token."""
-        owner = self.peek().get("owner")
+    def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa=""):
+        """Require the signed-in owner, an API token of the owner, or a user with the permissions needed."""
+        state = self.peek()
+        owner = state.get("owner")
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        if admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()):
-            return
-        if owner and owner.get("token") and auth.startswith("Bearer ") and \
-                hmac.compare_digest(owner["token"], digest(auth[7:])):
-            return
-        if not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion):
-            return
-        raise Denied()
+        service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        if owner and owner.get("token") and auth.startswith("Bearer "):
+            service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
+        session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
+        caller = access.identify(state, auth, service, session)
+        if not caller:
+            raise Denied()
+        access.authorize(state, caller, method, path, "default", access.session_token(mfa, cookies), time.time())
 
     @contextlib.contextmanager
     def _lock(self):
@@ -456,7 +462,7 @@ class Fleet:
             finally:
                 _held.depth = 0
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
@@ -471,7 +477,7 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin)
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -495,7 +501,7 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -514,14 +520,22 @@ class Fleet:
             return "github" if owner["github"] else "login"
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, {}, ""
-        privileged = bearer or signed
+        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path)
+        caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
+        # An OAuth callback is bound to the authorized request that started it.
+        if caller and not (oauth and oauth[2] == "callback"):
+            verified = access.session_token(mfa, cookies)
+            access.authorize(s, caller, method, path, pid, verified, now)
+            if access.handles(path):
+                return access.handle(s, caller, method, path, data, base, verified, now)
+        privileged = bool(caller)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
-        if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
+        if oauth:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
             )
-        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -593,9 +607,20 @@ class Fleet:
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
         project, jobs = projects[pid], queues[pid]
+
+        def readable(key):
+            return not caller or has_permission(caller.user, "project:read", key)
+
         if path == "/api/projects" and method == "GET":
             choices = {n: {"type": p.get("type", n), "model": p.get("model")} for n, p in configured.items()}
-            return {"projects": list(projects.values()), "active_project": pid, "providers": choices}
+            return {"projects": [p for key, p in projects.items() if readable(key)], "active_project": pid,
+                    "providers": choices}
+        if path == "/api/voice-models" and method in ("GET", "PUT"):
+            settings = s["config"].get("voice_models")
+            if method == "PUT":
+                settings = voice.update(settings, data)
+                s.update(config={**s["config"], "voice_models": settings}, config_version=s["config_version"] + 1)
+            return voice.resolve(settings)
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         for j in all_jobs:
             migrate_result_model(j)
@@ -610,7 +635,11 @@ class Fleet:
                 cfg = data.get("config", data)
                 validate(cfg)
                 s.update(config=cfg, config_version=s["config_version"] + 1)
-            return {"config": s["config"], "config_version": s["config_version"]}
+            cfg = s["config"]
+            if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
+                # Only automatic routing uses voice models, and older workers reject settings they do not know.
+                cfg = {k: v for k, v in cfg.items() if k != "voice_models"}
+            return {"config": cfg, "config_version": s["config_version"]}
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
@@ -628,7 +657,7 @@ class Fleet:
                 raise Conflict()
             s.setdefault("reviews", {})[pid] = entries
             return {"ok": True, "count": len(updated), "items": updated}
-        if method == "GET" and path in ("/api/state", "/api/nodes", "/api/workers"):
+        if method == "GET" and path in ("/api/state", "/api/nodes", "/api/workers", "/api/toolchains"):
             listing = []
             metrics = {}
             sessions = BrowserSessions(self.root).loads()
@@ -639,7 +668,7 @@ class Fleet:
                     | {"project": j.get("project", "default")}
                     | ({"title": j["title"]} if j.get("project", "default") == pid else {})
                     for j in running
-                    if j["node_id"] == name
+                    if j["node_id"] == name and readable(j.get("project", "default"))
                 ]
                 listing.append(dict(
                     node, status=node_status(node, now, self.ttl), active_leases=leases,
@@ -651,10 +680,17 @@ class Fleet:
                     metrics[name + "/" + p] = dict(
                         m, cooldown_remaining_s=max(0, m.get("cooldown_remaining_s", 0) - age)
                     )
+            if path == "/api/toolchains":
+                required = parse_qs(query).get("required", [""])[0].split(",")
+                required = [v.strip() for v in required if v.strip()]
+                capable = [n for n in listing if matches(n, required)]
+                return dict(toolchains=list(registry.profiles.values()), workers=listing, matches=capable,
+                            fallback_image=None if capable else registry.fallback_image(required))
             if path == "/api/nodes":
                 return {"nodes": listing}
             if path == "/api/workers":
                 return {"workers": [dict(node, worker_id=node["node_id"]) for node in listing]}
+            config = queue_config(s)
             return {
                 "project": pid,
                 "nodes": listing,
@@ -662,7 +698,7 @@ class Fleet:
                 "reviews": entries,
                 "jobs": [
                     {k: v for k, v in reviews.present(j, pid, entries).items()
-                     if k not in ("events", "patch", "report", "tasks")}
+                     if k not in ("events", "patch", "report", "tasks")} | {"resolved": resolved_route(config, j)}
                     for j in jobs.values()
                 ],
             }
@@ -670,7 +706,7 @@ class Fleet:
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return reviews.present(j, pid, entries)
+                return reviews.present(j, pid, entries) | {"resolved": resolved_route(queue_config(s), j)}
             if method != "POST" or not match[2]:
                 raise ValueError()
             if match[2] == "append":
@@ -743,6 +779,7 @@ class Fleet:
                         "title": data.get("title"),
                         "kind": data.get("kind", "code"),
                         "difficulty": data.get("difficulty", "auto"),
+                        "work_type": data.get("work_type", "auto"),
                     }
                 ],
             ):
@@ -771,7 +808,11 @@ class Fleet:
                     labels=data.get("labels", []),
                     project=pid,
                 )
-            return {"task_ids": [task.id for task in tasks]}
+            config = queue_config(s)
+            return {
+                "task_ids": [task.id for task in tasks],
+                "routes": [{"task_id": task.id, **(resolved_route(config, jobs[task.id]) or {})} for task in tasks],
+            }
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
@@ -816,6 +857,7 @@ class Fleet:
                 )
                 if k in data
             } | report | {"max_concurrency": capacity}
+            node.update(advertisement(data))
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
             nodes[node_id] = dict(node, node_id=node_id, last_heartbeat=now)
@@ -829,6 +871,7 @@ class Fleet:
             node["provider_metrics"] = data["provider_metrics"]
         own = [j for j in running if j["node_id"] == node_id]
         if worker[2] == "heartbeat":
+            node.update(advertisement(data))
             for j in own:
                 if j["lease_id"] in data.get("lease_ids", [data.get("lease_id")]):
                     j["lease_expires_at"] = now + self.ttl
@@ -855,6 +898,10 @@ class Fleet:
                 def can_run(worker_node, j):
                     if not set(j["labels"]) <= set(worker_node.get("labels", [])) or not meets(worker_node, j):
                         return False
+                    if j.get("required_toolchains"):
+                        slots = worker_node.get("workspace_slots", worker_node.get("max_concurrency", 1))
+                        if max(loads[worker_node["node_id"]], worker_node.get("active_workspaces", 0)) >= slots:
+                            return False
                     if j["repo"] and j["repo"] != worker_node.get("repo"):
                         return False
                     task = task_from(j)
@@ -938,6 +985,8 @@ class Fleet:
         )
         # What ran, kept apart from the job's own pick so that a retry still honors the pick.
         j.update(result_provider=data.get("provider"), result_model=data.get("model"))
+        ran = data.get("resolved")
+        j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
         release(j)
         return {"ok": True}
 
@@ -953,6 +1002,33 @@ def resolve_pick(*levels):
         if level.get("provider"):
             return level["provider"], model
     return None, model
+
+
+RESOLVED = ("provider", "model", "family", "speed", "work_type")
+
+
+def queue_config(s):
+    """Return the shared settings, or None if this version cannot read them."""
+    try:
+        return QueueConfig.from_dict(s["config"])
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def resolved_route(config, job):
+    """Return the model, family and speed that ran, or that the first choice would run with."""
+    if job.get("resolved"):
+        return job["resolved"]
+    if not config:
+        return None
+    try:
+        task, router = task_from(job), TaskRouter(config)
+        if name := job.get("result_provider"):
+            return describe(replace(config.providers[name], model=job.get("result_model")), task)
+        names = router.preview(task)
+        return router.resolve(names[0], task) if names else None
+    except (ValueError, KeyError, TypeError):  # e.g. a provider removed since
+        return None
 
 
 def migrate_result_model(job):
@@ -1025,9 +1101,11 @@ class Worker:
         repo = None
         with contextlib.suppress(GitError, OSError):
             repo = github_repo(runner.repo)
+        self.capabilities = discover_toolchains(cfg.max_jobs, len(self.active))
         self.api(
             "nodes/register",
             {
+                **self.capabilities,
                 "node_id": self.name,
                 "hostname": socket.gethostname(),
                 "repo": repo,
@@ -1081,6 +1159,7 @@ class Worker:
             model=record.model,
             attempts=record.attempts,
             routing_reason=record.routing_reason,
+            resolved=record.resolved,
             duration_s=record.duration_s,
             error=record.error,
             human_question=record.human_question,
@@ -1112,8 +1191,8 @@ class Worker:
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
         hb = self.api(
             self.prefix + "heartbeat",
-            {"lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics,
-             **self.report(self.runner)},
+            {**self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
+             "lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
         )
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:

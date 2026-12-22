@@ -1,4 +1,6 @@
-import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { Access, MFA_COOKIE } from "./access"
+import { account, cookie, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
@@ -49,6 +51,7 @@ export class ForemanState extends DurableObject<Env> {
   private updater: Updater
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   private synced = new Map<string, Record<string, unknown>>()
+  private access: Access
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
@@ -58,6 +61,7 @@ export class ForemanState extends DurableObject<Env> {
     this.fleet = new Fleet(this.sql, env)
     this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
+    this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
 
@@ -244,7 +248,11 @@ export class ForemanState extends DurableObject<Env> {
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/") && !path.startsWith("/api/auth/")
       const signed = !apiClient && await signedIn(owner, request)
-      const admin = signed || bearer
+      const mfaToken = request.headers.get("X-Foreman-MFA") || cookie(request, MFA_COOKIE)
+      const verified = mfaToken ? await hash(mfaToken) : ""
+      const caller = this.access.identify(token && digest, bearer, signed)
+      // authorize() below limits what each caller may do.
+      const admin = !!caller
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
@@ -261,10 +269,15 @@ export class ForemanState extends DurableObject<Env> {
       if (get && path === "/api/capabilities") return reply({ service: "core", capabilities: CORE_CAPABILITIES })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
+      const pid = url.searchParams.get("project") || body.project || "default"
+      if (caller && !oauthCallback && path.startsWith("/api/")) {
+        this.access.authorize(caller, request.method, path, pid, verified)
+        if (Access.handles(path))
+          return await this.access.handle(caller, request.method, path, body, url.origin, verified)
+      }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
-      const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
@@ -298,9 +311,12 @@ export class ForemanState extends DurableObject<Env> {
           digest,
           path === "/api/state" ? this.snapshot(prefix) :
             path === "/api/workers" ? { workers: [...this.synced.values()] } : {},
+          caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
+      if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.env.FOREMAN_WORKSPACE_EXECUTOR)
+        return await this.executeWorkspace(res, this.env.FOREMAN_WORKSPACE_EXECUTOR)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
@@ -311,10 +327,33 @@ export class ForemanState extends DurableObject<Env> {
       if (res && (!res.ok || path !== "/api/control")) return res
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
-    } catch {
+    } catch (e) {
+      if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
       const failure = { error: "Invalid request or upstream failure" }
       return contract ? reply(failure, 400) : Response.json(failure, { status: 400 })
     }
+  }
+
+  private async executeWorkspace(response: Response, executor: Fetcher) {
+    const record = await response.json<Record<string, any>>()
+    const start = Date.now()
+    let result
+    try {
+      const reply = await executor.fetch("https://workspace/exec", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
+        signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
+      })
+      const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
+      if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
+        throw Error("Invalid executor response")
+      result = { status: "completed", exit_code, stdout, stderr }
+    } catch {
+      result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
+    }
+    delete record.env
+    Object.assign(result, { duration_ms: Date.now() - start })
+    this.ctx.storage.transactionSync(() => this.fleet.finishCommand(record.workspace_id, record.id, result))
+    return Response.json({ ...record, ...result })
   }
 
   private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any) {

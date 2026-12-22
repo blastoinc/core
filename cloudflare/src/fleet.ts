@@ -1,10 +1,13 @@
+import { advertisement, matches, registry } from "./toolchains"
+import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
-import { isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport } from "./routing"
+import { WORK_TYPES, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport } from "./routing"
 import { taskTitle } from "./titles"
+import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
@@ -82,11 +85,12 @@ function validate(c: Data) {
   })
   valid(
     Object.keys(c).every((k) =>
-      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router"
+      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router voice_models"
         .split(" ")
         .includes(k),
     ),
   )
+  resolveVoice(c.voice_models)
   valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
   const router = c.router === undefined ? {} : c.router
   valid(router !== null && typeof router === "object" && !Array.isArray(router) &&
@@ -165,6 +169,15 @@ function validate(c: Data) {
   for (const key of ["auto_pr", "auto_merge", "fix_on_ci_failure"])
     valid(co[key] === undefined || typeof co[key] === "boolean")
   for (const n of [c.planner_provider, co.reviewer_provider]) valid(!n || Object.hasOwn(c.providers, n))
+}
+const voiceSettings = (c: Data) => c.voice_models ? resolveVoice(c.voice_models) : null
+// The model, family and speed that ran or would run. Null for jobs whose provider is no longer configured.
+const resolved = (c: Data, j: Data) => {
+  try {
+    return resolveRoute(c, j, voiceSettings(c))
+  } catch {
+    return null
+  }
 }
 function release(j: Data) {
   delete j.lease_id
@@ -462,6 +475,14 @@ export class Fleet {
       s.queues = { default: s.jobs }
       delete s.jobs
     }
+    // Earlier workers stored affinity IDs under the same key as workspace records.
+    for (const [id, value] of Object.entries(s.workspaces ?? {})) {
+      if (typeof value === "string") {
+        s.workspaceHomes ??= {}
+        s.workspaceHomes[id] = value
+        delete s.workspaces[id]
+      }
+    }
     return { before, s }
   }
 
@@ -475,7 +496,11 @@ export class Fleet {
     this.restore(s)
     const now = Date.now() / 1000
     const nodes = Object.values<Data>(s.nodes).filter((n) => nodeStatus(n, now, this.ttl()) === "online")
-    return { nodes, workspaces: (s.workspaces ?? {}) as Record<string, string> }
+    return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
+  }
+
+  projects(): Data {
+    return this.read().s.projects
   }
 
   ensureProject(id: string) {
@@ -490,11 +515,12 @@ export class Fleet {
     }
   }
 
-  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
+    readable: (project: string) => boolean = () => true) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
-    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy, readable)
     if (method === "GET" || url.pathname === "/api/nodes/secrets") return response
     if (heartbeat && response?.ok) {
       const now = Date.now() / 1000
@@ -502,7 +528,7 @@ export class Fleet {
       const n = s.nodes[name]
       if (n) {
         const { last_heartbeat, provider_metrics, capabilities, telemetry } = n
-        this.live.set(name, { last_heartbeat, provider_metrics, capabilities, telemetry })
+        this.live.set(name, { ...advertisement(n), last_heartbeat, provider_metrics, capabilities, telemetry })
       }
       for (const queue of Object.values<Data>(s.queues ?? {}))
         for (const j of Object.values<Data>(queue))
@@ -526,6 +552,14 @@ export class Fleet {
     return response
   }
 
+  finishCommand(id: string, command: string, result: Data) {
+    const { s } = this.read()
+    const record = s.workspaces?.[id]?.commands.find((r: Data) => r.id === command)
+    if (!record) return
+    Object.assign(record, result)
+    this.write(JSON.stringify(s))
+  }
+
   private write(after: string) {
     this.sql.exec("DELETE FROM fleet")
     let part = 0
@@ -542,6 +576,7 @@ export class Fleet {
     token: string,
     digest: string,
     legacy: Data,
+    readable: (project: string) => boolean,
   ) {
     const path = url.pathname,
       now = Date.now() / 1000,
@@ -578,6 +613,8 @@ export class Fleet {
       )
         return fail(403)
     } else if (!admin) return fail(401)
+    if (admin && /^\/api\/workspaces(\/|$)/.test(path))
+      return new WorkspaceManager(s.workspaces ??= {}).handle(url, method, d)
     const { projects, queues } = s
     const vault = this.connections(worker || register ? token : "")
     if (worker || register) d = vault.redact(d, true)
@@ -602,11 +639,18 @@ export class Fleet {
     valid(safe(pid) && projects[pid])
     if (path === "/api/projects" && method === "GET")
       return visible({
-        projects: Object.values(projects),
+        projects: Object.values<Data>(projects).filter((p) => readable(p.id)),
         active_project: pid,
         providers: Object.fromEntries(Object.entries<Data>(c.providers).map(([n, p]) =>
           [n, { type: p.type ?? n, model: p.model ?? null }])),
       })
+    if (path === "/api/voice-models" && ["GET", "PUT"].includes(method)) {
+      if (method === "PUT") {
+        s.config = { ...c, voice_models: updateVoice(c.voice_models, d) }
+        s.config_version++
+      }
+      return visible(resolveVoice(s.config.voice_models))
+    }
     const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs)
     if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d)
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
@@ -626,9 +670,12 @@ export class Fleet {
         s.config = d.config ?? d
         s.config_version++
       }
-      return visible({ config: s.config, config_version: s.config_version })
+      const { voice_models, ...rest } = s.config
+      // Only automatic routing uses voice models, and older workers reject settings they do not know.
+      const config = admin || s.config.router?.auto_model_selection ? s.config : rest
+      return visible({ config, config_version: s.config_version })
     }
-    if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers"].includes(path)) {
+    if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
       const sessions = sessionLoads(this.get("browser"))
       const listing: Data[] = Object.values<Data>(nodes).map((n) => {
@@ -639,7 +686,7 @@ export class Fleet {
             cooldown_remaining_s: Math.max(0, (m.cooldown_remaining_s ?? 0) - age),
           }
         const active_leases = running
-          .filter((j) => j.node_id === n.node_id)
+          .filter((j) => j.node_id === n.node_id && readable(j.project ?? "default"))
           .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
             ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
         return {
@@ -651,6 +698,12 @@ export class Fleet {
           telemetry: { ...n.telemetry, active_browser_sessions: sessions.get(n.node_id) ?? 0 },
         }
       })
+      if (path === "/api/toolchains") {
+        const required = (url.searchParams.get("required") ?? "").split(",").map(v => v.trim()).filter(Boolean)
+        const capable = listing.filter(n => matches(n, required))
+        return visible({ toolchains: [...registry.profiles.values()], workers: listing, matches: capable,
+          fallback_image: capable.length ? null : registry.fallbackImage(required) ?? null })
+      }
       if (path === "/api/nodes") return visible({ nodes: listing })
       if (path === "/api/workers") {
         const synced = legacy.workers.map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
@@ -671,7 +724,8 @@ export class Fleet {
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
+        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) =>
+          ({ ...rest, resolved: resolved(c, rest) }))],
       })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
@@ -679,7 +733,7 @@ export class Fleet {
       const j = jobs[match[1]]
       if (method === "GET") {
         ensureReview(j, "fleet/" + pid + "/" + j.task_id)
-        return visible(j)
+        return visible({ ...j, resolved: resolved(c, j) })
       }
       if (method === "POST" && match[2] === "append") {
         const text = d.text.trim()
@@ -739,7 +793,8 @@ export class Fleet {
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       const task_ids: string[] = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty,
+        work_type: d.work_type }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -748,6 +803,7 @@ export class Fleet {
           tags = [],
           role = null,
           difficulty = "auto",
+          work_type = "auto",
           depends_on: dependencies = [],
         } = raw
         valid(
@@ -757,6 +813,7 @@ export class Fleet {
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
             ["auto", "low", "medium", "high"].includes(difficulty) &&
+            ["auto", ...WORK_TYPES].includes(work_type) &&
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
@@ -779,6 +836,7 @@ export class Fleet {
           tags,
           role,
           difficulty,
+          work_type,
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
@@ -789,7 +847,7 @@ export class Fleet {
         task_ids.push(id)
       }
       valid(task_ids.length)
-      return json({ task_ids })
+      return json({ task_ids, routes: task_ids.map((task_id) => ({ task_id, ...resolved(c, jobs[task_id]) })) })
     }
     const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
     if (revoke) {
@@ -835,6 +893,7 @@ export class Fleet {
         max_concurrency,
         provider_metrics,
         ...report,
+        ...advertisement(d),
         last_heartbeat: now,
       }
       this.live.delete(name) // buffered heartbeats describe the previous registration
@@ -847,6 +906,7 @@ export class Fleet {
     if (d.provider_metrics) n.provider_metrics = d.provider_metrics
     const own = running.filter((j) => j.node_id === name)
     if (worker[2] === "heartbeat") {
+      Object.assign(n, advertisement(d))
       for (const j of own)
         if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
           j.lease_expires_at = now + ttl
@@ -862,6 +922,7 @@ export class Fleet {
       })
     }
     if (worker[2] === "claim") {
+      const voice = voiceSettings(c)
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       const loads = new Map<string, number>()
@@ -869,30 +930,16 @@ export class Fleet {
       const canRun = (n: Data, j: Data) => {
         if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
         if (j.repo && j.repo !== n.repo) return false
-        const rule = c.routes?.find(
-          (r: Data) =>
-            (!r.stream || r.stream === j.stream) &&
-            (!r.role || r.role === j.role) &&
-            (!r.tags?.length || r.tags.some((t: string) => j.tags.includes(t))),
-        )
-        const planner = j.kind === "plan" && c.planner_provider
-        const primary = j.provider || planner
-          ? [j.provider || planner]
-          : rule?.providers ?? c.default_providers ?? Object.keys(c.providers)
-        const pool = [...primary]
-        if (!j.provider) {
-          if (!planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
-          for (const name of primary) {
-            const order = c.providers[name].fallback_order
-            if (Array.isArray(order)) pool.push(...order)
-          }
-        }
+        if (Object.keys(j.required_toolchains ?? {}).length &&
+            Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
+          return false
+        const { pool } = candidates(c, j)
         return pool.some((name) => {
           const p = c.providers[name]
           if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
           const needed = n.requires_env?.[name]
           if (needed && !vault.selected(j.project ?? "default")!.some(a => Object.hasOwn(a.env, needed))) return false
-          const paid = isPaid(name, p, j, !!c.router?.auto_model_selection)
+          const paid = isPaid(name, p, j, !!c.router?.auto_model_selection, voice)
           return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
         })
@@ -904,7 +951,7 @@ export class Fleet {
           const queue = queues[project]
           if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
           if (!canRun(n, j)) continue
-          const homes = s.workspaces ??= {} // workspace -> the worker that last ran it
+          const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           if (isRouted(j)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.
             const ready = Object.values<Data>(nodes).filter((other) =>
@@ -938,6 +985,9 @@ export class Fleet {
     // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider
     job.result_model = d.model ?? null
+    job.resolved = d.resolved && typeof d.resolved === "object" ? Object.fromEntries(
+      ["provider", "model", "family", "speed", "work_type"].filter((k) => k in d.resolved)
+        .map((k) => [k, String(d.resolved[k]).slice(0, 200)])) : null
     ensureReview(job)
     release(job)
     return json({ ok: true })

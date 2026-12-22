@@ -20,7 +20,7 @@ agent-foreman = "agent_foreman.cli:main"
 include = ["agent_foreman*"]
 
 [project.urls]
-Repository = "https://github.com/blasto333/agent-foreman"
+Repository = "https://github.com/blastoinc/core"
 
 [tool.setuptools.package-data]
-agent_foreman = ["catalog.json"]
+agent_foreman = ["catalog.json", "toolchains.json"]
