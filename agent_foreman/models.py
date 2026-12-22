@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +50,19 @@ def check_repo(repo: str) -> None:
         raise ValueError("expected owner/repo")
 
 
+def check_pick(provider: Any, model: Any) -> None:
+    """Validate a provider/model choice; model names only mean something to one provider."""
+    if provider is not None:
+        _check_name("provider", provider)
+    if model is None:
+        return
+    # No leading dash, so a CLI cannot read the model as an option.
+    if not isinstance(model, str) or len(model) > 200 or not re.fullmatch(r"[^\s-]\S*", model):
+        raise ValueError("invalid model")
+    if provider is None:
+        raise ValueError("a model needs a provider")
+
+
 @dataclass(slots=True)
 class Project:
     id: str
@@ -59,9 +72,12 @@ class Project:
     tasks_url: str | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     max_active_tasks: int | None = None  # running fleet tasks across all nodes, None for no cap
+    provider: str | None = None  # default for the project's work
+    model: str | None = None
 
     def __post_init__(self) -> None:
         _check_name("project", self.id)
+        check_pick(self.provider, self.model)
         cap = self.max_active_tasks
         if cap is not None and (type(cap) is not int or cap < 1):
             raise ValueError("max_active_tasks must be a positive integer")
@@ -127,8 +143,15 @@ class Task:
     repo: str | None = None
     depends_on: list[str] = field(default_factory=list)
     title: str | None = field(default=None, compare=False)  # display only, never trigger queue rollover
+    provider: str | None = None  # overrides the routes
+    model: str | None = None  # overrides the provider's configured model
+
+    @property
+    def pick(self) -> str | None:
+        return "/".join(filter(None, (self.provider, self.model))) or None
 
     def __post_init__(self) -> None:
+        check_pick(self.provider, self.model)
         if self.repo is not None:
             check_repo(self.repo)
         _check_dependencies(self.depends_on)
@@ -217,6 +240,12 @@ class ProviderConfig:
             raise ValueError(f"provider {self.name}: command must be a list of arguments")
         if self.max_concurrency < 1 or self.weight <= 0:
             raise ValueError(f"provider {self.name}: max_concurrency and weight must be positive")
+
+    def with_model(self, model: str) -> "ProviderConfig":
+        cost = self.cost
+        if self.type == "openrouter":  # the model decides whether this is billed
+            cost = "free" if model.endswith(":free") else "paid"
+        return replace(self, model=model, cost=cost)
 
 
 @dataclass(slots=True)
@@ -351,8 +380,15 @@ class QueueConfig:
             if (rule.policy or self.policy) not in POLICIES:
                 raise ValueError(f"config: policy must be one of {', '.join(POLICIES)}")
 
-    def permits(self, name: str) -> bool:
+    def resolve(self, name: str, task: Task | None = None) -> ProviderConfig:
+        """Return the provider's settings, with the task's model if it picked this provider."""
         provider = self.providers[name]
+        if task is not None and task.model and task.provider == name:
+            return provider.with_model(task.model)
+        return provider
+
+    def permits(self, name: str, task: Task | None = None) -> bool:
+        provider = self.resolve(name, task)
         return provider.cost != "paid" or (self.allow_paid_fallback and not provider.included_only)
 
     @property
@@ -402,6 +438,7 @@ class JobRecord:
     pr: str | None = None
     base_sha: str | None = None
     pr_head: str | None = None
+    pick: str | None = None  # the task's own provider/model choice, if any
     additions: list[dict[str, Any]] = field(default_factory=list)  # appended while queued
     title: str | None = None
     depends_on: list[str] = field(default_factory=list)

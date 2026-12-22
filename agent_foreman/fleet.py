@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .human import now as timestamp
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, with_additions
+from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -289,12 +290,16 @@ class Fleet:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
         projects, queues = s["projects"], s["queues"]
+        configured = s["config"].get("providers", {})
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if path == "/api/projects" and method == "POST":
             project = Project(
                 data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
+                provider=data.get("provider"), model=data.get("model"),
                 max_active_tasks=data.get("max_active_tasks"),
             )
+            if project.provider and project.provider not in configured:
+                raise ValueError()
             if project.id in projects:
                 raise Conflict()
             queues[project.id] = {}
@@ -302,15 +307,19 @@ class Fleet:
             return projects[project.id]
         if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
             key = update[1]
-            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks"}:
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks", "provider", "model"}:
+                raise ValueError()
+            if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
         project, jobs = projects[pid], queues[pid]
         if path == "/api/projects" and method == "GET":
-            return {"projects": list(projects.values()), "active_project": pid}
+            choices = {n: {"type": p.get("type", n), "model": p.get("model")} for n, p in configured.items()}
+            return {"projects": list(projects.values()), "active_project": pid, "providers": choices}
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         for j in all_jobs:
+            migrate_result_model(j)
             if not j.get("title"):
                 j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
@@ -428,7 +437,7 @@ class Fleet:
             }
         if path == "/api/tasks/submit":
             strings(data.get("labels", []))
-            if data.get("provider") and data["provider"] not in s["config"]["providers"]:
+            if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
             tasks = []
             for raw in data.get(
@@ -445,7 +454,10 @@ class Fleet:
                 fields = {"id": secrets.token_hex(8)} | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
+                fields["provider"], fields["model"] = resolve_pick(raw, data, project)
                 task = Task(**fields)
+                if task.provider and task.provider not in configured:
+                    raise ValueError()
                 if project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
                 tasks.append(task)
@@ -461,7 +473,6 @@ class Fleet:
                     status="waiting",
                     events=[],
                     labels=data.get("labels", []),
-                    provider=data.get("provider"),
                     project=pid,
                 )
             return {"task_ids": [task.id for task in tasks]}
@@ -484,6 +495,7 @@ class Fleet:
             if node_id in nodes and not entry.get("node_id") and not nodes[node_id].get("revoked"):
                 raise Conflict()
             strings(data["providers"])
+            strings(data.get("requires_model", []))
             strings(data.get("labels", []))
             capacity = data.get("max_concurrency", 1)
             if type(capacity) != int or capacity < 1:
@@ -497,6 +509,7 @@ class Fleet:
                     "repo",
                     "version",
                     "providers",
+                    "requires_model",
                     "max_concurrency",
                     "provider_metrics",
                 )
@@ -545,9 +558,11 @@ class Fleet:
                         continue
                     if j["repo"] and j["repo"] != node.get("repo"):
                         continue
-                    pool = [j["provider"]] if j["provider"] else router.preview(task_from(j))
+                    task = task_from(j)
+                    pool = [task.provider] if task.provider else router.preview(task)
                     if not any(
-                        router.config.permits(p) and p in node["providers"]
+                        p in configured and router.config.permits(p, task) and p in node["providers"]
+                        and (p not in node.get("requires_model", []) or (task.provider == p and task.model))
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
                     ):
@@ -591,18 +606,39 @@ class Fleet:
                     "events",
                     "attempts",
                     "duration_s",
-                    "model",
                 )
                 if k in data
             }
         )
-        j["result_provider"] = data.get("provider")
+        # What ran, kept apart from the job's own pick so that a retry still honors the pick.
+        j.update(result_provider=data.get("provider"), result_model=data.get("model"))
         release(j)
         return {"ok": True}
 
 
+def resolve_pick(*levels):
+    """Return (provider, model) from the most specific level that names a provider.
+
+    A more specific level may name only a model, which then replaces the inherited one.
+    """
+    model = None
+    for level in levels:
+        model = model or level.get("model") or None
+        if level.get("provider"):
+            return level["provider"], model
+    return None, model
+
+
+def migrate_result_model(job):
+    # Before model picks, completion wrote the attempted model into model.
+    if job.get("model") and "result_model" not in job and ("result_provider" in job or not job.get("provider")):
+        job["result_model"], job["model"] = job["model"], None
+
+
 def task_from(j):
-    return Task(**{k: j[k] for k in Task.__dataclass_fields__ if k in j})
+    migrate_result_model(j)
+    fields = {k: j[k] for k in Task.__dataclass_fields__ if k in j}
+    return Task(**fields)
 
 
 class Worker:
@@ -636,11 +672,18 @@ class Worker:
             if self.pool:
                 self.pool.shutdown()
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
-        available = [n for n, p in runner.providers.items() if p.check_available()]
+        # HTTP credentials are machine-specific, but a job can supply the model.
+        requires_model = [
+            n for n, p in runner.providers.items()
+            if isinstance(p, OpenAICompatibleProvider) and not p.config.model and p.has_credentials()
+        ]
+        available = [n for n, p in runner.providers.items() if n in requires_model or p.check_available()]
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
         gate = runner.router._gate
-        runner.router._gate = lambda p, t: p.name in available and (not gate or gate(p, t))
+        runner.router._gate = lambda p, t: (
+            p.name in available and (p.name not in requires_model or bool(p.model)) and (not gate or gate(p, t))
+        )
         repo = None
         with contextlib.suppress(GitError, OSError):
             repo = github_repo(runner.repo)
@@ -653,6 +696,7 @@ class Worker:
                 "labels": list(filter(None, self.args.labels.split(","))),
                 "version": __version__,
                 "providers": available,
+                "requires_model": [n for n in requires_model if n in available],
                 "max_concurrency": cfg.max_jobs,
                 "provider_metrics": self.quota,
             },
@@ -685,7 +729,7 @@ class Worker:
                 + job["human_answer"]["answer"]
             )
         sha = runner.resolve_ref()
-        record = runner.run_task(task, sha, cancel, provider=job.get("provider"))
+        record = runner.run_task(task, sha, cancel)
         directory = runner.state.job_dir(task.id)
         result = dict(
             status=record.status,
