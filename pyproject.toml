@@ -13,7 +13,11 @@ license-files = ["LICENSE"]
 authors = [{ name = "Chris Muench" }]
 dependencies = ["cryptography>=41"]
 
+[project.optional-dependencies]
+remote = ["playwright", "Pillow", "PyAutoGUI", "PyWinCtl"]
+
 [project.scripts]
+blasto-display = "agent_foreman.control_plane:remote_worker"
 agent-foreman = "agent_foreman.cli:main"
 
 [tool.setuptools.packages.find]

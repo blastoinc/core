@@ -147,6 +147,49 @@ button:disabled{opacity:.55;cursor:default}
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
+<article>
+<h2>Blasto Remote</h2>
+<p>Start a session, then connect the display worker using the session ID below. Take control to send keys, tap or drag.</p>
+<form class="row" id="remoteStart"><input name="worker" placeholder="Worker" value="default" required>
+<select name="mode"><option>desktop</option><option>browser</option><option>app</option></select>
+<input name="url" type="url" placeholder="Browser URL"><input name="app_name" placeholder="Application">
+<button class="primary">Start session</button></form>
+<select id="remoteList" aria-label="Remote session"></select>
+<div hidden id="remoteTools">
+<p>Session ID <code id="remoteCode"></code></p>
+<div class="row">
+<button data-handoff="takeover">Take control</button>
+<button data-handoff="release_to_ai">Return to AI</button>
+<button data-handoff="pause_ai">Pause</button>
+<button id="remoteClose">Close session</button>
+<small id="remoteOwner" role="status"></small>
+<select id="remoteWindow" aria-label="Focus window"></select>
+<label>Stream <select id="remoteSpeed"><option value="15">Balanced</option><option value="6">Low bandwidth</option><option value="30">Smooth</option></select></label>
+<button id="remoteRefresh">Refresh windows</button></div>
+<img draggable="false" referrerpolicy="no-referrer" id="remoteView" alt="Waiting for a frame from the worker" tabindex="0" style="display:block;width:100%;height:auto;touch-action:none;margin:12px 0;border-radius:10px;background:#191919;color:white">
+<form id="remoteType"><input name="text" required placeholder="Type on remote computer"><button>Send text</button></form>
+<select id="remoteLogin" aria-label="Saved login"></select><button id="remoteFill">Fill login</button><button id="remoteOtp">Fill code</button>
+</div></article>
+<article>
+<h2>Blasto Core Secrets</h2>
+<form class="row" id="coreVault" autocomplete="off">
+<select id="coreKind" name="kind"><option value="login">Login</option><option value="api_key">API key</option><option value="note">Private note</option></select>
+<input required name="label" placeholder="Label">
+<span class="row" id="coreLogin"><input name="domain" placeholder="Domain"><input name="username" placeholder="Username">
+<input type="password" name="password" autocomplete="new-password" placeholder="Password">
+<input type="password" name="totp_secret" placeholder="Optional TOTP seed"></span>
+<input hidden type="password" name="value" placeholder="Key or note">
+<button class="primary">Save secret</button></form>
+<div id="coreEntries"></div></article>
+<article><h2>1Password Connector</h2>
+<p id="opStatus"></p>
+<form class="row" id="opSetup" autocomplete="off">
+<select name="mode"><option value="connect">Connect Server</option><option value="service_account">Service account</option></select>
+<input name="connect_url" type="url" placeholder="Connect or adapter URL">
+<input required name="token" type="password" autocomplete="new-password" placeholder="Token">
+<button class="primary">Connect to Blasto</button></form>
+<button id="opRemove">Disconnect</button></article>
+
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
@@ -1133,7 +1176,146 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+const opPath='connectors/1password', remotePath='remote-sessions'
+let remoteId='', remoteTimer, remoteFps=15, remotePoint, remoteGeneration=0
+const remoteView=$('remoteView')
+let remoteUpdates=Promise.resolve()
+function remoteCall(action,data,method){
+  if(!remoteId)throw Error('Select a session first')
+  const path=remotePath+'/'+remoteId+action
+  if(!data&&!method)return api(path)
+  const run=()=>api(path,data,method)
+  remoteUpdates=remoteUpdates.then(run,run)
+  return remoteUpdates
+}
+function remoteError(e){$('error').textContent=e.message}
+async function refreshRemote(selected=''){
+  const {sessions}=await api(remotePath)
+  $('remoteList').replaceChildren(new Option('Choose session',''),...sessions.map(s=>new Option(s.worker+' · '+(s.title||s.app_name||s.mode)+' · '+s.controller,s.id)))
+  $('remoteList').value=selected
+  await selectRemote()
+}
+async function selectRemote(){
+  const generation=++remoteGeneration
+  clearTimeout(remoteTimer)
+  remoteId=$('remoteList').value
+  const id=remoteId
+  $('remoteCode').textContent=''
+  $('remoteTools').hidden=!id
+  remoteView.removeAttribute('src')
+  $('remoteLogin').replaceChildren()
+  if(!id)return
+  const {session}=await remoteCall('')
+  if(remoteId!==id)return
+  $('remoteCode').textContent=id
+  remoteFps=session.fps
+  $('remoteOwner').textContent='Control · '+session.controller
+  $('remoteWindow').replaceChildren(new Option('Focus window',''),...session.windows.map(w=>new Option(w.title||w.app_name,w.id||w.window_id)))
+  let seq=-1
+  async function draw(){
+    if(generation!==remoteGeneration||id!==remoteId||$('settings').hidden)return
+    if(document.hidden){remoteTimer=setTimeout(draw,500);return}
+    try{
+      const {frame}=await remoteCall('/frame?compact=1')
+      if(generation!==remoteGeneration||id!==remoteId)return
+      const src=frame.frame_data_url||frame.frame_url
+      if(src&&seq!==frame.seq&&/^(data:image\/(png|jpeg|webp);base64,|https:\/\/|\/[^/])/i.test(src)){
+        remoteView.src=src;seq=frame.seq
+      }
+      remoteTimer=setTimeout(draw,1000/remoteFps)
+    }catch(e){remoteError(e)}
+  }
+  draw()
+  const query='?url='+encodeURIComponent(session.url)+'&app='+encodeURIComponent(session.app_name)
+  if(!session.url&&!session.app_name)return
+  const {secrets}=await api('secrets/match'+query)
+  const logins=secrets.map(i=>new Option(i.label,JSON.stringify({provider:i.provider,item_id:i.id})))
+  if(session.url&&(await api(opPath+'/status')).healthy){
+    for(const i of (await api(opPath+'/items'+query)).items)logins.push(new Option(i.title,JSON.stringify({provider:i.provider,item_id:i.item_id,vault_id:i.vault_id})))
+  }
+  if(id===remoteId)$('remoteLogin').replaceChildren(...logins)
+}
+$('remoteRefresh').onclick=selectRemote
+$('remoteList').onchange=selectRemote
+$('remoteStart').onsubmit=async e=>{
+  e.preventDefault()
+  const data=Object.fromEntries(new FormData(e.target))
+  if(data.mode==='browser'&&!data.url){$('error').textContent='Enter a browser URL.';return}
+  const {session}=await api(remotePath,data)
+  await refreshRemote(session.id)
+}
+$('remoteClose').onclick=async()=>{await remoteCall('',undefined,'DELETE');await refreshRemote()}
+for(const btn of document.querySelectorAll('[data-handoff]'))btn.onclick=async()=>{
+  const {session}=await remoteCall('/control',{action:btn.dataset.handoff})
+  $('remoteOwner').textContent='Control · '+session.controller
+}
+$('remoteWindow').onchange=e=>remoteCall('/focus',{mode:'app',window_id:e.target.value})
+$('remoteSpeed').onchange=async e=>{
+  const fps=Number(e.target.value)
+  await remoteCall('',{fps,scale:fps===6?.5:1,quality:fps===6?45:80},'PATCH')
+  remoteFps=fps
+}
+function sendRemote(type,data){return remoteCall('/input',{source:'human',type,...data}).catch(()=>{$('error').textContent='Take control before sending input.'})}
+function remoteCoords(e){
+  const r=remoteView.getBoundingClientRect(),clamp=x=>Math.max(0,Math.min(1,x))
+  return {nx:clamp((e.clientX-r.left)/r.width),ny:clamp((e.clientY-r.top)/r.height)}
+}
+remoteView.oncontextmenu=e=>e.preventDefault()
+remoteView.onpointercancel=()=>{remotePoint=null}
+remoteView.onpointerdown=e=>{remoteView.setPointerCapture(e.pointerId);remotePoint=remoteCoords(e)}
+remoteView.onpointerup=e=>{
+  if(!remotePoint)return
+  const {nx,ny}=remoteCoords(e)
+  if(Math.hypot(nx-remotePoint.nx,ny-remotePoint.ny)>.01)sendRemote('drag',{...remotePoint,to_nx:nx,to_ny:ny})
+  else sendRemote(e.button===2?'right_click':'click',{nx,ny})
+  remotePoint=null
+}
+remoteView.onwheel=e=>{e.preventDefault();sendRemote('scroll',{dx:e.deltaX,dy:e.deltaY})}
+remoteView.onkeydown=remoteView.onkeyup=e=>{
+  if(e.key==='Escape')return
+  e.preventDefault();sendRemote(e.type==='keydown'?'key_down':'key_up',{key:e.key})
+}
+$('remoteType').onsubmit=e=>{e.preventDefault();sendRemote('type_text',{text:e.target.elements.text.value});e.target.reset()}
+function fillRemote(fields){
+  if($('remoteLogin').value)return remoteCall('/fill-credential',{...JSON.parse($('remoteLogin').value),fields})
+}
+$('remoteFill').onclick=()=>fillRemote(['username','password'])
+$('remoteOtp').onclick=()=>fillRemote(['totp'])
+async function coreEntries(){
+  const {secrets}=await api('secrets?provider=core_secrets')
+  $('coreEntries').replaceChildren(...secrets.map(i=>{
+    const row=document.createElement('p'),remove=document.createElement('button')
+    row.textContent=[i.label,i.kind,i.username,...i.domains].filter(Boolean).join(' · ')+' '
+    remove.textContent='Delete'
+    remove.onclick=async()=>{await api('secrets/'+i.id,undefined,'DELETE');await coreEntries()}
+    row.append(remove);return row
+  }))
+}
+const coreForm=$('coreVault')
+$('coreKind').onchange=()=>{
+  const login=$('coreKind').value==='login'
+  $('coreLogin').hidden=!login;coreForm.elements.value.hidden=login
+}
+coreForm.onsubmit=async e=>{
+  e.preventDefault()
+  const {kind,label,domain,username,password,totp_secret,value}=Object.fromEntries(new FormData(coreForm))
+  await api('secrets',kind==='login'?{kind,label,domains:domain?[domain]:[],username,password,totp_secret}:{kind,label,value})
+  coreForm.reset();$('coreKind').onchange();await coreEntries()
+}
+async function opStatus(){
+  const s=await api(opPath+'/status')
+  $('opStatus').textContent=s.healthy?'Connected · '+s.vault_count+' vaults':s.configured?'Connection unavailable':'Disconnected'
+  $('opRemove').hidden=!s.configured
+}
+$('opSetup').onsubmit=async e=>{
+  e.preventDefault()
+  const {mode,connect_url,token}=Object.fromEntries(new FormData(e.target))
+  await api(opPath+'/configure',{mode,connect_url,[mode==='connect'?'connect_token':'service_account_token']:token})
+  e.target.reset();await opStatus()
+}
+$('opRemove').onclick=async()=>{await api(opPath,undefined,'DELETE');await opStatus()}
 async function settings(){
+  Promise.all([refreshRemote(),coreEntries(),opStatus()]).catch(remoteError)
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)

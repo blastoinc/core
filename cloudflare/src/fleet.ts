@@ -1,3 +1,4 @@
+import { info } from "./remote_desktop"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
@@ -637,7 +638,7 @@ export class Fleet {
         counts[j.status] = (counts[j.status] ?? 0) + 1
       }
       return visible({
-        ...legacy, project: pid, counts,
+        ...legacy, ...info, project: pid, counts,
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,

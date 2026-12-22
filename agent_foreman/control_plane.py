@@ -135,3 +135,63 @@ def syncing(runner):
         thread.join(timeout=6)
         if not thread.is_alive():
             client.sync()
+
+
+def remote_worker():
+    """Explicit, foreground control of a single operator-selected session."""
+    import argparse
+    from urllib.parse import urlencode
+    from .fleet import request_json
+    from .remote_worker import Display
+    from .secrets_vault import unseal
+
+    parser = argparse.ArgumentParser(description="Blasto remote display")
+    parser.add_argument("url")
+    parser.add_argument("session")
+    parser.add_argument("--worker", default="default")
+    parser.add_argument("--workspace", default="default")
+    parser.add_argument("--desktop", action="store_true", help="Allow control of the local desktop")
+    args = parser.parse_args()
+    parts = urlsplit(args.url)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")):
+        parser.error("HTTPS required")
+    if not args.session.replace("-", "").isalnum():
+        parser.error("Invalid session")
+    base = args.url.rstrip("/") + "/api/remote-sessions/" + args.session
+    token = os.environ["FOREMAN_API_TOKEN"]
+
+    def call(route="", body=None):
+        url = base + route + "?" + urlencode({"workspace": args.workspace})
+        return request_json(url, token, body, "GET" if body is None else "POST")
+
+    display = Display(args.desktop)
+    try:
+        while True:
+            start = time.monotonic()
+            session = call()["session"]
+            if session["worker"] != args.worker:
+                parser.error("Session assigned to a different worker")
+            display.select(session)
+            if session.get("display_pending"):
+                for command in call("/pending", {"worker": args.worker, "display_only": True})["commands"]:
+                    if command["type"] == "fill":
+                        if command["expires_at"] > time.time() * 1000:
+                            values = unseal(os.environ["BLASTO_WORKER_KEY"], command["sealed"], args.session)
+                            display.fill(command, values)
+                    elif command["type"] != "webauthn":
+                        display.input(command)
+            if windows := display.changed_windows():
+                call("/windows", windows)
+            call("/frame", display.frame(session))
+            time.sleep(max(0, 1 / session["fps"] - (time.monotonic() - start)))
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        if getattr(exc, "code", None) != 404:
+            raise SystemExit("Remote display stopped. Check permissions, session and worker configuration.") from None
+    finally:
+        display.close()
+
+
+if __name__ == "__main__":
+    remote_worker()

@@ -26,6 +26,7 @@ from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import tier_models
 from .human import now as timestamp
+from . import remote_desktop
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
@@ -234,6 +235,7 @@ class Fleet:
         if ttl <= 0:
             raise ValueError("invalid lease TTL")
         self.root = Path(root)
+        self.frames = {}
         self.ttl = ttl
 
     def peek(self):
@@ -342,6 +344,10 @@ class Fleet:
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
             )
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        if remote_desktop.accepts(path, method, data):
+            if not privileged:
+                raise Denied()
+            return remote_desktop.handle(self, s, method, path, query, data, store)
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -473,6 +479,7 @@ class Fleet:
             if path == "/api/nodes":
                 return {"nodes": listing}
             return {
+                **remote_desktop.INFO,
                 "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,

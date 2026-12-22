@@ -3,6 +3,10 @@ import { ForemanState } from "./foreman_do"
 export { ForemanState }
 
 export interface Env {
+  BLASTO_MASTER_KEY?: string
+  FOREMAN_SECRET_KEY?: string
+  BLASTO_WORKER_KEY?: string
+  ONEPASSWORD_ADAPTER_URL?: string
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_API_TOKEN?: string

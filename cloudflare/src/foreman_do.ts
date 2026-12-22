@@ -1,3 +1,4 @@
+import { Remote } from "./remote_desktop"
 import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -41,6 +42,7 @@ interface Heartbeat {
 
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
+  private remote: Remote
   private updater: Updater
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
@@ -49,6 +51,7 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
+    this.remote = new Remote(this.fleet, env, ctx.id.toString())
     this.updater = new Updater(env, this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
@@ -247,6 +250,10 @@ export class ForemanState extends DurableObject<Env> {
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
+      if (admin && (/^\/api\/(health|capabilities|status|remote-sessions|connectors\/1password)(\/|$)/.test(path) ||
+        path === "/api/secrets" && (get || post && "kind" in body) ||
+        path === "/api/secrets/match" && get || path.startsWith("/api/secrets/core-") && request.method === "DELETE"))
+        return await this.remote.handle(url, request.method, body)
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
