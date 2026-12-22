@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human
+from . import __version__, human
 from .events import recent
 from .fleet import Conflict, Denied, Fleet
 
@@ -124,8 +124,10 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                 self.send({}, code=403)
                 return True
             if path == "/":
-                signed_in = auth.verify_session(auth.read_cookie(cookies, "foreman"))
-                self.send(LOGIN if auth.configured() and not signed_in else HTML, "text/html")
+                mode = fleet.sign_in(cookies)
+                # The dashboard page holds no data. ?auth=token opens it for API token users.
+                by_token = "auth=token" in self.path.partition("?")[2].split("&")
+                self.send(LOGIN.replace("__MODE__", mode) if mode and not by_token else HTML, "text/html")
                 return True
             try:
                 result = fleet.handle(
@@ -204,9 +206,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     control(runner, data["action"])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/answer", path):
                     human.answer(runner.state, match[1], data.get("answer"))
+                elif match := re.fullmatch(r"/api/jobs/([^/]+)/append", path):
+                    human.append(runner.state, match[1], data.get("text"))
                 else:
                     return self.send_error(404)
                 self.send({"ok": True})
+            except human.NotQueued as exc:
+                self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
                 self.send({"error": str(exc)}, code=400)
 
@@ -215,10 +221,68 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
     return ThreadingHTTPServer((host, port), Handler)
 
 
-LOGIN = """<!doctype html><title>Agent Foreman</title>
-<style>body{color-scheme:light dark;background:Canvas;color:CanvasText;text-align:center;margin:25vh auto;font:16px system-ui}
-a{display:inline-block;background:#ad4828;color:white;padding:14px 24px;border-radius:10px;text-decoration:none}</style>
-<h1>Agent Foreman</h1><a href="/auth/github/login">Sign in with GitHub</a>"""
+LOGIN = """<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
+<style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText;text-align:center;max-width:380px;margin:20vh auto;padding:0 20px;font:16px/1.5 system-ui}
+a,button,input{box-sizing:border-box;display:block;width:100%;padding:13px 20px;margin:12px 0;border:1px solid #8886;border-radius:10px;font:inherit}
+a,#link{background:#ad4828;color:white;text-decoration:none}button,summary{cursor:pointer}details{margin-top:24px}label{text-align:left}[hidden]{display:none!important}</style>
+<h1>Agent Foreman</h1><a id="github" href="/auth/github/login">Sign in with GitHub</a>
+<p id="note" role="status"></p>
+<details id="more"><summary>Use the API token</summary><form id="form">
+<label>API token<input id="key" type="password" autocomplete="off" required></label>
+<button id="link">Link a GitHub account</button>
+<button id="use" type="button">Continue with API token</button>
+<button id="reset" type="button">Reset GitHub sign-in</button></form></details>
+<script>
+const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
+function dashboard(){
+  const query=new URLSearchParams(location.search)
+  query.set('auth','token')
+  location.replace('/?'+query+location.hash)
+}
+if(sessionStorage.foreman)dashboard()
+$('github').hidden=mode==='setup'||mode==='token'
+$('link').hidden=mode==='env'||mode==='token'
+$('reset').hidden=mode!=='ready'
+$('more').open=mode==='setup'||mode==='token'
+if(mode==='setup'){
+  $('link').textContent='Sign in with GitHub'
+  $('note').textContent='First time here? Enter your API token once to set up GitHub sign-in. GitHub will ask you to create a small app that can only identify you.'
+}
+if(mode==='token')$('note').textContent='Set FOREMAN_PUBLIC_URL on the server to enable GitHub sign-in.'
+if(location.hash==='#unlinked'){
+  $('note').textContent='That GitHub account is not linked yet. Enter the API token once to link it.'
+  $('more').open=true
+}
+async function send(action){
+  const headers={Authorization:'Bearer '+$('key').value,'Content-Type':'application/json'}
+  const r=await fetch('/auth/github/'+action,{method:'POST',headers})
+  if(!r.ok)throw Error({401:'That API token was not accepted.',503:'Set FOREMAN_API_TOKEN on the server first.'}[r.status]||'Request failed ('+r.status+').')
+  return r.json()
+}
+function use(){
+  if(!$('form').reportValidity())return
+  sessionStorage.foreman=$('key').value
+  dashboard()
+}
+$('use').onclick=use
+$('reset').onclick=async()=>{
+  if(!$('form').reportValidity()||!confirm('Unlink every GitHub account and set up sign-in again?'))return
+  try{await send('reset');location.replace('/')}catch(e){$('note').textContent=e.message}
+}
+$('form').onsubmit=async e=>{
+  e.preventDefault()
+  if($('link').hidden)return use()
+  try{
+    const next=await send('setup')
+    if(next.url)return location.assign(next.url)
+    const form=document.createElement('form'), field=document.createElement('input')
+    form.method='post';form.action=next.action;form.hidden=true
+    field.name='manifest';field.value=JSON.stringify(next.manifest)
+    form.append(field);document.body.append(form);form.submit()
+  }catch(e){$('note').textContent=e.message}
+}
+</script></html>"""
 
 
 HTML = r"""<!doctype html>
@@ -259,7 +323,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 @media(max-width:620px){main{display:block}aside{max-height:240px;overflow:auto}header{gap:5px}strong{font-size:16px}button{padding:8px}#version{display:none}}
 </style>
 <header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
-<select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select>
+<select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
 <button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
@@ -278,6 +342,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <section id="work"><main><aside><h2 id="listTitle">Workers</h2><div id="jobs"></div></aside>
 <article><h2 id="title">Select a job</h2><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <form hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
+<form hidden id="appendForm"><textarea id="appendText" required aria-label="Additional instructions" placeholder="Add instructions before this task starts"></textarea><button>Append to task</button></form>
 <h3>Live activity</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
 <section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
@@ -291,6 +356,9 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
+<article><h2>Project</h2><div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
+<button id="saveProject">Save project</button> <small id="projectSaved"></small></div>
+<p>Limits how many of this project's fleet tasks run at once across all machines. Leave blank for no limit.</p></article>
 <article><h2>Global AI Config</h2><div class="row">
 <label>Routing <select id="policy"><option value="round_robin">Take turns</option><option value="least_busy">Least busy</option><option value="weighted">Weighted</option></select></label>
 <label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
@@ -308,6 +376,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
 <label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
 <label>Tasks URL (optional)<input id="tasksUrl" type="url"></label>
+<label>Max active tasks (optional)<input id="newProjectCap" type="number" min="1" step="1" placeholder="No limit"></label>
 <div class="row"><button class="primary">Create project</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
 <dialog id="cloud"><h2>Add Cloudflare Container Worker</h2>
 <p class="caution">Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.</p>
@@ -339,11 +408,18 @@ async function api(path,data,method=data?'POST':'GET'){
   if(token)headers.Authorization='Bearer '+token
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
   if(r.status===401){
-    token=prompt('Enter the Foreman admin API token')||''
-    sessionStorage.foreman=token
-    if(token)return api(path,data,method)
+    token='';sessionStorage.removeItem('foreman')
+    const me=await (await fetch('/api/auth/me')).json()
+    if(!me.sign_in)throw Error('Set FOREMAN_API_TOKEN on the server to use this feature.')
+    location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
+    await new Promise(()=>{})
   }
+<<<<<<< HEAD
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
+=======
+  if(r.status===409)throw Error('Not saved. The task already started, or that name or ID is taken.')
+  if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
+>>>>>>> origin/main
   $('error').textContent=''
   return path==='events'?r.body:r.json()
 }
@@ -361,7 +437,7 @@ async function inspect(id){
     lastJob=""
     $('title').textContent='No jobs here yet'
     for(const key of ['activity','artifact','promptText'])$(key).replaceChildren()
-    form.hidden=$('thinking').hidden=true
+    form.hidden=$('appendForm').hidden=$('thinking').hidden=true
     return
   }
   const j=await api('jobs/'+id)
@@ -371,7 +447,9 @@ async function inspect(id){
   lastJob=serialized
   $('title').textContent=[id,j.repo,labels[j.status]||j.status].filter(Boolean).join(' · ')
   $('thinking').hidden=j.status!=='running'
-  $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt
+  $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
+  $('appendForm').hidden=j.status!=='waiting'
+  if($('appendForm').dataset.job!==id){$('appendForm').dataset.job=id;$('appendText').value=''}
   const log=$('activity'), open=Array.from(log.children,x=>x.open)
   log.replaceChildren()
   for(const [i,e] of (j.events||[]).entries()){
@@ -420,6 +498,10 @@ function meter(parent,pct,color){
   fill.style.background=color
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
+function optionalNumber(el){
+  if(!el.reportValidity())throw Error('Enter a whole number of at least 1, or leave it blank')
+  return el.value?Number(el.value):null
+}
 function switchProject(id){
   location.assign('/?project='+encodeURIComponent(id))
 }
@@ -428,7 +510,8 @@ $('create').onclick=()=>$('newProject').showModal()
 $('projectForm').onsubmit=async e=>{
   e.preventDefault()
   const repos=list($('repos').value)
-  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null})
+  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null,
+    max_active_tasks:optionalNumber($('newProjectCap'))})
   switchProject(p.id)
 }
 $('container').onclick=async()=>{
@@ -449,15 +532,33 @@ $('cloudForm').onsubmit=async e=>{
 $('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
 $('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+function showRepo(){
+  $('target').textContent=repo||'Current checkout'
+  const repos=current?.repos.length?current.repos:repo?[repo]:[]
+  $('github').hidden=!repos.length
+  $('github').replaceChildren()
+  for(const r of repos){
+    const a=add($('github'),'a',(repos.length>1?r:'GitHub')+' ↗')
+    a.href='https://github.com/'+r
+    a.target='_blank'
+    a.rel='noopener noreferrer'
+    a.title='Open '+r+' on GitHub in a new window'
+  }
+}
 async function start(){
   const {projects,active_project}=await api('projects')
   for(const p of projects)$('projects').add(new Option(p.name,p.id))
   $('projects').value=active_project
   current=projects.find(p=>p.id===active_project)
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
+<<<<<<< HEAD
   $('target').textContent=repo||'Current checkout'
   if(!draft.value)draft.value=current.tasks_url||''
   updateQueueButton()
+=======
+  showRepo()
+  $('spec').value=current.tasks_url||''
+>>>>>>> origin/main
   if(location.hash==='#settings')$('nav').lastElementChild.click()
 }
 async function refresh(){
@@ -513,6 +614,7 @@ async function refresh(){
 }
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
+<<<<<<< HEAD
 const draft=$('spec'), send=$('send'), queueStatus=$('queueStatus')
 function updateQueueButton(){
   send.disabled=draft.readOnly||!draft.value.trim()
@@ -523,6 +625,18 @@ draft.oninput=()=>{queueStatus.textContent='';updateQueueButton()}
 send.onclick=async()=>{
   const spec=draft.value.trim()
   if(send.disabled||!spec)return
+=======
+$('appendForm').onsubmit=async e=>{
+  e.preventDefault()
+  const id=$('appendForm').dataset.job, box=$('appendText'), text=box.value
+  box.value=''
+  try{await api('jobs/'+id+'/append',{text})}
+  catch(error){if($('appendForm').dataset.job===id)box.value=text;throw error}
+  refresh()
+}
+$('send').onclick=async()=>{
+  const spec=$('spec').value.trim()
+>>>>>>> origin/main
   let body={spec,kind:$('kind').value,repo}
   if(spec.startsWith('[')||spec.startsWith('{')){
     try{const v=JSON.parse(spec);body={tasks:Array.isArray(v)?v:v.tasks||[v],repo}}catch{}
@@ -583,7 +697,14 @@ $('paid').onchange=()=>{
   cfg.allow_paid_fallback=$('paid').checked
   $('json').value=JSON.stringify(cfg,null,2)
 }
+$('saveProject').onclick=async()=>{
+  current=await api('projects/'+project,{max_active_tasks:optionalNumber($('projectCap'))},'PUT')
+  $('projectSaved').textContent='Saved'
+}
 async function settings(){
+  const {projects}=await api('projects')
+  current=projects.find(p=>p.id===project)
+  $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''
   const doc=await api('config');cfg=doc.config
   $('json').value=JSON.stringify(cfg,null,2);$('advanced').open=false
   $('policy').value=cfg.policy||'round_robin';$('cap').value=cfg.max_jobs||4
@@ -619,10 +740,10 @@ $('save').onclick=async()=>{
   await api('config',cfg,'PUT');settings()
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
-$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';$('target').textContent=repo||'Current checkout';settings()}
+$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';showRepo();settings()}
 $('oauth').onclick=async()=>location.assign($('oauth').dataset.browser?'/auth/github/login':(await api('github/oauth/start')).url)
-$('target').textContent=repo||'Current checkout'
-$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;$('target').textContent=repo||'Current checkout'}
+showRepo()
+$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo()}
 $('pulls').onclick=async()=>{
   if(!repo)throw Error('Choose a repository in Settings')
   $('prs').replaceChildren()
