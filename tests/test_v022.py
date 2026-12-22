@@ -200,6 +200,7 @@ class DisplayTests(unittest.TestCase):
     def test_dashboard(self):
         for item in ("Project Switcher", "+ New Project", ".track", ".fill", "% quota remaining",
                      "formatQuotaReset", "Add Cloudflare Container Worker", "Containers are ephemeral",
-                     "Sign in with GitHub", "Sign in with OpenRouter", "claude login"):
+                     "Sign in with GitHub", "Sign in with OpenRouter", "claude login",
+                     'id="github"', "'https://github.com/'+r", "a.target='_blank'"):
             self.assertIn(item, HTML)
         self.assertNotIn("'progress'", HTML)
