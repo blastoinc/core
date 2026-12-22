@@ -2,6 +2,8 @@
 
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
+**[Website & Live Demo](https://foreman.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://foreman.blasto.dev/agent-foreman-demo.mp4)**
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
 
 ## Why Agent Foreman?
@@ -15,6 +17,12 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
 - **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
+
+## Demo
+
+[![Watch the 38-second Agent Foreman demo](docs/demo-poster.jpg)](https://foreman.blasto.dev/agent-foreman-demo.mp4)
+
+Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## Screenshots
 
@@ -41,7 +49,29 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
    agent-foreman worker --control-plane https://foreman.example.org --token <node-token> --execute
    ```
 
-3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and inspect patches or research memos in **Ready for Review**.
+3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
+
+### Review finished work
+
+Open **Ready for Review** to see the current project's patches, memos and plans. The sidebar count shows how many still need review. Choose a row to inspect its output, or use **J** and **K** to move through the list. Press **X** to toggle the current checkbox.
+
+- **Approve** moves work from **Ready** to **Cleared**. Use **Reopen** to send it back. Approval records a dashboard decision only. It leaves patches, pull requests, worker scheduling and coordinator checks unchanged.
+- **Move** files work in one existing or new folder. Choose **Unfiled** to remove the folder. **Labels** lets you add or remove multiple categories independently of machine labels.
+- **Trash** hides work from Workers and the active review lists. **Restore** returns it to its previous status with its folder, labels and artifacts intact.
+
+Use search and the folder and label filters to narrow the list. Check individual rows or **Select all** to act on the visible results together. After a move or label change, matching items stay checked for the next action. **Approve all** becomes **Approve matches** when filtering. Check the count in the confirmation dialog before approving. Work arriving after the dialog opens stays in Ready.
+
+Use **Undo** in the confirmation message to reverse an approval, reopen, trash or restore action for the entire batch. If someone has since edited any of those items, Undo leaves the batch unchanged.
+
+Review decisions are shared within a project on the same dashboard. A standalone dashboard and a hosted control plane keep independent decisions. A replacement result starts fresh.
+
+For automation, read each result's `review.version` from `GET /api/state?project=store` and send the selected IDs and versions together to `POST /api/review?project=store`. For example, to add a label, replace the version below with the one you read.
+
+```json
+{"action":"add_label","items":[{"task_id":"checkout","version":"<version>"}],"value":"release"}
+```
+
+Use `approve`, `reopen`, `trash` or `restore` without a `value`. Use `move`, `add_label` or `remove_label` with a name of up to 48 characters. An empty folder name moves work to Unfiled. The response includes `items` with fresh versions for the next action. If an item changed or is ineligible, the server returns HTTP 409 and rejects the entire batch. Refresh the list before retrying.
 
 ### Machines outside your network
 

@@ -3,8 +3,9 @@ import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./index"
 import { Fleet, equal, hash } from "./fleet"
 import { taskTitle } from "./titles"
+import { ensureReview, type ReviewJob } from "./review"
 
-interface Job {
+interface Job extends ReviewJob {
   task_id: string
   title?: string
   prompt?: string
@@ -44,12 +45,18 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
+    // Schema writes count against the rows-written quota; skip once the tables exist.
+    try {
+    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length)
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, seen TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, worker TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, worker TEXT, kind TEXT, data TEXT);
     `)
+    } catch (e) {
+      console.error("do schema", String(e))
+    }
   }
 
   private broadcast(project?: string) {
@@ -85,6 +92,15 @@ export class ForemanState extends DurableObject<Env> {
     const prefix = body.project === "default" ? "" : body.project + "/"
     const worker = prefix + body.worker
     const { jobs, ...summary } = state
+    const [prev] = this.sql.exec("SELECT data FROM workers WHERE id=?", worker).toArray()
+    const stored = new Map(this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker).toArray()
+      .map((r) => [String(r.id), String(r.data)]))
+    const same = prev && String(prev.data) === JSON.stringify(summary) && !events.length && !ack.length &&
+      stored.size === jobs.length &&
+      jobs.every((job: any) => stored.get(prefix + job.task_id) === JSON.stringify(job))
+    if (same) {
+      return Response.json({ ok: true })
+    }
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         "INSERT OR REPLACE INTO workers VALUES (?,?,?)",
@@ -92,9 +108,26 @@ export class ForemanState extends DurableObject<Env> {
         heartbeat,
         JSON.stringify(summary),
       )
-      this.sql.exec("DELETE FROM jobs WHERE worker=?", worker)
-      for (const job of jobs) {
-        this.sql.exec("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", prefix + job.task_id, worker, JSON.stringify(job))
+      // A heartbeat replaces this worker's snapshot. Carry dashboard edits
+      // forward only when the same worker reports the same result.
+      const incoming = new Map(jobs.map(job => {
+        delete job.review
+        return [prefix + job.task_id, job]
+      }))
+      const removed: string[] = []
+      for (const row of this.sql.exec("SELECT id, data FROM jobs WHERE worker=?", worker)) {
+        const id = String(row.id)
+        const job = incoming.get(id)
+        if (!job) removed.push(id)
+        else {
+          const { review, ...old } = JSON.parse(String(row.data))
+          if (JSON.stringify(old) === JSON.stringify(job)) incoming.delete(id)
+        }
+      }
+      for (const id of removed) this.sql.exec("DELETE FROM jobs WHERE id=?", id)
+      for (const [id, job] of incoming) {
+        ensureReview(job)
+        this.sql.exec("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", id, worker, JSON.stringify(job))
       }
       for (const event of events) {
         this.sql.exec("INSERT INTO events(job,data) VALUES (?,?)", prefix + event.task_id, JSON.stringify(event))
@@ -135,6 +168,7 @@ export class ForemanState extends DurableObject<Env> {
       .toArray()
       .map((row) => {
         const job = readJob(row.data)
+        ensureReview(job, "sync/" + prefix + job.task_id)
         if (Object.hasOwn(counts, job.status)) counts[job.status]++
         return job
       })
@@ -187,7 +221,7 @@ export class ForemanState extends DurableObject<Env> {
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
         Object.assign(body, { tid, value, hash: await hash(value) })
       }
-      const res = this.ctx.storage.transactionSync(() =>
+      const execute = () =>
         this.fleet.run(
           url,
           request.method,
@@ -196,15 +230,16 @@ export class ForemanState extends DurableObject<Env> {
           token,
           digest,
           path === "/api/state" ? this.snapshot(prefix) : {},
-        ),
-      )
+        )
+      // GET runs outside a transaction so a failed housekeeping write cannot roll back the read.
+      const res = get ? execute() : this.ctx.storage.transactionSync(execute)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.fleet.launch(node, url, body.value)
       }
       if (res?.ok && !get)
-        this.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" ? pid : undefined)
+        this.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" || path === "/api/review" ? pid : undefined)
       if (res && (!res.ok || path !== "/api/control")) return res
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
@@ -232,6 +267,7 @@ export class ForemanState extends DurableObject<Env> {
       if (!row) return new Response(null, { status: 404 })
       const job = readJob(row.data)
       if (get && !match[2]) {
+        ensureReview(job, "sync/" + id)
         const events = this.sql
           .exec("SELECT data FROM events WHERE job=? ORDER BY id DESC LIMIT 100", id)
           .toArray()
