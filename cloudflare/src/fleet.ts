@@ -1,5 +1,6 @@
 import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
 import { taskTitle } from "./titles"
+import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
 export const equal = (a: string, b: string) => {
@@ -555,8 +556,9 @@ export class Fleet {
     valid(safe(pid) && projects[pid])
     if (path === "/api/projects" && method === "GET")
       return json({ projects: Object.values(projects), active_project: pid })
-    const jobs = queues[pid], scoped = Object.values<Data>(jobs)
-    const all = Object.values<Data>(queues).flatMap(q => Object.values<Data>(q))
+    const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs)
+    if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d)
+    const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
     for (const j of all) {
       j.title ||= taskTitle(j.prompt ?? "", j.task_id)
       if (j.lease_expires_at <= now) release(j)
@@ -589,22 +591,31 @@ export class Fleet {
         }
       })
       if (path === "/api/nodes") return json({ nodes: listing })
-      for (const j of scoped) legacy.counts[j.status] = (legacy.counts[j.status] ?? 0) + 1
+      const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
+      const synced = legacy.jobs.filter((j: ReviewJob) => !Object.hasOwn(jobs, j.task_id))
+      for (const j of synced) if (Object.hasOwn(counts, j.status)) counts[j.status]++
+      for (const j of scoped) {
+        ensureReview(j, "fleet/" + pid + "/" + j.task_id)
+        counts[j.status] = (counts[j.status] ?? 0) + 1
+      }
       return json({
-        ...legacy, project: pid,
+        ...legacy, project: pid, counts,
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...legacy.jobs, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
+        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
     if (match && Object.hasOwn(jobs, match[1])) {
       const j = jobs[match[1]]
-      if (method === "GET") return json(j)
+      if (method === "GET") {
+        ensureReview(j, "fleet/" + pid + "/" + j.task_id)
+        return json(j)
+      }
       if (method === "POST" && match[2] === "/append") {
         const text = d.text.trim()
         valid(text)
@@ -809,6 +820,7 @@ export class Fleet {
     ))
       if (k in d) job[k] = d[k]
     job.result_provider = d.provider
+    ensureReview(job)
     release(job)
     return json({ ok: true })
   }
