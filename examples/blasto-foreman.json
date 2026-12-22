@@ -1,6 +1,6 @@
 {
   "repo": ".",
-  "tasks": "https://github.com/blasto333/agent-foreman/blob/main/examples/blasto-tasks.json",
+  "tasks": "https://github.com/blastoinc/core/blob/main/examples/blasto-tasks.json",
   "coordinator": {"auto_pr": true, "auto_merge": true},
   "ref": "HEAD",
   "state_dir": ".agent-foreman",
