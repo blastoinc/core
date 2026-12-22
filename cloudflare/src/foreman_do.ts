@@ -1,8 +1,11 @@
+import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
-import { Fleet, equal, hash, transition } from "./fleet"
+import { Fleet, transition } from "./fleet"
 import { taskTitle } from "./titles"
+import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 
 interface Job extends ReviewJob {
@@ -38,6 +41,7 @@ interface Heartbeat {
 
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
+  private updater: Updater
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
@@ -45,6 +49,7 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
+    this.updater = new Updater(env, this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
 
@@ -53,12 +58,18 @@ export class ForemanState extends DurableObject<Env> {
   private initialize() {
     this.fleet.initialize()
     if (this.ready) return
+    // Schema writes count against the rows-written quota; skip once the tables exist.
+    try {
+    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length)
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, seen TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, worker TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job TEXT, data TEXT);
       CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, worker TEXT, kind TEXT, data TEXT);
     `)
+    } catch (e) {
+      console.error("do schema", String(e))
+    }
     this.ready = true
   }
 
@@ -204,23 +215,38 @@ export class ForemanState extends DurableObject<Env> {
     )
   }
 
-  signIn() {
-    return this.fleet.signIn()
-  }
-
   async fetch(request: Request) {
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
     const get = request.method === "GET"
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
-    const admin = request.headers.get("X-Foreman-Session") === "1" || !!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN)
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
-    const url = new URL(request.url)
     try {
-      if (!get && !["POST", "PATCH", "PUT", "DELETE"].includes(request.method))
-        return new Response(null, { status: 405 })
+      const digest = await hash(token)
+      const owner: Owner | null = this.fleet.get("owner")
+      const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
+        || (!!owner?.token && equal(digest, owner.token))
+      const apiClient = token && path.startsWith("/api/") && !path.startsWith("/api/auth/")
+      const signed = !apiClient && await signedIn(owner, request)
+      const admin = signed || bearer
+      if (path === "/" || path === "/security") {
+        const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
+          : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
+        return new Response(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
+          { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
+      }
+      if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
+        return new Response(null, { status: 403 })
+      // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
+      const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
+      if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+        return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
+      if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
+        return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
+          legacyGithub(this.env))
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
@@ -229,9 +255,10 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin)
+      if (path === "/api/update" || path.startsWith("/api/update/"))
+        return await this.updater.handle(url, request.method, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))
 
-      const digest = await hash(token)
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()

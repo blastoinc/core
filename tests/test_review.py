@@ -129,9 +129,8 @@ class ReviewTests(RepoTestCase):
         self.update("approve", "memo", project="demo")
         self.assertTrue(self.api("jobs/memo?project=demo")["review"]["cleared"])
         self.assertFalse(self.api("jobs/memo")["review"]["cleared"])
-        with patch.dict(os.environ, FOREMAN_API_TOKEN=""):
-            self.update("approve", "memo")
-            self.update("trash", "memo")
+        self.update("approve", "memo")
+        self.update("trash", "memo")
         self.local.state.save(JobRecord("memo", "S", "new result", status="review"))
         review = self.api("jobs/memo")["review"]
         self.assertFalse(review["cleared"] or review["trashed"])

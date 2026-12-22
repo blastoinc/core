@@ -1,21 +1,12 @@
-import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
+import type { Env } from "./index"
+import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
+import { isPaid } from "./routing"
 import { taskTitle } from "./titles"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
-export const equal = (a: string, b: string) => {
-  let diff = a.length ^ b.length
-  for (let i = 0; i < b.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
-export async function hash(token: string) {
-  return Array.from(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))),
-    (b) => b.toString(16).padStart(2, "0"),
-  ).join("")
-}
 function redirect(location: string, header: string) {
   return new Response(null, { status: 302, headers: {
     Location: location, "Set-Cookie": header, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -89,12 +80,18 @@ function validate(c: Data) {
   })
   valid(
     Object.keys(c).every((k) =>
-      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s"
+      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router"
         .split(" ")
         .includes(k),
     ),
   )
   valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
+  const router = c.router === undefined ? {} : c.router
+  valid(router !== null && typeof router === "object" && !Array.isArray(router) &&
+    Object.keys(router).every((k) => ["auto_model_selection", "quota_reserve_pct"].includes(k)))
+  valid(router.auto_model_selection === undefined || typeof router.auto_model_selection === "boolean")
+  const reserve = router.quota_reserve_pct === undefined ? 10 : router.quota_reserve_pct
+  valid(typeof reserve === "number" && reserve >= 0 && reserve <= 100)
   valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
   valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
   valid(
@@ -130,8 +127,11 @@ function validate(c: Data) {
     valid(
       typeof (p.model ?? "") === "string" &&
         typeof (p.options ?? {}) === "object" &&
-        Object.keys(p.options ?? {}).every((k) => options[p.type ?? name].includes(k)),
+        Object.keys(p.options ?? {}).every((k) => k === "tier_models" || options[p.type ?? name].includes(k)),
     )
+    const tiers = p.options?.tier_models === undefined ? {} : p.options.tier_models
+    valid(tiers !== null && typeof tiers === "object" && !Array.isArray(tiers) && Object.entries(tiers).every(([k, v]) =>
+      ["low", "medium", "high"].includes(k) && typeof v === "string" && v.trim()))
     valid(
       Object.keys(p).every((k) =>
         "cost priority fallback_order type model options included_only proxy_passthrough max_concurrency weight".split(" ").includes(k),
@@ -224,13 +224,13 @@ export class Fleet {
     this.liveJobs.clear()
     this.flushPending = false
   }
-  private get(id: string) {
+  get(id: string) {
     if (!this.ready) return null
     return JSON.parse(
       String(this.sql.exec("SELECT data FROM credentials WHERE id=?", id).toArray()[0]?.data ?? "null"),
     )
   }
-  private put(id: string, value: unknown) {
+  put(id: string, value: unknown) {
     this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
   }
 
@@ -317,104 +317,85 @@ export class Fleet {
     })
   }
 
-  signIn(): { ready: boolean; users: string[] } {
-    return { ready: !!this.get("gh_app"), users: Object.values<string>(this.get("gh_users") ?? {}) }
-  }
-
-  private beginLogin(url: URL, id: string, link: boolean) {
+  private beginLogin(url: URL, id: string) {
     const state = crypto.randomUUID()
-    this.put("gh_flow", { state, link, expires: Date.now() + 600000 })
+    this.put("gh_flow", { state, expires: Date.now() + 600000 })
     const params = new URLSearchParams({ client_id: id, state, redirect_uri: url.origin + "/auth/github/callback" })
     return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
   }
 
-  // Registers a sign-in only GitHub App, links accounts to it, or removes it.
-  private async setup(url: URL, request: Request) {
-    const action = url.pathname.slice("/auth/github/".length)
-    if (action === "app") {
-      const pending = this.pending("gh_setup", url, request)
-      if (configured(this.env) || !pending) return fail(403)
-      if (request.method === "GET") return continueWithPost()
-      valid(request.method === "POST")
-      const code = url.searchParams.get("code")!
-      this.put("gh_setup", null)
-      const result = await fetch("https://api.github.com/app-manifests/" + encodeURIComponent(code) + "/conversions", {
-        method: "POST", redirect: "manual", headers: { Accept: "application/json", "User-Agent": "agent-foreman" },
-      })
-      valid(result.ok)
-      const { client_id, client_secret } = await result.json<Data>()
-      valid(client_id && client_secret)
-      this.put("gh_app", { id: client_id, secret: client_secret })
-      const { target, header } = this.beginLogin(url, client_id, true)
-      return redirect(target, header)
-    }
-    // A browser session cannot add or remove administrators.
-    const key = this.env.FOREMAN_API_TOKEN
-    if (!key || !equal(request.headers.get("Authorization") ?? "", "Bearer " + key)) return fail(401)
-    valid(request.method === "POST" && !configured(this.env))
-    if (action === "reset") {
-      for (const id of ["gh_app", "gh_users", "gh_setup", "gh_flow", "connect_github"]) this.put(id, null)
-      return json({ ok: true })
-    }
-    const reply = (data: Data, header: string) =>
-      Response.json(data, { headers: { "Set-Cookie": header, "Cache-Control": "no-store" } })
-    const app = this.get("gh_app")
-    if (app) {
-      const { target, header } = this.beginLogin(url, app.id, true)
-      return reply({ url: target }, header)
-    }
-    const state = crypto.randomUUID()
-    this.put("gh_setup", { state, expires: Date.now() + 600000 })
-    return reply({
-      action: "https://github.com/settings/apps/new?state=" + state,
-      manifest: {
-        name: "agent-foreman-" + state.slice(0, 8),
-        url: url.origin,
-        hook_attributes: { url: url.origin + "/auth/github/hook", active: false },
-        redirect_url: url.origin + "/auth/github/app",
-        callback_urls: [url.origin + "/auth/github/callback", url.origin + "/api/connections/oauth/github/callback"],
-        public: true, // lets teammates authorize it, access still requires linking
-        default_permissions: {},
-        default_events: [],
-      },
-    }, setCookie("gh_setup", state, 600))
-  }
-
   async github(url: URL, request: Request, d: Data, admin: boolean) {
-    if (["/auth/github/setup", "/auth/github/reset", "/auth/github/app"].includes(url.pathname))
-      return this.setup(url, request)
+    const owner: Owner | null = this.get("owner")
     const method = request.method
-    if (url.pathname.startsWith("/auth/")) {
-      const app = configured(this.env) ? null : this.get("gh_app")
-      if (!configured(this.env) && !app) return fail(403)
-      const id = app ? app.id : this.env.GITHUB_CLIENT_ID!
-      const secret = app ? app.secret : this.env.GITHUB_CLIENT_SECRET!
-      if (url.pathname === "/auth/github/login") {
-        if (method === "GET") return continueWithPost()
-        valid(method === "POST")
-        const { target, header } = this.beginLogin(url, id, false)
-        return redirect(target, header)
+    const browser = url.pathname.startsWith("/auth/")
+    const app = browser ? owner?.github : null
+    const action = browser
+      ? (url.pathname === "/auth/github/login" ? "oauth/start" : "oauth/" + url.pathname.slice(13))
+      : url.pathname.slice(12)
+    if (browser && (!app || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
+    const flow = browser ? "gh_flow" : "oauth"
+    const id: string | undefined = app ? app.id : this.env.GITHUB_CLIENT_ID
+    const secret: string | undefined = app ? app.secret : this.env.GITHUB_CLIENT_SECRET
+    const oauth_configured = !!(id && secret)
+    if (!admin && !browser) return fail(401)
+    if (browser) {
+      const callback = action === "oauth/callback"
+      // GitHub redirects with GET; only the same-origin POST consumes state (keeps GETs read-only).
+      if (callback && request.method === "GET") {
+        const pending = this.get(flow)
+        if (!pending || cookie(request, flow) !== pending.state || pending.expires < Date.now() ||
+            !equal(url.searchParams.get("state") ?? "", pending.state)) return fail(403)
+        return continueWithPost()
       }
-      const pending = this.pending("gh_flow", url, request)
-      if (url.pathname !== "/auth/github/callback" || !pending) return fail(403)
-      if (method === "GET") return continueWithPost()
-      valid(method === "POST")
-      this.put("gh_flow", null)
-      const token = await exchange({
-        id, secret, oauth: definition("github").oauth!, redirect_uri: url.origin + "/auth/github/callback",
-      }, url.searchParams.get("code")!)
-      const { login, id: uid } = await githubApi("user", token)
-      if (app) {
-        // Match on the numeric ID: a released username can be claimed by someone else.
-        const users: Data = this.get("gh_users") ?? {}
-        valid(login && uid && app.id === this.get("gh_app")?.id)
-        if (pending.link || Object.hasOwn(users, uid)) this.put("gh_users", { ...users, [uid]: login })
-        else if (!allowed(this.env, login)) return redirect("/#unlinked", setCookie("gh_flow", "", 0))
-      } else if (!allowed(this.env, login)) return fail(403)
-      return redirect("/", setCookie("foreman", await session(this.env, login), 86400))
+      const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
+      if (action === "oauth/start" && id && secret) {
+        if (browser) {
+          const { target, header } = this.beginLogin(url, id)
+          return redirect(target, header)
+        }
+        const state =
+          crypto.randomUUID() + "." + encodeURIComponent(url.searchParams.get("project") || "default")
+        this.put(flow, { state, expires: Date.now() + 600000 })
+        return json({
+          url:
+            "https://github.com/login/oauth/authorize?" +
+            new URLSearchParams({ client_id: id, scope: "repo", state, redirect_uri }),
+        })
+      }
+      if (callback || action === "connect") {
+        let token = d.token
+        if (callback) {
+          const pending = this.get(flow)
+          if (
+            !pending || (browser && cookie(request, flow) !== pending.state) ||
+            pending.expires < Date.now() ||
+            !equal(url.searchParams.get("state") ?? "", pending.state)
+          )
+            return fail(403)
+          this.put(flow, null)
+          const result = await fetch("https://github.com/login/oauth/access_token", {
+            method: "POST",
+            redirect: "manual",
+            headers: { Accept: "application/json", "Content-Type": "application/json" },
+            body: JSON.stringify({
+              client_id: id,
+              client_secret: secret,
+              code: url.searchParams.get("code"),
+              redirect_uri,
+            }),
+          })
+          valid(result.ok)
+          token = (await result.json<Data>()).access_token
+        }
+        const { login } = await githubApi("user", token)
+        if (browser) {
+          if (!owner || !app || login.toLowerCase() !== app.user.toLowerCase() ||
+              JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return fail(403)
+          return redirect("/", setCookie("foreman", await session(owner), 86400))
+        }
+      }
+      return fail(403)
     }
-    if (!admin) return fail(401)
-    const action = url.pathname.slice(12)
     valid(method === (action === "pulls/merge" ? "POST" : "GET"))
     const pid = url.searchParams.get("project") || d.project || "default"
     const p = this.read().s.projects[pid]
@@ -428,7 +409,7 @@ export class Fleet {
         connected: !!account, login: account?.account_label ?? "", auth_mode: account?.auth_mode ?? null,
         token_masked: account ? "****" : null,
         oauth_configured: !!oauthClient(this.env, url.origin, "github", this.get("gh_app")),
-        browser_login: configured(this.env),
+        browser_login: legacyGithub(this.env),
       }))
     if (!account) return fail(403)
     const token = account.env.GITHUB_TOKEN
@@ -716,7 +697,7 @@ export class Fleet {
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       const task_ids: string[] = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -724,6 +705,7 @@ export class Fleet {
           stream = "DEFAULT",
           tags = [],
           role = null,
+          difficulty = "auto",
           depends_on: dependencies = [],
         } = raw
         valid(
@@ -732,6 +714,7 @@ export class Fleet {
             (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
+            ["auto", "low", "medium", "high"].includes(difficulty) &&
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
@@ -753,6 +736,7 @@ export class Fleet {
           stream,
           tags,
           role,
+          difficulty,
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
@@ -864,11 +848,7 @@ export class Fleet {
             if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
             const needed = n.requires_env?.[name]
             if (needed && !vault.selected(project)!.some(a => Object.hasOwn(a.env, needed))) return false
-            const type = p.type ?? name
-            // A picked OpenRouter model decides whether the job is billed.
-            const picked = type === "openrouter" && j.provider === name && j.model
-            const paid = picked ? !picked.endsWith(":free") : p.cost ? p.cost === "paid" : type === "openai_compatible" ||
-              (type === "openrouter" && !p.model?.endsWith(":free"))
+            const paid = isPaid(name, p, j, !!c.router?.auto_model_selection)
             return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
               n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
           }))
@@ -890,7 +870,9 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
-    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s".split(" "))
+    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s routing_reason".split(
+      " ",
+    ))
       if (k in d) job[k] = d[k]
     // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider

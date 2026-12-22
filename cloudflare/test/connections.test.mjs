@@ -153,7 +153,9 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   await request("/api/github/pulls/merge", { repo: "demo/app", account_id: added.id, number: 1, sha: "abc" })
   assert.equal(calls.at(-1)[1], "Bearer personal-token")
 
-  await request("/auth/github/login")
+  // Owner sign-in with GitHub is configured in the owner setup (legacy env sign-in is gone).
+  await request("/auth/setup", { username: "owner", password: "owner-password", setup_token: "admin",
+    github: { id: "client", secret: "client-secret", user: "tester" } })
   const login = await request("/auth/github/login", {}, { status: 302, token: "" })
   const loginState = new URL(login.headers.get("location")).searchParams.get("state")
   const loginCookie = login.headers.get("set-cookie").split(";")[0]
@@ -165,29 +167,25 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   assert.deepEqual(connections.map(c => c.auth_mode), ["oauth", "api_key"])
 })
 
-test("GitHub setup callbacks and login preserve the vault and use a POST to consume state", async t => {
+test("Owner GitHub sign-in callbacks preserve the vault and use a POST to consume state", async t => {
   const request = worker(t, {}, req => {
-    if (req.url.endsWith("/conversions")) return Response.json({ client_id: "app", client_secret: "app-secret" })
     if (req.url.endsWith("/access_token")) return Response.json({ access_token: "sign-in-token" })
     return Response.json({ id: 1, login: "tester" })
   })
-  const setup = await request("/auth/github/setup", {})
-  const { action, manifest } = await setup.json()
-  assert.ok(manifest.callback_urls.includes("https://foreman.test/api/connections/oauth/github/callback"))
-  const cookie = setup.headers.get("set-cookie").split(";")[0]
-  const path = "/auth/github/app" + new URL(action).search + "&code=test"
-  await request(path, undefined, { cookie })
-  const login = await request(path, {}, { cookie, token: "", status: 302 })
-  await request(path, undefined, { cookie, status: 403 })
+  await request("/auth/setup", { username: "owner", password: "owner-password", setup_token: "admin",
+    github: { id: "app", secret: "app-secret", user: "tester" } })
+  const login = await request("/auth/github/login", {}, { status: 302, token: "" })
   const state = new URL(login.headers.get("location")).searchParams.get("state")
-  const redirect = await request("/auth/github/callback?state=" + state + "&code=test", {}, {
-    cookie: login.headers.get("set-cookie").split(";")[0], status: 302, token: "",
-  })
+  const cookie = login.headers.get("set-cookie").split(";")[0]
+  await request("/auth/github/callback?state=" + state + "&code=test", undefined, { cookie })
+  const redirect = await request("/auth/github/callback?state=" + state + "&code=test", {}, { cookie, status: 302, token: "" })
   const session = { cookie: redirect.headers.get("set-cookie").split(";")[0], token: "" }
   const { catalog } = await (await request("/api/connections/catalog", undefined, session)).json()
-  assert.equal(catalog.find(c => c.provider === "github").oauth_available, true)
+  assert.equal(catalog.find(c => c.provider === "github").oauth_available, false)
   assert.deepEqual(await (await request("/api/connections", undefined, session)).json(), { connections: [] })
-  await request("/auth/github/reset", {}, { ...session, status: 401 })
+  await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "repo-token" } })
+  await request("/auth/github/login", {}, { ...session, status: 302 })
+  assert.equal((await (await request("/api/connections")).json()).connections.length, 1)
 })
 
 test("an invalid callback origin leaves token setup available", async t => {

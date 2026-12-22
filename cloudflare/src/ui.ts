@@ -40,6 +40,9 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #connectionForm input[type=checkbox]{width:auto}#connectionForm .row:last-child{justify-content:flex-end}
 #credentials{display:grid;gap:10px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
 #repoSettings{margin-bottom:14px}#repoSettings label{min-width:0}
+
+.preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
+#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
 #submit .row+.row{margin-top:10px}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
@@ -88,7 +91,7 @@ button:disabled{opacity:.55;cursor:default}
 </style>
 <header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
 <select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
-<button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
+<button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
@@ -124,6 +127,7 @@ button:disabled{opacity:.55;cursor:default}
 <div id="jobs"></div><small id="shortcuts" hidden>J / K to navigate · X to select</small></aside>
 <article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
+<small id="routing"></small>
 <div class="row" id="actions"></div>
 <div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
@@ -143,6 +147,7 @@ button:disabled{opacity:.55;cursor:default}
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
+<article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
 <button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
@@ -167,11 +172,17 @@ button:disabled{opacity:.55;cursor:default}
 <label>Prefer <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> Subscription CLI only</label>
 <label><input type="checkbox" id="paid"> Allow paid fallback</label>
+<label><input type="checkbox" id="autoPick"> Auto-pick model &amp; family by difficulty and usage</label>
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
-<p>Add provider preset</p><div class="row" id="presets"></div>
+<p><small>Auto-pick ranks the providers a task may use and sets the model per job. Routes and Prefer still limit the choice. Update every worker before turning it on.</small></p>
+<details id="catalog"><summary>Popular Provider Presets</summary><div class="row">
+<select id="presetGroup" aria-label="Preset category"><option value="">All</option><option value="subscription_cli">Subscription CLI</option><option value="cloud_api">Cloud API</option><option value="self_hosted">Self-hosted</option></select>
+<input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
-<button id="logout">Sign out</button></section>
+<article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
+<div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
+<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
 <h2 id="connectionTitle">Add Connection</h2>
@@ -218,7 +229,7 @@ const $=id=>document.getElementById(id), form=$('answerForm'), input=form.queryS
 const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
-let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
+let selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
 const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
@@ -237,15 +248,12 @@ async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
   url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
-  if(token)headers.Authorization='Bearer '+token
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
   if(r.status===401){
-    token='';sessionStorage.removeItem('foreman')
-    const me=await (await fetch('/api/auth/me')).json()
-    if(!me.sign_in)throw Error('Set FOREMAN_API_TOKEN on the server to use this feature.')
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
+  if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
   if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
   if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
@@ -305,6 +313,7 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
+  $('routing').textContent=j.routing_reason||''
   $('actions').replaceChildren()
   for(const action of [...taskActions[j.status]||[],'delete'])
     add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
@@ -715,7 +724,54 @@ async function start(){
   if(!draft.value)draft.value=current.tasks_url||''
   updateQueueButton()
   if(location.hash==='#settings')$('nav').lastElementChild.click()
+  else checkUpdate().catch(()=>{})
 }
+let release, updating=false
+async function checkUpdate(refresh){
+  release=await api('update/check'+(refresh?'?refresh=1':''))
+  const r=release, found=r.update_available
+  $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
+    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
+  $('updateHint').textContent='Update '+r.latest_version
+  $('updateHint').hidden=$('updateBadge').hidden=!found
+  $('releaseLink').hidden=!r.release_url
+  if(r.release_url)$('releaseLink').href=r.release_url
+  $('updateStart').disabled=updating||!found||!r.method
+}
+function showUpdate(s){
+  const box=$('updateStatus')
+  box.textContent=s.message+' '
+  if(s.run_url){const a=add(box,'a','View deployment');a.href=s.run_url;a.target='_blank';a.rel='noopener noreferrer'}
+  return ['running','restarting'].includes(s.state)
+}
+async function watchUpdate(){
+  if(updating)return
+  updating=$('updateStart').disabled=true
+  while(true){
+    let s
+    try{s=await api('update/status')}
+    catch{$('updateStatus').textContent='Waiting for the control plane to come back...'}
+    if(s&&!showUpdate(s)){
+      if(s.state==='succeeded')add($('updateStatus'),'button','Reload dashboard').onclick=()=>location.reload()
+      break
+    }
+    await new Promise(done=>setTimeout(done,3000))
+  }
+  updating=false
+  await checkUpdate(true)
+}
+async function updatePanel(){
+  await checkUpdate()
+  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+}
+$('updateHint').onclick=e=>{e.preventDefault();$('nav').lastElementChild.click()}
+$('updateCheck').onclick=()=>checkUpdate(true)
+$('updateStart').onclick=async()=>{
+  if(!confirm('Update the control plane to '+release.latest_version+'? It will restart.'))return
+  showUpdate(await api('update',{}))
+  await watchUpdate()
+}
+setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 async function refresh(){
   const request=++refreshId, s=await api('state')
   if(request!==refreshId||(page===2&&saving))return
@@ -849,32 +905,80 @@ $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=()=>$('command').textContent=''
 const presets=[
-  ['Codex CLI','codex',{options:{stream_json:true}}],
-  ['Claude Code CLI','claude',{options:{stream_json:true}}],
-  ['Gemini CLI','gemini_cli',{}],
-  ['OpenRouter Free','openrouter_free',{type:'openrouter',model:'qwen/qwen3-coder:free',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['OpenRouter Paid','openrouter_paid',{type:'openrouter',model:'openai/gpt-4o-mini',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['Ollama Local','ollama',{model:'qwen2.5-coder:7b'}],
-  ['OpenAI-Compatible','openai_compatible',{model:'gpt-4o-mini',options:{base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}}]
+{"id":"claude","label":"Claude Code CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"haiku","medium":"sonnet","high":"opus"},"env":null,"local":false,"config":{"options":{"stream_json":true}}},
+{"id":"codex","label":"Codex CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.2-sol"},"env":null,"local":false,"config":{"options":{"stream_json":true}}},
+{"id":"gemini_cli","label":"Gemini CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"flash-lite","medium":"flash","high":"pro"},"env":null,"local":false,"config":{}},
+{"id":"aider","label":"Aider","category":"subscription_cli","auth":"api_key","cost":"paid","models":{"low":"haiku","medium":"sonnet","high":"opus"},"env":"ANTHROPIC_API_KEY","local":true,"config":{"type":"command","model":"sonnet","cost":"paid","command":["aider","--model","{model}","--yes","--message","{prompt}"],"options":{"tier_models":{"low":"haiku","medium":"sonnet","high":"opus"}}}},
+{"id":"opencode","label":"OpenCode","category":"subscription_cli","auth":"subscription_cli","cost":"paid","models":{"low":"anthropic/claude-haiku-5-5","medium":"anthropic/claude-sonnet-5-6","high":"anthropic/claude-opus-5-6"},"env":null,"local":true,"config":{"type":"command","model":"anthropic/claude-sonnet-5-6","cost":"paid","command":["opencode","run","--model","{model}","{prompt}"],"options":{"tier_models":{"low":"anthropic/claude-haiku-5-5","medium":"anthropic/claude-sonnet-5-6","high":"anthropic/claude-opus-5-6"}}}},
+{"id":"anthropic","label":"Anthropic API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"},"env":"ANTHROPIC_API_KEY","local":false,"config":{"type":"openai_compatible","model":"claude-sonnet-5-6","cost":"paid","options":{"base_url":"https://api.anthropic.com/v1","api_key_env":"ANTHROPIC_API_KEY","tier_models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"}}}},
+{"id":"openai","label":"OpenAI API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"},"env":"OPENAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gpt-6.2-sol","cost":"paid","options":{"base_url":"https://api.openai.com/v1","api_key_env":"OPENAI_API_KEY","tier_models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"}}}},
+{"id":"xai","label":"xAI Grok API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"},"env":"XAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"grok-4.3","cost":"paid","options":{"base_url":"https://api.x.ai/v1","api_key_env":"XAI_API_KEY","tier_models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"}}}},
+{"id":"gemini_api","label":"Google Gemini API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"},"env":"GEMINI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gemini-4-neon","cost":"paid","options":{"base_url":"https://generativelanguage.googleapis.com/v1beta/openai","api_key_env":"GEMINI_API_KEY","tier_models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"}}}},
+{"id":"workers_ai","label":"Cloudflare Workers AI","category":"cloud_api","auth":"cloudflare_ai","cost":"paid","models":{"low":"@cf/zai-org/glm-4.7-flash","medium":"@cf/openai/gpt-oss-120b","high":"@cf/zai-org/glm-5.3"},"env":"CLOUDFLARE_API_TOKEN","local":false,"config":{"type":"openai_compatible","model":"@cf/openai/gpt-oss-120b","cost":"paid","options":{"base_url":"https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1","api_key_env":"CLOUDFLARE_API_TOKEN","tier_models":{"low":"@cf/zai-org/glm-4.7-flash","medium":"@cf/openai/gpt-oss-120b","high":"@cf/zai-org/glm-5.3"}}}},
+{"id":"openrouter_free","label":"OpenRouter Free","category":"cloud_api","auth":"api_key","cost":"free","models":{"low":"google/gemma-4-31b-it:free","medium":"google/gemma-4-31b-it:free","high":"nvidia/nemotron-3-ultra-550b-a55b:free"},"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"google/gemma-4-31b-it:free","cost":"free","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"google/gemma-4-31b-it:free","medium":"google/gemma-4-31b-it:free","high":"nvidia/nemotron-3-ultra-550b-a55b:free"}}}},
+{"id":"openrouter_paid","label":"OpenRouter Paid","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"},"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"anthropic/claude-sonnet-5.6","cost":"paid","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"}}}},
+{"id":"deepseek","label":"DeepSeek API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek-flash","medium":"deepseek-flash","high":"deepseek-v4-pro"},"env":"DEEPSEEK_API_KEY","local":false,"config":{"type":"openai_compatible","model":"deepseek-flash","cost":"paid","options":{"base_url":"https://api.deepseek.com","api_key_env":"DEEPSEEK_API_KEY","tier_models":{"low":"deepseek-flash","medium":"deepseek-flash","high":"deepseek-v4-pro"}}}},
+{"id":"groq","label":"Groq","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"openai/gpt-oss-20b","medium":"openai/gpt-oss-120b","high":"openai/gpt-oss-120b"},"env":"GROQ_API_KEY","local":false,"config":{"type":"openai_compatible","model":"openai/gpt-oss-120b","cost":"paid","options":{"base_url":"https://api.groq.com/openai/v1","api_key_env":"GROQ_API_KEY","tier_models":{"low":"openai/gpt-oss-20b","medium":"openai/gpt-oss-120b","high":"openai/gpt-oss-120b"}}}},
+{"id":"fireworks","label":"Fireworks AI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"accounts/fireworks/models/glm-5p3-flash","medium":"accounts/fireworks/models/glm-5p3","high":"accounts/fireworks/models/kimi-k3p1-pro"},"env":"FIREWORKS_API_KEY","local":false,"config":{"type":"openai_compatible","model":"accounts/fireworks/models/glm-5p3","cost":"paid","options":{"base_url":"https://api.fireworks.ai/inference/v1","api_key_env":"FIREWORKS_API_KEY","tier_models":{"low":"accounts/fireworks/models/glm-5p3-flash","medium":"accounts/fireworks/models/glm-5p3","high":"accounts/fireworks/models/kimi-k3p1-pro"}}}},
+{"id":"together","label":"Together AI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"zai-org/GLM-5.3-Flash","medium":"zai-org/GLM-5.3","high":"moonshotai/Kimi-K3.1-Pro"},"env":"TOGETHER_API_KEY","local":false,"config":{"type":"openai_compatible","model":"zai-org/GLM-5.3","cost":"paid","options":{"base_url":"https://api.together.ai/v1","api_key_env":"TOGETHER_API_KEY","tier_models":{"low":"zai-org/GLM-5.3-Flash","medium":"zai-org/GLM-5.3","high":"moonshotai/Kimi-K3.1-Pro"}}}},
+{"id":"mistral","label":"Mistral (Codestral / Devstral)","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"mistral-small-latest","medium":"mistral-medium-latest","high":"mistral-large-latest"},"env":"MISTRAL_API_KEY","local":false,"config":{"type":"openai_compatible","model":"mistral-medium-latest","cost":"paid","options":{"base_url":"https://api.mistral.ai/v1","api_key_env":"MISTRAL_API_KEY","tier_models":{"low":"mistral-small-latest","medium":"mistral-medium-latest","high":"mistral-large-latest"}}}},
+{"id":"bedrock","label":"Amazon Bedrock","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"us.openai.gpt-6-luna","medium":"us.openai.gpt-6.2-sol","high":"us.openai.gpt-6.3-astra"},"env":"AWS_BEARER_TOKEN_BEDROCK","local":false,"config":{"type":"openai_compatible","model":"us.openai.gpt-6.2-sol","cost":"paid","options":{"base_url":"https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1","api_key_env":"AWS_BEARER_TOKEN_BEDROCK","tier_models":{"low":"us.openai.gpt-6-luna","medium":"us.openai.gpt-6.2-sol","high":"us.openai.gpt-6.3-astra"}}}},
+{"id":"azure_openai","label":"Azure OpenAI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"},"env":"AZURE_OPENAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gpt-6.2-sol","cost":"paid","options":{"base_url":"https://YOUR-RESOURCE.openai.azure.com/openai/v1","api_key_env":"AZURE_OPENAI_API_KEY","tier_models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"}}}},
+{"id":"ollama","label":"Ollama Local","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"qwen2.5-coder:7b","medium":"gpt-oss:20b","high":"qwen3-coder:30b"},"env":null,"local":false,"config":{"model":"qwen2.5-coder:7b","cost":"free","options":{"base_url":"http://127.0.0.1:11434"}}},
+{"id":"vllm","label":"vLLM","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"Qwen/Qwen3-Coder-30B-A3B-Instruct","medium":"Qwen/Qwen3-Coder-30B-A3B-Instruct","high":"Qwen/Qwen3-Coder-30B-A3B-Instruct"},"env":null,"local":false,"config":{"type":"openai_compatible","model":"Qwen/Qwen3-Coder-30B-A3B-Instruct","cost":"free","options":{"base_url":"http://127.0.0.1:8000/v1"}}},
+{"id":"llama_cpp","label":"llama.cpp","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"default","medium":"default","high":"default"},"env":null,"local":false,"config":{"type":"openai_compatible","model":"default","cost":"free","options":{"base_url":"http://127.0.0.1:8080/v1"}}},
+{"id":"lm_studio","label":"LM Studio","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"qwen/qwen3-coder-30b","medium":"qwen/qwen3-coder-30b","high":"qwen/qwen3-coder-30b"},"env":null,"local":false,"config":{"type":"openai_compatible","model":"qwen/qwen3-coder-30b","cost":"free","options":{"base_url":"http://127.0.0.1:1234/v1"}}},
+{"id":"openai_compatible","label":"Generic OpenAI-Compatible Server","category":"self_hosted","auth":"local_server","cost":"free","models":{"low":"your-model","medium":"your-model","high":"your-model"},"env":null,"local":false,"config":{"model":"your-model","cost":"free","options":{"base_url":"http://127.0.0.1:8000/v1"}}}
 ]
-for(const [label,name,spec] of presets){
-  add($('presets'),'button',label).onclick=()=>{
-    if($('advanced').open)cfg=JSON.parse($('json').value)
-    if(!cfg.providers[name]){
-      cfg.providers[name]=structuredClone(spec)
-      $('preferred').add(new Option(name,name))
-      if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(name)
-    }
-    $('json').value=JSON.stringify(cfg,null,2)
-    $('saved').textContent=name+' configured · Save settings to apply'
+const presetGroups={subscription_cli:'Subscription CLI',cloud_api:'Cloud API',self_hosted:'Self-hosted'}
+function showPresets(){
+  const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
+  $('presets').replaceChildren()
+  for(const p of presets){
+    const models=[...new Set(Object.values(p.models))].join(' → ')
+    const details=[presetGroups[p.category],p.cost,p.env,models].filter(Boolean).join(' · ')
+    if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
+    const row=add($('presets'),'div','');row.className='row preset'
+    const text=add(row,'span',p.label);add(text,'small',details)
+    const button=add(row,'button',p.local?'Local config':cfg?.providers[p.id]?'Added':'Add')
+    button.setAttribute('aria-label',button.textContent+' '+p.label)
+    button.disabled=!p.local&&!!cfg?.providers[p.id]
+    button.onclick=()=>p.local?showLocalPreset(row,p):addPreset(p)
   }
+  if(!$('presets').childElementCount)add($('presets'),'p','No matching presets')
 }
+function showLocalPreset(row,p){
+  const shown=row.querySelector('pre')
+  if(shown)return shown.remove()
+  add(row,'pre','Runs a command, so it cannot be saved here. Add it to the config file of a standalone or local queue. Fleet jobs cannot pick it, and a machine that has it only in --local-config is not sent jobs because of it.\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
+}
+function addPreset(p){
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  if(!cfg.providers[p.id]){
+    cfg.providers[p.id]=structuredClone(p.config)
+    $('preferred').add(new Option(p.id,p.id))
+    if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
+  }
+  $('json').value=JSON.stringify(cfg,null,2)
+  const notes=[p.id+' configured']
+  if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push('Replace the placeholders in Advanced JSON')
+  if(p.env)notes.push('Set '+p.env+' on the worker')
+  if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push('Needs Allow paid fallback')
+  $('saved').textContent=[...notes,'Save settings to apply'].join(' · ')
+  showPresets()
+}
+$('presetGroup').onchange=$('presetSearch').oninput=showPresets
 function cliProviders(){
   return Object.entries(cfg.providers).filter(([n,p])=>['codex','claude','gemini_cli','grok'].includes(p.type||n)).map(([,p])=>p)
 }
 $('paid').onchange=()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
   cfg.allow_paid_fallback=$('paid').checked
+  $('json').value=JSON.stringify(cfg,null,2)
+}
+$('autoPick').onchange=()=>{
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  cfg.router={...cfg.router,auto_model_selection:$('autoPick').checked}
   $('json').value=JSON.stringify(cfg,null,2)
 }
 $('saveProject').onclick=async()=>{
@@ -1030,6 +1134,7 @@ async function saveConnection(oauth){
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
 async function settings(){
+  updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option('All projects','*'))
@@ -1043,6 +1148,8 @@ async function settings(){
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
+  $('autoPick').checked=!!cfg.router?.auto_model_selection
+  showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
   catalog=(await api('connections/catalog')).catalog
   const categories=[...new Set(catalog.map(s=>s.category))]
@@ -1137,63 +1244,113 @@ start().finally(live)
 
 export const loginPage = String.raw`<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
-<style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText;text-align:center;max-width:380px;margin:20vh auto;padding:0 20px;font:16px/1.5 system-ui}
-a,button,input{box-sizing:border-box;display:block;width:100%;padding:13px 20px;margin:12px 0;border:1px solid #8886;border-radius:10px;font:inherit}
-a,#link{background:#ad4828;color:white;text-decoration:none}button,summary{cursor:pointer}details{margin-top:24px}label{text-align:left}[hidden]{display:none!important}</style>
-<h1>Agent Foreman</h1><a id="github" href="/auth/github/login">Sign in with GitHub</a>
-<p id="note" role="status"></p>
-<details id="more"><summary>Use the API token</summary><form id="form">
-<label>API token<input id="key" type="password" autocomplete="off" required></label>
-<button id="link">Link a GitHub account</button>
-<button id="use" type="button">Continue with API token</button>
-<button id="reset" type="button">Reset GitHub sign-in</button></form></details>
+<style>
+:root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
+h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
+label,output,code{display:block;margin:.8em 0}input:not([type=checkbox]),button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
+button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}button:disabled{opacity:.5}
+section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
+[hidden]{display:none!important}
+</style><body>
+<strong>Agent Foreman</strong><h1 id="title"></h1><p role="status" id="message"></p>
+<a hidden href="/#settings" id="back">← Dashboard settings</a>
+<form id="account" method="post">
+<label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
+<label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
+<label hidden id="upgrade">Existing FOREMAN_API_TOKEN<input type="password" id="setupToken" autocomplete="off"></label>
+<div id="options" hidden>
+<section><label><input type="checkbox" id="gh"> Enable GitHub sign-in</label>
+<div id="github" hidden>GitHub OAuth app callback URL<code id="callback"></code>
+<label>Client ID<input id="client"></label>
+<label>Client secret <small id="masked"></small><input id="secret" type="password" autocomplete="off"></label>
+<label>Allowed GitHub username<input id="user"></label></div></section>
+<section><label><input type="checkbox" id="cf"> Enable Cloudflare Access</label>
+<div id="access" hidden><label>Team domain<input id="domain" placeholder="team.cloudflareaccess.com"></label>
+<label>AUD tag<input id="aud"></label><label>Allowed email<input type="email" id="email"></label></div></section>
+</div>
+<button id="submit"></button></form>
+<a hidden id="signin" href="/auth/github/login">Sign in with GitHub</a>
+<div id="security" hidden><form id="providers" method="post"><button>Save sign-in options</button></form>
+<section><h2>Programmatic API token</h2>For CLI clients and automation. Rotating or revoking stops the previous token immediately.
+<button id="rotate">Generate token</button><button hidden id="revoke">Revoke token</button><output id="issued"></output></section></div>
 <script>
 const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
-function dashboard(){
-  const query=new URLSearchParams(location.search)
-  query.set('auth','token')
-  location.replace('/?'+query+location.hash)
+const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
+$('title').textContent=settings?'Auth & Security':setup?'Set up Agent Foreman':'Sign in'
+$('submit').textContent=settings?'Update username and password':setup?'Create owner':'Sign in'
+$('signin').hidden=mode!=='github'
+$('upgrade').hidden=!($('setupToken').required=mode==='protected')
+$('old').hidden=!($('current').required=settings)
+if(settings)$('passwordLabel').textContent='New password'
+if(!settings&&!setup)$('password').autocomplete='current-password'
+$('callback').textContent=location.origin+'/auth/github/callback'
+$('options').hidden=!settings&&!setup
+function toggle(){
+  for(const [id,flag] of [['github','gh'],['access','cf']]){
+    const off=!$(flag).checked
+    $(id).hidden=off
+    for(const input of $(id).querySelectorAll('input')){
+      input.disabled=off
+      input.required=!off&&(input.id!=='secret'||!$('masked').textContent)
+    }
+  }
 }
-if(sessionStorage.foreman)dashboard()
-$('github').hidden=mode==='setup'||mode==='token'
-$('link').hidden=mode==='env'||mode==='token'
-$('reset').hidden=mode!=='ready'
-$('more').open=mode==='setup'||mode==='token'
-if(mode==='setup'){
-  $('link').textContent='Sign in with GitHub'
-  $('note').textContent='First time here? Enter your API token once to set up GitHub sign-in. GitHub will ask you to create a small app that can only identify you.'
+$('gh').onchange=$('cf').onchange=toggle
+toggle()
+function options(){
+  return {github:$('gh').checked?{id:$('client').value,secret:$('secret').value,user:$('user').value}:null,
+    access:$('cf').checked?{domain:$('domain').value,aud:$('aud').value,email:$('email').value}:null}
 }
-if(mode==='token')$('note').textContent='Set FOREMAN_PUBLIC_URL on the server to enable GitHub sign-in.'
-if(location.hash==='#unlinked'){
-  $('note').textContent='That GitHub account is not linked yet. Enter the API token once to link it.'
-  $('more').open=true
+async function request(path,data){
+  $('message').textContent=''
+  const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  if(!res.ok)throw Error(({401:'Check your credentials or sign in again.',403:'Check the current password and site origin.',409:'Settings changed. Reload the page.'})[res.status]||'Check the fields and try again.')
+  return res.json()
 }
-async function send(action){
-  const headers={Authorization:'Bearer '+$('key').value,'Content-Type':'application/json'}
-  const r=await fetch('/auth/github/'+action,{method:'POST',headers})
-  if(!r.ok)throw Error({401:'That API token was not accepted.',503:'Set FOREMAN_API_TOKEN on the server first.'}[r.status]||'Request failed ('+r.status+').')
-  return r.json()
+function action(element,fn){
+  element[element.tagName==='FORM'?'onsubmit':'onclick']=async e=>{
+    e.preventDefault()
+    const button=e.submitter||element
+    button.disabled=true
+    try{await fn()}catch(err){$('message').textContent=err.message}
+    finally{button.disabled=false}
+  }
 }
-function use(){
-  if(!$('form').reportValidity())return
-  sessionStorage.foreman=$('key').value
-  dashboard()
+action($('account'),async()=>{
+  const data={username:$('username').value,password:$('password').value}
+  if(settings)data.current=$('current').value
+  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value})
+  await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
+  location.replace(settings?'/#settings':'/'+location.search+location.hash)
+})
+function tokenStatus(active){
+  $('rotate').textContent=active?'Rotate token':'Generate token'
+  $('revoke').hidden=!active
 }
-$('use').onclick=use
-$('reset').onclick=async()=>{
-  if(!$('form').reportValidity()||!confirm('Unlink every GitHub account and set up sign-in again?'))return
-  try{await send('reset');location.replace('/')}catch(e){$('note').textContent=e.message}
+if(settings){
+  $('back').hidden=false
+  $('providers').prepend($('options'))
+  request('/api/auth/settings').then(({username,github,access,token})=>{
+    $('username').value=username
+    $('gh').checked=!!github
+    if(github){
+      $('client').value=github.id
+      $('user').value=github.user
+      $('masked').textContent='•••• saved · leave blank to keep'
+    }
+    $('cf').checked=!!access
+    if(access)for(const key of ['domain','aud','email'])$(key).value=access[key]
+    toggle()
+    tokenStatus(token)
+    $('security').hidden=false
+  }).catch(err=>$('message').textContent=err.message)
+  action($('providers'),async()=>{await request('/api/auth/providers',options());location.reload()})
+  for(const id of ['rotate','revoke'])action($(id),async()=>{
+    const {token}=await request('/api/auth/token',{revoke:id==='revoke'})
+    tokenStatus(!!token)
+    $('issued').textContent=token?'Copy now. Shown only once. '+token:'Revoked'
+  })
 }
-$('form').onsubmit=async e=>{
-  e.preventDefault()
-  if($('link').hidden)return use()
-  try{
-    const next=await send('setup')
-    if(next.url)return location.assign(next.url)
-    const form=document.createElement('form'), field=document.createElement('input')
-    form.method='post';form.action=next.action;form.hidden=true
-    field.name='manifest';field.value=JSON.stringify(next.manifest)
-    form.append(field);document.body.append(form);form.submit()
-  }catch(e){$('note').textContent=e.message}
-}
-</script></html>`
+</script></body></html>
+`

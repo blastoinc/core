@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .connections import SecretStore, catalog, oauth_client, redact
+from .auto import tier_models
 from .human import now as timestamp
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .providers import OpenAICompatibleProvider
@@ -93,6 +94,7 @@ def validate(cfg):
         "planner_provider",
         "quota_cooldown_s",
         "rate_limit_cooldown_s",
+        "router",
     }:
         raise ValueError("unsupported global setting")
     for name, spec in cfg["providers"].items():
@@ -168,7 +170,7 @@ def github(store, project, path, data, query):
             "auth_mode": account["auth_mode"] if account else None,
             "token_masked": "****" if account else None,
             "oauth_configured": bool(oauth_client("github", store.app)),
-            "browser_login": browser_auth.configured(),
+            "browser_login": browser_auth.legacy_github(),
         }
     api = "https://api.github.com/"
     if not token:
@@ -234,15 +236,25 @@ class Fleet:
         self.root = Path(root)
         self.ttl = ttl
 
-    def sign_in(self, cookies):
-        """Sign-in page mode for this browser, or None to open the dashboard."""
+    def peek(self):
         path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
         state = json.loads(path.read_text()) if path.exists() else {}
         if app := SecretStore(self.root).app:
             state["gh_app"] = app
-        if browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), state):
-            return None
-        return browser_auth.mode(state)
+        return state
+
+    def authorize(self, auth, cookies, assertion=""):
+        """Require the signed-in owner, the admin token, or the owner's API token."""
+        owner = self.peek().get("owner")
+        admin = os.getenv("FOREMAN_API_TOKEN", "")
+        if admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()):
+            return
+        if owner and owner.get("token") and auth.startswith("Bearer ") and \
+                hmac.compare_digest(owner["token"], digest(auth[7:])):
+            return
+        if not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion):
+            return
+        raise Denied()
 
     @contextlib.contextmanager
     def _lock(self):
@@ -251,10 +263,11 @@ class Fleet:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
 
-    def handle(self, method, url, data, auth, base, cookies=""):
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None):
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
-        read_only = method == "GET" and not url.startswith(("/auth/github/", "/api/connections/oauth/"))
+        read_only = method == "GET" and not url.startswith(
+            ("/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
@@ -265,7 +278,7 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app:
                 state["gh_app"] = store.app
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies)
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -289,16 +302,28 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies=""):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
         bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
-        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), s)
-        privileged = bearer or bool(login)
-        if path.startswith(("/auth/", "/api/auth/")):
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login, bearer)
+        owner = s.get("owner")
+        if owner and owner.get("token") and auth.startswith("Bearer "):
+            bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
+        api_client = auth.startswith("Bearer ") and path.startswith("/api/") and not path.startswith("/api/auth/")
+        signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
+        if path in ("/", "/security"):
+            if signed:
+                return "settings" if path == "/security" else "dashboard"
+            if not owner:
+                return "protected" if admin or browser_auth.legacy_github() else "setup"
+            return "github" if owner["github"] else "login"
+        if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
+            return 403, {}, ""
+        privileged = bearer or signed
+        if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
@@ -344,11 +369,7 @@ class Fleet:
                 _check_name("node", node_id)
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
-        elif not privileged and (
-            admin or browser_auth.client(s)
-            or (path.startswith("/api/projects") and method != "GET")
-            or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
-        ):
+        elif not privileged:
             raise Denied()
         if "projects" not in s:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
@@ -525,6 +546,7 @@ class Fleet:
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
                         "title": data.get("title"),
                         "kind": data.get("kind", "code"),
+                        "difficulty": data.get("difficulty", "auto"),
                     }
                 ],
             ):
@@ -646,7 +668,7 @@ class Fleet:
                     required = node.get("requires_env", {})
                     env = store.resolve(project_id) if required else {}
                     if not any(
-                        p in configured and router.config.permits(p, task) and p in node["providers"]
+                        p in configured and router.permits(p, task) and p in node["providers"]
                         and (p not in required or required[p] in env)
                         and (p not in node.get("requires_model", []) or (task.provider == p and task.model))
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
@@ -694,6 +716,7 @@ class Fleet:
                     "events",
                     "attempts",
                     "duration_s",
+                    "routing_reason",
                 )
                 if k in data
             }
@@ -760,16 +783,22 @@ class Worker:
             if self.pool:
                 self.pool.shutdown()
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
-        # A lease can supply HTTP credentials and the job can supply a model.
+        # HTTP credentials can come from a lease, and a job or automatic routing can supply the model.
         http = {n: p for n, p in runner.providers.items() if isinstance(p, OpenAICompatibleProvider)}
+        no_model = [n for n, p in http.items() if not p.config.model and p.has_credentials()]
+        # Any tier model covers every difficulty, so only the rest need a job that picks a model.
+        requires_model = [
+            n for n in no_model
+            if not (cfg.router.auto_model_selection and tier_models(cfg.providers[n]))
+        ]
         available = [n for n, p in runner.providers.items() if n in http or p.check_available()]
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
-        requires_model = [n for n, p in http.items() if n in available and not p.config.model]
         requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
+        runner.router.quota = self.quota
         gate = runner.router._gate
         runner.router._gate = lambda p, t: (
-            p.name in available and (p.name not in requires_model or bool(p.model)) and (not gate or gate(p, t))
+            p.name in available and (p.name not in no_model or bool(p.model)) and (not gate or gate(p, t))
         )
         repo = None
         with contextlib.suppress(GitError, OSError):
@@ -828,6 +857,7 @@ class Worker:
             provider=record.provider,
             model=record.model,
             attempts=record.attempts,
+            routing_reason=record.routing_reason,
             duration_s=record.duration_s,
             error=record.error,
             human_question=record.human_question,

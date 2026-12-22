@@ -15,7 +15,7 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 - **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Agent Foreman breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
 - **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
-- **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
+- **Works with or without Cloudflare.** Run 100% standalone on a single machine using Python 3.11+, or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
 
 ## Demo
@@ -42,7 +42,7 @@ Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL, enter it once and choose **Sign in with GitHub**. After that you sign in with GitHub alone.
+1. Deploy with the button above. Protect first setup with a strong `FOREMAN_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
 2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
@@ -79,7 +79,7 @@ Each machine makes outbound HTTPS requests only. No inbound port, VPN or public 
 
 Claims are atomic within a project. Heartbeats renew specific leases. Expired jobs return to the queue on the next claim, heartbeat or state read. The default TTL is 120 seconds (Worker variable `LEASE_TTL`, local `server(..., lease_ttl=120)`). Retries can repeat external side effects. Completed artifacts and human replies survive reassignment. Use separate IDs for fleet and legacy sync jobs.
 
-For the local dashboard set `FOREMAN_API_TOKEN` and `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
+For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
 
 ### Global settings and local overrides
 
@@ -134,15 +134,11 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-**Sign in with GitHub** is the default. On the first visit, enter `FOREMAN_API_TOKEN` once. GitHub asks you to create a small GitHub App for this deployment. It requests no repository permissions and only identifies you. Foreman stores its credentials server-side and links your account, so no client ID or secret needs configuring. On the Python dashboard set `FOREMAN_PUBLIC_URL` to your HTTPS origin first.
+Open `/` on either dashboard and create the single owner with a username and password. **Without FOREMAN_API_TOKEN the first visitor can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `FOREMAN_PUBLIC_URL` to the external HTTPS origin.
 
-To add a teammate, have them open **Use the API token → Link a GitHub account** and enter the token once. Linked accounts are administrators. **Continue with API token** signs in without GitHub for the current tab. **Reset GitHub sign-in** unlinks everyone and starts again, for example after changing the deployment's address or deleting the app on GitHub. Keep `FOREMAN_API_TOKEN` set: it signs browser sessions (unless `SESSION_SECRET` is set) and is your way back in. This sign-in does not grant repository access. Connect a token in Settings to list repositories and review PRs.
+During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
-#### Use your own OAuth app
-
-Register a sign-in app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to the same origin.
-
-These variables take precedence over automatic setup. Allowed users are administrators. Signing in leaves all repository connections unchanged. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie.
+Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and foreman-team. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. API requests require authentication even before setup.
 
 ### Connections & Secrets
 
@@ -207,7 +203,7 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 - Uses subscription logins by default: API keys are stripped from the agent's environment.
 - Can run continuously: `watch` keeps every slot busy and picks up new tasks as they land.
 - Reads configs and task lists from files or URLs, including private GitHub repositories.
-- Dry run by default. Python 3.11+ standard library only. Linux and macOS.
+- Dry run by default. Python 3.11+ with `cryptography` for Cloudflare Access verification. Linux and macOS.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
@@ -407,7 +403,7 @@ agent-foreman ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
 Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
-terminal using the same state directory. Without `FOREMAN_API_TOKEN` or browser login, legacy dashboard routes are unauthenticated and fleet administration is disabled. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
+terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
 
@@ -430,10 +426,7 @@ and the most recent 2,000 legacy events.
 1. Use the deploy button or run `npm install`, `npm run check` and `npm run deploy`
    in `cloudflare/`. Use `npm run dev` for local development. The optional manual
    GitHub workflow uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
-2. **Before connecting any worker**, set `FOREMAN_API_TOKEN` with
-   `npx wrangler secret put FOREMAN_API_TOKEN` or the Cloudflare dashboard. In bearer-only mode, the dashboard prompts on HTTP 401 and stores the bearer
-   token in sessionStorage. For legacy watch sync only, set the same value in the execution worker's environment
-   as `AGENT_FOREMAN_TOKEN`. Keep secrets out of configs and logs.
+2. For legacy watch sync, set `AGENT_FOREMAN_TOKEN` on the execution worker to the generated API token or the control plane's `FOREMAN_API_TOKEN`. Keep secrets out of configs and logs.
 3. Add this section to the execution worker's config and run `watch --execute`.
 
 ```json
@@ -474,6 +467,37 @@ prints its commit. Check and dry-run skip installation. A live update uses the
 current Python interpreter's pip to upgrade from Git. Use a trusted ref and restart
 running processes afterward. GitHub API requests support `GITHUB_TOKEN` or `GH_TOKEN`.
 Configure Git credentials separately for private clones.
+
+### Update the control plane from the dashboard
+
+The header shows a badge when a newer [GitHub Release](https://github.com/blasto333/agent-foreman/releases)
+exists. **Settings → Control Plane** shows the running and latest versions, and
+**Update Control Plane** installs the release and follows its progress. Only administrators can
+start an update. Releases need plain version tags such as `v1.2.3`. Workers on other machines
+are not updated.
+
+**Python.** A Git checkout runs `git pull --ff-only` on its current branch. Other installations
+use pip to install the release tag. The dashboard restarts with the same arguments and process ID
+once the new version loads. If anything fails, the running version stays up and details go to the
+server log. Set `FOREMAN_API_TOKEN` or browser login to enable the button.
+
+**Cloudflare.** Choose one method and store its values with `npx wrangler secret put NAME`, so
+that deployments keep them:
+
+| Name | Value |
+| --- | --- |
+| `FOREMAN_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
+| `FOREMAN_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
+| `FOREMAN_UPDATE_REF` | Branch to deploy (default `main`) |
+| `FOREMAN_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `FOREMAN_UPDATE_REPO` is not set |
+
+The workflow method uses the GitHub token connected in Settings, which needs write access to
+Actions in that repository. A deploy hook reports success once the new version is running, and
+fails after 20 minutes otherwise. Both deploy **your** repository. If it is a fork or copy, sync it
+with the release first.
+
+`GET /api/update/check` returns the version comparison (cached for an hour, `?refresh=1` to skip
+the cache), `POST /api/update` starts an update and `GET /api/update/status` reports it.
 
 ## Tasks
 
@@ -693,6 +717,43 @@ busy provider is waited for, not skipped, and the waiting task keeps its job slo
 `stream_concurrency` optionally limits streams the same way, for example
 `{"BLASTO": 4, "SPEC": 4}`; streams that are not listed have no limit of their own.
 
+### Automatic model and family selection
+
+Turn on **Settings → Auto-pick model & family by difficulty and usage**, or set:
+
+```json
+{"router": {"auto_model_selection": true, "quota_reserve_pct": 10}}
+```
+
+It is off by default, and routing then works exactly as described above. When on:
+
+- Each task is rated `low` (typos, docs, formatting), `medium` or `high` (architecture,
+  security, concurrency, migrations, long specs) by a keyword heuristic, without a model
+  call. Set `"difficulty": "low" | "medium" | "high"` on a task to choose it yourself.
+- The providers in the matching route's pool and fallback list, or the default ones, are
+  scored on capability, remaining quota and free slots. This replaces `policy`. Routes,
+  **Prefer**, pinned providers, cooldowns and the quota gate still limit the choice.
+- Quota comes from a worker's `provider_metrics`. Without a reading it counts as neutral.
+  Low quota matters less when `quota_reset_at` is under a day away. A provider at or below
+  `quota_reserve_pct` is used only when no other provider is eligible.
+- Paid providers still need `allow_paid_fallback`. They come after healthy included and free
+  providers, but before any provider that is at its reserve.
+- For OpenRouter the selected model decides the cost, whatever the provider's `cost` says: a
+  tier model without the `:free` suffix is paid. The Cloudflare control plane does not rate
+  prompts, so when tiers mix free and paid models it treats a task without an explicit
+  `difficulty` as paid.
+- The run uses the provider's model for that tier **instead of its configured `model`**.
+  Override the built-in choices with `"options": {"tier_models": {"low": "…", "high": "…"}}`.
+  Providers with no known tiers, such as local servers, keep their `model`. Codex also gets
+  a matching `reasoning_effort` and Claude a high `effort` for hard tasks, unless you set one.
+- A [picked](#picking-a-model) provider still goes first, followed only by its own
+  `fallback_order` list. A picked model is used as it is, never replaced by a tier model.
+  With only a provider picked, the tier model applies.
+
+Job details and each attempt record the reason, for example
+`auto: high difficulty -> claude/opus (78% quota remaining, 1/4 slots)`. Older workers reject
+the `router` and `tier_models` settings, so update every machine first.
+
 **Quota gate.** `quota_gate` is a shell string or argument list run before each attempt, for
 example to hold back a usage reserve. Exit code 0 allows the provider; anything else skips it
 for that task. The command receives `AGENT_FOREMAN_PROVIDER`, `AGENT_FOREMAN_MODEL`,
@@ -756,7 +817,16 @@ and a valid `Retry-After` overrides the delay.
   `fallback_order` may list additional names after route fallbacks, for example
   `"fallback_order": ["gemini_cli", "ollama"]`. An integer instead gives a
   secondary sort rank within the same priority, lowest first.
-- In either dashboard, open **Settings**, pick a preset and **Save settings**.
+- In either dashboard, open **Settings → Popular Provider Presets**, filter or search, **Add**
+  one and **Save settings**. The catalog covers subscription CLIs, cloud APIs (Anthropic,
+  OpenAI, xAI, Gemini, Workers AI, OpenRouter, DeepSeek, Groq, Fireworks, Together, Mistral,
+  Bedrock, Azure) and self-hosted servers (Ollama, vLLM, llama.cpp, LM Studio). It holds only
+  environment variable names and URLs. Export the keys on each worker and replace
+  placeholders such as `YOUR_ACCOUNT_ID`. Model names are editable defaults that providers
+  may retire. Aider and OpenCode run commands, which global config forbids, so their presets
+  show a snippet for the config file of a standalone or local queue instead. The fleet cannot
+  route to them: jobs are leased by the providers in the global config, so a provider that is
+  only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
   default pool they join its fallback list. **Advanced JSON** exposes the model,
   routes and options. **AI Usage & Load** shows each provider's cost. Local CLI

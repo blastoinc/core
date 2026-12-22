@@ -5,63 +5,146 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 import urllib.request
-from http.cookies import SimpleCookie
-from urllib.parse import parse_qs, quote, urlencode
+from http.cookies import CookieError, SimpleCookie
+from urllib.parse import parse_qs, urlencode
 
 from .connections import CATALOG, OAUTH_REASON, account_options, oauth_client, oauth_tokens
 from .models import _check_name
 
 
-def configured():
+def legacy_github():
+    """An older deployment protected by GitHub sign-in through environment variables."""
     return all(os.getenv(k) for k in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "ALLOWED_GITHUB_USERS"))
 
 
-def client(s):
-    """OAuth client ID and secret, from the environment or the app created during setup."""
-    if configured():
-        return os.environ["GITHUB_CLIENT_ID"], os.environ["GITHUB_CLIENT_SECRET"]
-    app = (s or {}).get("gh_app")
-    return (app["id"], app["secret"]) if app else None
+def password_hash(password, salt):
+    if not isinstance(password, str) or not password:
+        raise ValueError()
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 210000).hex()
 
 
-def mode(s):
-    """Which sign-in page to show, or None for an open standalone dashboard."""
-    if configured():
-        return "env"
-    if client(s):
-        return "ready"
-    if os.getenv("FOREMAN_API_TOKEN"):
-        # GitHub needs a stable public callback origin
-        return "setup" if os.getenv("FOREMAN_PUBLIC_URL") else "token"
-    return None
+def sign_session(owner, expires=None):
+    value = str(int(time.time() + 86400) if expires is None else expires)
+    return value + "." + hmac.digest(bytes.fromhex(owner["key"]), value.encode(), "sha256").hex()
 
 
-def allowed(login, s=None):
-    names = os.getenv("ALLOWED_GITHUB_USERS", "").split(",")
-    if not configured():
-        names.extend((s or {}).get("gh_users", {}).values())
-    return bool(login) and login.lower() in {name.strip().lower() for name in names}
+_jwks = {}
 
 
-def sign_session(login, expires=None):
-    key = os.getenv("SESSION_SECRET") or os.getenv("FOREMAN_API_TOKEN")
-    if not key:
-        raise ValueError("missing signing secret")
-    value = f"{login}.{int(time.time() + 86400) if expires is None else expires}"
-    return value + "." + hmac.digest(key.encode(), value.encode(), "sha256").hex()
+def decode(value):
+    return base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
 
 
-def verify_session(value, s=None):
+def access_login(config, assertion):
+    from .fleet import NoRedirect
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
     try:
-        login, expires, _ = value.split(".")
-        if client(s) and allowed(login, s) and int(expires) > time.time():
-            if hmac.compare_digest(sign_session(login, expires), value):
-                return login
-    except (TypeError, ValueError):
-        pass
+        header, payload, signature = assertion.split(".")
+        info, claims = json.loads(decode(header)), json.loads(decode(payload))
+        issuer = "https://" + config["domain"]
+        now = time.time()
+        aud = claims["aud"]
+        if (not info.get("kid") or info["alg"] != "RS256" or claims["iss"] != issuer or
+                config["aud"] not in (aud if isinstance(aud, list) else [aud]) or
+                type(claims.get("nbf", 0)) not in (int, float) or type(claims["exp"]) not in (int, float) or
+                not 0 <= claims.get("nbf", 0) <= now < claims["exp"] < float("inf") or
+                claims["email"].lower() != config["email"].lower()):
+            return False
+        expires, keys = _jwks.get(issuer, (0, []))
+        if expires <= now:
+            with urllib.request.build_opener(NoRedirect).open(issuer + "/cdn-cgi/access/certs", timeout=5) as res:
+                keys = json.load(res)["keys"]
+            _jwks[issuer] = now + 300, keys
+        jwk = next(k for k in keys if k["kid"] == info["kid"] and k["kty"] == "RSA")
+        key = rsa.RSAPublicNumbers(*(int.from_bytes(decode(jwk[k]), "big") for k in ("e", "n"))).public_key()
+        key.verify(decode(signature), (header + "." + payload).encode(), padding.PKCS1v15(), hashes.SHA256())
+        return True
+    except Exception:
+        return False
+
+
+def signed_in(owner, cookies, assertion):
+    if not owner:
+        return False
+    value = read_cookie(cookies, "foreman")
+    expires = value.partition(".")[0]
+    if (expires.isascii() and expires.isdigit() and len(expires) <= 12 and int(expires) > time.time()
+            and hmac.compare_digest(value.encode(), sign_session(owner, expires).encode())):
+        return True
+    return bool(assertion and owner.get("access") and access_login(owner["access"], assertion))
+
+
+def providers(data, owner):
+    github, access = data.get("github"), data.get("access")
+    if github is not None:
+        secret = github.get("secret") or (owner.get("github") or {}).get("secret")
+        github = dict(id=github["id"].strip(), secret=secret.strip(), user=github["user"].strip())
+        if not all(github.values()):
+            raise ValueError()
+    if access is not None:
+        access = {k: access[k].strip() for k in ("domain", "aud", "email")}
+        access["domain"] = access["domain"].lower()
+        if not all(access.values()) or not re.fullmatch(
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com", access["domain"]):
+            raise ValueError()
+    return dict(github=github, access=access)
+
+
+def account(s, method, path, data, signed, privileged):
+    from .fleet import Denied, digest
+
+    owner = s.get("owner")
+    if method == "GET" and path == "/api/auth/me" and privileged:
+        return {"authenticated": True, "login": owner["username"] if signed else None}
+    if method == "GET" and path == "/api/auth/settings" and signed:
+        gh = owner["github"]
+        return dict(username=owner["username"], github=gh and dict(id=gh["id"], user=gh["user"]),
+                    access=owner["access"], token=bool(owner.get("token")))
+    if method != "POST":
+        raise Denied()
+    if path == "/auth/logout":
+        return 200, {"ok": True}, cookie("foreman", "", 0)
+    if path == "/auth/setup":
+        if owner:
+            return 409, {}, ""
+        admin = os.getenv("FOREMAN_API_TOKEN")
+        if not admin and legacy_github():
+            raise Denied()  # previously GitHub-protected deployment: set FOREMAN_API_TOKEN to claim it
+        if admin and not hmac.compare_digest(admin.encode(), str(data.get("setup_token", "")).encode()):
+            raise Denied()
+        owner = providers(data, {})
+    elif path == "/auth/login":
+        if not owner or data.get("username") != owner["username"] or not hmac.compare_digest(
+                password_hash(data["password"], owner["salt"]), owner["password"]):
+            raise Denied()
+        return 200, {}, cookie("foreman", sign_session(owner), 86400)
+    elif not signed:
+        raise Denied()
+    elif path == "/api/auth/providers":
+        owner.update(providers(data, owner))
+        s.pop("gh_flow", None)
+        return {"ok": True}
+    elif path == "/api/auth/token":
+        token = None if data.get("revoke") else secrets.token_urlsafe(32)
+        owner["token"] = digest(token) if token else None
+        return {"token": token}
+    elif path != "/api/auth/password" or not hmac.compare_digest(
+            password_hash(data["current"], owner["salt"]), owner["password"]):
+        return 403, {}, ""
+    username = data["username"].strip()
+    if not username:
+        raise ValueError()
+    salt = secrets.token_hex(16)
+    owner.update(username=username, salt=salt, password=password_hash(data["password"], salt), key=secrets.token_hex(32))
+    s["owner"] = owner
+    s.pop("gh_flow", None)
+    return 200, {}, cookie("foreman", sign_session(owner), 86400)
 
 
 def challenge(verifier):
@@ -73,7 +156,10 @@ def cookie(name, value, age):
 
 
 def read_cookie(header, name):
-    item = SimpleCookie(header).get(name)
+    try:
+        item = SimpleCookie(header).get(name)
+    except CookieError:
+        return ""
     return item.value if item else ""
 
 
@@ -89,6 +175,9 @@ def exchange(url, data, *, form=False, basic=None):
         return json.load(response)
 
 
+OPENROUTER_KEYS = "https://openrouter.ai/api/v1/auth/keys"
+
+
 def begin(s, flow, **extra):
     state = secrets.token_urlsafe(32)
     s[flow] = {"state": state, "expires": time.time() + 600, **extra}
@@ -98,94 +187,74 @@ def begin(s, flow, **extra):
 def finish(s, flow, query, cookies):
     """Consume a pending flow. Returns (pending, code), or None if the state does not match."""
     params, pending = parse_qs(query), s.get(flow)
-    if (not pending or len(params.get("code", [])) != 1 or pending["expires"] <= time.time() or params.get("state") != [pending["state"]]
+    if (not pending or pending["expires"] <= time.time() or params.get("state") != [pending["state"]]
             or read_cookie(cookies, flow) != pending["state"]):
         return None
     del s[flow]
     return pending, params["code"][0]
 
 
-def github_login(s, base, link=False):
-    state, header = begin(s, "gh_flow", link=link)
-    params = dict(client_id=client(s)[0], state=state, redirect_uri=base + "/auth/github/callback")
-    return "https://github.com/login/oauth/authorize?" + urlencode(params), header
-
-
-def github_setup(s, base):
-    """Link another account, or ask the browser to register a sign-in only GitHub App."""
-    if client(s):
-        target, header = github_login(s, base, link=True)
-        return 200, {"url": target}, header
-    if not os.getenv("FOREMAN_PUBLIC_URL"):
-        raise ValueError("set FOREMAN_PUBLIC_URL")
-    state, header = begin(s, "gh_setup")
-    manifest = {
-        "name": "agent-foreman-" + secrets.token_hex(4),
-        "url": base,
-        "hook_attributes": {"url": base + "/auth/github/hook", "active": False},
-        "redirect_url": base + "/auth/github/app",
-        "callback_urls": [base + "/auth/github/callback", base + "/api/connections/oauth/github/callback"],
-        "public": True,  # lets teammates authorize it, access still requires linking
-        "default_permissions": {},
-        "default_events": [],
-    }
-    return 200, {"action": "https://github.com/settings/apps/new?state=" + state, "manifest": manifest}, header
-
-
-def browser(s, method, path, query, base, cookies, privileged, login, bearer=False):
+def browser(s, method, path, query, base, cookies, privileged, signed, data):
     from .fleet import Denied, request_json
 
     get = method == "GET"
     base = base.rstrip("/")
-    if get and path == "/api/auth/me":
-        return {"authenticated": privileged, "login": login, "sign_in": bool(mode(s))}
-    if method == "POST" and path == "/auth/logout":
-        return 200, {"ok": True}, cookie("foreman", "", 0)
-    if method == "POST" and path in ("/auth/github/setup", "/auth/github/reset"):
-        if not bearer:  # a browser session cannot add or remove administrators
-            raise Denied()
-        if configured():
-            raise ValueError("GitHub sign-in is managed by environment variables")
-        if path == "/auth/github/setup":
-            return github_setup(s, base)
-        for key in ("gh_app", "gh_users", "gh_setup", "gh_flow", "connection_github"):
-            s.pop(key, None)
-        return {"ok": True}
-    if get and path == "/auth/github/app":
-        done = None if configured() else finish(s, "gh_setup", query, cookies)
-        if not done:
-            return 403, {}, ""
-        app = exchange(f"https://api.github.com/app-manifests/{quote(done[1], safe='')}/conversions", {})
-        s["gh_app"] = {"id": app["client_id"], "secret": app["client_secret"]}
-        return 302, *github_login(s, base, link=True)
-    if not get or not client(s):
+    if path.startswith("/api/auth/") or path in ("/auth/setup", "/auth/login", "/auth/logout"):
+        return account(s, method, path, data, signed, privileged)
+    client = s.get("owner", {}).get("github")
+    github = path.startswith("/auth/github/")
+    prefix = "/auth/github/" if github else "/api/openrouter/oauth/"
+    if github and not client:
         raise Denied()
-    if path == "/auth/github/login":
-        target, header = github_login(s, base)
+    if not github and not privileged:
+        raise Denied()
+    if path == "/api/openrouter/status" and get:
+        connected = bool(s.get("openrouter"))
+        return {"connected": connected, "key_masked": "sk-or-****" if connected else None}
+    if path == "/api/openrouter/disconnect" and method == "POST":
+        s.pop("openrouter", None)
+        s.pop("or_flow", None)
+        return {"ok": True}
+    if not get:
+        raise Denied()
+    callback = base + prefix + "callback"
+    flow = "gh_flow" if github else "or_flow"
+    if path == prefix + ("login" if github else "start"):
+        if github:
+            state, header = begin(s, flow)
+            target = "https://github.com/login/oauth/authorize?" + urlencode(dict(
+                client_id=client["id"], state=state, redirect_uri=callback))
+        else:
+            verifier = secrets.token_urlsafe(48)
+            state, header = begin(s, flow, verifier=verifier)
+            target = "https://openrouter.ai/auth?" + urlencode(dict(
+                callback_url=callback + "?state=" + state, code_challenge=challenge(verifier),
+                code_challenge_method="S256",
+            ))
         if "json" in parse_qs(query, keep_blank_values=True):
             return 200, {"url": target}, header
         return 302, target, header
-    done = finish(s, "gh_flow", query, cookies) if path == "/auth/github/callback" else None
+    done = finish(s, flow, query, cookies) if path == prefix + "callback" else None
     if not done:
         return 403, {}, ""
     pending, code = done
-    client_id, client_secret = client(s)
-    token = exchange("https://github.com/login/oauth/access_token", dict(
-        client_id=client_id, client_secret=client_secret, code=code, redirect_uri=base + "/auth/github/callback",
-    ))["access_token"]
-    account = request_json("https://api.github.com/user", token)
-    user = account["login"]
-    if configured():
-        if not allowed(user):
+    if github:
+        client_id, client_secret = client["id"], client["secret"]
+        token = exchange("https://github.com/login/oauth/access_token", dict(
+            client_id=client_id, client_secret=client_secret, code=code, redirect_uri=callback,
+        ))["access_token"]
+        profile = request_json("https://api.github.com/user", token)
+        user = profile["login"]
+        if user.lower() != client["user"].lower():
             return 403, {}, ""
-    else:
-        # Match on the numeric ID: a released username can be claimed by someone else.
-        users, key = s.setdefault("gh_users", {}), str(account["id"])
-        if pending.get("link") or key in users:
-            users[key] = user
-        elif not allowed(user):  # only ALLOWED_GITHUB_USERS, not linked names
-            return 302, "/#unlinked", cookie("gh_flow", "", 0)
-    return 302, "/", cookie("foreman", sign_session(user), 86400)
+        return 302, "/", cookie("foreman", sign_session(s["owner"]), 86400)
+    key = exchange(OPENROUTER_KEYS, dict(
+        code=code, code_verifier=pending["verifier"], code_challenge_method="S256",
+    ))["key"]
+    if not isinstance(key, str) or not key:
+        raise ValueError()
+    s["openrouter"] = key
+    return 302, "/#settings", cookie(flow, "", 0)
 
 
 def connection_oauth(s, store, provider, action, method, data, query, cookies, privileged):
