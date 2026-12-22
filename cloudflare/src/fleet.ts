@@ -219,7 +219,7 @@ export class Fleet {
     const oauth_configured = !!(id && secret)
     const callback = action === "oauth/callback" && oauth_configured
     if (!admin && !callback && !browser) return fail(401)
-    valid(method === (["connect", "disconnect", "pulls/merge"].includes(action) ? "POST" : "GET"))
+    valid(method === (["connect", "disconnect", "pulls/link", "pulls/merge"].includes(action) ? "POST" : "GET"))
     const stored = this.get("github")
     const api = async (path: string, token: string, body?: Data) => {
       valid(token)
@@ -308,15 +308,63 @@ export class Fleet {
       }
       return json(repos)
     }
-    const repo = d.repo ?? url.searchParams.get("repo")
-    valid(repository(repo))
     const pid = url.searchParams.get("project") || d.project || "default"
-    const p = this.read().s.projects?.[pid]
-    valid(safe(pid) && p && (!p.repos.length || p.repos.includes(repo)))
+    const { s } = this.read()
+    valid(safe(pid) && s.projects[pid])
+    const link = action === "pulls/link"
+    const job = link && s.queues[pid][d.task_id]
+    if (link) {
+      valid(safe(d.task_id) && job && (job.kind ?? "code") === "code" && ["review", "completed"].includes(job.status))
+      if (d.number === null) {
+        for (const k of ["pr", "pr_head", "branch", "pr_title", "merge_status", "merge_commit"]) delete job[k]
+        this.write(JSON.stringify(s))
+        return json({ ok: true })
+      }
+    }
+    const repo = d.repo ?? url.searchParams.get("repo")
+    const allowedRepo = (p: Data) => !p.repos.length || p.repos.includes(repo)
+    valid(repository(repo) && allowedRepo(s.projects[pid]))
     const path = "repos/" + repo + "/pulls"
     if (action === "pulls") return json(await api(path + "?per_page=100", stored.token))
-    valid(action === "pulls/merge" && positive(d.number) && d.sha)
-    return json(await api(path + "/" + d.number + "/merge", stored.token, { sha: d.sha }))
+    valid(positive(d.number))
+    const pr = "https://github.com/" + repo + "/pull/" + d.number
+    const same = (j: Data) => j.pr?.toLowerCase() === pr.toLowerCase()
+    let update: Data, result: Data
+    if (link) {
+      valid(!job.repo || job.repo === repo)
+      if (job.pr && !same(job)) return fail(409)
+      const pull = await api(path + "/" + d.number, stored.token)
+      valid(pull.number === d.number && ["open", "closed"].includes(pull.state) &&
+        typeof pull.merged === "boolean" && typeof pull.head?.sha === "string" && pull.head.sha)
+      update = {
+        pr_head: pull.head.sha,
+        branch: typeof pull.head.ref === "string" ? pull.head.ref : null,
+        pr_title: typeof pull.title === "string" ? pull.title : null,
+        merge_status: pull.merged ? "merged" : pull.state,
+        merge_commit: pull.merged ? pull.merge_commit_sha ?? null : null,
+      }
+      result = { ok: true }
+    } else {
+      valid(action === "pulls/merge" && typeof d.sha === "string" && d.sha)
+      result = await api(path + "/" + d.number + "/merge", stored.token, { sha: d.sha })
+      if (result.merged !== true) return json(result)
+      update = { merge_status: "merged", merge_commit: result.sha ?? null, pr_head: d.sha }
+    }
+
+    // Other requests can change the queue while GitHub responds.
+    const { s: latest } = this.read()
+    const jobs = latest.queues[pid]
+    if (link) {
+      const current = jobs[d.task_id]
+      if (!allowedRepo(latest.projects[pid]) || current.pr !== job.pr || current.pr_head !== job.pr_head)
+        return fail(409)
+      current.pr = pr
+    }
+    const linked = Object.values<Data>(jobs).filter(same)
+    if (update.merge_status !== "merged" && linked.some(j => j.merge_status === "merged")) return fail(409)
+    for (const j of linked) Object.assign(j, update)
+    if (linked.length) this.write(JSON.stringify(latest))
+    return json(result)
   }
 
   private read() {

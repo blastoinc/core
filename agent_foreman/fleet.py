@@ -139,7 +139,7 @@ def request_json(url, token, data=None, method=None):
         return json.load(response)
 
 
-def github(state, path, data, query):
+def github(state, path, data, query, pid="default"):
     token = state.get("github")
     if path == "status":
         return {
@@ -162,9 +162,9 @@ def github(state, path, data, query):
         state["login"] = request_json(api + "user", token)["login"]
         state.update(github=token, github_mode="pat")
         return {"ok": True}
-    if not token:
-        raise ValueError()
     if path == "repos":
+        if not token:
+            raise ValueError()
         result = []
         for page in range(1, 101):
             batch = request_json(api + f"user/repos?per_page=100&page={page}", token)
@@ -172,16 +172,65 @@ def github(state, path, data, query):
             if len(batch) < 100:
                 break
         return result
+    return github_pulls(state["queues"][pid], state["projects"][pid]["repos"], token, path, data, query)
+
+
+def github_pulls(jobs, repos, token, path, data, query):
+    if path == "pulls/link":
+        task = jobs[data["task_id"]]
+        if task.get("kind", "code") != "code" or task["status"] not in ("review", "completed"):
+            raise ValueError()
+        if data["number"] is None:
+            for key in ("pr", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"):
+                task.pop(key, None)
+            return {"ok": True}
     repo = data.get("repo") or parse_qs(query)["repo"][0]
     check_repo(repo)
-    url = api + "repos/" + repo + "/pulls"
+    if not token or (repos and repo not in repos):
+        raise ValueError()
+    url = f"https://api.github.com/repos/{repo}/pulls"
     if path == "pulls":
         return request_json(url + "?per_page=100", token)
-    if path == "pulls/merge":
+    number = data["number"]
+    if type(number) is not int or not 0 < number < 2**53:
+        raise ValueError()
+    pr = f"https://github.com/{repo}/pull/{number}"
+    url += f"/{number}"
+    if path == "pulls/link":
+        if task.get("repo") and task["repo"] != repo:
+            raise ValueError()
+        if task.get("pr") and task["pr"].lower() != pr.lower():
+            raise Conflict()
+        info = request_json(url, token)
+        head = info["head"]
+        if (info["number"] != number or info["state"] not in ("open", "closed")
+                or type(info["merged"]) is not bool or not isinstance(head["sha"], str) or not head["sha"]):
+            raise ValueError()
+        task["pr"] = pr
+        fields = dict(
+            pr_head=head["sha"],
+            pr_title=info["title"] if isinstance(info.get("title"), str) else None,
+            branch=head["ref"] if isinstance(head.get("ref"), str) else None,
+            merge_status="merged" if info["merged"] else info["state"],
+            merge_commit=info.get("merge_commit_sha") if info["merged"] else None,
+        )
+        result = {"ok": True}
+    elif path == "pulls/merge":
         if not isinstance(data["sha"], str) or not data["sha"]:
             raise ValueError()
-        return request_json(url + f"/{int(data['number'])}/merge", token, {"sha": data["sha"]}, "PUT")
-    raise ValueError()
+        result = request_json(url + "/merge", token, {"sha": data["sha"]}, "PUT")
+        if result.get("merged") is not True:
+            return result
+        fields = dict(pr_head=data["sha"], merge_status="merged", merge_commit=result.get("sha"))
+    else:
+        raise ValueError()
+    # One pull request can cover several tasks. Keep their scheduling status intact.
+    linked = [job for job in jobs.values() if (job.get("pr") or "").lower() == pr.lower()]
+    if fields["merge_status"] != "merged" and any(j.get("merge_status") == "merged" for j in linked):
+        raise Conflict()
+    for job in linked:
+        job.update(fields)
+    return result
 
 
 def digest(token):
@@ -305,11 +354,7 @@ class Fleet:
         if path.startswith("/api/github/"):
             action = path[12:]
             if method == ("GET" if action in ("status", "repos", "pulls") else "POST"):
-                if action.startswith("pulls") and project["repos"]:
-                    repo = data.get("repo") or parse_qs(query)["repo"][0]
-                    if repo not in project["repos"]:
-                        raise ValueError()
-                return github(s, action, data, query)
+                return github(s, action, data, query, pid)
         if method == "GET" and path in ("/api/state", "/api/nodes"):
             listing = []
             metrics = {}

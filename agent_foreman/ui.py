@@ -248,6 +248,10 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+#pullRequest:not(:empty){border-left:3px solid var(--line);padding-left:12px;margin:12px 0}
+#pullRequest p{margin:5px 0}#pullRequest input{flex:1;min-width:150px}
+#pullRequest .row:not(:first-child){margin-top:8px}[data-status=open]{color:var(--good)}[data-status=closed]{color:var(--muted)}
+[data-status=merged]{color:#7742ac}.dark [data-status=merged]{color:#cba4ff}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
 @media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
@@ -270,7 +274,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
 <small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
 <section id="work"><main><aside><h2 id="listTitle">Workers</h2><div id="jobs"></div></aside>
-<article><h2 id="title">Select a job</h2><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
+<article><h2 id="title">Select a job</h2><div id="pullRequest"></div><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <form hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
 <h3>Live activity</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
 <section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
@@ -318,7 +322,11 @@ const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, lastRefresh=0, lastJob=''
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
-const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
+const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',
+  validated:'Validated',pr:'Pull request open',merged:'Merged',closed:'Closed without merge',pushed:'Fix pushed'}
+const prLabels={open:'Open',merged:'Merged',closed:'Closed without merge'}
+const prState=j=>j.merge_status||({pr:'open',merged:'merged',closed:'closed'})[j.status]
+const parsePull=value=>/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(value)
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?'☀ Light':'☾ Dark'}
 theme(localStorage.theme?localStorage.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)
@@ -342,19 +350,86 @@ async function api(path,data,method=data?'POST':'GET'){
   return path==='events'?r.body:r.json()
 }
 Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
-  page=i;selected='';$('nav').classList.remove('open')
+  page=i;selected='';lastJob='';$('nav').classList.remove('open')
   for(const x of $('nav').children)x.classList.toggle('selected',x===b)
   for(const [key,on] of Object.entries({submit:i===0,work:i<3,review:i===2,usage:i===3,machines:i===4,settings:i===5}))$(key).hidden=!on
   $('listTitle').textContent=['Workers','Needs Your Input','Ready for Review'][i]||''
   if(i===5)await settings()
   await refresh()
 })
+function pullAction(row,label,action){
+  const button=add(row,'button',label)
+  button.onclick=async()=>{
+    button.disabled=true
+    row.querySelector('[role=alert]')?.remove()
+    try{await action()}
+    catch(error){
+      const message=add(row,'span',error.message)
+      message.className='minus';message.setAttribute('role','alert')
+    }finally{button.disabled=false}
+  }
+  return button
+}
+function mergeButton(row,target,number,sha){
+  pullAction(row,'Merge #'+number,async()=>{
+    if(!confirm('Merge '+target+'#'+number+' at '+sha.slice(0,8)+'?'))return
+    const result=await api('github/pulls/merge',{repo:target,number,sha})
+    if(result.merged!==true)throw Error('GitHub did not confirm the merge. Refresh the pull request.')
+    $('pull-'+target+'#'+number)?.remove()
+    await refresh()
+  })
+}
+function showPull(j){
+  const box=$('pullRequest'), task_id=j.task_id
+  box.replaceChildren()
+  const editable=j.id && (j.kind||'code')==='code' && ['review','completed'].includes(j.status)
+  async function link(repo,number){
+    await api('github/pulls/link',{task_id,repo,number})
+    await refresh()
+  }
+  if(!j.pr){
+    if(!editable)return
+    const target=j.repo||repo
+    const row=add(box,'div','');row.className='row'
+    const field=add(row,'input','')
+    field.placeholder=target?'PR number for '+target+' or GitHub URL':'GitHub pull request URL'
+    field.setAttribute('aria-label',field.placeholder)
+    const button=pullAction(row,'Link pull request',async()=>{
+      const value=field.value.trim(), match=parsePull(value)
+      const number=Number(match?.[2]||/^#?([1-9]\d*)$/.exec(value)?.[1])
+      if(!Number.isSafeInteger(number)||(!target&&!match))throw Error('Enter a GitHub pull request URL or a PR number for the selected repository.')
+      if(match && j.repo && match[1].toLowerCase()!==j.repo.toLowerCase())throw Error('Choose a pull request in '+j.repo+'.')
+      await link(j.repo||match?.[1]||target,number)
+    })
+    field.onkeydown=e=>{if(e.key==='Enter')button.click()}
+    return
+  }
+  const pr=parsePull(j.pr), state=prState(j)
+  const row=add(box,'div','');row.className='row'
+  const badge=add(row,'span',prLabels[state]||'Status unknown');badge.className='badge';badge.dataset.status=state
+  if(pr){
+    const a=add(row,'a',pr[1]+'#'+pr[2]+' ↗')
+    a.href=pr[0];a.target='_blank';a.rel='noopener noreferrer'
+  }else add(row,'span',j.pr)
+  if(j.pr_title)add(box,'p',j.pr_title)
+  const headLabel=editable?'Head ':'Tested head '
+  const refs=[j.branch,j.pr_head && headLabel+j.pr_head.slice(0,8),j.merge_commit && 'Merge commit '+j.merge_commit.slice(0,8)]
+  if(refs.some(Boolean))add(box,'small',refs.filter(Boolean).join(' · '))
+  if(!editable||!pr)return
+  const actions=add(box,'div','');actions.className='row'
+  const target=pr[1], number=Number(pr[2])
+  if(state==='open' && j.pr_head)mergeButton(actions,target,number,j.pr_head)
+  if(state!=='merged')pullAction(actions,'Refresh status',()=>link(target,number))
+  pullAction(actions,'Unlink',async()=>{
+    if(confirm('Unlink '+target+'#'+number+' from '+task_id+'?'))await link(target,null)
+  })
+}
 async function inspect(id){
   selected=id
   if(!id){
     lastJob=""
     $('title').textContent='No jobs here yet'
-    for(const key of ['activity','artifact','promptText'])$(key).replaceChildren()
+    for(const key of ['pullRequest','activity','artifact','promptText'])$(key).replaceChildren()
     form.hidden=$('thinking').hidden=true
     return
   }
@@ -363,7 +438,8 @@ async function inspect(id){
   const serialized=JSON.stringify(j)
   if(serialized===lastJob)return
   lastJob=serialized
-  $('title').textContent=[id,j.repo,labels[j.status]||j.status].filter(Boolean).join(' · ')
+  $('title').textContent=[id,j.repo,!j.pr && (labels[j.status]||j.status)].filter(Boolean).join(' · ')
+  showPull(j)
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt
   const log=$('activity'), open=Array.from(log.children,x=>x.open)
@@ -492,14 +568,23 @@ async function refresh(){
     }
   }
   if(page>2)return
-  const jobs=s.jobs.filter(j=>!page||(page===1?j.status==='needs_human':['completed','review'].includes(j.status)))
+  const jobs=s.jobs.filter(j=>!page||(page===1?j.status==='needs_human':j.pr||['completed','review','validated','pr'].includes(j.status)))
+  const finished=j=>['merged','closed'].includes(prState(j))
+  if(page===2)jobs.sort((a,b)=>finished(a)-finished(b))
   $('jobs').replaceChildren()
   if(!jobs.some(j=>j.task_id===selected))selected=jobs[0]?.task_id||''
+  let history=false
   for(const j of jobs){
+    if(page===2 && !history && finished(j)){
+      add($('jobs'),'h3','Merged or closed')
+      history=true
+    }
     const b=add($('jobs'),'button',j.task_id)
     if(j.task_id===selected)b.className='selected'
     add(b,'div',j.node_id||j.provider||j.stream)
-    const badge=add(b,'span',labels[j.status]||j.status);badge.className='badge';badge.dataset.status=j.status
+    const number=parsePull(j.pr)?.[2], state=prState(j)
+    const label=j.pr?'PR'+(number?' #'+number:'')+' · '+(prLabels[state]||'Status unknown'):labels[j.status]||j.status
+    const badge=add(b,'span',label);badge.className='badge';badge.dataset.status=state||j.status
     b.onclick=()=>inspect(j.task_id)
   }
   await inspect(selected)
@@ -592,8 +677,10 @@ $('pulls').onclick=async()=>{
   $('prs').replaceChildren()
   const targetRepo=repo
   for(const p of await api('github/pulls?repo='+encodeURIComponent(targetRepo))){
-    const a=add($('prs'),'p','');add(a,'a',p.title+' · '+p.head.sha.slice(0,8)+' ').href=p.html_url
-    add(a,'button','Merge #'+p.number).onclick=async()=>{if(confirm('Merge '+p.title+'?')){await api('github/pulls/merge',{repo:targetRepo,number:p.number,sha:p.head.sha});a.remove()}}
+    const a=add($('prs'),'p','')
+    a.id='pull-'+targetRepo+'#'+p.number
+    add(a,'a',p.title+' · '+p.head.sha.slice(0,8)+' ').href=p.html_url
+    mergeButton(a,targetRepo,p.number,p.head.sha)
   }
 }
 window.onunhandledrejection=e=>{

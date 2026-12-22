@@ -12,6 +12,14 @@ from agent_foreman.events import event_sink
 
 
 class SyncTests(RepoTestCase):
+    def test_pull_request_survives_sync(self):
+        runner = self.runner({"a": agent("pass")}, control_plane=dict(url="https://example.invalid", project="demo"))
+        pr = "https://github.com/team/web/pull/42"
+        runner.state.save(JobRecord("T", "S", "work", status="merged", pr=pr, merge_commit="result"))
+        payload, _ = ControlPlane(runner).batch()
+        [job] = payload["state"]["jobs"]
+        self.assertEqual((job["pr"], job["merge_status"], job["merge_commit"]), (pr, "merged", "result"))
+
     def test_sync_and_backoff(self):
         received = []
         replies = [dict(answers=[dict(task_id="T", answer="yes", id="1")],

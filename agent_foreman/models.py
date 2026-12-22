@@ -339,6 +339,13 @@ class JobRecord:
     pr: str | None = None
     base_sha: str | None = None
     pr_head: str | None = None
+    merge_status: str | None = None
+    merge_commit: str | None = None
+
+    def __post_init__(self) -> None:
+        # Older job files tracked the PR state only in the job status.
+        if self.pr and self.merge_status is None:
+            self.merge_status = {"pr": "open", "merged": "merged", "closed": "closed"}.get(self.status)
 
 
 def parse_tasks(data: Any) -> list[Task]:

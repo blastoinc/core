@@ -162,8 +162,11 @@ export class ForemanState extends DurableObject<Env> {
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
-      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
-        return await this.fleet.github(url, request, body, admin)
+      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
+        const res = await this.fleet.github(url, request, body, admin)
+        if (res.ok && post && path.startsWith("/api/github/pulls/")) this.broadcast(pid)
+        return res
+      }
       if (path.startsWith("/api/openrouter/")) return await this.fleet.openrouter(url, request, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(body)
 

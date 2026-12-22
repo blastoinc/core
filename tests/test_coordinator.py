@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 from unittest.mock import patch
@@ -5,6 +6,7 @@ from unittest.mock import patch
 from test_runner import RepoTestCase, agent
 
 from agent_foreman import CoordinatorConfig, Daemon, JobRecord, Task
+from agent_foreman.cli import main
 from agent_foreman.coordinator import Coordinator
 
 EDIT = "open('app','w').write('new')"
@@ -57,6 +59,7 @@ class CoordinatorTests(RepoTestCase):
         with patch.object(coordinator, "gh", return_value="pr-url") as gh:
             [job] = coordinator.run(tasks, execute=True)
             self.assertEqual(job.status, "pr")
+            self.assertEqual((job.pr, job.merge_status, job.merge_commit), ("pr-url", "open", None))
             self.assertEqual(gh.call_args.args[0], "create")
             info = dict(state="OPEN", headRefOid=job.pr_head, statusCheckRollup=[dict(conclusion="FAILURE")])
             gh.return_value = json.dumps(info)
@@ -71,7 +74,43 @@ class CoordinatorTests(RepoTestCase):
             self.assertIn("--squash", gh.call_args_list[-2].args)
             self.assertTrue(marker.exists())
             self.assertEqual(runner.state.load("T").status, "merged")
+            original, fix = runner.state.all()
+            self.assertEqual(fix.status, "pushed")
+            for record in (original, fix):
+                self.assertEqual((record.pr, record.merge_status, record.merge_commit), ("pr-url", "merged", head))
         self.assert_repo_untouched()
+
+    def test_external_pr_outcome_updates_all_linked_tasks(self):
+        for state, sha in (("MERGED", "squashed"), ("MERGED", None), ("CLOSED", None)):
+            with self.subTest(state=state, sha=sha):
+                runner = self.runner({"a": agent("pass")})
+                coordinator = Coordinator(runner)
+                for key in ("first", "second", "other"):
+                    runner.state.save(JobRecord(key, "S", "work", status="pr", patch_path="change.patch",
+                                                pr="another-pr" if key == "other" else "pr-url", pr_head="tested"))
+                result = dict(state=state, headRefOid="external", mergeCommit={"oid": sha} if sha else None)
+                with patch.object(coordinator, "gh", return_value=json.dumps(result)) as gh:
+                    coordinator.advance([Task("first", "work"), Task("second", "work")])
+                    self.assertEqual(gh.call_count, 1)
+                for key in ("first", "second"):
+                    job = runner.state.load(key)
+                    self.assertEqual((job.status, job.merge_status), (state.lower(), state.lower()))
+                    self.assertEqual((job.pr, job.pr_head, job.merge_commit), ("pr-url", "tested", sha))
+                self.assertEqual(runner.state.load("other").merge_status, "open")
+
+    def test_status_shows_legacy_pr_and_unlinked_artifacts(self):
+        providers = {"a": agent("pass")}
+        runner = self.runner(providers)
+        url = "https://github.com/team/project/pull/123"
+        runner.state.write_json(runner.state.job_dir("T") / "job.json",
+                                dict(task_id="T", stream="S", prompt="work", status="pr", pr=url))
+        runner.state.save(JobRecord("U", "S", "work", status="review", patch_path="change.patch"))
+        config = self.tmp / "queue.json"
+        config.write_text(json.dumps(self.config(providers)))
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(main(["status", "--config", str(config)]), 0)
+        self.assertEqual(output.getvalue().splitlines()[1].split()[-2:], ["open", url])
+        self.assertIn("change.patch", output.getvalue())
 
     def test_pause_prevents_review_and_push(self):
         runner = self.runner({"a": agent(EDIT)}, coordinator=dict(auto_pr=True))

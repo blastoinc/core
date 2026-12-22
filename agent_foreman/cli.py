@@ -243,7 +243,11 @@ def _dispatch(args, runner):
          f"{r.duration_s:.1f}s", len(r.changed_files), r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
         for r in records
     ]
-    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "PATCH / ERROR"), rows)
+    header = ("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "PATCH / ERROR")
+    if any(r.pr for r in records):
+        header += ("MERGE", "PULL REQUEST")
+        rows = [(*row, r.merge_status or "-", r.pr or "-") for row, r in zip(rows, records)]
+    _table(header, rows)
     return int(args.command == "run" and any(r.status != "review" for r in records))
 
 
