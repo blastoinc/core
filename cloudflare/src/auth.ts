@@ -110,7 +110,7 @@ const success = (value: string) => Response.json({}, {
 })
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
-                              signed: boolean, admin: boolean, setupToken?: string) {
+                              signed: boolean, admin: boolean, setupToken?: string, legacy = false) {
   if (method === "GET" && path === "/api/auth/me" && admin)
     return Response.json({ authenticated: true, login: signed ? owner?.username : null })
   if (method === "GET" && path === "/api/auth/settings" && signed && owner) {
@@ -128,6 +128,7 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   if (path === "/auth/logout") return success("")
   if (path === "/auth/setup") {
     if (owner) return fail(409)
+    if (!setupToken && legacy) return fail(401)  // previously GitHub-protected: set FOREMAN_API_TOKEN to claim it
     if (setupToken && (typeof data.setup_token !== "string" || !equal(data.setup_token, setupToken))) return fail(401)
   } else if (path === "/auth/login") {
     if (!owner || owner.username !== data.username ||
@@ -152,3 +153,8 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   fleet.put("gh_flow", null)
   return success(await session(next))
 }
+
+
+// An older deployment protected by GitHub sign-in through environment variables.
+export const legacyGithub = (env: { GITHUB_CLIENT_ID?: string; GITHUB_CLIENT_SECRET?: string; ALLOWED_GITHUB_USERS?: string }) =>
+  !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && env.ALLOWED_GITHUB_USERS)

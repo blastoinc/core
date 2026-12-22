@@ -1,4 +1,4 @@
-import { account, equal, hash, signedIn, type Owner } from "./auth"
+import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
@@ -223,7 +223,7 @@ export class ForemanState extends DurableObject<Env> {
       const admin = signed || bearer
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
-          : this.env.FOREMAN_API_TOKEN ? "protected" : "setup"
+          : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
         return new Response(signed && path === "/" ? html : loginPage.replace("__MODE__", mode),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
@@ -233,7 +233,8 @@ export class ForemanState extends DurableObject<Env> {
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
-        return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN)
+        return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
+          legacyGithub(this.env))
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))

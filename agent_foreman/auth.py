@@ -13,6 +13,11 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlencode
 
 
+def legacy_github():
+    """An older deployment protected by GitHub sign-in through environment variables."""
+    return all(os.getenv(k) for k in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "ALLOWED_GITHUB_USERS"))
+
+
 def password_hash(password, salt):
     if not isinstance(password, str) or not password:
         raise ValueError()
@@ -106,7 +111,9 @@ def account(s, method, path, data, signed, privileged):
         if owner:
             return 409, {}, ""
         admin = os.getenv("FOREMAN_API_TOKEN")
-        if admin and not hmac.compare_digest(admin.encode(), data.get("setup_token", "").encode()):
+        if not admin and legacy_github():
+            raise Denied()  # previously GitHub-protected deployment: set FOREMAN_API_TOKEN to claim it
+        if admin and not hmac.compare_digest(admin.encode(), str(data.get("setup_token", "")).encode()):
             raise Denied()
         owner = providers(data, {})
     elif path == "/auth/login":

@@ -274,7 +274,7 @@ class Fleet:
             if signed:
                 return "settings" if path == "/security" else "dashboard"
             if not owner:
-                return "protected" if admin else "setup"
+                return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
         if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, {}, ""
