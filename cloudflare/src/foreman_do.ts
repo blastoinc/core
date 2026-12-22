@@ -1,3 +1,4 @@
+import { Hub, meta } from "./connectors"
 import { render, t } from "./i18n"
 import { normalizeLanguage, resolveLanguage } from "./languages"
 import { info, Remote } from "./remote_desktop"
@@ -32,6 +33,13 @@ interface Job extends ReviewJob {
   human_question?: { asked_at: string }
 }
 
+// PR metadata and an absent or null route do not identify a new execution result.
+const pullFields = new Set(["pr", "pr_url", "pr_unlinked", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"])
+function reviewResult(job: Job) {
+  return JSON.stringify(Object.entries(job).filter(([key, value]) =>
+    !pullFields.has(key) && !(key === "resolved" && value == null)))
+}
+
 function readJob(data: unknown): Job {
   const job: Job = JSON.parse(String(data))
   job.title ||= taskTitle(job.prompt ?? "", job.task_id)
@@ -58,6 +66,7 @@ interface Heartbeat {
 }
 
 export class ForemanState extends DurableObject<Env> {
+  private hub: Hub
   private fleet: Fleet
   private remote?: Remote
   private browser: BrowserSessions
@@ -72,8 +81,10 @@ export class ForemanState extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    this.fleet = new Fleet(this.sql, env, ctx)
+    ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
+    this.hub = new Hub(this.fleet, env)
     this.licensing = new Licensing(env, ctx.storage)
-    this.fleet = new Fleet(this.sql, env)
     this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
     this.access = new Access(this.fleet)
@@ -179,6 +190,7 @@ export class ForemanState extends DurableObject<Env> {
         else {
           const { review, ...old } = JSON.parse(String(row.data))
           if (JSON.stringify(old) === JSON.stringify(job)) incoming.delete(id)
+          else if (review && reviewResult(old) === reviewResult(job)) job.review = review
         }
       }
       for (const id of removed) this.sql.exec("DELETE FROM jobs WHERE id=?", id)
@@ -310,6 +322,11 @@ export class ForemanState extends DurableObject<Env> {
           signed ? lang : browser ?? lang),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
+      const connector = path === "/api/connections/providers" ||
+        (path.startsWith("/api/connectors/") && !/^\/api\/connectors\/1password(\/|$)/.test(path))
+      if (connector && !admin) return Response.json({ ...meta, error: t("hub_auth", lang) }, { status: 401 })
+      if (connector && !get && signed && request.headers.get("Origin") !== url.origin)
+        return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
         return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
@@ -358,6 +375,8 @@ export class ForemanState extends DurableObject<Env> {
         }
         if (path !== "/api/secrets" || !get) return refuse(403)
       }
+      if (connector)
+        return await this.hub.handle(url, request.method as "GET" | "POST" | "PATCH" | "DELETE", body, lang)
       const prefix = pid === "default" ? "" : pid + "/"
       if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
       if (path === "/api/storage/config" || path === "/api/storage/test") {
@@ -400,7 +419,13 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
-        return await this.fleet.github(url, request, body, admin, notify, lang)
+        const res = await this.fleet.github(url, request, body, admin, notify, lang)
+        if (res.ok && post && path.startsWith("/api/github/pulls/")) {
+          this.broadcast(pid)
+          const database = this.fleet.get("storage")?.database
+          if (database && database !== "durable_object") await this.scheduleAlarm(Date.now() + 1000)
+        }
+        return res
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin, lang)

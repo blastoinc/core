@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import locale
 import os
 import subprocess
 import sys
@@ -12,7 +13,8 @@ from . import human, planner, ui, updater
 from .control_plane import syncing
 from .coordinator import Coordinator
 from .daemon import Daemon
-from .i18n import t
+from .fleet import Fleet
+from .i18n import resolve_language, t
 from .model_servers import BACKENDS, endpoint_url
 from .models import Task, load_config, parse_tasks_json
 from .runner import GitError, QueueRunner
@@ -288,7 +290,14 @@ def _dispatch(args, runner):
          r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
         for r in records
     ]
-    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR"), rows)
+    header = ("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR")
+    if any(r.pr for r in records):
+        device = (locale.getlocale()[0] or "").replace("_", "-")
+        lang = resolve_language(Fleet(runner.state.root).peek().get("preferred_language"), device)
+        header += (t("pr_cli_merge", lang), t("pr_cli_pull", lang))
+        states = {key: t("pr_" + key, lang).lower() for key in ("open", "merged", "closed")}
+        rows = [(*row, states.get(r.merge_status, "-"), r.pr or "-") for row, r in zip(rows, records)]
+    _table(header, rows)
     return int(args.command == "run" and any(r.status != "review" for r in records))
 
 

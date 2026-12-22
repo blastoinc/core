@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 2,
+  "revision": 3,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -85,6 +85,11 @@
     }
   },
   "invariants": [
+    {
+      "id": "connector-safety",
+      "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.json. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
+      "severity": "must"
+    },
     {
       "id": "work-type-routing-metadata",
       "rule": "Job metadata records the work type and the resolved provider and model.",
@@ -372,7 +377,7 @@
               "type": "array"
             }
           },
-          "notes": "Implemented. Unwrapped job object; resolved model is reported in result_provider and result_model when available."
+          "notes": "Implemented. Unwrapped job object. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available."
         },
         {
           "method": "POST",
@@ -408,6 +413,18 @@
             }
           },
           "notes": "Implemented. Server-sent events (text/event-stream), not JSON."
+        },
+        {
+          "method": "POST",
+          "path": "/api/github/pulls/link",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Link or refresh a finished fleet code task by task_id, repo and PR number. Optional project and account_id select the scope. A null number unlinks the task and suppresses automatic linking from pr_url. Returns ok."
+        },
+        {
+          "method": "POST",
+          "path": "/api/github/pulls/merge",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Merge by repo, number and head sha. A confirmed merge updates linked tasks in the selected project without changing review metadata or scheduling."
         },
         {
           "method": "POST",

@@ -35,6 +35,8 @@ export interface Env extends MailEnv {
   CLOUDFLARE_API_TOKEN?: string
   FOREMAN_PUBLIC_URL?: string
   [name: `FOREMAN_OAUTH_${string}`]: string | undefined
+  [name: `BLASTO_${string}`]: string | undefined
+  MAIL_ADAPTER?: Fetcher
   BLASTO_UPDATE_ADAPTERS?: string
   BLASTO_ALERT_HOOK?: string
   LEASE_TTL?: string

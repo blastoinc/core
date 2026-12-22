@@ -542,8 +542,13 @@ class JobRecord:
     depends_on: list[str] = field(default_factory=list)
     generation: int = 0  # incremented when a running attempt is interrupted
     resolved: dict[str, str] | None = None  # provider, model, family, speed and work type of the route
+    merge_status: str | None = None
+    merge_commit: str | None = None
 
     def __post_init__(self) -> None:
+        # Older job files tracked the PR state only in the job status.
+        if self.pr and self.merge_status is None:
+            self.merge_status = {"pr": "open", "merged": "merged", "closed": "closed"}.get(self.status)
         # Records saved by earlier versions have no title.
         self.title = task_title(self.prompt, self.task_id, self.title)
 

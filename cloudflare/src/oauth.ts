@@ -26,7 +26,7 @@ export async function authorize(client: Client, state: string) {
   }
   if (oauth.style === "basic") params.set("owner", "user")
   let verifier
-  if (oauth.style === "pkce") {
+  if (oauth.pkce) {
     verifier = crypto.randomUUID() + crypto.randomUUID()
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
     const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
@@ -34,15 +34,19 @@ export async function authorize(client: Client, state: string) {
     params.set("code_challenge", challenge)
     params.set("code_challenge_method", "S256")
   }
+  for (const [key,value] of Object.entries(oauth.params || {})) if (value) params.set(key,value)
+  if (client.broker) return {verifier,url:client.broker+"/start/"+client.provider+"?"+new URLSearchParams({
+    client_state:state,return_url:client.callback,code_challenge:params.get("code_challenge")!,code_challenge_method:"S256"
+  })}
   return { url: oauth.authorize + "?" + params, verifier }
 }
 
 export async function exchange(client: Client, code: string, verifier?: string) {
   const { id, secret, oauth, redirect_uri } = client
   const data: Record<string, string> = { code, redirect_uri, grant_type: "authorization_code" }
-  const headers = new Headers({ Accept: "application/json", "User-Agent": "agent-foreman" })
-  if (oauth.style === "basic") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
-  else Object.assign(data, { client_id: id, client_secret: secret })
+  const headers = new Headers({ Accept: "application/json", "User-Agent": "Blasto Core" })
+  if (oauth.style === "basic" || oauth.style === "basic_form") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
+  else Object.assign(data, { client_id: id, ...(secret ? {client_secret: secret} : {}) })
   if (verifier) data.code_verifier = verifier
   const json = oauth.style === "json" || oauth.style === "basic"
   headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
@@ -80,9 +84,9 @@ function grant(result: TokenResponse, previous?: Grant): Grant {
 
 async function tokenRequest(client: Client, data: Record<string, string>) {
   const { id, secret, oauth } = client
-  const headers = new Headers({ Accept: "application/json", "User-Agent": "agent-foreman" })
-  if (oauth.style === "basic") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
-  else Object.assign(data, { client_id: id, client_secret: secret })
+  const headers = new Headers({ Accept: "application/json", "User-Agent": "Blasto Core" })
+  if (oauth.style === "basic" || oauth.style === "basic_form") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
+  else Object.assign(data, { client_id: id, ...(secret ? {client_secret: secret} : {}) })
   const json = oauth.style === "json" || oauth.style === "basic"
   headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
   const res = await fetch(oauth.token, {

@@ -6,6 +6,8 @@ Read [`spec/service.json`](spec/service.json) before making any change; it is th
 
 Tenancy, bot scope, email and guided setup changes must keep the [product invariants](AGENTS.md#product-invariants).
 
+For both runtimes and the OAuth broker, follow the [connector rules](AGENTS.md#connectors) and [Blasto v5 connector contract](spec/connectors.blasto.json).
+
 ## Blasto localization
 
 - Follow `spec/i18n.json` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.

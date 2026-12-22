@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+from cryptography.fernet import Fernet, InvalidToken
 
 _held = threading.local()
 
@@ -24,17 +25,26 @@ OAUTH_REASON = ("OAuth requires a stable HTTPS callback URL and OAuth client cre
                 "API Key / Token works anywhere immediately.")
 
 
+def broker_url():
+    return os.getenv("BLASTO_OAUTH_BROKER_URL", "https://oauth.blasto.dev").rstrip("/")
+
+
 def oauth_client(provider, app=None):
-    if "oauth" not in CATALOG[provider]:
+    if "oauth" not in CATALOG.get(provider, {}):
         return None
     prefix = "FOREMAN_OAUTH_" + provider.upper() + "_CLIENT_"
+    if os.getenv(prefix.replace("FOREMAN_", "BLASTO_") + "ID"):
+        prefix = prefix.replace("FOREMAN_", "BLASTO_")
     key, secret = os.getenv(prefix + "ID"), os.getenv(prefix + "SECRET")
     if provider == "github" and not (key and secret):
         key, secret = os.getenv("GITHUB_CLIENT_ID"), os.getenv("GITHUB_CLIENT_SECRET")
         if app and not (key and secret):
             key, secret = app["id"], app["secret"]
-    base = os.getenv("FOREMAN_PUBLIC_URL", "").rstrip("/")
-    if not (key and key.strip() and secret and secret.strip()) or re.search(r"\s", base):
+    base = (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).rstrip("/")
+    broker = os.getenv("BLASTO_OAUTH_MODE") == "broker"
+    if broker and key and not secret:
+        secret = ""
+    if not (key and key.strip() and (broker or secret and secret.strip())) or re.search(r"\s", base):
         return None
     try:
         parts = urlsplit(base)
@@ -42,7 +52,7 @@ def oauth_client(provider, app=None):
             return None
     except ValueError:
         return None
-    if (parts.scheme == "https" and parts.hostname and parts.username is None
+    if ((parts.scheme == "https" or broker and parts.scheme == "http" and parts.hostname in ("127.0.0.1","localhost")) and parts.hostname and parts.username is None
             and not (parts.query or parts.fragment or parts.path)):
         return key, secret, base + "/api/connections/oauth/" + provider + "/callback"
 
@@ -50,9 +60,12 @@ def oauth_client(provider, app=None):
 def catalog(app=None):
     result = []
     for provider, item in CATALOG.items():
-        available = bool(oauth_client(provider, app))
-        reason = OAUTH_REASON if "oauth" in item else "This provider uses API Key / Token."
-        result.append({k: v for k, v in item.items() if k != "oauth"} |
+        if "legacy_auth_modes" not in item:
+            continue
+        item = dict(item, auth_modes=item["legacy_auth_modes"])
+        available = "oauth" in item["auth_modes"] and bool(oauth_client(provider, app))
+        reason = OAUTH_REASON if "oauth" in item["auth_modes"] else "This provider uses API Key / Token."
+        result.append({k: v for k, v in item.items() if k not in ("oauth", "group", "operations", "legacy_auth_modes")} |
                       dict(oauth_available=available, oauth_reason=None if available else reason))
     return result
 
@@ -214,7 +227,13 @@ class SecretStore:
         document = {"connections": []}
         if self.path.exists():
             document = json.loads(self.path.read_bytes())
-            if "encrypted" in document:
+            if "fernet" in document:
+                try:
+                    cipher = Fernet(self.path.with_suffix(".key").read_bytes())
+                    document = json.loads(cipher.decrypt(document["fernet"].encode()))
+                except (InvalidToken, OSError) as exc:
+                    raise ValueError("Cannot decrypt local connections") from exc
+            elif "encrypted" in document:
                 document = _open(document, self._key)
         self._items = document["connections"]
         # Server-only OAuth application credentials never participate in worker resolution.
@@ -229,6 +248,13 @@ class SecretStore:
         root.mkdir(parents=True, exist_ok=True)
         if not (root / ".gitignore").exists():
             (root / ".gitignore").write_text("*\n")
+        if not self._key:
+            key_file = self.path.with_suffix(".key")
+            if not key_file.exists():
+                with os.fdopen(os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
+                    f.write(Fernet.generate_key())
+            cipher = Fernet(key_file.read_bytes())
+            document = {"fernet": cipher.encrypt(json.dumps(document).encode()).decode()}
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
             try:
                 os.fchmod(tmp.fileno(), 0o600)
@@ -292,12 +318,12 @@ class SecretStore:
                     oauth = CATALOG[latest["provider"]]["oauth"]
                     style = oauth.get("style")
                     payload = dict(grant_type="refresh_token", refresh_token=info["refresh_token"])
-                    if style != "basic":
+                    if style not in ("basic", "basic_form"):
                         payload.update(client_id=client_id, client_secret=secret)
                     try:
                         from .auth import exchange
                         result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
-                                          basic=f"{client_id}:{secret}" if style == "basic" else None)
+                                          basic=f"{client_id}:{secret}" if style in ("basic", "basic_form") else None)
                         token = result["access_token"]
                         if isinstance(token, str) and token.strip():
                             before[latest["id"]] = info["refresh_token"]
@@ -326,9 +352,9 @@ class SecretStore:
         values = [v for item in self._items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
         values += [i["oauth"]["refresh_token"] for i in self._items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(v for k, v in os.environ.items() if k in (
-            "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN", "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN",
-            "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
-        ) or k.startswith("FOREMAN_OAUTH_") and k.endswith("_CLIENT_SECRET"))
+            "BLASTO_CONNECTOR_KEY", "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN",
+            "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
+        ) or k.startswith(("FOREMAN_OAUTH_", "BLASTO_OAUTH_")) and k.endswith("_CLIENT_SECRET"))
         if self.workers_ai:
             values.append(self.workers_ai["token"])
         if self.app:

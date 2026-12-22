@@ -1,4 +1,6 @@
+import json
 import os
+from dataclasses import asdict
 from unittest.mock import patch
 
 import test_fleet
@@ -6,7 +8,24 @@ from test_runner import RepoTestCase, agent
 from test_ui import serve
 
 from agent_foreman import JobRecord, Task
+from agent_foreman import reviews
+from agent_foreman.sources import digest
 from agent_foreman.ui import server
+
+
+class FingerprintTests(RepoTestCase):
+    def test_legacy_local_job_keeps_review_until_result_changes(self):
+        store = self.runner({"fake": agent("pass")}).state
+        store.save(JobRecord("memo", "S", "local work", status="review"))
+        job = asdict(store.load("memo"))
+        stamp = (store.job_dir("memo") / "job.json").stat().st_mtime_ns
+        old = {k: v for k, v in job.items() if k not in ("resolved", "merge_status", "merge_commit")}
+        legacy = digest(json.dumps(["default", stamp, old], sort_keys=True))
+        saved = dict(cleared=True, trashed=False, folder="Team", labels=["QA"], version="saved")
+        entries = {"memo": dict(result=legacy, review=saved)}
+        self.assertEqual(reviews.present(job, "default", entries, store)["review"], saved)
+        job["patch_path"] = "new.patch"
+        self.assertFalse(reviews.present(job, "default", entries, store)["review"]["cleared"])
 
 
 class ReviewTests(RepoTestCase):

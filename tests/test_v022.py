@@ -17,6 +17,7 @@ from test_runner import RepoTestCase
 from test_ui import serve
 
 from agent_foreman import JobRecord, Task, auth
+from agent_foreman.sources import digest
 from agent_foreman.ui import HTML, format_quota_reset
 
 
@@ -55,6 +56,140 @@ class ProjectTests(RepoTestCase):
         self.api("nodes/register", dict(node_id=name, repo="org/" + name, providers=["codex"],
                   provider_metrics={"codex": {"quota_remaining_pct": 50}}), token)
         return token
+
+    def review_task(self, node, token, key, project="demo", **result):
+        repo = "org/" + node
+        self.api("tasks/submit", dict(project=project, repo=repo, id=key, prompt="work"))
+        lease = self.api(f"nodes/{node}/claim", {}, token)
+        self.api(f"nodes/{node}/complete", dict(lease_id=lease["lease_id"], status="review", patch="+line", **result), token)
+        return dict(project=project, task_id=key, repo=repo, number=42)
+
+    def connect_github(self):
+        gh = self.enterContext(patch("agent_foreman.fleet.request_json", return_value={"login": "tester"}))
+        self.account = self.api("connections", {"provider": "github", "token": "test-token"})
+        gh.reset_mock()
+        gh.return_value = dict(number=42, state="open", merged=False, merge_commit_sha="preview",
+                               head=dict(sha="head", ref="feature"), title="Feature")
+        return gh
+
+    def test_link_refresh_and_unlink_pull_request(self):
+        self.project()
+        token = self.register("api")
+        link = self.review_task("api", token, "a")
+        path = "github/pulls/link"
+        self.rejected(400, path, link)
+        gh = self.connect_github()
+        self.rejected(401, path, link, token)
+        self.api("tasks/submit", dict(project="demo", id="queued", prompt="later"))
+        for invalid in (dict(task_id="queued"), dict(task_id="missing"), dict(repo="org/web"),
+                        dict(repo="outside/repo"), dict(number=True), dict(number=0)):
+            self.rejected(400, path, link | invalid)
+        gh.assert_not_called()
+        self.api(path, link)
+        gh.assert_called_once_with("https://api.github.com/repos/org/api/pulls/42", "test-token")
+        job = self.api("jobs/a?project=demo")
+        self.assertEqual(job["pr"], "https://github.com/org/api/pull/42")
+        self.assertEqual((job["pr_head"], job["branch"], job["pr_title"]), ("head", "feature", "Feature"))
+        self.assertEqual((job["merge_status"], job["merge_commit"]), ("open", None))
+        self.rejected(409, path, link | {"number": 43})
+        original = gh.return_value
+        for invalid in (dict(number=43), dict(merged="false"), dict(head={"sha": ""})):
+            gh.return_value = original | invalid
+            self.rejected(400, path, link)
+            self.assertEqual(self.api("jobs/a?project=demo"), job)
+        gh.return_value = original
+        for merged, status, commit in ((False, "closed", None), (True, "merged", "merged-sha")):
+            gh.return_value.update(state="closed", merged=merged, merge_commit_sha="merged-sha")
+            self.api(path, link)
+            job = self.api("jobs/a?project=demo")
+            self.assertEqual((job["merge_status"], job["merge_commit"]), (status, commit))
+        gh.return_value.update(state="open", merged=False)
+        self.rejected(409, path, link)
+        self.assertEqual(self.api("jobs/a?project=demo")["merge_status"], "merged")
+        self.api("connections/" + self.account["id"], method="DELETE")
+        self.api(path, dict(project="demo", task_id="a", number=None))
+        job = self.api("jobs/a?project=demo")
+        self.assertFalse({"pr", "pr_head", "pr_title", "branch", "merge_status", "merge_commit"} & job.keys())
+        self.assertEqual((job["status"], job["patch"]), ("review", "+line"))
+
+    def test_auto_pr_merge_and_persistent_unlink(self):
+        self.project()
+        gh = self.connect_github()
+        token = self.register("api")
+        url = "https://github.com/org/api/pull/42"
+        link = self.review_task("api", token, "a", pr_url=url)
+        detail = "jobs/a?project=demo"
+        job = self.api(detail)
+        self.assertEqual((job["pr"], job["merge_status"]), (url, "open"))
+        gh.return_value = dict(merged=True, sha="commit")
+        self.api("github/pulls/merge", link | {"sha": "head"})
+        job = self.api(detail)
+        self.assertEqual((job["merge_status"], job["merge_commit"]), ("merged", "commit"))
+        self.api("github/pulls/link", link | {"number": None})
+        self.api("github/pulls/merge", link | {"sha": "head"})
+        for job in (self.api(detail), self.api("state?project=demo")["jobs"][0]):
+            self.assertFalse({"pr", "pr_head", "merge_status", "merge_commit"} & job.keys())
+            self.assertTrue(job["pr_unlinked"])
+
+    def test_first_merge_upgrades_legacy_auto_pr_review(self):
+        self.project()
+        gh = self.connect_github()
+        url = "https://github.com/org/api/pull/42"
+        link = self.review_task("api", self.register("api"), "a", pr_url=url)
+        path = self.local.state.root / "fleet.json"
+        state = json.loads(path.read_text())
+        job = state["queues"]["demo"]["a"]
+        for key in ("pr", "merge_status", "resolved"):
+            job.pop(key, None)
+        legacy = digest(json.dumps(["demo", None, job], sort_keys=True))
+        review = dict(cleared=True, trashed=True, folder="Team", labels=["QA"], version="saved")
+        state["reviews"] = {"demo": {"a": dict(result=legacy, review=review)}}
+        path.write_text(json.dumps(state))
+        gh.return_value = dict(merged=True, sha="commit")
+        self.api("github/pulls/merge", link | {"sha": "head"})
+        job = self.api("jobs/a?project=demo")
+        self.assertEqual(job["review"], review)
+        self.assertEqual((job["pr"], job["merge_status"], job["merge_commit"]), (url, "merged", "commit"))
+
+    def test_review_survives_link_refresh_and_merge(self):
+        self.project()
+        gh = self.connect_github()
+        link = self.review_task("api", self.register("api"), "a")
+        detail = "jobs/a?project=demo"
+        for action, value in (("move", "Team"), ("add_label", "QA"), ("approve", None), ("trash", None)):
+            item = dict(task_id="a", version=self.api(detail)["review"]["version"])
+            self.api("review?project=demo", dict(action=action, items=[item]) | ({"value": value} if value else {}))
+        saved = self.api(detail)["review"]
+        self.api("github/pulls/link", link)
+        self.assertEqual(self.api(detail)["review"], saved)
+        gh.return_value["head"]["sha"] = "next"
+        self.api("github/pulls/link", link)
+        self.assertEqual(self.api(detail)["review"], saved)
+        gh.return_value = dict(merged=True, sha="commit")
+        self.api("github/pulls/merge", link | {"sha": "next"})
+        self.assertEqual(self.api(detail)["review"], saved)
+
+    def test_merge_updates_only_tasks_sharing_project_and_pr(self):
+        self.project()
+        gh = self.connect_github()
+        api, web = self.register("api"), self.register("web")
+        for link in (self.review_task("api", api, "a"), self.review_task("api", api, "b"),
+                     self.review_task("web", web, "c"), self.review_task("api", api, "a", "default")):
+            self.api("github/pulls/link", link)
+        merge = dict(project="demo", repo="org/api", number=42, sha="head")
+        for merged in (False, True):
+            gh.return_value = dict(merged=merged, sha="result")
+            self.api("github/pulls/merge", merge)
+            gh.assert_called_with("https://api.github.com/repos/org/api/pulls/42/merge", "test-token",
+                                  {"sha": "head"}, "PUT")
+            for job in self.api("state?project=demo")["jobs"]:
+                linked = merged and job["task_id"] in ("a", "b")
+                self.assertEqual(job["merge_status"], "merged" if linked else "open")
+                self.assertEqual(job["merge_commit"], "result" if linked else None)
+                self.assertEqual(job["status"], "review")
+            self.assertEqual(self.api("jobs/a")["merge_status"], "open")
+        self.api("tasks/submit", dict(project="demo", id="next", prompt="ship", depends_on=["a", "b"]))
+        self.assertEqual(self.api("nodes/api/claim", {}, api)["task"]["id"], "next")
 
     def test_shared_fleet_isolated_queues(self):
         self.project()
