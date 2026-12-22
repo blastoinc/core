@@ -14,6 +14,7 @@ from .connections import SecretStore, redact
 from .events import recent
 from .fleet import Conflict, Denied, Fleet, LocalJob
 from .updater import SelfUpdater
+from .workspaces import WorkspaceManager
 
 
 def format_quota_reset(iso_str, now=None):
@@ -100,8 +101,11 @@ def artifacts(directory, limit=-1):
     return result
 
 
-def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
+def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, workspace_dispatch=None):
+    from .control_plane import workspace_request
+
     fleet = Fleet(runner.state.root, lease_ttl)
+    workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
 
     def stop_for_restart():
         httpd.restarting = True
@@ -159,6 +163,16 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             try:
                 if path == "/api/update" or path.startswith("/api/update/"):
                     self.update(path, cookies)
+                    return True
+                if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
+                    fleet.authorize(self.headers.get("Authorization", ""), cookies,
+                                    self.headers.get("Cf-Access-Jwt-Assertion", ""))
+                    if (self.command != "GET" and not self.headers.get("Authorization", "").startswith("Bearer ")
+                            and self.headers.get("Origin") != base.rstrip("/")):
+                        self.send({}, code=403)
+                        return True
+                    code, body = workspace_request(workspaces, self.command, self.path, data or {})
+                    self.send(body, code=code)
                     return True
                 result = fleet.handle(
                     self.command,
@@ -529,7 +543,8 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
-<p id="hint" role="status"></p><div id="nodes"></div></section>
+<p id="hint" role="status"></p><div id="nodes"></div>
+<h3>Workspaces</h3><div id="workspaces"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
@@ -1167,11 +1182,26 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    const {workspaces}=await api('workspaces?project_id='+encodeURIComponent(project))
+    if(request!==refreshId)return
+    $('workspaces').replaceChildren()
+    if(!workspaces.length)add($('workspaces'),'p','No workspaces for this project.')
+    for(const w of workspaces){
+      const row=add($('workspaces'),'article','')
+      add(row,'strong',[w.workspace_id,w.worker_id,w.status].join(' · '))
+      add(row,'button','Clean up').onclick=async()=>{
+        if(confirm('Delete this workspace and its snapshot?')){
+          await api('workspaces/'+w.workspace_id,{},'DELETE')
+          refresh()
+        }
+      }
+    }
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
       add(a,'strong',n.node_id+' · '+n.status)
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
+      if(n.toolchains?.length)add(a,'p','Toolchains · '+n.toolchains.join(', '))
       const leases=n.active_leases.map(l=>{
         const path=(l.project||'default')+'/'+l.task_id
         return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path

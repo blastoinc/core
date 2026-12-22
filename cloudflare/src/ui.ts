@@ -145,7 +145,8 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
-<p id="hint" role="status"></p><div id="nodes"></div></section>
+<p id="hint" role="status"></p><div id="nodes"></div>
+<h3>Workspaces</h3><div id="workspaces"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
@@ -783,11 +784,26 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    const {workspaces}=await api('workspaces?project_id='+encodeURIComponent(project))
+    if(request!==refreshId)return
+    $('workspaces').replaceChildren()
+    if(!workspaces.length)add($('workspaces'),'p','No workspaces for this project.')
+    for(const w of workspaces){
+      const row=add($('workspaces'),'article','')
+      add(row,'strong',[w.workspace_id,w.worker_id,w.status].join(' · '))
+      add(row,'button','Clean up').onclick=async()=>{
+        if(confirm('Delete this workspace and its snapshot?')){
+          await api('workspaces/'+w.workspace_id,{},'DELETE')
+          refresh()
+        }
+      }
+    }
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
       add(a,'strong',n.node_id+' · '+n.status)
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
+      if(n.toolchains?.length)add(a,'p','Toolchains · '+n.toolchains.join(', '))
       const leases=n.active_leases.map(l=>{
         const path=(l.project||'default')+'/'+l.task_id
         return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path

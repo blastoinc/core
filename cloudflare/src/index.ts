@@ -5,6 +5,7 @@ export { ForemanState }
 export interface Env {
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
+  FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
   FOREMAN_API_TOKEN?: string
   GITHUB_CLIENT_ID?: string
   GITHUB_CLIENT_SECRET?: string
