@@ -3,9 +3,9 @@ import sys
 
 from test_runner import RepoTestCase, agent
 
-from agent_foreman import Task
+from agent_foreman import JobRecord, Task
 from agent_foreman.cli import main
-from agent_foreman.human import answer, question
+from agent_foreman.human import NotQueued, answer, append, question
 
 ASK = """
 import sys
@@ -49,6 +49,45 @@ class HumanTests(RepoTestCase):
         self.assertIn("answered_at", job.human_answer)
         with self.assertRaises(ValueError):
             answer(runner.state, "X", "again")
+
+    def test_append(self):
+        runner = self.runner({"a": agent(ASK)})
+        task = Task("X", "original")
+        with self.assertRaises(NotQueued):
+            append(runner.state, "X", "too early")
+        runner.state.save(JobRecord("X", task.stream, task.prompt))
+        config = self.tmp / "config.json"
+        config.write_text(json.dumps(self.config({"a": agent(ASK)})))
+        self.assertEqual(main(["append", "X", "first extra", "-c", str(config)]), 0)
+        for _ in range(2):  # a redelivery is ignored
+            append(runner.state, "X", "second extra", "key")
+        with self.assertRaises(ValueError):
+            append(runner.state, "X", " ")
+        self.assertEqual(runner.pending([task]), [task])
+        [job] = runner.run([task], execute=True)
+        self.assertEqual((job.status, job.prompt), ("review", "original"))
+        self.assertEqual([a["text"] for a in job.additions], ["first extra", "second extra"])
+        patch = (runner.state.job_dir("X") / "change.patch").read_text()
+        positions = [patch.index(s) for s in ("original", "first extra", "second extra")]
+        self.assertEqual(positions, sorted(positions))
+        with self.assertRaises(NotQueued):
+            append(runner.state, "X", "too late")
+
+    def test_append_while_waiting_for_a_provider(self):
+        def gate(provider, task):  # runs after run_task() has loaded the record
+            append(runner.state, "X", "late extra")
+            return allow
+
+        runner = self.runner({"a": agent(ASK)}, quota_gate=gate)
+        task = Task("X", "original")
+        allow = False
+        [job] = runner.run([task], execute=True)
+        self.assertEqual(job.status, "waiting")
+        self.assertTrue(runner.state.load("X").additions)
+        allow = True
+        [job] = runner.run([task], execute=True)
+        self.assertEqual(job.status, "review")
+        self.assertIn("late extra", (runner.state.job_dir("X") / "change.patch").read_text())
 
     def test_stdout(self):
         marker = 'log\n{"needs_human":{"question":"why?"}}'

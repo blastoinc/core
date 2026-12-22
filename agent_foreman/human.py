@@ -41,6 +41,28 @@ def notify(command, record):
             pass  # delivery is best effort
 
 
+class NotQueued(ValueError):
+    pass
+
+
+def append(state, task_id, text, key=None):
+    """Add instructions to a queued task. A repeated key is a redelivery and is ignored."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text required")
+    if not state.load(task_id):
+        raise NotQueued(f"task {task_id} has no job record yet; edit its prompt in the task list instead")
+    with state.lock():  # the runner takes it to start a task, so no addition is missed
+        record = state.load(task_id)
+        if record and key and any(a.get("id") == key for a in record.additions):
+            return record
+        if not record or record.status != "waiting":
+            raise NotQueued(f"task {task_id} is not queued ({record.status if record else 'removed'})")
+        addition = dict(text=text.strip(), added_at=now())
+        record.additions.append(addition | ({"id": key} if key else {}))
+        state.save(record)
+    return record
+
+
 def answer(state, task_id, reply):
     record = state.load(task_id)
     if not record or record.status != "needs_human":

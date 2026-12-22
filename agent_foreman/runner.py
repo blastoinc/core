@@ -1,5 +1,6 @@
 """Queue execution in isolated git worktrees with persistent JSON state."""
 
+import fcntl
 import json
 import os
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import events, human, planner
-from .models import JobRecord, ProviderResult, QueueConfig, Task, _check_name
+from .models import JobRecord, ProviderResult, QueueConfig, Task, _check_name, with_additions
 from .providers import ProviderRegistry
 from .router import QuotaGate, TaskRouter
 
@@ -53,6 +54,13 @@ class StateStore:
         record.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.write_json(self.job_dir(record.task_id) / "job.json", asdict(record))
 
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        """Exclude other threads and processes from a load-modify-save of a record."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        with (self.root / "state.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
     def enqueue(self, tasks: list[Task]) -> None:
         """Make newly runnable jobs visible without overwriting prior attempts or answers."""
         for task in tasks:
@@ -250,13 +258,21 @@ class QueueRunner:
         except Exception as exc:  # git or filesystem failure: isolate it to this task
             record.status = "waiting" if cancel.is_set() else "blocked"
             record.error = f"{type(exc).__name__}: {exc}"
-        self.state.save(record)
+        self._save(record)
         if record.provider:
-            emit = events.event_sink(self.state.job_dir(task.id), task.id, record.provider)
+            emit =events.event_sink(self.state.job_dir(task.id), task.id, record.provider)
             emit("error" if record.error else "result", record.error or record.status)
         if record.status == "needs_human":
             human.notify(self.config.human_notify_command, record)
         return record
+
+    def _save(self, record: JobRecord) -> None:
+        """Save the record with any instructions appended to the task while it was queued."""
+        with self.state.lock():
+            saved = self.state.load(record.task_id)
+            if saved and saved.prompt == record.prompt:
+                record.additions = saved.additions
+            self.state.save(record)
 
     @staticmethod
     def _finish_failed(record: JobRecord, cancelled: bool) -> None:
@@ -276,10 +292,10 @@ class QueueRunner:
         job_dir = self.state.job_dir(task.id)
         record.provider = name
         record.status = "running"
-        self.state.save(record)
+        self._save(record)  # from here on, append() is refused
         emit = events.event_sink(job_dir, task.id, name)
         emit("status", "running")
-        prompt = task.prompt
+        prompt = with_additions(task.prompt, record.additions)
         if task.kind == "plan":
             prompt = planner.planning_prompt(prompt)
         elif task.kind == "research":

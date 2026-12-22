@@ -12,7 +12,7 @@ from test_ui import serve
 
 from agent_foreman.cli import build_parser
 from agent_foreman.fleet import Worker, merge_config
-from agent_foreman.ui import HTML, server
+from agent_foreman.ui import HTML, LOGIN, server
 
 
 class FleetTests(RepoTestCase):
@@ -178,11 +178,15 @@ class FleetTests(RepoTestCase):
         self.assertFalse(worker.runner.config.providers["codex"].included_only)
         self.assertEqual({"a": [1]}, merge_config({"a": [0, 2]}, {"a": [1]}))
         self.api("tasks/submit", {"tasks": [{"id": "run", "prompt": "test"}]})
+        self.rejected(400, "jobs/run/append", {"text": " "})
+        self.api("jobs/run/append", {"text": "appended text"})
         worker.tick()
+        self.rejected(409, "jobs/run/append", {"text": "late"})
         future, _, _ = next(iter(worker.active.values()))
         future.result(timeout=5)
         worker.tick()
         self.assertIn("tracked.txt", self.api("jobs/run")["patch"])
+        self.assertIn("appended text", self.api("jobs/run")["patch"])
         self.assertEqual(1, self.api("state")["provider_metrics"]["test/codex"]["completed"])
 
     def test_github(self):
@@ -209,6 +213,7 @@ class FleetTests(RepoTestCase):
             self.assertIn(text, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
         self.assertIn(HTML, ts.read_text())
+        self.assertIn(LOGIN, ts.read_text())
 
     def test_capabilities_stream_and_pause(self):
         a = self.node("a")
