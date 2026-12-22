@@ -143,6 +143,10 @@ test("dashboard filters by provider and requires confirmation before merging", a
   runInNewContext("function sourceControl(){" + script + "\nsourceControl()", {
     $: element, add: (_, tag, text) => element(text || tag), URLSearchParams,
     confirm: () => confirmed,
+    messages: JSON.parse(readFileSync(new URL("../../agent_foreman/locales/en.json", import.meta.url), "utf8")),
+    t(key, vars = {}) {
+      return (this.messages[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name])
+    },
     api: async (path, body) => {
       calls.push({ path, body })
       if (path.startsWith("vcs/prs?")) return [{ number: 7, title: "Change", head: { sha: "abc" } }]
