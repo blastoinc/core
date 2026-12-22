@@ -49,7 +49,29 @@ Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
    agent-foreman worker --control-plane https://foreman.example.org --token <node-token> --execute
    ```
 
-3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and inspect patches or research memos in **Ready for Review**.
+3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
+
+### Review finished work
+
+Open **Ready for Review** to see the current project's patches, memos and plans. The sidebar count shows how many still need review. Choose a row to inspect its output, or use **J** and **K** to move through the list. Press **X** to toggle the current checkbox.
+
+- **Approve** moves work from **Ready** to **Cleared**. Use **Reopen** to send it back. Approval records a dashboard decision only. It leaves patches, pull requests, worker scheduling and coordinator checks unchanged.
+- **Move** files work in one existing or new folder. Choose **Unfiled** to remove the folder. **Labels** lets you add or remove multiple categories independently of machine labels.
+- **Trash** hides work from Workers and the active review lists. **Restore** returns it to its previous status with its folder, labels and artifacts intact.
+
+Use search and the folder and label filters to narrow the list. Check individual rows or **Select all** to act on the visible results together. After a move or label change, matching items stay checked for the next action. **Approve all** becomes **Approve matches** when filtering. Check the count in the confirmation dialog before approving. Work arriving after the dialog opens stays in Ready.
+
+Use **Undo** in the confirmation message to reverse an approval, reopen, trash or restore action for the entire batch. If someone has since edited any of those items, Undo leaves the batch unchanged.
+
+Review decisions are shared within a project on the same dashboard. A standalone dashboard and a hosted control plane keep independent decisions. A replacement result starts fresh.
+
+For automation, read each result's `review.version` from `GET /api/state?project=store` and send the selected IDs and versions together to `POST /api/review?project=store`. For example, to add a label, replace the version below with the one you read.
+
+```json
+{"action":"add_label","items":[{"task_id":"checkout","version":"<version>"}],"value":"release"}
+```
+
+Use `approve`, `reopen`, `trash` or `restore` without a `value`. Use `move`, `add_label` or `remove_label` with a name of up to 48 characters. An empty folder name moves work to Unfiled. The response includes `items` with fresh versions for the next action. If an item changed or is ineligible, the server returns HTTP 409 and rejects the entire batch. Refresh the list before retrying.
 
 ### Machines outside your network
 
@@ -95,7 +117,7 @@ Use `?project=store` on state, events, submissions, job details and answers, or 
 ]
 ```
 
-The service task targets the primary repository. Checkout waits until every dependency in this project reaches `review`. Missing IDs and cycles stay waiting. A dependency controls scheduling only. It does not apply a patch or merge a PR. Standalone runs use the configured checkout and check dependencies in the local state directory on each run or watch cycle. Use fleet submissions for automatic checkout selection.
+The service task targets the primary repository. Checkout waits for service to succeed in this project. Use fleet submissions for automatic checkout selection. Standalone runs use the configured checkout and resolve dependencies in the local state directory. See [Running tasks in order](#running-tasks-in-order) for serial batches and dependency rules.
 
 Cloudflare uses one shared Durable Object named `default`. Existing default data stays in place. Legacy sync heartbeats repopulate other projects. Before upgrading, export any queues, credentials or pending replies in older non-default Durable Objects. They are not migrated automatically.
 
@@ -436,6 +458,42 @@ in the job details.
 Entries without an `id` are numbered by position in the file: `BLASTO-001`, `SPEC-002`.
 Append new tasks rather than inserting them, or set ids. If an id that already has a result
 shows up with a different prompt, the run stops instead of overwriting it.
+
+### Running tasks in order
+
+To run a whole batch one task at a time, use `"serial": true` in `tasks.json` or in a
+`POST /api/tasks/submit` request. In **Workers → New work**, you can also paste the
+array alone and check **Run JSON tasks in order**.
+
+```json
+{
+  "serial": true,
+  "tasks": [
+    {"id": "audit", "kind": "research", "prompt": "Identify risks in the CSV exporter."},
+    {"id": "export", "prompt": "Stream CSV rows in bounded batches."},
+    {"id": "docs", "prompt": "Document the CSV format and column names."}
+  ]
+}
+```
+
+Foreman adds the preceding task's ID to each task after the first, including when
+IDs are generated. Here, `export` waits for `audit`, then `docs` waits for `export`.
+Unrelated tasks can still run in parallel.
+
+For more control, put `"depends_on": ["audit", "schema"]` on a task. It waits for
+**both** IDs, regardless of their positions in the list. Enter comma-separated IDs
+in **Depends on** or set `depends_on` on the enclosing object to add prerequisites
+to every task. These combine with each task's own dependencies and any serial order.
+
+- `plan` previews the order assuming success. `run --execute` and `watch --execute`
+  start newly eligible tasks in the same run or watch cycle as slots become available.
+  `run --limit` counts tasks across the whole chain. Run again to resume.
+- A successful agent result (`review`, or `completed` from a fleet worker) releases
+  dependents. Jobs already advanced to `validated`, `pr` or `merged` by the coordinator
+  also satisfy prerequisites. Failed jobs, pending questions, missing IDs and cycles
+  leave dependent tasks waiting.
+- Dependencies control scheduling only. Each agent starts in an isolated worktree.
+  Foreman does not pass along reports, apply earlier patches or wait for a PR merge.
 
 ## Tasks and configs from URLs
 

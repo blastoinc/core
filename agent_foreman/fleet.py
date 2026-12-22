@@ -17,14 +17,14 @@ import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events
+from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .human import now as timestamp
-from .models import Project, QueueConfig, Task, _check_name, check_repo, task_title, with_additions
+from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, with_additions
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -123,6 +123,14 @@ class Denied(Exception):
 
 class Conflict(Exception):
     pass
+
+
+@dataclass
+class LocalJob:
+    """Defer reading the local job, artifacts and logs until the fleet lock is released."""
+
+    task_id: str
+    reviews: dict
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -340,6 +348,13 @@ class Fleet:
                     if repo not in project["repos"]:
                         raise ValueError()
                 return github(s, action, data, query)
+        entries = s.get("reviews", {}).get(pid, {})
+        if method == "POST" and path == "/api/review":
+            updated = reviews.update(data, pid, entries, jobs, StateStore(self.root))
+            if updated is None:
+                raise Conflict()
+            s.setdefault("reviews", {})[pid] = entries
+            return {"ok": True, "count": len(updated), "items": updated}
         if method == "GET" and path in ("/api/state", "/api/nodes"):
             listing = []
             metrics = {}
@@ -370,8 +385,10 @@ class Fleet:
                 "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,
+                "reviews": entries,
                 "jobs": [
-                    {k: v for k, v in j.items() if k not in ("events", "patch", "report", "tasks")}
+                    {k: v for k, v in reviews.present(j, pid, entries).items()
+                     if k not in ("events", "patch", "report", "tasks")}
                     for j in jobs.values()
                 ],
             }
@@ -379,7 +396,7 @@ class Fleet:
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return j
+                return reviews.present(j, pid, entries)
             if method == "POST" and match[2] == "/append":
                 text = data["text"].strip()
                 if not text:
@@ -394,6 +411,8 @@ class Fleet:
             return {"ok": True}
         if match and pid != "default":
             return 404, {}, ""
+        if match and method == "GET" and not match[2]:
+            return LocalJob(match[1], entries)
         if method != "POST":
             return None
         if path == "/api/nodes/container":
@@ -428,7 +447,7 @@ class Fleet:
             strings(data.get("labels", []))
             if data.get("provider") and data["provider"] not in s["config"]["providers"]:
                 raise ValueError()
-            ids = []
+            tasks = []
             for raw in data.get(
                 "tasks",
                 [
@@ -440,12 +459,17 @@ class Fleet:
                     }
                 ],
             ):
-                fields = {"id": secrets.token_hex(8), "depends_on": data.get("depends_on", [])} | raw
+                fields = {"id": secrets.token_hex(8)} | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
                 task = Task(**fields)
                 if project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
+                tasks.append(task)
+            if not tasks:
+                raise ValueError()
+            apply_dependencies(tasks, data)
+            for task in tasks:
                 if task.id in jobs:
                     raise Conflict()
                 jobs[task.id] = dict(
@@ -457,10 +481,7 @@ class Fleet:
                     provider=data.get("provider"),
                     project=pid,
                 )
-                ids.append(task.id)
-            if not ids:
-                raise ValueError()
-            return {"task_ids": ids}
+            return {"task_ids": [task.id for task in tasks]}
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
@@ -533,10 +554,11 @@ class Fleet:
                 for j in all_jobs:
                     if j.get("project", "default") in full:
                         continue
-                    queue = queues[j.get("project", "default")]
-                    if any(queue.get(dep, {}).get("status") != "review" for dep in j.get("depends_on", [])):
-                        continue
                     if j["status"] != "waiting" or not set(j["labels"]) <= set(node.get("labels", [])):
+                        continue
+                    queue = queues[j.get("project", "default")]
+                    if any(queue.get(dep, {}).get("status") not in ("review", "completed")
+                           for dep in j.get("depends_on", [])):
                         continue
                     if j["repo"] and j["repo"] != node.get("repo"):
                         continue

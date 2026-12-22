@@ -96,6 +96,46 @@ class FleetTests(RepoTestCase):
             )
         self.assertEqual(sum(bool(x["task"]) for x in results), 1)
 
+    def test_serial_submission_across_workers(self):
+        a, b = self.node("a"), self.node("b")
+        ids = self.api("tasks/submit", {
+            "serial": True,
+            "tasks": [{"prompt": "one"}, {"id": "two", "prompt": "two"}, {"prompt": "three"}],
+        })["task_ids"]
+        first = self.api("nodes/a/claim", {}, a)
+        self.assertEqual(first["task"]["id"], ids[0])
+        self.assertIsNone(self.api("nodes/b/claim", {}, b)["task"])
+        self.api("tasks/submit", {"id": "other", "prompt": "independent"})
+        self.assertEqual(self.api("nodes/b/claim", {}, b)["task"]["id"], "other")
+        self.api("nodes/a/complete", {"lease_id": first["lease_id"], "status": "completed"}, a)
+        second = self.api("nodes/b/claim", {}, b)
+        self.assertEqual(second["task"]["id"], "two")
+        self.assertEqual(second["task"]["depends_on"], [ids[0]])
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        self.api("nodes/b/complete", {"lease_id": second["lease_id"], "status": "blocked"}, b)
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        self.assertEqual(self.api("jobs/" + ids[2])["depends_on"], ["two"])
+
+    def test_serial_submission_combines_dependencies(self):
+        self.api("tasks/submit", {
+            "serial": True, "depends_on": ["shared"],
+            "tasks": [
+                {"id": "one", "prompt": "one"},
+                {"id": "two", "prompt": "two", "depends_on": ["extra"]},
+                {"id": "three", "prompt": "three", "depends_on": ["two", "shared"]},
+            ],
+        })
+        self.assertEqual(self.api("jobs/one")["depends_on"], ["shared"])
+        self.assertCountEqual(self.api("jobs/two")["depends_on"], ["extra", "shared", "one"])
+        self.assertCountEqual(self.api("jobs/three")["depends_on"], ["two", "shared"])
+
+    def test_invalid_serial_submission_is_atomic(self):
+        tasks = [{"id": "one", "prompt": "one"}, {"id": "two", "prompt": "two"}]
+        for options in ({"serial": "true"}, {"serial": 1}, {"depends_on": "one"}, {"depends_on": ["two"]}):
+            with self.subTest(options):
+                self.rejected(400, "tasks/submit", {"tasks": tasks, **options})
+        self.assertEqual(self.api("state")["jobs"], [])
+
     def test_reassignment(self):
         a, b = self.node("a"), self.node("b")
         self.api("tasks/submit", {"tasks": [{"id": i, "prompt": "work"} for i in ("done", "ask")]})

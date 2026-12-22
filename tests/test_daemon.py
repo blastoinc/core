@@ -111,6 +111,33 @@ class DaemonTestCase(RepoTestCase):
 
 
 class WaveTests(DaemonTestCase):
+    def test_unlocks_dependents_while_unrelated_work_is_still_running(self):
+        deps = {"last": ["middle", "slow"], "middle": ["first"], "slow": [], "first": []}
+        self.source.write_text(json.dumps([
+            {"id": name, "prompt": name, "depends_on": ids} for name, ids in deps.items()
+        ]))
+
+        def behave(prompt, cwd, cancel):
+            at_start[prompt] = self.status(daemon.root)
+            if prompt in ("slow", "middle"):
+                together.wait(WAIT_S)
+
+        for mode in ("run", "watch"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                at_start = {}
+                together = threading.Barrier(2)
+                daemon = self.daemon(behave, max_cycles=1, max_jobs=2, state_dir=f".{mode}")
+                if mode == "run":
+                    daemon.runner.run(load_tasks(self.source), execute=True)
+                else:
+                    daemon.run()
+                self.assertCountEqual(self.prompts(), deps)
+                self.assertEqual(self.status(daemon.root), dict.fromkeys(deps, "review"))
+                for name, ids in deps.items():
+                    for dep in ids:
+                        self.assertEqual(at_start[name][dep], "review")
+
     def test_refills_slots_without_waiting_for_a_wave_and_respects_caps(self):
         names = [f"T{i}" for i in range(9)]
         self.tasks("slow", *names)
