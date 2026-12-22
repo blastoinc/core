@@ -78,6 +78,7 @@ test("Worker router protects administrative mail operations and permits public r
   fleet.put("owner", { email: "owner@example.org" })
   const state = Object.assign(Object.create(ForemanState.prototype), {
     env: { FOREMAN_API_TOKEN: "test-admin" }, fleet, initialize() {},
+    access: { identify: (digest, bearer) => bearer ? { user: { id: "owner" }, kind: "service" } : null, authorize() {} },
   })
   const call = (path, method, token) => state.fetch(new Request("https://core.example.org/api/" + path, {
     method, headers: token ? { Authorization: "Bearer " + token } : {},

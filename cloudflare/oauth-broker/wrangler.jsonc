@@ -1,0 +1,7 @@
+{
+  "name":"blasto-oauth-broker",
+  "main":"src/index.ts",
+  "compatibility_date":"2026-01-01",
+  "workers_dev":false,
+  "routes":[{"pattern":"oauth.blasto.dev","custom_domain":true}]
+}
