@@ -157,6 +157,16 @@ button:disabled{opacity:.55;cursor:default}
 <input id="connectionSearch" type="search" aria-label="Search connections and secrets" placeholder="Search connections and secrets"></div>
 <div id="accounts"></div><small id="vaultStatus" role="status"></small>
 </article>
+<article><h2>Source control</h2>
+<div class="row">
+<label>Product <select id="vProduct"><option>core</option><option>vibe</option><option>bots</option><option>blasto</option></select></label>
+<label>Provider <select id="vProvider"><option value="">Auto</option><option value="github">GitHub</option><option value="bitbucket">Bitbucket</option><option value="origin">Origin (Cursor/Grok)</option></select></label>
+<label>Repository <input id="vRepo" placeholder="URL or blastoinc/core"></label>
+<button id="vBind">Save binding</button><button id="vClear">Unbind</button></div>
+<small id="vBound">Leave repository blank to use the product binding.</small>
+<div class="row"><button id="vPrs">Pull requests</button><button id="vCreate">Open PR</button>
+<button id="vRuns">Actions &amp; pipelines</button><button id="vTrigger">Trigger run</button></div>
+<div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
 <article><h2>Project</h2>
 <div class="row" id="repoSettings"><label>GitHub account <select id="githubAccount"></select></label>
 <label>Repository <select id="repo"><option value="">Current checkout</option></select></label>
@@ -1172,6 +1182,124 @@ $('save').onclick=async()=>{
   }
   await api('config',cfg,'PUT');await loadPicks();settings()
 }
+function sourceControl(){
+  const results=$('vResults'), detail=$('vDetail')
+  let saved={}
+  const product=()=>$('vProduct').value
+  const target=()=>{
+    const repo=$('vRepo').value.trim(), provider=$('vProvider').value
+    if(repo)return {repo,provider}
+    const binding=saved[product()]
+    if(!binding||provider&&provider!==binding.provider)throw Error('Enter a repository or select a matching binding.')
+    return binding
+  }
+  const read=(path,t)=>api('vcs/'+path+'?'+new URLSearchParams(t))
+  const write=(path,t)=>api('vcs/'+path,t)
+  function action(button,fn){
+    button.onclick=async()=>{
+      button.disabled=true
+      detail.textContent='Loading…'
+      try{
+        const result=await fn()
+        detail.textContent=result===undefined?'':JSON.stringify(result,null,2)
+      }catch(e){detail.textContent=e.message}
+      finally{button.disabled=false}
+    }
+  }
+  function reset(){
+    results.replaceChildren()
+    detail.textContent=''
+  }
+  function bound(bindings){
+    saved=bindings
+    const b=bindings[product()]
+    $('vBound').textContent=b?'Saved for '+product()+' · '+b.provider+' / '+b.repo+' (clear the repository field to use it)':'No binding saved for '+product()
+  }
+  $('vProduct').onchange=()=>{
+    $('vRepo').value=$('vProvider').value=''
+    reset()
+    bound(saved)
+  }
+  $('vRepo').oninput=$('vProvider').onchange=reset
+  action($('vBind'),async()=>{
+    if(!$('vRepo').value.trim())throw Error('Enter a repository first.')
+    reset()
+    bound(await write('bindings',{...target(),product:product()}))
+  })
+  action($('vClear'),async()=>{
+    reset()
+    bound(await api('vcs/bindings',{product:product()},'DELETE'))
+  })
+  action($('vCreate'),()=>{
+    const t=target(), title=prompt('PR title')
+    if(!title)return
+    const head=prompt('Source branch')
+    if(!head)return
+    const base=prompt('Target branch','main')
+    if(base)return write('prs',{...t,title,head,base})
+  })
+  action($('vTrigger'),()=>{
+    const t=target(), workflow=prompt('Workflow file or custom pipeline (blank for default Bitbucket pipeline)')
+    if(workflow===null)return
+    const ref=prompt('Branch','main')
+    if(ref)return write('actions/trigger',{...t,workflow,ref})
+  })
+  async function list(pr){
+    reset()
+    const t=target(), path=pr?'prs':'actions', items=await read(path,t)
+    if(JSON.stringify(t)!==JSON.stringify(target()))return
+    if(!items.length)add(results,'p','No results')
+    for(const item of items){
+      const id=pr?(item.number??item.pullNumber??item.id):(item.uuid??item.id)
+      const route=path+'/'+encodeURIComponent(id)
+      const row=add(results,'div','')
+      row.className='row'
+      const button=(name,fn)=>action(add(row,'button',name),fn)
+      add(row,'strong','#'+id+' '+(item.title||item.name||item.target?.ref_name||'')+' '+(item.status||item.state?.name||item.state||''))
+      if(!pr){
+        const steps=add(row,'div','')
+        button('Steps',async()=>{
+          steps.replaceChildren()
+          const list=await read(route+'/steps',t)
+          for(const step of list){
+            if(!step.uuid||step.state?.name!=='PENDING')continue
+            const start=add(steps,'button','Resume '+(step.name||step.uuid))
+            action(start,()=>confirm('Resume this pipeline step?')?
+              write(route+'/steps/'+encodeURIComponent(step.uuid)+'/trigger',t):undefined)
+          }
+          return list
+        })
+        button('Cancel run',()=>confirm('Cancel run '+id+'?')?write(route+'/cancel',t):undefined)
+        continue
+      }
+      button('Details',()=>read(route,t))
+      button('Reviews',()=>read(route+'/reviews',t))
+      button('Comments',()=>read(route+'/comments',t))
+      button('Comment',()=>{
+        const body=prompt('Comment')
+        if(body)return write(route+'/comments',{...t,body})
+      })
+      for(const event of ['APPROVE','REQUEST_CHANGES']){
+        button(event==='APPROVE'?'Approve':'Request changes',()=>{
+          const body=prompt('Review message (Bitbucket records the decision only)')
+          if(body!==null)return write(route+'/reviews',{...t,event,body})
+        })
+      }
+      button('Merge status',()=>read(route+'/merge-status',t))
+      const select=add(row,'select','')
+      select.setAttribute('aria-label','Merge method')
+      for(const method of ['merge','squash','rebase'])add(select,'option',method)
+      button('Merge…',()=>{
+        if(confirm('Apply '+select.value+' to #'+id+' in '+(t.repo||t.product)+'? Origin may merge parent PRs in the stack.'))
+          return write(route+'/merge',{...t,method:select.value,sha:item.head?.sha||item.version?.headSha})
+      })
+    }
+  }
+  action($('vPrs'),()=>list(true))
+  action($('vRuns'),()=>list(false))
+  api('vcs/bindings').then(bound).catch(e=>detail.textContent=e.message)
+}
+sourceControl()
 const accountKey='githubAccount:'+project
 const githubSelection=()=>localStorage[accountKey]?{account_id:localStorage[accountKey]}:{}
 let repoRequest=0

@@ -135,3 +135,43 @@ def syncing(runner):
         thread.join(timeout=6)
         if not thread.is_alive():
             client.sync()
+
+
+def vcs_request(state, store, project, method, path, data):
+    """Resolve project-owned product bindings before selecting a credential."""
+    from . import vcs
+
+    bindings = state.setdefault("vcs_bindings", {}).setdefault(project["id"], {})
+    if path == "providers" and method == "GET":
+        return dict(
+            providers=vcs.PROVIDERS, products=vcs.PRODUCTS, api_version="2026-12",
+            capabilities=dict(
+                vcs_providers=vcs.PROVIDERS, actions=True, pulls=True, reviews=True,
+                merge_management=True, cross_product_bindings=True,
+            ),
+        )
+    product = data.get("product")
+    if product is not None and product not in vcs.PRODUCTS:
+        raise ValueError("Invalid product")
+    if path == "bindings":
+        if method == "GET":
+            return bindings
+        if not product or method not in ("POST", "DELETE"):
+            raise ValueError("Invalid binding")
+        if method == "DELETE":
+            bindings.pop(product, None)
+            return bindings
+    target = (vcs.repository(data["repo"], data.get("provider"))
+              if "repo" in data else bindings[product])
+    if project["repos"] and target["repo"] not in project["repos"]:
+        raise ValueError("Outside project")
+    if path == "bindings":
+        bindings[product] = target
+        return bindings
+    provider = target["provider"]
+    account = store.vcs(project["id"], provider, data.get("account_id"))
+    if not account:
+        raise ValueError("Missing connection")
+    token = account["env"][provider.upper() + "_TOKEN"]
+    result = vcs.execute(provider, target["repo"], token, method, path, data)
+    return redact(result, store.values(), keys=False)

@@ -429,6 +429,10 @@ class Fleet:
                 validate(cfg)
                 s.update(config=cfg, config_version=s["config_version"] + 1)
             return {"config": s["config"], "config_version": s["config_version"]}
+        if path.startswith("/api/vcs/"):
+            from .control_plane import vcs_request
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            return vcs_request(s, store, project, method, path[9:], params | data)
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
