@@ -1,0 +1,8 @@
+{
+  "name": "agent-foreman",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "observability": {"enabled": true},
+  "durable_objects": {"bindings": [{"name": "FOREMAN_STATE", "class_name": "ForemanState"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["ForemanState"]}]
+}

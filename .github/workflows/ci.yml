@@ -20,3 +20,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m unittest discover -s tests -v
+
+  cloudflare-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python - <<'PY'
+          import json, pathlib, re
+          for name in ("package.json", "wrangler.jsonc", "tsconfig.json"):
+              text = (pathlib.Path("cloudflare") / name).read_text()
+              json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
+          PY

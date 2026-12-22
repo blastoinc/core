@@ -13,11 +13,11 @@ from pathlib import Path
 
 from test_runner import EXAMPLES, RepoTestCase, agent
 
-from agent_queue.cli import main
-from agent_queue.daemon import Daemon
-from agent_queue.models import ProviderResult, QueueConfig, load_config, load_tasks
-from agent_queue.providers import CodingProvider, ProviderRegistry
-from agent_queue.runner import QueueRunner
+from agent_foreman.cli import main
+from agent_foreman.daemon import Daemon
+from agent_foreman.models import ProviderResult, QueueConfig, load_config, load_tasks
+from agent_foreman.providers import CodingProvider, ProviderRegistry
+from agent_foreman.runner import QueueRunner
 
 ROOT = Path(__file__).parent.parent
 WAIT_S = 20  # upper bound for anything a test waits for
@@ -27,7 +27,7 @@ class DaemonTestCase(RepoTestCase):
     def setUp(self):
         super().setUp()
         self.source = self.tmp / "tasks.json"
-        self.state = self.repo / ".agent-queue"
+        self.state = self.repo / ".agent-foreman"
         self.log = self.tmp / "daemon.log"
         self.calls = []  # (task prompt, commit) of every attempt
 
@@ -95,7 +95,7 @@ class DaemonTestCase(RepoTestCase):
         }
 
     def archives(self):
-        return sorted(self.repo.glob(".agent-queue-archive-*"))
+        return sorted(self.repo.glob(".agent-foreman-archive-*"))
 
     def prompts(self):
         return [prompt for prompt, _ in self.calls]
@@ -338,7 +338,7 @@ class RolloverTests(DaemonTestCase):
 
         self.run_until(self.daemon(behave, pid_file=pid_file), finished)
         [archive] = self.archives()
-        self.assertRegex(archive.name, r"^\.agent-queue-archive-\d{8}T\d+Z$")
+        self.assertRegex(archive.name, r"^\.agent-foreman-archive-\d{8}T\d+Z$")
         self.assertEqual(self.status(archive), {"T1": "review", "bad": "blocked"})
         self.assertTrue((archive / "jobs/T1/change.patch").exists())
         self.assertIn("T3: review", self.log.read_text())  # the live log was not archived
@@ -427,7 +427,7 @@ class StopTests(DaemonTestCase):
         for signum, command in ((signal.SIGTERM, ["watch"]), (signal.SIGINT, ["run", "--continuous"])):
             with self.subTest(signum):
                 proc = subprocess.Popen(
-                    [sys.executable, "-m", "agent_queue", *command, "--execute", "-c", str(config),
+                    [sys.executable, "-m", "agent_foreman", *command, "--execute", "-c", str(config),
                      "-t", str(self.source), "--pid-file", str(pid_file)],
                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 )

@@ -7,11 +7,13 @@ class CodexProvider(CodingProvider):
     """Wraps `codex exec`."""
 
     api_key_vars = ("OPENAI_API_KEY", "CODEX_API_KEY")
-    option_names = frozenset({"reasoning_effort", "service_tier", "sandbox"})
+    option_names = frozenset({"stream_json", "reasoning_effort", "service_tier", "sandbox"})
 
     def build_command(self, prompt: str) -> list[str]:
         config, options = self.config, self.config.options
         cmd = [*(config.command or ["codex"]), "exec"]
+        if options.get("stream_json"):
+            cmd.append("--json")
         # `codex exec` is read-only by default, which could never produce a patch.
         cmd += ["--sandbox", options.get("sandbox", "workspace-write")]
         if config.model:

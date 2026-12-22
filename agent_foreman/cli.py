@@ -1,13 +1,18 @@
 """Command line interface."""
 
 import argparse
+import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+from . import human, planner, ui, updater
+from .control_plane import syncing
+from .coordinator import Coordinator
 from .daemon import Daemon
 from .models import Task, load_config, parse_tasks_json
 from .runner import GitError, QueueRunner
-from .sources import SourceCache
+from .sources import SourceCache, digest
 
 DESCRIPTION = "Route coding tasks across agent CLIs and collect reviewable patches."
 
@@ -27,8 +32,16 @@ def _positive_float(value: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-queue", description=DESCRIPTION)
+    parser = argparse.ArgumentParser(prog="agent-foreman", description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
+    worker = commands.add_parser("worker")
+    worker.add_argument("--control-plane", required=True)
+    worker.add_argument("--token", required=True)
+    worker.add_argument("--node-id")
+    worker.add_argument("--labels", default="")
+    worker.add_argument("--local-config")
+    worker.add_argument("--poll-interval", type=_positive_float, default=5)
+    worker.add_argument("--execute", action="store_true")
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-c", "--config", default="queue.json", help="queue config, a file or URL (default: %(default)s)")
@@ -59,12 +72,28 @@ def build_parser() -> argparse.ArgumentParser:
         "run", parents=[common, tasks, limit, execute, daemon], help="run pending tasks"
     )
     run.add_argument("--continuous", action="store_true", help="same as the watch command")
-    commands.add_parser(
+    watch = commands.add_parser(
         "watch", parents=[common, tasks, execute, daemon],
         help="keep running tasks and roll over to new ones until stopped",
     )
     commands.add_parser("status", parents=[common], help="show recorded jobs")
     commands.add_parser("providers", parents=[common], help="show configured providers")
+    watch.add_argument("--coordinate", action="store_true")
+    commands.add_parser("coordinate", parents=[common, tasks, execute])
+    specs = commands.add_parser("plan-specs", parents=[common, execute])
+    specs.add_argument("spec_source")
+    specs.add_argument("--out", default="tasks.json")
+    reply = commands.add_parser("answer", parents=[common])
+    reply.add_argument("task_id")
+    reply.add_argument("reply")
+    dashboard = commands.add_parser("ui", parents=[common])
+    dashboard.add_argument("--host", default="127.0.0.1")
+    dashboard.add_argument("--port", type=int, default=8765)
+    update = commands.add_parser("update")
+    update.add_argument("--check", action="store_true")
+    update.add_argument("--dry-run", action="store_true")
+    update.add_argument("--repo", help="GitHub owner/repository")
+    update.add_argument("--ref", default="main")
     return parser
 
 
@@ -83,7 +112,7 @@ def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
 def _load_tasks(runner: QueueRunner, source: str, *, save: bool) -> list[Task]:
     text, error = SourceCache(runner.state, save=save).read(source, parse_tasks_json)
     if error:
-        print(f"agent-queue: warning: {error}; using the cached copy", file=sys.stderr)
+        print(f"agent-foreman: warning: {error}; using the cached copy", file=sys.stderr)
     return parse_tasks_json(text)
 
 
@@ -93,6 +122,7 @@ def _watch(args: argparse.Namespace, runner: QueueRunner, source: str) -> int:
     daemon = Daemon(
         runner,
         source,
+        coordinate=getattr(args, "coordinate", False),
         poll_interval=args.poll_interval,
         max_cycles=args.max_cycles,
         pid_file=args.pid_file,
@@ -107,14 +137,50 @@ def _watch(args: argparse.Namespace, runner: QueueRunner, source: str) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "worker":
+        from .fleet import Worker
+        return Worker(args).run()
+    if args.command == "update":
+        updater.update(args.repo, args.ref, check=args.check, dry_run=args.dry_run)
+        return 0
     config = load_config(args.config)
     if args.repo:
         config.repo = args.repo
-    if args.command in ("run", "watch"):
+    if args.command in ("run", "watch", "coordinate", "plan-specs"):
         config.max_jobs = args.jobs or config.max_jobs
         config.timeout_s = args.timeout or config.timeout_s
     runner = QueueRunner(config)
 
+    if getattr(args, "execute", False):
+        with syncing(runner):
+            return _dispatch(args, runner)
+    return _dispatch(args, runner)
+
+
+def _dispatch(args, runner):
+    config = runner.config
+    if args.command == "answer":
+        human.answer(runner.state, args.task_id, args.reply)
+        return 0
+    if args.command == "ui":
+        with ui.server(runner, args.host, args.port) as server:
+            server.serve_forever()
+        return 0
+    if args.command == "plan-specs":
+        spec = planner.load_specs(args.spec_source)
+        task = Task("plan-" + digest(spec)[:16], spec, kind="plan")
+        if not args.execute:
+            print("Dry run", runner.router.preview(task)[0], planner.planning_prompt(spec), sep="\n")
+            return 0
+        runner.run([task], execute=True)
+        job = runner.state.load(task.id)
+        if not job or job.status != "review":
+            print(task.id, job.status if job else "paused")
+            return 1
+        path = runner.state.job_dir(task.id) / "tasks.json"
+        planner.write_tasks(path.read_text(), Path(args.out))
+        print(args.out)
+        return 0
     if args.command == "providers":
         rows = [
             (n, p.config.type, p.config.model or "default", p.config.max_concurrency,
@@ -127,6 +193,14 @@ def _run(args: argparse.Namespace) -> int:
     source = ""
     if args.command != "status":
         source = args.tasks or args.source or config.tasks or "tasks.json"
+    if args.command == "coordinate":
+        tasks = _load_tasks(runner, source, save=args.execute)
+        if not args.execute:
+            print("Dry run")
+        records = Coordinator(runner).run(tasks, execute=args.execute)
+        for job in records:
+            print(job.task_id, job.status, job.provider, job.pr or job.error or "")
+        return int(any(j.status == "blocked" for j in records))
     if args.command == "watch" or (args.command == "run" and args.continuous):
         return _watch(args, runner, source)
 
@@ -147,7 +221,7 @@ def _run(args: argparse.Namespace) -> int:
         records = runner.state.all()
     rows = [
         (r.task_id, r.status, r.provider or "-", r.model or "-", len(r.attempts),
-         f"{r.duration_s:.1f}s", len(r.changed_files), r.patch_path or " ".join((r.error or "-").split())[:80])
+         f"{r.duration_s:.1f}s", len(r.changed_files), r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
         for r in records
     ]
     _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "PATCH / ERROR"), rows)
@@ -158,9 +232,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return _run(args)
-    except (OSError, ValueError, GitError) as exc:
-        print(f"agent-queue: error: {exc}", file=sys.stderr)
+    except (OSError, ValueError, GitError, subprocess.SubprocessError) as exc:
+        print(f"agent-foreman: error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("agent-queue: interrupted; unfinished tasks remain waiting", file=sys.stderr)
+        print("agent-foreman: interrupted; unfinished tasks remain waiting", file=sys.stderr)
         return 130

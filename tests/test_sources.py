@@ -10,9 +10,9 @@ from unittest import mock
 from test_daemon import DaemonTestCase
 from test_runner import agent
 
-from agent_queue import sources
-from agent_queue.cli import main
-from agent_queue.models import load_config, load_tasks
+from agent_foreman import sources
+from agent_foreman.cli import main
+from agent_foreman.models import load_config, load_tasks
 
 SECRET = "s3cret-token"
 

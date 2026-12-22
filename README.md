@@ -1,7 +1,49 @@
-# agent-queue
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
 
-Run a list of coding tasks through several agent CLIs (Claude Code, Codex, Grok, or
-your own) and collect one reviewable patch per task.
+## 60-Second Setup
+
+1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. The API stays disabled until you set it.
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+
+   ```sh
+   agent-foreman worker --control-plane https://foreman.example.org --token <node-token> --execute
+   ```
+
+3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and inspect patches or research memos in **Ready for Review**.
+
+### Machines outside your network
+
+Each machine makes outbound HTTPS requests only. No inbound port, VPN or public worker address is required. Mint a separate token for each machine. The console shows it once and the server retains a digest bound to the first registered node ID. Protect shell history and process listings. Use `--node-id build-2` for a unique name, `--labels linux,gpu` to advertise capabilities, and `--poll-interval 5` to set idle polling. Omit `--execute` to register without taking work. **Revoke** rejects further requests and releases leases. An offline process may continue local work, but its old lease cannot submit a result.
+
+Claims are atomic within a project. Heartbeats renew specific leases. Expired jobs return to the queue on the next claim, heartbeat or state read. The default TTL is 120 seconds (Worker variable `LEASE_TTL`, local `server(..., lease_ttl=120)`). Retries can repeat external side effects. Completed artifacts and human replies survive reassignment. Use separate IDs for fleet and legacy sync jobs.
+
+For the local dashboard set `FOREMAN_API_TOKEN` and `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
+
+### Global settings and local overrides
+
+**Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use Advanced JSON for provider models, Codex `options.reasoning_effort`, Claude `options.effort`, routes, fallback, stream limits and coordinator settings. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:
+
+```json
+{
+  "max_jobs": 2,
+  "providers": {
+    "codex": {"max_concurrency": 2, "included_only": true, "command": ["codex"]}
+  }
+}
+```
+
+Keep CLI paths, proxy environment and credentials local. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
+
+### GitHub and the dashboard
+
+In **Settings**, connect a personal access token with repository access. For Cloudflare OAuth set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and keeps the credential server-side. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head. Fleet patches stay available for review and do not automatically become PRs.
+
+Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
+
+# agent-foreman
+
+Plan, research and run coding tasks through several agent CLIs (Claude Code, Codex, Grok, or
+your own) and collect reviewable patches, reports and follow-up tasks.
 
 - Routes tasks by stream, role or tag, with load balancing and per-provider caps.
 - Falls back to another provider on quota, rate-limit or other errors.
@@ -23,20 +65,184 @@ From the repository you want to change, with a `queue.json` and `tasks.json` (co
 [examples](examples)):
 
 ```sh
-agent-queue providers                 # which CLIs are installed?
-agent-queue plan                      # preview routing
-agent-queue run                       # same preview; nothing runs without --execute
-agent-queue run --execute --limit 1   # run one task
-agent-queue status
-git apply .agent-queue/jobs/BLASTO-001/change.patch
+agent-foreman providers                 # which CLIs are installed?
+agent-foreman plan                      # preview routing
+agent-foreman run                       # same preview; nothing runs without --execute
+agent-foreman run --execute --limit 1   # run one task
+agent-foreman status
+git apply .agent-foreman/jobs/BLASTO-001/change.patch
 ```
 
 Use `--config`, `--tasks` and `--repo` for other locations, and `--jobs` and `--timeout`
 (seconds per attempt) to override the config for one run. `run` exits with 0 if every
 task it ran reached `review`, 1 if any did not, and 2 on configuration errors.
 
-The task list can also be given as an argument (`agent-queue plan other.json`) or as `tasks`
+The task list can also be given as an argument (`agent-foreman plan other.json`) or as `tasks`
 in the config. The command line wins; without either, it is `tasks.json`.
+
+## From rough notes to work
+
+```sh
+agent-foreman plan-specs specs/                     # preview the prompt
+agent-foreman plan-specs specs/ --out tasks.json --execute
+agent-foreman plan tasks.json
+agent-foreman coordinate tasks.json --execute
+```
+
+Use a Markdown file, a directory of nested Markdown files, or a public or private
+GitHub file URL. The planner reads files in sorted order. Set `"planner_provider": "claude"`
+to pin a configured provider, or use regular routing. Execution saves validated tasks
+at `--out` (default `tasks.json`). Identical input reuses the saved plan in the same state
+directory. Review generated prompts before granting them access to a repository.
+
+For autonomous growth, include a plan directly in the watched task list.
+
+```json
+[
+  {"id": "export-plan", "kind": "plan", "prompt": "CSV export, maybe large files. Investigate limits and split implementation."},
+  {"id": "audit", "kind": "research", "prompt": "Which data formats do existing clients consume? Cite evidence."},
+  {"id": "cleanup", "kind": "code", "prompt": "Remove obsolete fixtures and run tests."}
+]
+```
+
+Each provider starts in its own detached worktree. A `code` job saves `change.patch` if
+anything changed. A `research` job asks for findings, evidence, risks and recommendations
+in `report.md`, falling back to stdout. A `plan` job returns a JSON task array on stdout.
+The runner checks the schema, IDs and kinds, then saves `tasks.json` in the job directory.
+Only code and research children are allowed. Coordination picks them up automatically.
+Plain `run` leaves them for inspection. Give every task a distinct ID across plans.
+
+### Ask a human without stopping the queue
+
+Instruct the provider to write `needs_human.json` in the worktree and exit when it needs
+a decision. A reviewer can use the same protocol.
+
+```json
+{"question":"Which export format?","options":["CSV","JSON"],"context":"Legacy clients accept CSV."}
+```
+
+Alternatively print a single JSON line with that object under `needs_human`. The job
+enters `needs_human` and releases its provider slot. Other jobs continue. An optional
+`human_notify_command` receives the question object and `task_id` as JSON on stdin.
+Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
+The next execution picks up the waiting job in a fresh worktree with the question and
+answer appended to the original prompt. Save any essential context in the question.
+
+## Coordinator
+
+```sh
+agent-foreman coordinate                     # preview pending work
+agent-foreman coordinate --execute           # one pass
+agent-foreman watch --coordinate --execute   # continue through later CI and review updates
+```
+
+The pipeline runs plan → work → review/test → PR → CI/fix → merge/publish.
+Add this section to a config with a configured `claude` provider.
+
+```json
+"coordinator": {
+  "reviewer_provider": "claude",
+  "test_command": ["python", "-m", "unittest", "discover", "-s", "tests"],
+  "base_branch": "main",
+  "branch_prefix": "foreman/",
+  "auto_pr": false,
+  "auto_merge": false,
+  "merge_method": "squash",
+  "fix_on_ci_failure": true
+}
+```
+
+- Review and test commands are optional. The reviewer inspects the staged patch in
+  isolation and must return `APPROVE`. Its response goes to `review.txt`. The coordinator
+  applies compatible patches by stream to a clean checkout of `ref` and runs tests there.
+  Conflicts, rejections and failing tests block affected jobs. Passing jobs stay
+  `validated` when PR creation is off.
+- `auto_pr` allows commits, pushes to `origin` and PR creation with the authenticated
+  `gh` CLI. Set up Git author identity and push access using SSH or HTTPS with a
+  credential helper. For a private target, clone it first and point `repo` at the
+  checkout. Use `ref: origin/main` and a watch sync hook to follow the remote base.
+- Subsequent passes read checks, reviews and comments. Failed CI or requested changes
+  trigger a fix job on the PR head when enabled. Fixes go through the same gates before
+  pushing to the same branch. Treat review text as untrusted agent input.
+- **Automatic merging defaults to off.** With `--execute` and `auto_merge`, merging
+  requires successful checks, a clear review decision and an unchanged tested head.
+  Choose `squash`, `merge` or `rebase`. Optional `publish_command` runs after confirmed
+  merge in a checkout of the merge commit. Commands accept shell strings or argv arrays.
+  Use branch protections and only automate trusted repositories.
+
+## Dashboards and execution workers
+
+```sh
+agent-foreman ui -c queue.json --host 127.0.0.1 --port 8765
+```
+
+Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
+terminal using the same state directory. Without `FOREMAN_API_TOKEN`, legacy dashboard routes are unauthenticated and fleet administration is disabled. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
+Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
+available for Resume. A manually created `STOP` alone still shuts down watch.
+
+The runner writes timestamped JSON lines to each job's `events.jsonl`. Set
+`"options": {"stream_json": true}` for Codex or Claude to capture structured events,
+including reasoning summaries when the CLI emits them. Command and Grok providers
+stream plain stdout and stderr. The UI uses server-sent events for live refreshes.
+
+### Legacy watch sync with the remote control plane
+
+```text
+Browser → Cloudflare Worker → Durable Object per project
+                                    ↑ HTTPS heartbeat and command polling
+                              Execution workers → local Git, agent CLIs, tests, gh
+```
+
+The Worker hosts the dashboard and persists worker state, pending replies and commands,
+and the most recent 2,000 project events. Code execution stays on machines you manage.
+Cloudflare Containers are a possible future execution environment.
+
+1. Use the deploy button or run `npm install`, `npm run check` and `npm run deploy`
+   in `cloudflare/`. Use `npm run dev` for local development. The optional manual
+   GitHub workflow uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
+2. **Before connecting any worker**, set `FOREMAN_API_TOKEN` with
+   `npx wrangler secret put FOREMAN_API_TOKEN` or the Cloudflare dashboard. Without
+   it, the remote API is disabled. The dashboard prompts on HTTP 401 and stores the bearer
+   token in sessionStorage. For legacy watch sync only, set the same value in the execution worker's environment
+   as `AGENT_FOREMAN_TOKEN`. Keep secrets out of configs and logs.
+3. Add this section to the execution worker's config and run `watch --execute`.
+
+```json
+"control_plane": {
+  "url": "https://foreman.example.org",
+  "project": "demo",
+  "worker": "build-1",
+  "token_env": "AGENT_FOREMAN_TOKEN"
+}
+```
+
+Open the Worker URL with `/?project=demo`. Assign unique worker names and disjoint
+task IDs within a project. Each worker owns its queue. The control plane receives
+prompts, job records, event batches and previews of artifacts (32,000 characters each).
+Use it only for data you can share with the deployment. Sync uses standard proxy
+environment variables and backs off on failures. Local execution can continue offline.
+
+Both servers expose GET `/api/state`, `/api/jobs/:id`, `/api/events` and JSON POST
+`/api/jobs/:id/answer` with `{"answer":"CSV"}` or `/api/control` with
+`{"action":"pause"}` or `{"action":"resume"}`. The remote endpoint also accepts
+`{"action":"max_jobs","max_jobs":2}` to adjust the live scheduling cap.
+Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
+on their next sync.
+
+## Updates
+
+```sh
+agent-foreman update --check
+agent-foreman update --dry-run
+agent-foreman update --repo blasto333/agent-foreman --ref main
+```
+
+The updater compares the installed version to the GitHub ref's package version and
+prints its commit. Check and dry-run skip installation. A live update uses the
+current Python interpreter's pip to upgrade from Git. Use a trusted ref and restart
+running processes afterward. GitHub API requests support `GITHUB_TOKEN` or `GH_TOKEN`.
+Configure Git credentials separately for private clones.
 
 ## Tasks
 
@@ -60,8 +266,8 @@ shows up with a different prompt, the run stops instead of overwriting it.
 file pages are converted to their raw URL, so you can paste either one:
 
 ```sh
-agent-queue plan -t https://github.com/OWNER/REPO/blob/main/tasks.json
-agent-queue watch -c examples/blasto-codex-only.json \
+agent-foreman plan -t https://github.com/OWNER/REPO/blob/main/tasks.json
+agent-foreman watch -c examples/blasto-codex-only.json \
   -t https://github.com/OWNER/REPO/blob/main/tasks.json
 ```
 
@@ -81,10 +287,10 @@ Prompts are instructions for agents running as you: only use URLs whose content 
 ## Continuous mode
 
 ```sh
-agent-queue watch             # preview what it would launch, then exit
-agent-queue watch --execute   # keep running; same as: agent-queue run --continuous --execute
-nohup agent-queue watch --execute --pid-file daemon.pid --log-file daemon.log &
-touch .agent-queue/STOP       # stop it
+agent-foreman watch             # preview what it would launch, then exit
+agent-foreman watch --execute   # keep running; same as: agent-foreman run --continuous --execute
+nohup agent-foreman watch --execute --pid-file daemon.pid --log-file daemon.log &
+touch .agent-foreman/STOP       # stop it
 ```
 
 `watch` launches a pending task whenever a slot frees up, within `max_jobs`, `max_concurrency`
@@ -120,8 +326,8 @@ retried with exponential backoff, up to 5 minutes. A hook's stdout is discarded.
 **Quota.** While every provider for a task is cooling down or refused by the quota gate, the task
 stays `waiting` and is tried again after the poll interval, or sooner if a cooldown ends.
 
-**Rollover.** The task list's SHA-256 is recorded in `daemon.json`. Once it changes and no task of
-the current queue is `waiting`, the state directory is renamed to
+**Rollover.** The task list's SHA-256 is recorded in `daemon.json`. Once it changes and the current queue
+has no waiting or running jobs, unanswered questions or tracked open PRs, the state directory is renamed to
 `<state_dir>-archive-<UTC timestamp>` and the new list starts right away. Until then the old list
 is finished first, even across restarts.
 
@@ -162,6 +368,7 @@ resolved against the target repository.
 | --- | --- | --- |
 | `waiting` | Not run yet, interrupted, or every provider was out of capacity | Runs it |
 | `review` | An agent succeeded; read the patch (or the log if nothing changed) | Skips it |
+| `needs_human` | Waiting for an answer | Skips it |
 | `blocked` | No provider succeeded and at least one failed with a real error | Skips it |
 
 To retry a blocked task, edit its prompt or delete its job directory. Do not run two queues
@@ -207,11 +414,11 @@ busy provider is waited for, not skipped, and the waiting task keeps its job slo
 
 **Quota gate.** `quota_gate` is a shell string or argument list run before each attempt, for
 example to hold back a usage reserve. Exit code 0 allows the provider; anything else skips it
-for that task. The command receives `AGENT_QUEUE_PROVIDER`, `AGENT_QUEUE_MODEL`,
-`AGENT_QUEUE_TASK_ID` and `AGENT_QUEUE_STREAM`. From Python, pass a callable:
+for that task. The command receives `AGENT_FOREMAN_PROVIDER`, `AGENT_FOREMAN_MODEL`,
+`AGENT_FOREMAN_TASK_ID` and `AGENT_FOREMAN_STREAM`. From Python, pass a callable:
 
 ```python
-from agent_queue import QueueRunner, load_config, load_tasks
+from agent_foreman import QueueRunner, load_config, load_tasks
 
 runner = QueueRunner(
     load_config("queue.json"),
@@ -244,14 +451,19 @@ Settings shared by all types: `type` (defaults to the provider's name), `model`,
 
 Agents run with your user's permissions. A worktree isolates changes, but it is not a sandbox.
 
-## Blasto examples
+## Examples
+
+[Generic multi-provider routing](examples/multi-provider.json) balances Claude, Codex
+and Grok. [The autonomous example](examples/blasto-foreman.json) uses a public GitHub
+task source, 12 Codex slots and three equal stream caps. **It enables automatic PRs
+and merging** when coordination executes. Review the target and source first.
 
 [`examples/blasto-queue.json`](examples/blasto-queue.json) splits BLASTO work 2:1 between
 Claude and Codex, sends SPEC to Claude first, and alternates AI between Codex and Grok, each
 with a fallback chain:
 
 ```sh
-agent-queue plan -c examples/blasto-queue.json -t examples/blasto-tasks.json
+agent-foreman plan -c examples/blasto-queue.json -t examples/blasto-tasks.json
 ```
 
 [`examples/blasto-codex-only.json`](examples/blasto-codex-only.json) is a drop-in replacement that
@@ -259,7 +471,7 @@ sends everything to one Codex model on your subscription, with up to 12 agents a
 4 each for BLASTO, SPEC and AI:
 
 ```sh
-agent-queue watch -c examples/blasto-codex-only.json -t examples/blasto-tasks.json --execute
+agent-foreman watch -c examples/blasto-codex-only.json -t examples/blasto-tasks.json --execute
 ```
 
 Both also work with a [task list on GitHub](#tasks-and-configs-from-urls): pass its URL to `-t`.
@@ -276,7 +488,7 @@ For more control, subclass `CodingProvider` and set `"type": "my_package.agents:
 The module must be importable, for example through `PYTHONPATH`.
 
 ```python
-from agent_queue import CodingProvider
+from agent_foreman import CodingProvider
 
 class MyProvider(CodingProvider):
     api_key_vars = ("MY_AGENT_API_KEY",)  # dropped when included_only is true

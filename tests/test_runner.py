@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_queue.cli import main
-from agent_queue.models import QueueConfig, Task, load_config, load_tasks, parse_tasks
-from agent_queue.runner import QueueRunner
+from agent_foreman.cli import main
+from agent_foreman.models import QueueConfig, Task, load_config, load_tasks, parse_tasks
+from agent_foreman.runner import QueueRunner
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
@@ -141,7 +141,7 @@ class RunnerTests(RepoTestCase):
         [record] = self.runner({"a": agent("print('answer')")}).run([Task("T", "x")], execute=True)
         self.assertEqual((record.status, record.changed_files), ("review", []))
         self.assertIsNone(record.patch_path)
-        log = self.repo / ".agent-queue/jobs/T/1-a.log"
+        log = self.repo / ".agent-foreman/jobs/T/1-a.log"
         self.assertIn("answer", log.read_text())
 
     def test_faults_are_isolated_to_their_task(self):
@@ -165,7 +165,7 @@ class RunnerTests(RepoTestCase):
             [record] = runner.run([Task("T", "x")])
         self.assertEqual((record.status, record.provider, record.model), ("waiting", "a", "m"))
         gate.assert_not_called()
-        self.assertFalse((self.repo / ".agent-queue").exists())
+        self.assertFalse((self.repo / ".agent-foreman").exists())
 
     def test_concurrency_limits(self):
         cases = [(4, 2, 2), (2, 4, 2), (4, 4, 4)]  # max_jobs, provider cap, expected peak
@@ -195,7 +195,7 @@ class RunnerTests(RepoTestCase):
 
     def test_interrupt_leaves_tasks_waiting(self):
         runner = self.runner({"a": agent("import time; time.sleep(60)")})
-        with mock.patch("agent_queue.runner.ThreadPoolExecutor.submit") as submit:
+        with mock.patch("agent_foreman.runner.ThreadPoolExecutor.submit") as submit:
             real = threading.Thread
 
             def interrupted(fn, task, sha, cancel):
@@ -271,7 +271,7 @@ class CliTests(RepoTestCase):
             self.assertIn("BLASTO-001", output)
             self.assertIn("SPEC-002", output)
         self.assertIn("Dry run", output)
-        self.assertFalse((self.repo / ".agent-queue").exists())
+        self.assertFalse((self.repo / ".agent-foreman").exists())
 
     def test_execute_and_status(self):
         code, output = self.cli("run", "--execute", "--limit", "1", "--jobs", "1", "--timeout", "60")
@@ -297,7 +297,7 @@ class CliTests(RepoTestCase):
         self.config_path.write_text("{")
         code, output = self.cli("plan")
         self.assertEqual(code, 2)
-        self.assertIn("agent-queue: error:", output)
+        self.assertIn("agent-foreman: error:", output)
 
 
 if __name__ == "__main__":

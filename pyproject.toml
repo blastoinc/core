@@ -3,8 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-queue"
-version = "0.1.0"
+name = "agent-foreman"
+version = "0.2.0"
 description = "Route coding tasks across agent CLIs and collect reviewable patches"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,7 +14,10 @@ authors = [{ name = "Chris Muench" }]
 dependencies = []
 
 [project.scripts]
-agent-queue = "agent_queue.cli:main"
+agent-foreman = "agent_foreman.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_queue*"]
+include = ["agent_foreman*"]
+
+[project.urls]
+Repository = "https://github.com/blasto333/agent-foreman"

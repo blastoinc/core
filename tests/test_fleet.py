@@ -1,0 +1,194 @@
+import hmac
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from test_runner import EDIT, RepoTestCase, agent
+from test_ui import serve
+
+from agent_foreman.cli import build_parser
+from agent_foreman.fleet import Worker, merge_config
+from agent_foreman.ui import HTML, server
+
+
+class FleetTests(RepoTestCase):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test")
+        env.start()
+        self.addCleanup(env.stop)
+        self.local = self.runner({"fake": agent("pass")})
+        self.url = serve(self, server(self.local, port=0))
+
+    def api(self, path, data=None, token="offline-test", method=None):
+        body = None if data is None else json.dumps(data).encode()
+        req = Request(
+            self.url + "/api/" + path,
+            body,
+            {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+            method=method,
+        )
+        with urlopen(req, timeout=5) as result:
+            return json.load(result)
+
+    def node(self, name):
+        minted = self.api("nodes/tokens", {})
+        token = minted["token"]
+        self.assertIn(token, minted["join_command"])
+        self.api("nodes/register", {"node_id": name, "providers": ["codex"], "max_concurrency": 2}, token)
+        return token
+
+    def rejected(self, status, *args):
+        with self.assertRaises(HTTPError) as caught:
+            self.api(*args)
+        self.assertEqual(status, caught.exception.code)
+
+    def test_auth_revoke(self):
+        with patch("hmac.compare_digest", wraps=hmac.compare_digest) as secure:
+            a = self.node("one")
+            self.assertTrue(secure.called)
+        self.rejected(401, "nodes/tokens", {}, a)
+        self.rejected(401, "nodes/one/claim", {}, a + "x")
+        self.rejected(401, "nodes/two/claim", {}, a)
+        self.api("tasks/submit", {"spec": "# A messy spec"})
+        self.api("nodes/one/claim", {}, a)
+        self.api("nodes/one/revoke", {})
+        self.rejected(401, "nodes/one/heartbeat", {}, a)
+        self.rejected(401, "config", None, a)
+        self.assertEqual("waiting", self.api("state")["jobs"][0]["status"])
+
+    def test_atomic(self):
+        a, b = self.node("a"), self.node("b")
+        self.api("tasks/submit", {"spec_url": "https://example.org/spec.md"})
+        with ThreadPoolExecutor(2) as pool:
+            results = list(
+                pool.map(
+                    lambda pair: self.api("nodes/" + pair[0] + "/claim", {}, pair[1]), [("a", a), ("b", b)]
+                )
+            )
+        self.assertEqual(sum(bool(x["task"]) for x in results), 1)
+
+    def test_reassignment(self):
+        a, b = self.node("a"), self.node("b")
+        self.api("tasks/submit", {"tasks": [{"id": i, "prompt": "work"} for i in ("done", "ask")]})
+
+        def finish(status, **kwargs):
+            lease = self.api("nodes/a/claim", {}, a)
+            self.api("nodes/a/complete", dict(lease_id=lease["lease_id"], status=status, **kwargs), a)
+
+        finish("review", patch="+line", report="# Memo")
+        finish("needs_human", human_question={"question": "What?"})
+        self.api("jobs/ask/answer", {"answer": "Yes"})
+        old = self.api("nodes/a/claim", {}, a)
+        with patch("agent_foreman.fleet.time.time", return_value=old["lease_expires_at"] - 10):
+            self.api("nodes/a/heartbeat", {"lease_id": old["lease_id"]}, a)
+            self.assertGreater(self.api("jobs/ask")["lease_expires_at"], old["lease_expires_at"])
+        with patch("agent_foreman.fleet.time.time", return_value=old["lease_expires_at"] + 130):
+            self.assertEqual("waiting", self.api("jobs/ask")["status"])
+            new = self.api("nodes/b/claim", {}, b)
+            self.assertEqual("Yes", new["task"]["human_answer"]["answer"])
+            self.assertNotEqual(new["lease_id"], old["lease_id"])
+            self.rejected(409, "nodes/a/complete", {"status": "review", "lease_id": old["lease_id"]}, a)
+        self.assertEqual("+line", self.api("jobs/done")["patch"])
+        self.assertEqual("# Memo", self.api("jobs/done")["report"])
+
+    def test_config_worker_and_execution(self):
+        token = self.api("nodes/tokens", {})["token"]
+        override = self.tmp / "local.json"
+        override.write_text(
+            json.dumps(
+                {
+                    "repo": str(self.repo),
+                    "max_jobs": 1,
+                    "providers": {"codex": agent(EDIT, included_only=False)},
+                }
+            )
+        )
+        args = build_parser().parse_args(
+            [
+                "worker",
+                "--control-plane",
+                "https://example.org",
+                "--token",
+                token,
+                "--local-config",
+                str(override),
+                "--node-id",
+                "test",
+                "--execute",
+            ]
+        )
+        worker = Worker(args)
+        self.addCleanup(lambda: worker.pool and worker.pool.shutdown())
+        worker.api = lambda path, data=None: self.api(path, data, token)
+        self.api("config", {"providers": {"codex": {}}}, method="PUT")
+        worker.tick()
+        version = worker.version
+        cfg = {"providers": {"codex": {"model": "offline", "max_concurrency": 3}}, "max_jobs": 5}
+        self.rejected(400, "config", dict(cfg, api_key="bad"), "offline-test", "PUT")
+        self.api("config", cfg, method="PUT")
+        worker.tick()
+        self.assertEqual(version + 1, worker.version)
+        self.assertEqual(1, worker.runner.config.max_jobs)
+        self.assertEqual("offline", worker.runner.config.providers["codex"].model)
+        self.assertFalse(worker.runner.config.providers["codex"].included_only)
+        self.assertEqual({"a": [1]}, merge_config({"a": [0, 2]}, {"a": [1]}))
+        self.api("tasks/submit", {"tasks": [{"id": "run", "prompt": "test"}]})
+        worker.tick()
+        future, _, _ = next(iter(worker.active.values()))
+        future.result(timeout=5)
+        worker.tick()
+        self.assertIn("tracked.txt", self.api("jobs/run")["patch"])
+        self.assertEqual(1, self.api("state")["provider_metrics"]["test/codex"]["completed"])
+
+    def test_github(self):
+        token = "offline-placeholder"
+        with patch("agent_foreman.fleet.request_json", return_value={"login": "tester"}):
+            self.api("github/connect", {"token": token})
+        status = self.api("github/status")
+        self.assertTrue(status["connected"])
+        self.assertNotIn(token, json.dumps(status))
+        self.assertIn("****", status["token_masked"])
+        self.assertEqual((self.local.state.root / "fleet.json").stat().st_mode & 0o777, 0o600)
+        self.api("github/disconnect", {})
+        self.assertFalse(self.api("github/status")["connected"])
+
+    def test_metrics(self):
+        a = self.node("a")
+        self.api("nodes/a/heartbeat", {"provider_metrics": {"codex": {"quota_remaining_pct": 64}}}, a)
+        metrics = self.api("state")["provider_metrics"]
+        self.assertEqual(metrics["a/codex"]["quota_remaining_pct"], 64)
+        self.assertIn("fallbacks", metrics["fake"])
+
+    def test_dashboard(self):
+        for text in ["Quick Start", "Light / Dark", "Add Machine", "<dialog", "AI Usage &amp; Load"]:
+            self.assertIn(text, HTML)
+        ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
+        self.assertIn(HTML, ts.read_text())
+
+    def test_capabilities_stream_and_pause(self):
+        a = self.node("a")
+        b = self.node("b")
+        self.api("nodes/register", {"node_id": "b", "providers": ["claude"], "labels": ["vm"]}, b)
+        self.api("tasks/submit", {"spec": "Research", "provider": "claude", "labels": ["vm"]})
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        self.api("control", {"action": "pause"})
+        self.assertIsNone(self.api("nodes/b/claim", {}, b)["task"])
+        self.api("control", {"action": "resume"})
+        job = self.api("nodes/b/claim", {}, b)["task"]
+        lid = job["lease_id"]
+        self.rejected(409, "nodes/a/complete", {"status": "review", "lease_id": lid}, a)
+        event = {"type": "thinking", "summary": "Checking files"}
+        self.api("nodes/b/heartbeat", {"lease_ids": [lid], "streams": {lid: [event]}}, b)
+        self.assertEqual([event], self.api("jobs/" + job["id"])["events"])
+
+    def test_no_insecure_worker_transport(self):
+        args = build_parser().parse_args(
+            ["worker", "--control-plane", "http://example.org", "--token", "test"]
+        )
+        with self.assertRaises(ValueError):
+            Worker(args)

@@ -5,8 +5,8 @@ import unittest
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from agent_queue.models import ProviderResult, QueueConfig, Task
-from agent_queue.router import TaskRouter
+from agent_foreman.models import ProviderResult, QueueConfig, Task
+from agent_foreman.router import TaskRouter
 
 TASK = Task("T-1", "x")
 
@@ -143,8 +143,8 @@ class QuotaGateTests(unittest.TestCase):
         self.assertIsNone(TaskRouter(config(), quota_gate=gate).acquire(TASK))
 
     def test_commands(self):
-        code = "import os, sys; sys.exit(os.environ['AGENT_QUEUE_PROVIDER'] != 'b')"
-        for gate in ('test "$AGENT_QUEUE_PROVIDER" = b', [sys.executable, "-c", code]):
+        code = "import os, sys; sys.exit(os.environ['AGENT_FOREMAN_PROVIDER'] != 'b')"
+        for gate in ('test "$AGENT_FOREMAN_PROVIDER" = b', [sys.executable, "-c", code]):
             with self.subTest(gate):
                 self.assertEqual(take(TaskRouter(config(quota_gate=gate)), 1), ["b"])
 

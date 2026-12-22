@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_queue.models import ProviderConfig
-from agent_queue.providers import CodingProvider, ProviderRegistry
-from agent_queue.providers.base import classify_failure
+from agent_foreman.models import ProviderConfig
+from agent_foreman.providers import CodingProvider, ProviderRegistry
+from agent_foreman.providers.base import classify_failure
 
 
 def make(type_name, **kwargs):

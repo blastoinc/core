@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import ClassVar
 
+from ..events import current_sink, parse_line
 from ..models import ProviderConfig, ProviderResult
 
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
@@ -40,6 +41,7 @@ def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
 class CodingProvider(ABC):
     """Runs one coding agent CLI. Subclasses usually only define build_command()."""
 
+    control_token_env = "AGENT_FOREMAN_TOKEN"
     api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
 
@@ -57,6 +59,9 @@ class CodingProvider(ABC):
     def build_env(self) -> dict[str, str]:
         config = self.config
         env = {**os.environ, **config.env}
+        env.pop(self.control_token_env, None)
+        env.pop("FOREMAN_API_TOKEN", None)
+        env.pop("GITHUB_CLIENT_SECRET", None)
 
         # CLIs disagree on proxy variable case, so export both. Explicit config wins.
         sources = [config.env, os.environ] if config.proxy_passthrough else [config.env]
@@ -82,6 +87,7 @@ class CodingProvider(ABC):
         cwd: str | Path,
         timeout: float | None = None,
         cancel: threading.Event | None = None,
+        event_sink=None,
     ) -> ProviderResult:
         start = time.monotonic()
         try:
@@ -99,23 +105,44 @@ class CodingProvider(ABC):
         except OSError as exc:
             return ProviderResult(ok=False, error=f"could not start: {exc}")
 
+        emit = event_sink or current_sink.get()
+        output = {"stdout": [], "stderr": []}
+
+        def drain(channel):
+            with getattr(proc, channel) as pipe:
+                for line in pipe:
+                    output[channel].append(line)
+                    if emit:
+                        text = line.rstrip("\n")
+                        if channel == "stdout" and self.config.options.get("stream_json"):
+                            for event in parse_line(text):
+                                emit(*event)
+                        else:
+                            emit(channel, text)
+
+        readers = [threading.Thread(target=drain, args=(key,)) for key in output]
+        for reader in readers:
+            reader.start()
         error = None
-        while True:
-            try:
-                stdout, stderr = proc.communicate(timeout=0.2)
+        while proc.poll() is None or any(r.is_alive() for r in readers):
+            if cancel is not None and cancel.is_set():
+                error = "cancelled"
+            elif timeout is not None and time.monotonic() - start >= timeout:
+                error = f"timed out after {timeout:g}s"
+            if error:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                for reader in readers:
+                    reader.join()
                 break
-            except subprocess.TimeoutExpired:
-                if cancel is not None and cancel.is_set():
-                    error = "cancelled"
-                elif timeout is not None and time.monotonic() - start >= timeout:
-                    error = f"timed out after {timeout:g}s"
-                if error:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    stdout, stderr = proc.communicate()
-                    break
+            for reader in readers:
+                reader.join(0.05)
+            if proc.poll() is None and not any(r.is_alive() for r in readers):
+                time.sleep(0.01)
+        stdout, stderr = ("".join(lines) for lines in output.values())
 
         ok = error is None and proc.returncode == 0
         quota, rate = (False, False) if ok else classify_failure(stdout, stderr)

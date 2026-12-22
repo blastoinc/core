@@ -45,13 +45,22 @@ class Task:
     stream: str = "DEFAULT"
     role: str | None = None
     tags: list[str] = field(default_factory=list)
+    kind: str = "code"
 
     def __post_init__(self) -> None:
+        if self.kind not in ("code", "research", "plan"):
+            raise ValueError("invalid task kind")
+        if not isinstance(self.stream, str) or not self.stream.strip():
+            raise ValueError("invalid stream")
         _check_name("task id", self.id)
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise ValueError(f"task {self.id}: prompt must be a non-empty string")
         if isinstance(self.tags, str):
             self.tags = [self.tags]
+        if not isinstance(self.tags, list) or not all(isinstance(t, str) for t in self.tags):
+            raise ValueError("invalid tags")
+        if self.role is not None and not isinstance(self.role, str):
+            raise ValueError("invalid role")
 
 
 @dataclass(slots=True)
@@ -117,6 +126,28 @@ class RouteRule:
 
 
 @dataclass(slots=True)
+class CoordinatorConfig:
+    reviewer_provider: str | None = None
+    test_command: str | list[str] | None = None
+    base_branch: str = "main"
+    branch_prefix: str = "foreman/"
+    auto_pr: bool = False
+    auto_merge: bool = False
+    merge_method: str = "squash"
+    publish_command: str | list[str] | None = None
+    fix_on_ci_failure: bool = True
+
+    def __post_init__(self):
+        for key in ("auto_pr", "auto_merge", "fix_on_ci_failure"):
+            if type(getattr(self, key)) is not bool:
+                raise ValueError(f"{key} must be a boolean")
+        if self.merge_method not in ("squash", "merge", "rebase"):
+            raise ValueError("invalid merge_method")
+        for key in ("test_command", "publish_command"):
+            _check_command(key, getattr(self, key))
+
+
+@dataclass(slots=True)
 class QueueConfig:
     providers: dict[str, ProviderConfig]
     routes: list[RouteRule] = field(default_factory=list)
@@ -125,7 +156,7 @@ class QueueConfig:
     policy: str = "round_robin"
     repo: str = "."
     ref: str = "HEAD"
-    state_dir: str = ".agent-queue"  # relative paths are resolved against repo
+    state_dir: str = ".agent-foreman"  # relative paths are resolved against repo
     max_jobs: int = 4
     timeout_s: float = 1800
     rate_limit_cooldown_s: float = 300
@@ -133,12 +164,29 @@ class QueueConfig:
     quota_gate: str | list[str] | None = None  # shell string or argv; exit 0 allows
     stream_concurrency: dict[str, int] = field(default_factory=dict)  # cap per stream
     tasks: str | None = None  # default task list, a path or URL
+    planner_provider: str | None = None
+    human_notify_command: str | list[str] | None = None
+    coordinator: CoordinatorConfig = field(default_factory=CoordinatorConfig)
+    control_plane: dict[str, str] | None = None
     # Used by the daemon only:
     sync_command: str | list[str] | None = None  # runs before the base ref is resolved
     preflight_command: str | list[str] | None = None  # exit 0 allows launching
     poll_interval_s: float = 30
 
     def __post_init__(self) -> None:
+        if self.control_plane is not None:
+            plane = self.control_plane
+            if (not isinstance(plane, dict) or not plane.get("url") or not plane.get("project")
+                    or not all(isinstance(v, str) and v for v in plane.values())):
+                raise ValueError("control_plane requires url and project")
+        if isinstance(self.coordinator, dict):
+            self.coordinator = _build(CoordinatorConfig, self.coordinator, "coordinator")
+        if not isinstance(self.coordinator, CoordinatorConfig):
+            raise ValueError("invalid coordinator")
+        for name in (self.planner_provider, self.coordinator.reviewer_provider):
+            if name is not None and name not in self.providers:
+                raise ValueError(f"unknown provider {name}")
+        _check_command("human_notify_command", self.human_notify_command)
         if not self.providers:
             raise ValueError("config: at least one provider is required")
         self.default_providers = self.default_providers or list(self.providers)
@@ -201,12 +249,20 @@ class JobRecord:
     patch_path: str | None = None
     error: str | None = None
     updated_at: str | None = None
+    kind: str = "code"
+    report_path: str | None = None
+    human_question: dict | None = None
+    human_answer: dict | None = None
+    branch: str | None = None
+    pr: str | None = None
+    base_sha: str | None = None
+    pr_head: str | None = None
 
 
 def parse_tasks(data: Any) -> list[Task]:
     """Parse a task list (or {"tasks": [...]}) of objects and/or [stream, prompt] pairs.
 
-    Entries without an ID get "<STREAM>-<position>", e.g. BLASTO-001, SPEC-002.
+    Entries without an ID get "<STREAM>-<position>", e.g. APP-001, SPEC-002.
     """
     if isinstance(data, dict):
         data = data.get("tasks")

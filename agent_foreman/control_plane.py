@@ -1,0 +1,107 @@
+"""Optional execution-worker sync. Network delays stay off provider threads."""
+
+import json
+import os
+import threading
+import time
+import urllib.request
+from contextlib import contextmanager
+from socket import gethostname
+from urllib.parse import urlsplit
+
+from .human import answer, now
+from .sources import digest
+from .ui import artifacts, control, snapshot
+
+
+class ControlPlane:
+    def __init__(self, runner):
+        self.runner = runner
+        config = runner.config.control_plane
+        self.url = config["url"].rstrip("/") + "/api/sync/heartbeat"
+        parts = urlsplit(self.url)
+        if parts.scheme != "https" and not (
+            parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise ValueError("control plane requires HTTPS")
+        self.project = config["project"]
+        self.token_env = config.get("token_env", "AGENT_FOREMAN_TOKEN")
+        self.worker = config.get("worker") or digest(f"{gethostname()}:{runner.state.root}")[:16]
+        self.offsets = {}
+        self.ack = []
+        self.retry_at = self.failures = 0
+
+    def batch(self):
+        events, offsets = [], {}
+        state = snapshot(self.runner)
+        for job in state["jobs"]:
+            directory = self.runner.state.job_dir(job["task_id"])
+            job.update(artifacts(directory, limit=32000))
+            for key in ("patch_path", "report_path"):
+                job.pop(key, None)
+            path = directory / "events.jsonl"
+            if path.exists():
+                with path.open("rb") as log:
+                    key = (job["task_id"], os.fstat(log.fileno()).st_ino)
+                    log.seek(self.offsets.get(key, 0))
+                    while len(events) < 100 and (line := log.readline()).endswith(b"\n"):
+                        events.append(json.loads(line))
+                        offsets[key] = log.tell()
+        return dict(project=self.project, worker=self.worker, heartbeat=now(),
+                    state=state, events=events, ack=self.ack), offsets
+
+    def sync(self):
+        if time.monotonic() < self.retry_at:
+            return False
+        try:
+            payload, offsets = self.batch()
+            req = urllib.request.Request(self.url, json.dumps(payload).encode(),
+                                         {"Content-Type": "application/json"})
+            if token := os.getenv(self.token_env):
+                req.add_unredirected_header("Authorization", f"Bearer {token}")
+            with urllib.request.urlopen(req, timeout=5) as response:
+                result = json.load(response)
+            self.ack = []
+            for item in result.get("answers", []):
+                job = self.runner.state.load(item["task_id"])
+                if job and job.status == "needs_human" and (
+                    not item.get("asked_at") or item["asked_at"] == job.human_question["asked_at"]
+                ):
+                    answer(self.runner.state, item["task_id"], item["answer"])
+                if "id" in item:
+                    self.ack.append(item["id"])
+            for command in result.get("commands", []):
+                control(self.runner, command["action"], command.get("max_jobs"))
+                if "id" in command:
+                    self.ack.append(command["id"])
+            self.offsets.update(offsets)
+            self.failures = 0
+            return True
+        except Exception:  # malformed responses and transport errors must never stop workers
+            self.failures += 1
+            self.retry_at = time.monotonic() + min(300, 2 ** min(self.failures, 9))
+            return False
+
+
+@contextmanager
+def syncing(runner):
+    if not runner.config.control_plane:
+        yield
+        return
+    client = ControlPlane(runner)
+    stop = threading.Event()
+
+    def loop():
+        while not stop.wait(1):
+            client.sync()
+
+    client.sync()
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=6)
+        if not thread.is_alive():
+            client.sync()

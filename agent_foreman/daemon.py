@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .coordinator import Coordinator
 from .models import JobRecord, Task, parse_tasks_json
 from .router import TaskRouter
 from .runner import GitError, QueueRunner
@@ -37,12 +38,14 @@ class Daemon:
         runner: QueueRunner,
         source: str,
         *,
+        coordinate: bool = False,
         poll_interval: float | None = None,
         max_cycles: int | None = None,
         pid_file: str | Path | None = None,
         log_file: str | Path | None = None,
     ) -> None:
         self.runner = runner
+        self.coordinator = Coordinator(runner) if coordinate else None
         self.config = runner.config
         self.source = source
         self.poll_interval = poll_interval or self.config.poll_interval_s
@@ -66,8 +69,8 @@ class Daemon:
         self._failures: Counter[str] = Counter()  # consecutive failures per operation
         self._hold = False
         self._jobs: dict[Future[JobRecord], Task] = {}
-        self._pool = ThreadPoolExecutor(max_workers=self.config.max_jobs + 1)  # +1 to refresh
-        self._log = logging.Logger("agent-queue")
+        self._pool = ThreadPoolExecutor(max_workers=runner.pool_size + 1)  # +1 to refresh
+        self._log = logging.Logger("agent-foreman")
         self._last_note = ""
 
     def preview(self) -> list[tuple[Task, list[str]]]:
@@ -78,7 +81,8 @@ class Daemon:
         if action == "rollover":
             router = TaskRouter(self.config)
             return [(task, router.preview(task)) for task in tasks]
-        return self.runner.plan(tasks if action == "adopt" else self._tasks or [])
+        active = tasks if action == "adopt" else self._tasks or []
+        return self.runner.plan(self.coordinator.expand(active) if self.coordinator else active)
 
     def run(self) -> None:
         """Work until a STOP file, SIGINT, SIGTERM or max_cycles; then stop the agents."""
@@ -121,20 +125,28 @@ class Daemon:
 
     def _cycle(self) -> bool:
         """Return whether any task finished (reached review or blocked)."""
+        if (self.root / "STOP").exists():
+            return False
         synced = self._refresh_base()
         self._refresh_tasks()
         if self._tasks is None:
             return False
         active = {task.id for task in self._jobs.values()}
-        queue = [task for task in self.runner.pending(self._tasks) if task.id not in active]
+        tasks = self.coordinator.expand(self._tasks) if self.coordinator else self._tasks
+        queue = [task for task in self.runner.pending(tasks) if task.id not in active]
         if not queue and not active:
+            if self.coordinator and synced and self._preflight():
+                self.coordinator.advance(tasks)
             self._note("queue finished; waiting for new tasks")
             return False
         for task in queue:
             if self.runner.state.load(task.id) is None:  # let `status` show it
-                self.runner.state.save(JobRecord(task.id, task.stream, task.prompt))
+                self.runner.state.save(JobRecord(task.id, task.stream, task.prompt, kind=task.kind))
         self._hold = not (synced and self._preflight())
-        return self._drain(queue)
+        finished = self._drain(queue)
+        if self.coordinator and not self._hold and not self._stopping():
+            self.coordinator.advance(tasks)
+        return finished
 
     def _drain(self, queue: list[Task]) -> bool:
         """Launch tasks as slots free up, until none is running or can start.
@@ -172,7 +184,7 @@ class Daemon:
     def _launch(self, queue: list[Task]) -> None:
         """Start every task that fits; one with a busy provider or stream holds up no other."""
         for task in list(queue):
-            if self._hold or len(self._jobs) >= self.config.max_jobs:
+            if (self.root / "STOP").exists() or self._hold or len(self._jobs) >= self.config.max_jobs:
                 return
             if name := self.runner.router.reserve(task):
                 queue.remove(task)
@@ -282,7 +294,11 @@ class Daemon:
             return "adopt"
         if tasks == self._tasks:
             return "adopt"
-        return "keep" if self.runner.pending(self._tasks) else "rollover"
+        held = {"pr", "needs_human", "running", "waiting"}
+        if any(j.status in held for j in self.runner.state.all()):
+            return "keep"
+        active = self.coordinator.expand(self._tasks) if self.coordinator else self._tasks
+        return "keep" if self.runner.pending(active) else "rollover"
 
     def _archive(self) -> None:
         """Rename the state directory, keeping files that are still in use."""
@@ -319,7 +335,8 @@ class Daemon:
 
     def _stopping(self) -> bool:
         if not self._cancel.is_set():
-            reason = self._signal or ((self.root / "STOP").exists() and "STOP file")
+            stopped = (self.root / "STOP").exists() and not (self.root / "PAUSED").exists()
+            reason = self._signal or (stopped and "STOP file")
             if reason:
                 self._log.info("stopping: %s", reason)
                 self._cancel.set()

@@ -1,0 +1,51 @@
+import json
+import os
+import threading
+import urllib.request
+from unittest.mock import patch
+
+from test_runner import RepoTestCase, agent
+
+from agent_foreman import JobRecord
+from agent_foreman.ui import server
+
+
+def serve(case, httpd):
+    env = patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"})
+    env.start()
+    case.addCleanup(env.stop)
+    thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    case.addCleanup(thread.join, 2)
+    case.addCleanup(httpd.server_close)
+    case.addCleanup(httpd.shutdown)
+    return f"http://127.0.0.1:{httpd.server_port}"
+
+
+class DashboardTests(RepoTestCase):
+    def test_dashboard(self):
+        runner = self.runner({"a": agent("pass")})
+        url = serve(self, server(runner, port=0))
+        job = JobRecord("T", "S", "prompt", status="needs_human", human_question={"question": "why?"})
+        runner.state.save(job)
+        (runner.state.job_dir("T") / "report.md").write_text("memo")
+
+        def request(path, **data):
+            body = json.dumps(data).encode() if data else None
+            req = urllib.request.Request(url + path, body, {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=3) as response:
+                if path == "/":
+                    return response.read()
+                if path == "/api/events":
+                    return response.readline()
+                return json.load(response)
+
+        self.assertIn(b"Agent Foreman", request("/"))
+        self.assertEqual(request("/api/state")["counts"]["needs_human"], 1)
+        self.assertTrue(request("/api/events").startswith(b"data:"))
+        self.assertEqual(request("/api/jobs/T")["report"], "memo")
+        request("/api/jobs/T/answer", answer="because")
+        self.assertEqual(request("/api/jobs/T")["status"], "waiting")
+        for action in ("pause", "resume"):
+            request("/api/control", action=action)
+            self.assertEqual(request("/api/state")["paused"], action == "pause")

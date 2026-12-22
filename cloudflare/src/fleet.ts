@@ -1,0 +1,475 @@
+import type { Env } from "./index"
+
+type Data = Record<string, any>
+export const equal = (a: string, b: string) => {
+  let diff = a.length ^ b.length
+  for (let i = 0; i < b.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+export async function hash(token: string) {
+  return Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("")
+}
+const defaults = {
+  providers: {
+    codex: { options: { stream_json: true } },
+    claude: { options: { stream_json: true } },
+    grok: {},
+  },
+  max_jobs: 4,
+}
+const safe = (x: unknown) =>
+  typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
+const positive = (v: number) => Number.isSafeInteger(v) && v > 0
+const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
+const valid = (condition: unknown) => {
+  if (!condition) throw Error("invalid")
+}
+const fail = (status: number) => Response.json({ error: "Request rejected" }, { status })
+const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+function validate(c: Data) {
+  JSON.stringify(c, (k, v) => {
+    valid(!/apikey|token|secret|password|authorization|privatekey/i.test(k.replace(/[^a-z]/gi, "")))
+    return v
+  })
+  valid(
+    Object.keys(c).every((k) =>
+      "providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s"
+        .split(" ")
+        .includes(k),
+    ),
+  )
+  valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
+  valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
+  valid(
+    Array.isArray(c.routes ?? []) && strings(c.default_fallback ?? []) && strings(c.default_providers ?? []),
+  )
+  valid(Object.values<number>(c.stream_concurrency ?? {}).every(positive))
+  for (const [name, p] of Object.entries<Data>(c.providers)) {
+    valid(
+      safe(name) &&
+        Object.hasOwn(defaults.providers, p.type ?? name) &&
+        positive(p.max_concurrency ?? 1) &&
+        (p.weight ?? 1) > 0,
+    )
+    const options: Data = {
+      codex: ["stream_json", "reasoning_effort", "service_tier", "sandbox"],
+      claude: ["stream_json", "effort", "permission_mode"],
+      grok: [],
+    }
+    valid(
+      typeof (p.model ?? "") === "string" &&
+        typeof (p.options ?? {}) === "object" &&
+        Object.keys(p.options ?? {}).every((k) => options[p.type ?? name].includes(k)),
+    )
+    valid(
+      Object.keys(p).every((k) =>
+        "type model options included_only proxy_passthrough max_concurrency weight".split(" ").includes(k),
+      ),
+    )
+  }
+  for (const r of [
+    ...(c.routes ?? []),
+    { providers: c.default_providers ?? Object.keys(c.providers), fallback: c.default_fallback },
+  ]) {
+    valid(Object.keys(r).every((k) => "providers stream role tags fallback policy".split(" ").includes(k)))
+    valid(strings(r.tags ?? []) && strings(r.fallback ?? []))
+    valid(
+      Array.isArray(r.providers) &&
+        r.providers.length &&
+        [...r.providers, ...(r.fallback ?? [])].every((n) => Object.hasOwn(c.providers, n)),
+    )
+    valid(["least_busy", "weighted", "round_robin"].includes(r.policy ?? c.policy ?? "round_robin"))
+  }
+  const co = c.coordinator ?? {}
+  valid(
+    Object.keys(co).every((k) =>
+      "reviewer_provider test_command base_branch branch_prefix auto_pr auto_merge merge_method publish_command fix_on_ci_failure"
+        .split(" ")
+        .includes(k),
+    ),
+  )
+  valid(["squash", "merge", "rebase"].includes(co.merge_method ?? "squash"))
+  for (const key of ["auto_pr", "auto_merge", "fix_on_ci_failure"])
+    valid(typeof (co[key] ?? false) === "boolean")
+  for (const n of [c.planner_provider, co.reviewer_provider]) valid(!n || Object.hasOwn(c.providers, n))
+}
+function release(j: Data) {
+  delete j.lease_id
+  delete j.lease_expires_at
+  delete j.node_id
+  if (j.status === "running") j.status = "waiting"
+}
+export class Fleet {
+  constructor(
+    private sql: SqlStorage,
+    private env: Env,
+  ) {
+    sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
+    sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+  }
+  private get(id: string) {
+    return JSON.parse(
+      String(this.sql.exec("SELECT data FROM credentials WHERE id=?", id).toArray()[0]?.data ?? "null"),
+    )
+  }
+  private put(id: string, value: unknown) {
+    this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
+  }
+  async github(url: URL, method: string, d: Data, admin: boolean) {
+    const action = url.pathname.slice(12)
+    const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = this.env
+    const oauth_configured = !!(id && secret)
+    const callback = action === "oauth/callback" && oauth_configured
+    if (!admin && !callback) return fail(401)
+    valid(method === (["connect", "disconnect", "pulls/merge"].includes(action) ? "POST" : "GET"))
+    const stored = this.get("github")
+    const api = async (path: string, token: string, body?: Data) => {
+      valid(token)
+      const res = await fetch("https://api.github.com/" + path, {
+        method: body ? "PUT" : "GET",
+        redirect: "error",
+        headers: {
+          Authorization: "Bearer " + token,
+          "User-Agent": "agent-foreman",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      })
+      valid(res.ok)
+      return res.json<Data>()
+    }
+    if (action === "status")
+      return json({
+        connected: !!stored,
+        login: stored?.login ?? "",
+        auth_mode: stored?.mode ?? null,
+        token_masked: stored ? (stored.mode === "oauth" ? "gho_****" : "ghp_****") : null,
+        oauth_configured,
+      })
+    if (action === "disconnect") {
+      this.put("github", null)
+      this.put("oauth", null)
+      return json({ ok: true })
+    }
+    const redirect_uri = url.origin + "/api/github/oauth/callback"
+    if (action === "oauth/start" && id && secret) {
+      const state =
+        crypto.randomUUID() + "." + encodeURIComponent(url.searchParams.get("project") || "default")
+      this.put("oauth", { state, expires: Date.now() + 600000 })
+      return json({
+        url:
+          "https://github.com/login/oauth/authorize?" +
+          new URLSearchParams({ client_id: id, scope: "repo", state, redirect_uri }),
+      })
+    }
+    if (callback || action === "connect") {
+      let token = d.token
+      if (callback) {
+        const pending = this.get("oauth")
+        if (
+          !pending ||
+          pending.expires < Date.now() ||
+          !equal(url.searchParams.get("state") ?? "", pending.state)
+        )
+          return fail(403)
+        this.put("oauth", null)
+        const result = await fetch("https://github.com/login/oauth/access_token", {
+          method: "POST",
+          redirect: "error",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify({
+            client_id: id,
+            client_secret: secret,
+            code: url.searchParams.get("code"),
+            redirect_uri,
+          }),
+        })
+        token = (await result.json<Data>()).access_token
+      }
+      const { login } = await api("user", token)
+      this.put("github", { token, login, mode: callback ? "oauth" : "pat" })
+      return callback
+        ? Response.redirect(
+            url.origin + "/?project=" + encodeURIComponent(url.searchParams.get("project") || "default"),
+          )
+        : json({ ok: true })
+    }
+    if (action === "repos") {
+      const repos = []
+      for (let page = 1; page <= 100; page++) {
+        const batch = await api("user/repos?per_page=100&page=" + page, stored.token)
+        for (const r of batch as any[])
+          repos.push({ full_name: r.full_name, private: r.private, html_url: r.html_url })
+        if (batch.length < 100) break
+      }
+      return json(repos)
+    }
+    const repo = d.repo ?? url.searchParams.get("repo")
+    valid(/^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.includes(".."))
+    const path = "repos/" + repo + "/pulls"
+    if (action === "pulls") return json(await api(path + "?per_page=100", stored.token))
+    valid(action === "pulls/merge" && positive(d.number) && d.sha)
+    return json(await api(path + "/" + d.number + "/merge", stored.token, { sha: d.sha }))
+  }
+
+  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+    const before = this.sql
+      .exec("SELECT data FROM fleet ORDER BY part")
+      .toArray()
+      .map((x) => x.data)
+      .join("")
+    const s: Data = before
+      ? JSON.parse(before)
+      : { nodes: {}, jobs: {}, tokens: {}, config: defaults, config_version: 1, paused: false }
+    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    const after = JSON.stringify(s)
+    if (response?.ok && before !== after) {
+      this.sql.exec("DELETE FROM fleet")
+      let part = 0
+      for (const chunk of after.match(/[\s\S]{1,200000}/gu) ?? [])
+        this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
+    }
+    return response
+  }
+
+  private dispatch(
+    s: Data,
+    url: URL,
+    method: string,
+    d: Data,
+    admin: boolean,
+    token: string,
+    digest: string,
+    legacy: Data,
+  ) {
+    const path = url.pathname,
+      now = Date.now() / 1000,
+      ttl = Number(this.env.LEASE_TTL) || 120
+    const { nodes, tokens, jobs, config: c } = s
+    const all = Object.values<Data>(jobs)
+    const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
+    const name = worker?.[1] ?? d.node_id
+    const entry = tokens[token.split(".")[0]]
+    const register = path === "/api/nodes/register"
+    if (worker || register || (!admin && path === "/api/config" && method === "GET")) {
+      if (!entry?.hash || !equal(digest, entry.hash)) return fail(401)
+      if (
+        (worker || register) &&
+        (!safe(name) || (entry.node_id && entry.node_id !== name) || (worker && !entry.node_id))
+      )
+        return fail(403)
+    } else if (!admin) return fail(401)
+    for (const j of all) if (j.lease_expires_at <= now) release(j)
+    const running = all.filter((j) => j.status === "running")
+    if (path === "/api/config" && ["GET", "PUT"].includes(method)) {
+      if (method === "PUT") {
+        validate(d.config ?? d)
+        s.config = d.config ?? d
+        s.config_version++
+      }
+      return json({ config: s.config, config_version: s.config_version })
+    }
+    if (method === "GET" && ["/api/state", "/api/nodes"].includes(path)) {
+      const provider_metrics: Data = { ...legacy.provider_metrics }
+      const listing: Data[] = Object.values<Data>(nodes).map((n) => {
+        const age = now - n.last_heartbeat
+        for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
+          provider_metrics[n.node_id + "/" + p] = {
+            ...m,
+            cooldown_remaining_s: Math.max(0, (m.cooldown_remaining_s ?? 0) - age),
+          }
+        return {
+          ...n,
+          status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
+          active_leases: running
+            .filter((j) => j.node_id === n.node_id)
+            .map(({ task_id, lease_id, lease_expires_at }) => ({ task_id, lease_id, lease_expires_at })),
+        }
+      })
+      if (path === "/api/nodes") return json({ nodes: listing })
+      for (const j of all) legacy.counts[j.status] = (legacy.counts[j.status] ?? 0) + 1
+      return json({
+        ...legacy,
+        paused: s.paused || legacy.paused,
+        nodes: listing,
+        provider_metrics,
+        max_jobs:
+          legacy.max_jobs +
+          listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
+        jobs: [...legacy.jobs, ...all.map(({ events, patch, report, tasks, ...rest }) => rest)],
+      })
+    }
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
+    if (match && Object.hasOwn(jobs, match[1])) {
+      const j = jobs[match[1]]
+      if (method === "GET") return json(j)
+      valid(method === "POST" && match[2] && j.status === "needs_human" && d.answer.trim())
+      Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
+      return json({ ok: true })
+    }
+    if (method !== "POST") return null
+    if (path === "/api/control") {
+      if (["pause", "resume"].includes(d.action)) s.paused = d.action === "pause"
+      return json({ ok: true })
+    }
+    if (path === "/api/nodes/tokens") {
+      tokens[d.tid] = { hash: d.hash }
+      const base =
+        url.origin +
+        (url.searchParams.has("project")
+          ? "?project=" + encodeURIComponent(url.searchParams.get("project")!).replaceAll("'", "%27")
+          : "")
+      return json({
+        token_id: d.tid,
+        token: d.value,
+        join_command: "agent-foreman worker --control-plane '" + base + "' --token " + d.value + " --execute",
+      })
+    }
+    if (path === "/api/tasks/submit") {
+      valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
+      const task_ids = []
+      for (const raw of d.tasks ?? [{ prompt: d.spec || d.spec_url || d.prompt, kind: d.kind }]) {
+        const {
+          id = crypto.randomUUID(),
+          prompt,
+          kind = "code",
+          stream = "DEFAULT",
+          tags = [],
+          role = null,
+        } = raw
+        valid(
+          safe(id) &&
+            prompt.trim() &&
+            stream.trim() &&
+            ["code", "research", "plan"].includes(kind) &&
+            strings(tags) &&
+            (role === null || typeof role === "string"),
+        )
+        if (jobs[id]) return fail(409)
+        jobs[id] = {
+          id,
+          task_id: id,
+          prompt,
+          kind,
+          stream,
+          tags,
+          role,
+          status: "waiting",
+          events: [],
+          labels: d.labels ?? [],
+          provider: d.provider,
+          repo: d.repo,
+        }
+        task_ids.push(id)
+      }
+      valid(task_ids.length)
+      return json({ task_ids })
+    }
+    const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
+    if (revoke) {
+      const id = revoke[1]
+      valid(Object.hasOwn(nodes, id))
+      nodes[id].revoked = true
+      for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
+      for (const j of running) if (j.node_id === id) release(j)
+      return json({ ok: true })
+    }
+    if (worker || register) {
+      for (const [key, m] of Object.entries<Data>(d.provider_metrics ?? {}))
+        valid(safe(key) && typeof m === "object" && typeof (m.cooldown_remaining_s ?? 0) === "number")
+    }
+    if (register) {
+      if (nodes[name] && !entry.node_id && !nodes[name].revoked) return fail(409)
+      const {
+        hostname,
+        version,
+        repo,
+        labels = [],
+        providers,
+        max_concurrency = 1,
+        provider_metrics = {},
+      } = d
+      valid(strings(providers) && strings(labels) && positive(max_concurrency))
+      entry.node_id = name
+      nodes[name] = {
+        node_id: name,
+        hostname,
+        version,
+        repo,
+        labels,
+        providers,
+        max_concurrency,
+        provider_metrics,
+        last_heartbeat: now,
+      }
+      return json({ ok: true, config_version: s.config_version })
+    }
+    if (!worker) return null
+    const n = nodes[name]
+    n.last_heartbeat = now
+    if (d.provider_metrics) n.provider_metrics = d.provider_metrics
+    const own = running.filter((j) => j.node_id === name)
+    if (worker[2] === "heartbeat") {
+      for (const j of own)
+        if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
+          j.lease_expires_at = now + ttl
+          j.events = (d.streams?.[j.lease_id] ?? j.events).slice(-100)
+        }
+      return json({
+        ok: true,
+        config_version: s.config_version,
+        paused: s.paused,
+        revoked: false,
+        ttl,
+        lease_ids: own.map((j) => j.lease_id),
+      })
+    }
+    if (worker[2] === "claim") {
+      if (!s.paused && own.length < n.max_concurrency)
+        for (const j of all) {
+          if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
+          if (j.repo && j.repo !== n.repo) continue
+          const rule = c.routes?.find(
+            (r: Data) =>
+              (!r.stream || r.stream === j.stream) &&
+              (!r.role || r.role === j.role) &&
+              (!r.tags?.length || r.tags.some((t: string) => j.tags.includes(t))),
+          )
+          const pool = j.provider
+            ? [j.provider]
+            : j.kind === "plan" && c.planner_provider
+              ? [c.planner_provider]
+              : [
+                  ...(rule?.providers ?? c.default_providers ?? Object.keys(c.providers)),
+                  ...(rule ? (rule.fallback ?? []) : (c.default_fallback ?? [])),
+                ]
+          if (
+            !pool.some((p) => n.providers.includes(p) && !(n.provider_metrics?.[p]?.cooldown_remaining_s > 0))
+          )
+            continue
+          const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
+          Object.assign(j, lease, { status: "running", events: [] })
+          return json({ ...lease, task: j })
+        }
+      return json({ task: null })
+    }
+    const job = own.find((j) => j.lease_id === d.lease_id)
+    if (!job) return fail(409)
+    valid(["review", "needs_human", "blocked", "waiting", "completed"].includes(d.status))
+    if (d.status === "needs_human") {
+      const q = d.human_question ?? d.needs_human
+      d.human_question = typeof q === "string" ? { question: q } : q
+      valid(d.human_question.question.trim() && strings(d.human_question.options ?? []))
+    }
+    for (const k of "status patch report tasks human_question error events attempts duration_s model".split(
+      " ",
+    ))
+      if (k in d) job[k] = d[k]
+    job.result_provider = d.provider
+    release(job)
+    return json({ ok: true })
+  }
+}

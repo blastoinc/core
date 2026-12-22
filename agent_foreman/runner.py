@@ -5,15 +5,17 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .models import JobRecord, ProviderResult, QueueConfig, Task
+from . import events, human, planner
+from .models import JobRecord, ProviderResult, QueueConfig, Task, _check_name
 from .providers import ProviderRegistry
 from .router import QuotaGate, TaskRouter
 
@@ -37,6 +39,7 @@ class StateStore:
         self.root = root
 
     def job_dir(self, task_id: str) -> Path:
+        _check_name("task id", task_id)
         return self.root / "jobs" / task_id
 
     def load(self, task_id: str) -> JobRecord | None:
@@ -55,7 +58,7 @@ class StateStore:
         ignore = self.root / ".gitignore"
         if not ignore.exists():  # keep the state directory out of the target repo
             ignore.write_text("*\n", encoding="utf-8")
-        tmp = path.with_name(f"{path.name}.tmp")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
 
@@ -76,7 +79,13 @@ class QueueRunner:
         self.state = StateStore(self.repo / Path(config.state_dir).expanduser())
         registry = registry or ProviderRegistry()
         self.providers = {n: registry.create(c) for n, c in config.providers.items()}
+        if config.control_plane and "token_env" in config.control_plane:
+            for provider in self.providers.values():
+                provider.control_token_env = config.control_plane["token_env"]
         self.router = TaskRouter(config, quota_gate)
+        # A remote cap can grow during a run, up to available provider capacity.
+        capacity = sum(p.max_concurrency for p in config.providers.values())
+        self.pool_size = max(config.max_jobs, capacity) if config.control_plane else config.max_jobs
         self._git_lock = threading.Lock()  # worktree add/remove touch shared metadata
 
     def pending(self, tasks: list[Task], limit: int | None = None) -> list[Task]:
@@ -84,13 +93,13 @@ class QueueRunner:
         pending = []
         for task in tasks:
             record = self.state.load(task.id)
-            changed = record is not None and record.prompt != task.prompt
-            if changed and record.status == "review":
+            changed = record is not None and (record.prompt, record.kind) != (task.prompt, task.kind)
+            if changed and record.status != "blocked":
                 raise ValueError(
                     f"task {task.id} already has a result for a different prompt; "
                     "give the new task its own id or use another state_dir"
                 )
-            if record is None or record.status == "waiting" or changed:
+            if record is None or record.status in ("waiting", "running") or changed:
                 pending.append(task)
         return pending[:limit]
 
@@ -105,7 +114,8 @@ class QueueRunner:
         return sha.decode().strip()
 
     def run(
-        self, tasks: list[Task], *, execute: bool = False, limit: int | None = None
+        self, tasks: list[Task], *, execute: bool = False, limit: int | None = None,
+        sha: str | None = None
     ) -> list[JobRecord]:
         """Run pending tasks. Without execute=True, only return the planned records."""
         if not execute:
@@ -114,52 +124,76 @@ class QueueRunner:
                     task.id,
                     task.stream,
                     task.prompt,
+                    kind=task.kind,
                     provider=chain[0],
                     model=self.config.providers[chain[0]].model,
                 )
                 for task, chain in self.plan(tasks, limit)
             ]
 
+        if (self.state.root / "STOP").exists():
+            return []
         pending = self.pending(tasks, limit)
-        sha = self.resolve_ref()
+        sha = sha or self.resolve_ref()
         for task in pending:
-            self.state.save(JobRecord(task.id, task.stream, task.prompt))
+            if not self.state.load(task.id):
+                self.state.save(JobRecord(task.id, task.stream, task.prompt, kind=task.kind))
 
         cancel = threading.Event()
-        with ThreadPoolExecutor(max_workers=self.config.max_jobs) as pool:
+        with ThreadPoolExecutor(max_workers=self.pool_size) as pool:
             try:
-                futures = [pool.submit(self.run_task, t, sha, cancel) for t in pending]
+                futures = []
+                active = set()
+                for task in pending:
+                    while len(active) >= self.config.max_jobs:
+                        _, active = wait(active, return_when=FIRST_COMPLETED)
+                    if (self.state.root / "STOP").exists():
+                        break
+                    future = pool.submit(self.run_task, task, sha, cancel)
+                    futures.append(future)
+                    active.add(future)
                 return [future.result() for future in futures]
             except BaseException:  # e.g. Ctrl-C: stop agents, leave their tasks waiting
                 cancel.set()
                 raise
 
     def run_task(
-        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None
+        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None, *, provider: str | None = None
     ) -> JobRecord:
         """Run one task to completion, starting with a provider slot from reserve() if given."""
-        record = JobRecord(task.id, task.stream, task.prompt)
+        record = JobRecord(task.id, task.stream, task.prompt, kind=task.kind, base_sha=sha)
+        previous = self.state.load(task.id)
+        if previous and previous.prompt == task.prompt:
+            record.human_question = previous.human_question
+            record.human_answer = previous.human_answer
         tried: list[str] = []
         try:
-            while name := self.router.acquire(task, tried, cancel, reserved):
+            while name := self.router.acquire(task, tried, cancel, reserved, provider=provider):
                 reserved = None
                 tried.append(name)
                 try:
                     result = self._attempt(task, name, sha, record, cancel)
                 finally:
                     self.router.release(name, task.stream)
+                if record.status == "needs_human":
+                    break
                 if result.ok:
                     record.status = "review"
                     record.error = None
                     break
                 if cancel.is_set():
                     break
-            if record.status != "review":
+            if record.status == "waiting":
                 self._finish_failed(record, cancel.is_set())
         except Exception as exc:  # git or filesystem failure: isolate it to this task
             record.status = "waiting" if cancel.is_set() else "blocked"
             record.error = f"{type(exc).__name__}: {exc}"
         self.state.save(record)
+        if record.provider:
+            emit = events.event_sink(self.state.job_dir(task.id), task.id, record.provider)
+            emit("error" if record.error else "result", record.error or record.status)
+        if record.status == "needs_human":
+            human.notify(self.config.human_notify_command, record)
         return record
 
     @staticmethod
@@ -178,17 +212,35 @@ class QueueRunner:
         """Run one provider in a fresh worktree and add the outcome to the record."""
         provider = self.providers[name]
         job_dir = self.state.job_dir(task.id)
+        record.provider = name
+        record.status = "running"
+        self.state.save(record)
+        emit = events.event_sink(job_dir, task.id, name)
+        emit("status", "running")
+        prompt = task.prompt
+        if task.kind == "plan":
+            prompt = planner.planning_prompt(prompt)
+        elif task.kind == "research":
+            prompt += "\nWrite report.md with findings, evidence, risks and recommendations."
+        if record.human_answer:
+            prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
         with self._worktree(sha) as worktree:
+            token = events.current_sink.set(emit)
             try:
                 result = provider.run(
-                    task.prompt, worktree, timeout=self.config.timeout_s, cancel=cancel
+                    prompt, worktree, timeout=self.config.timeout_s, cancel=cancel
                 )
             except Exception as exc:  # a faulty custom provider should still fall back
                 result = ProviderResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+            finally:
+                events.current_sink.reset(token)
+            record.status = "waiting"
             if not cancel.is_set():
                 self.router.report(name, result)
+                if result.rate_limited or result.quota_exceeded:
+                    until = time.time() + self.router.states[name].unavailable_until - time.monotonic()
+                    self.state.write_json(self.state.root / "cooldowns" / f"{name}.json", {"until": until})
 
-            record.provider = name
             record.model = provider.config.model
             record.error = result.error
             record.duration_s = round(record.duration_s + result.duration_s, 3)
@@ -205,14 +257,35 @@ class QueueRunner:
             log = f"{result.stdout}\n--- stderr ---\n{result.stderr}"
             log_path = job_dir / f"{len(record.attempts)}-{name}.log"
             log_path.write_text(log, encoding="utf-8")
-            if result.ok:
-                self._capture(worktree, sha, job_dir / "change.patch", record)
+            output = result.stdout
+            if provider.config.options.get("stream_json"):
+                output = events.final_text(output)
+            if not cancel.is_set() and (question := human.question(worktree, output)):
+                record.status = "needs_human"
+                record.human_question = question
+                record.human_answer = record.error = None
+            elif result.ok:
+                if task.kind == "research":
+                    src, dst = worktree / "report.md", job_dir / "report.md"
+                    if src.is_file() and not src.is_symlink():
+                        dst.write_bytes(src.read_bytes())
+                    else:
+                        dst.write_text(output, encoding="utf-8")
+                    record.report_path = str(dst)
+                elif task.kind == "plan":
+                    planner.write_tasks(output, job_dir / "tasks.json")
+                else:
+                    self._capture(worktree, sha, job_dir / "change.patch", record)
+                    if record.patch_path:
+                        emit("diff", "change.patch", {"files": record.changed_files})
+            else:
+                emit("error", result.error or result.outcome)
         return result
 
     @contextmanager
     def _worktree(self, sha: str) -> Iterator[Path]:
         with tempfile.TemporaryDirectory(
-            prefix="agent-queue-", ignore_cleanup_errors=True
+            prefix="agent-foreman-", ignore_cleanup_errors=True
         ) as tmp:
             path = Path(tmp).resolve() / "worktree"
             try:

@@ -19,6 +19,11 @@ _GATE_TIMEOUT_S = 60
 class ProviderState:
     active: int = 0
     assigned: int = 0
+    completed: int = 0
+    failed: int = 0
+    fallbacks: int = 0
+    rate_limits: int = 0
+    duration: float = 0
     status: str = "ok"  # outcome of the most recent run
     unavailable_until: float = 0.0
 
@@ -29,10 +34,10 @@ def command_gate(command: str | list[str]) -> QuotaGate:
     def gate(provider: ProviderConfig, task: Task) -> bool:
         env = {
             **os.environ,
-            "AGENT_QUEUE_PROVIDER": provider.name,
-            "AGENT_QUEUE_MODEL": provider.model or "",
-            "AGENT_QUEUE_TASK_ID": task.id,
-            "AGENT_QUEUE_STREAM": task.stream,
+            "AGENT_FOREMAN_PROVIDER": provider.name,
+            "AGENT_FOREMAN_MODEL": provider.model or "",
+            "AGENT_FOREMAN_TASK_ID": task.id,
+            "AGENT_FOREMAN_STREAM": task.stream,
         }
         result = subprocess.run(
             command,
@@ -42,6 +47,7 @@ def command_gate(command: str | list[str]) -> QuotaGate:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=_GATE_TIMEOUT_S,
+            check=False,
         )
         return result.returncode == 0
 
@@ -67,6 +73,8 @@ class TaskRouter:
         self._credit: dict[tuple[str, ...], dict[str, float]] = {}  # weighted state per pool
 
     def match(self, task: Task) -> RouteRule:
+        if task.kind == "plan" and self.config.planner_provider:
+            return RouteRule([self.config.planner_provider])
         return next((r for r in self.config.routes if r.matches(task)), self.config.default_rule)
 
     def preview(self, task: Task) -> list[str]:
@@ -82,6 +90,8 @@ class TaskRouter:
         exclude: Collection[str] = (),
         cancel: threading.Event | None = None,
         reserved: str | None = None,
+        *,
+        provider: str | None = None,
     ) -> str | None:
         """Reserve a slot on the next eligible provider, waiting while it is busy.
 
@@ -89,7 +99,7 @@ class TaskRouter:
         name must be passed to release(), with the task's stream if streams are capped.
         A slot already taken with reserve() is tried first.
         """
-        rule = self.match(task)
+        rule = RouteRule([provider]) if provider else self.match(task)
         skip = set(exclude)
         name = reserved
         while True:
@@ -105,6 +115,9 @@ class TaskRouter:
                         self._cond.wait(timeout=0.2)
             # The gate may be slow, so it runs outside the lock on the reserved slot.
             if self._allowed(name, task):
+                if exclude:
+                    with self._cond:
+                        self.states[name].fallbacks += 1
                 return name
             self.release(name, task.stream)
             skip.add(name)
@@ -141,6 +154,10 @@ class TaskRouter:
         with self._cond:
             state = self.states[name]
             state.status = result.outcome
+            state.completed += int(result.ok)
+            state.failed += int(not result.ok)
+            state.rate_limits += int(result.rate_limited or result.quota_exceeded)
+            state.duration += result.duration_s
             if cooldown is not None:
                 state.unavailable_until = time.monotonic() + cooldown
             self._cond.notify_all()
@@ -148,9 +165,7 @@ class TaskRouter:
     def _eligible_tier(self, rule: RouteRule, skip: set[str]) -> list[str]:
         now = time.monotonic()
         for tier in (rule.providers, *([name] for name in rule.fallback)):
-            if names := [
-                p for p in tier if p not in skip and self.states[p].unavailable_until <= now
-            ]:
+            if names := [p for p in tier if p not in skip and self.states[p].unavailable_until <= now]:
                 return names
         return []
 
@@ -172,7 +187,7 @@ class TaskRouter:
             return True
         try:
             return bool(self._gate(self.config.providers[name], task))
-        except Exception:  # a broken gate must not let work through
+        except Exception:  # noqa: BLE001 - custom gates must fail closed
             return False
 
     def _choose(self, rule: RouteRule, tier: list[str], free: list[str]) -> str:
@@ -196,3 +211,23 @@ class TaskRouter:
             name = min(free, key=lambda p: (self.states[p].active, self.states[p].assigned))
         self.states[name].assigned += 1
         return name
+
+    def metrics(self):
+        with self._cond:
+            return {
+                n: {
+                    "active_jobs": s.active,
+                    "max_concurrency": self.config.providers[n].max_concurrency,
+                    "policy": self.config.policy,
+                    "weight": self.config.providers[n].weight,
+                    "completed": s.completed,
+                    "failed": s.failed,
+                    "fallbacks": s.fallbacks,
+                    "rate_limits": s.rate_limits,
+                    "avg_duration_s": round(s.duration / max(1, s.completed + s.failed), 2),
+                    "cooldown_remaining_s": max(0, s.unavailable_until - time.monotonic()),
+                    "quota_remaining_pct": None,
+                    "quota_reset_at": None,
+                }
+                for n, s in self.states.items()
+            }
