@@ -30,7 +30,24 @@ const safe = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
 const repository = (v: unknown) => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v) &&
   !v.includes("..") && !v.split("/").includes(".")
-function project({ id, name, repos, primary_repo, tasks_url = null }: Data, created_at = new Date().toISOString()) {
+// A model name only means something to one provider. No leading dash, so a CLI cannot read it as an option.
+const validPick = (provider: unknown, model: unknown) =>
+  (provider === null || safe(provider)) &&
+  (model === null || (provider !== null && typeof model === "string" && model.length <= 200 && /^[^\s-]\S*$/.test(model)))
+// The most specific level that names a provider wins. A more specific level may name only a model.
+function resolvePick(...levels: Data[]) {
+  let model: string | null = null
+  for (const level of levels) {
+    model ||= level.model || null
+    if (level.provider) return { provider: level.provider, model }
+  }
+  return { provider: null, model }
+}
+function project(
+  { id, name, repos, primary_repo, tasks_url = null, provider = null, model = null }: Data,
+  created_at = new Date().toISOString(),
+) {
+  valid(validPick(provider, model))
   valid(safe(id) && typeof name === "string" && name.trim() && Array.isArray(repos) && repos.every(repository))
   primary_repo ??= repos[0] ?? null
   valid(repos.includes(primary_repo) || (id === "default" && !repos.length && primary_repo === null))
@@ -38,7 +55,7 @@ function project({ id, name, repos, primary_repo, tasks_url = null }: Data, crea
     const url = new URL(tasks_url)
     valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
   }
-  return { id, name, repos, primary_repo, tasks_url, created_at }
+  return { id, name, repos, primary_repo, tasks_url, created_at, provider, model }
 }
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0
 const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
@@ -340,7 +357,8 @@ export class Fleet {
     if (id === "default") return
     const { s } = this.read()
     if (!s.projects?.[id]) {
-      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null }
+      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
+        provider: null, model: null }
       s.queues[id] = {}
       this.write(JSON.stringify(s))
     }
@@ -389,8 +407,10 @@ export class Fleet {
     } else if (!admin) return fail(401)
     const { projects, queues } = s
     const pid = url.searchParams.get("project") || d.project || "default"
+    const known = (provider: any) => !provider || Object.hasOwn(c.providers, provider)
     if (path === "/api/projects" && method === "POST") {
       const p = project(d)
+      valid(known(p.provider))
       if (projects[p.id]) return fail(409)
       projects[p.id] = p
       queues[p.id] = {}
@@ -399,12 +419,18 @@ export class Fleet {
     const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
     if (update && method === "PUT") {
       const id = update[1]
-      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url"].includes(k)))
+      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url","provider","model"].includes(k)))
+      valid(known(d.provider))
       return json(projects[id] = project({ ...projects[id], ...d }, projects[id].created_at))
     }
     valid(safe(pid) && projects[pid])
     if (path === "/api/projects" && method === "GET")
-      return json({ projects: Object.values(projects), active_project: pid })
+      return json({
+        projects: Object.values(projects),
+        active_project: pid,
+        providers: Object.fromEntries(Object.entries<Data>(c.providers).map(([n, p]) =>
+          [n, { type: p.type ?? n, model: p.model ?? null }])),
+      })
     const jobs = queues[pid], scoped = Object.values<Data>(jobs)
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data>(q))
     for (const j of all) if (j.lease_expires_at <= now) release(j)
@@ -487,7 +513,7 @@ export class Fleet {
       })
     }
     if (path === "/api/tasks/submit") {
-      valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
+      valid(strings(d.labels ?? []))
       const task_ids = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, kind: d.kind }]) {
         const {
@@ -508,6 +534,8 @@ export class Fleet {
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
         const depends_on = raw.depends_on ?? d.depends_on ?? []
+        const { provider, model } = resolvePick(raw, d, projects[pid])
+        valid(validPick(provider, model) && known(provider))
         valid((repo === null || repository(repo)) && (!projects[pid].repos.length || projects[pid].repos.includes(repo)))
         valid(Array.isArray(depends_on) && depends_on.every(safe) && !depends_on.includes(id))
         if (jobs[id]) return fail(409)
@@ -522,7 +550,7 @@ export class Fleet {
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
-          provider: d.provider,
+          provider, model,
           repo, depends_on, project: pid,
         }
         task_ids.push(id)
@@ -616,8 +644,12 @@ export class Fleet {
             }
           }
           if (!pool.some((name) => {
-            const p = c.providers[name], type = p.type ?? name
-            const paid = p.cost ? p.cost === "paid" : type === "openai_compatible" ||
+            const p = c.providers[name]
+            if (!p) return false
+            const type = p.type ?? name
+            // A picked OpenRouter model decides whether the job is billed.
+            const picked = type === "openrouter" && j.provider === name && j.model
+            const paid = picked ? !picked.endsWith(":free") : p.cost ? p.cost === "paid" : type === "openai_compatible" ||
               (type === "openrouter" && !p.model?.endsWith(":free"))
             return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
               n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
@@ -637,11 +669,11 @@ export class Fleet {
       d.human_question = typeof q === "string" ? { question: q } : q
       valid(d.human_question.question.trim() && strings(d.human_question.options ?? []))
     }
-    for (const k of "status patch report tasks human_question error events attempts duration_s model".split(
-      " ",
-    ))
+    for (const k of "status patch report tasks human_question error events attempts duration_s".split(" "))
       if (k in d) job[k] = d[k]
+    // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider
+    job.result_model = d.model
     release(job)
     return json({ ok: true })
   }

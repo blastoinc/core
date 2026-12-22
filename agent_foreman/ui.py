@@ -268,7 +268,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <section id="submit"><article><h2>New work</h2>
 <textarea id="spec" placeholder="Paste Markdown, a spec URL or a JSON array of tasks"></textarea>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
-<small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
+<span class="row" id="workPick"></span><small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
 <section id="work"><main><aside><h2 id="listTitle">Workers</h2><div id="jobs"></div></aside>
 <article><h2 id="title">Select a job</h2><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <form hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
@@ -285,6 +285,8 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
+<article><h2>Project model</h2><p>Used for new work in this project unless the work picks its own.</p>
+<div class="row"><span class="row" id="projectPick"></span><button class="primary" id="saveProject">Save project model</button> <small id="projectSaved" role="status"></small></div></article>
 <article><h2>Global AI Config</h2><div class="row">
 <label>Routing <select id="policy"><option value="round_robin">Take turns</option><option value="least_busy">Least busy</option><option value="weighted">Weighted</option></select></label>
 <label>Parallel jobs <input type="number" id="cap" min="1" max="1024"></label>
@@ -301,6 +303,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
 <label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
 <label>Tasks URL (optional)<input id="tasksUrl" type="url"></label>
+<div>Default model<span class="row" id="createPick"></span></div>
 <div class="row"><button class="primary">Create project</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
 <dialog id="cloud"><h2>Add Cloudflare Container Worker</h2>
 <p class="caution">Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.</p>
@@ -315,7 +318,7 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 const $=id=>document.getElementById(id), form=document.querySelector('form'), input=form.querySelector('input')
 const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
-let current, lastRefresh=0, lastJob=''
+let current, providers={}, lastRefresh=0, lastJob=''
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
@@ -362,7 +365,8 @@ async function inspect(id){
   const serialized=JSON.stringify(j)
   if(serialized===lastJob)return
   lastJob=serialized
-  $('title').textContent=[id,j.repo,labels[j.status]||j.status].filter(Boolean).join(' · ')
+  const ran=j.result_provider?[j.result_provider,j.result_model]:[j.provider,j.model]
+  $('title').textContent=[id,j.repo,ran.filter(Boolean).join(' / '),labels[j.status]||j.status].filter(Boolean).join(' · ')
   $('thinking').hidden=j.status!=='running'
   $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt
   const log=$('activity'), open=Array.from(log.children,x=>x.open)
@@ -418,7 +422,7 @@ $('create').onclick=()=>$('newProject').showModal()
 $('projectForm').onsubmit=async e=>{
   e.preventDefault()
   const repos=list($('repos').value)
-  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null})
+  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null,...picked('createPick')})
   switchProject(p.id)
 }
 $('container').onclick=async()=>{
@@ -439,11 +443,49 @@ $('cloudForm').onsubmit=async e=>{
 $('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
 $('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+const suggested={claude:['opus','sonnet','haiku']}
+function picker(id,blank,pick={}){
+  const box=$(id);box.replaceChildren()
+  const provider=add(box,'select',''), model=add(box,'input',''), options=add(box,'datalist','')
+  provider.setAttribute('aria-label','Provider');model.setAttribute('aria-label','Model')
+  options.id=id+'Models';model.setAttribute('list',options.id)
+  const names=Object.keys(providers)
+  if(pick.provider&&!names.includes(pick.provider))names.push(pick.provider)
+  provider.append(new Option(blank,''),...names.map(n=>new Option(n,n)))
+  const update=()=>{
+    const p=providers[provider.value]||{}
+    model.disabled=!provider.value
+    model.placeholder=provider.value?'Model · '+(p.model||'provider default'):'Model'
+    options.replaceChildren(...[...new Set([p.model,...suggested[p.type]||[]])].filter(Boolean).map(m=>new Option(m,m)))
+  }
+  provider.value=pick.provider||'';model.value=pick.model||''
+  provider.onchange=()=>{model.value='';update()}
+  update()
+}
+function picked(id){
+  const [provider,model]=$(id).children
+  return {provider:provider.value||null,model:model.value.trim()||null}
+}
+async function loadPicks(){
+  const result=await api('projects')
+  providers=result.providers
+  current=result.projects.find(p=>p.id===result.active_project)
+  const own=[current.provider,current.model].filter(Boolean).join(' / ')
+  picker('workPick',own?'Project default · '+own:'Automatic')
+  picker('projectPick','Automatic',current)
+  picker('createPick','Automatic')
+  return result
+}
+$('saveProject').onclick=async()=>{
+  $('projectSaved').textContent=''
+  await api('projects/'+project,picked('projectPick'),'PUT')
+  await loadPicks()
+  $('projectSaved').textContent='Saved · applies to new work'
+}
 async function start(){
-  const {projects,active_project}=await api('projects')
+  const {projects,active_project}=await loadPicks()
   for(const p of projects)$('projects').add(new Option(p.name,p.id))
   $('projects').value=active_project
-  current=projects.find(p=>p.id===active_project)
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
   $('target').textContent=repo||'Current checkout'
   $('spec').value=current.tasks_url||''
@@ -504,9 +546,10 @@ $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
 $('send').onclick=async()=>{
   const spec=$('spec').value.trim()
-  let body={spec,kind:$('kind').value,repo}
+  const pick=picked('workPick')
+  let body={spec,kind:$('kind').value,repo,...pick}
   if(spec.startsWith('[')||spec.startsWith('{')){
-    try{const v=JSON.parse(spec);body={tasks:Array.isArray(v)?v:v.tasks||[v],repo}}catch{}
+    try{const v=JSON.parse(spec);body={tasks:Array.isArray(v)?v:v.tasks||[v],repo,...pick}}catch{}
   }
   await api('tasks/submit',body);$('spec').value='';refresh()
 }
@@ -574,7 +617,7 @@ $('save').onclick=async()=>{
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   }
-  await api('config',cfg,'PUT');settings()
+  await api('config',cfg,'PUT');await loadPicks();settings()
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
 $('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';$('target').textContent=repo||'Current checkout';settings()}

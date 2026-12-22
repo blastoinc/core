@@ -260,11 +260,15 @@ class Fleet:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
         projects, queues = s["projects"], s["queues"]
+        configured = s["config"].get("providers", {})
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if path == "/api/projects" and method == "POST":
             project = Project(
-                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url")
+                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
+                provider=data.get("provider"), model=data.get("model"),
             )
+            if project.provider and project.provider not in configured:
+                raise ValueError()
             if project.id in projects:
                 raise Conflict()
             queues[project.id] = {}
@@ -272,13 +276,16 @@ class Fleet:
             return projects[project.id]
         if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
             key = update[1]
-            if data.keys() - {"name", "repos", "primary_repo", "tasks_url"}:
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "provider", "model"}:
+                raise ValueError()
+            if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
             projects[key] = asdict(Project(**(projects[key] | data)))
             return projects[key]
         project, jobs = projects[pid], queues[pid]
         if path == "/api/projects" and method == "GET":
-            return {"projects": list(projects.values()), "active_project": pid}
+            choices = {n: {"type": p.get("type", n), "model": p.get("model")} for n, p in configured.items()}
+            return {"projects": list(projects.values()), "active_project": pid, "providers": choices}
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         for j in all_jobs:
             if j.get("lease_expires_at", now + 1) <= now:
@@ -376,8 +383,6 @@ class Fleet:
             }
         if path == "/api/tasks/submit":
             strings(data.get("labels", []))
-            if data.get("provider") and data["provider"] not in s["config"]["providers"]:
-                raise ValueError()
             ids = []
             for raw in data.get(
                 "tasks",
@@ -392,7 +397,10 @@ class Fleet:
                 fields = {"id": secrets.token_hex(8), "depends_on": data.get("depends_on", [])} | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
+                fields["provider"], fields["model"] = resolve_pick(raw, data, project)
                 task = Task(**fields)
+                if task.provider and task.provider not in configured:
+                    raise ValueError()
                 if project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
                 if task.id in jobs:
@@ -403,7 +411,6 @@ class Fleet:
                     status="waiting",
                     events=[],
                     labels=data.get("labels", []),
-                    provider=data.get("provider"),
                     project=pid,
                 )
                 ids.append(task.id)
@@ -482,9 +489,10 @@ class Fleet:
                         continue
                     if j["repo"] and j["repo"] != node.get("repo"):
                         continue
-                    pool = [j["provider"]] if j["provider"] else router.preview(task_from(j))
+                    task = task_from(j)
+                    pool = [task.provider] if task.provider else router.preview(task)
                     if not any(
-                        router.config.permits(p) and p in node["providers"]
+                        p in configured and router.config.permits(p, task) and p in node["providers"]
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
                     ):
@@ -523,18 +531,34 @@ class Fleet:
                     "events",
                     "attempts",
                     "duration_s",
-                    "model",
                 )
                 if k in data
             }
         )
-        j["result_provider"] = data.get("provider")
+        # What ran, kept apart from the job's own pick so that a retry still honors the pick.
+        j.update(result_provider=data.get("provider"), result_model=data.get("model"))
         release(j)
         return {"ok": True}
 
 
+def resolve_pick(*levels):
+    """Return (provider, model) from the most specific level that names a provider.
+
+    A more specific level may name only a model, which then replaces the inherited one.
+    """
+    model = None
+    for level in levels:
+        model = model or level.get("model") or None
+        if level.get("provider"):
+            return level["provider"], model
+    return None, model
+
+
 def task_from(j):
-    return Task(**{k: j[k] for k in Task.__dataclass_fields__ if k in j})
+    fields = {k: j[k] for k in Task.__dataclass_fields__ if k in j}
+    if not fields.get("provider"):  # older jobs stored the model that ran here
+        fields.update(provider=None, model=None)
+    return Task(**fields)
 
 
 class Worker:
@@ -616,7 +640,7 @@ class Worker:
                 + "\nAnswer: "
                 + job["human_answer"]["answer"]
             )
-        record = runner.run_task(task, runner.resolve_ref(), cancel, provider=job.get("provider"))
+        record = runner.run_task(task, runner.resolve_ref(), cancel)
         directory = runner.state.job_dir(task.id)
         return dict(
             status=record.status,

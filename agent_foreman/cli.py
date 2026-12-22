@@ -108,7 +108,13 @@ def _table(header: Sequence[str], rows: list[Sequence[object]]) -> None:
 
 
 def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
-    rows = [(t.id, t.stream, " -> ".join(chain), " ".join(t.prompt.split())[:60]) for t, chain in plan]
+    def label(task: Task, name: str) -> str:
+        return f"{name} ({task.model})" if task.model and name == task.provider else name
+
+    rows = [
+        (t.id, t.stream, " -> ".join(label(t, n) for n in chain), " ".join(t.prompt.split())[:60])
+        for t, chain in plan
+    ]
     _table(("TASK", "STREAM", "PROVIDERS", "PROMPT"), rows)
 
 

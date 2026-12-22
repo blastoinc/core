@@ -77,6 +77,7 @@ class Daemon:
         """Plan what run() would launch next, without hooks or other side effects."""
         text, _ = SourceCache(self.runner.state, save=False).read(self.source, parse_tasks_json)
         tasks = parse_tasks_json(text)
+        self.runner.check(tasks)
         action = self._next_action(tasks)
         if action == "rollover":
             router = TaskRouter(self.config)
@@ -267,6 +268,7 @@ class Daemon:
         try:
             text, error = SourceCache(self.runner.state).read(self.source, parse_tasks_json)
             tasks = parse_tasks_json(text)
+            self.runner.check(tasks)
         except (OSError, ValueError) as exc:
             self._outcome("tasks source", exc)
             return
