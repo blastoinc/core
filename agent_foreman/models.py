@@ -3,8 +3,10 @@
 import json
 import re
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .sources import read_text
 
@@ -38,6 +40,43 @@ def _build(cls: type, data: Any, where: str) -> Any:
         raise ValueError(f"{where}: {exc}") from exc
 
 
+def check_repo(repo: str) -> None:
+    if (
+        not isinstance(repo, str)
+        or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII)
+        or ".." in repo
+        or "." in repo.split("/")
+    ):
+        raise ValueError("expected owner/repo")
+
+
+@dataclass(slots=True)
+class Project:
+    id: str
+    name: str
+    repos: list[str]
+    primary_repo: str | None = None
+    tasks_url: str | None = None
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    def __post_init__(self) -> None:
+        _check_name("project", self.id)
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("invalid project name")
+        if not isinstance(self.repos, list) or (not self.repos and self.id != "default"):
+            raise ValueError("expected repositories")
+        for repo in self.repos:
+            check_repo(repo)
+        if self.repos and self.primary_repo is None:
+            self.primary_repo = self.repos[0]
+        if self.primary_repo not in self.repos and (self.repos or self.primary_repo is not None):
+            raise ValueError("invalid primary repository")
+        if self.tasks_url is not None:
+            url = urlsplit(self.tasks_url)
+            if url.scheme not in ("http", "https") or not url.hostname or url.username is not None:
+                raise ValueError("invalid tasks URL")
+
+
 @dataclass(slots=True)
 class Task:
     id: str
@@ -46,8 +85,16 @@ class Task:
     role: str | None = None
     tags: list[str] = field(default_factory=list)
     kind: str = "code"
+    repo: str | None = None
+    depends_on: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.repo is not None:
+            check_repo(self.repo)
+        if not isinstance(self.depends_on, list) or self.id in self.depends_on:
+            raise ValueError("invalid dependencies")
+        for dep in self.depends_on:
+            _check_name("dependency", dep)
         if self.kind not in ("code", "research", "plan"):
             raise ValueError("invalid task kind")
         if not isinstance(self.stream, str) or not self.stream.strip():

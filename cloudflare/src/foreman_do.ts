@@ -28,7 +28,7 @@ interface Heartbeat {
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
   private sql = this.ctx.storage.sql
-  private clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -42,8 +42,9 @@ export class ForemanState extends DurableObject<Env> {
     `)
   }
 
-  private broadcast() {
-    for (const client of this.clients) {
+  private broadcast(project?: string) {
+    for (const [client, id] of this.clients) {
+      if (project && id !== project) continue
       if ((client.desiredSize ?? 0) <= 0) {
         client.close()
         this.clients.delete(client)
@@ -51,12 +52,12 @@ export class ForemanState extends DurableObject<Env> {
     }
   }
 
-  private subscribe() {
+  private subscribe(project: string) {
     let client: ReadableStreamDefaultController<Uint8Array>
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         client = controller
-        this.clients.add(client)
+        this.clients.set(client, project)
         client.enqueue(this.encoder.encode("data: connected\n\n"))
       },
       cancel: () => {
@@ -69,7 +70,10 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   private sync(body: Heartbeat) {
-    const { worker, state, heartbeat, events, ack } = body
+    this.fleet.ensureProject(body.project)
+    const { state, heartbeat, events, ack } = body
+    const prefix = body.project === "default" ? "" : body.project + "/"
+    const worker = prefix + body.worker
     const { jobs, ...summary } = state
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
@@ -80,15 +84,15 @@ export class ForemanState extends DurableObject<Env> {
       )
       this.sql.exec("DELETE FROM jobs WHERE worker=?", worker)
       for (const job of jobs) {
-        this.sql.exec("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", job.task_id, worker, JSON.stringify(job))
+        this.sql.exec("INSERT OR REPLACE INTO jobs VALUES (?,?,?)", prefix + job.task_id, worker, JSON.stringify(job))
       }
       for (const event of events) {
-        this.sql.exec("INSERT INTO events(job,data) VALUES (?,?)", event.task_id, JSON.stringify(event))
+        this.sql.exec("INSERT INTO events(job,data) VALUES (?,?)", prefix + event.task_id, JSON.stringify(event))
       }
       this.sql.exec("DELETE FROM events WHERE id <= (SELECT max(id) FROM events)-2000")
       for (const id of ack) this.sql.exec("DELETE FROM pending WHERE id=? AND worker=?", id, worker)
     })
-    this.broadcast()
+    this.broadcast(body.project)
     const pending = (kind: string) =>
       this.sql
         .exec("SELECT * FROM pending WHERE worker=? AND kind=? ORDER BY rowid", worker, kind)
@@ -97,11 +101,11 @@ export class ForemanState extends DurableObject<Env> {
     return Response.json({ answers: pending("answer"), commands: pending("control") })
   }
 
-  private snapshot() {
+  private snapshot(prefix: string) {
     const workers = this.sql.exec("SELECT * FROM workers ORDER BY seen DESC").toArray()
     const provider_metrics: Record<string, unknown> = {}
     const providers: Record<string, unknown> = {}
-    let version = "0.2.1",
+    let version = "0.2.2",
       max_jobs = 0,
       paused = false
     for (const row of workers) {
@@ -117,7 +121,7 @@ export class ForemanState extends DurableObject<Env> {
     }
     const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
     const jobs = this.sql
-      .exec("SELECT data FROM jobs")
+      .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
       .toArray()
       .map((row) => {
         const job: Job = JSON.parse(String(row.data))
@@ -151,16 +155,20 @@ export class ForemanState extends DurableObject<Env> {
     const get = request.method === "GET"
     const post = request.method === "POST"
     const auth = request.headers.get("Authorization") ?? ""
-    const admin = !!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN)
+    const admin = request.headers.get("X-Foreman-Session") === "1" || !!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN)
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
     const url = new URL(request.url)
     try {
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
-      if (path.startsWith("/api/github/")) return await this.fleet.github(url, request.method, body, admin)
+      const pid = url.searchParams.get("project") || body.project || "default"
+      const prefix = pid === "default" ? "" : pid + "/"
+      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
+        return await this.fleet.github(url, request, body, admin)
+      if (path.startsWith("/api/openrouter/")) return await this.fleet.openrouter(url, request, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(body)
-      if (admin && get && path === "/api/events") return this.subscribe()
+
       const digest = await hash(token)
-      if (admin && post && path === "/api/nodes/tokens") {
+      if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
         Object.assign(body, { tid, value, hash: await hash(value) })
@@ -173,19 +181,25 @@ export class ForemanState extends DurableObject<Env> {
           admin,
           token,
           digest,
-          path === "/api/state" ? this.snapshot() : {},
+          path === "/api/state" ? this.snapshot(prefix) : {},
         ),
       )
-      if (res?.ok && !get) this.broadcast()
+      if (admin && get && path === "/api/events") return this.subscribe(pid)
+      if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
+        const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
+        await this.fleet.launch(node, url, body.value)
+      }
+      if (res?.ok && !get)
+        this.broadcast(path.startsWith("/api/jobs/") || path === "/api/tasks/submit" ? pid : undefined)
       if (res && (!res.ok || path !== "/api/control")) return res
       if (!admin) return new Response(null, { status: 401 })
-      return this.legacy(path, get, post, body)
+      return this.legacy(prefix, path, get, post, body)
     } catch {
       return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
     }
   }
 
-  private legacy(path: string, get: boolean, post: boolean, body: any) {
+  private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any) {
     if (post && path === "/api/control") {
       const { action, max_jobs } = body
       if (
@@ -199,7 +213,7 @@ export class ForemanState extends DurableObject<Env> {
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
     if (match) {
-      const id = match[1]
+      const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
       if (!row) return new Response(null, { status: 404 })
       const job: Job = JSON.parse(String(row.data))
@@ -216,7 +230,7 @@ export class ForemanState extends DurableObject<Env> {
         if (job.status !== "needs_human" || typeof answer !== "string" || !answer.trim())
           return new Response(null, { status: 400 })
         this.enqueue(String(row.worker), "answer", {
-          task_id: id,
+          task_id: match[1],
           answer,
           asked_at: job.human_question?.asked_at,
         })

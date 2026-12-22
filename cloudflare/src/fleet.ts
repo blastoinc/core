@@ -1,4 +1,4 @@
-import type { Env } from "./index"
+import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
 
 type Data = Record<string, any>
 export const equal = (a: string, b: string) => {
@@ -12,6 +12,12 @@ export async function hash(token: string) {
     (b) => b.toString(16).padStart(2, "0"),
   ).join("")
 }
+function redirect(location: string, header: string) {
+  return new Response(null, { status: 302, headers: {
+    Location: location, "Set-Cookie": header, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+  } })
+}
+
 const defaults = {
   providers: {
     codex: { options: { stream_json: true } },
@@ -22,6 +28,18 @@ const defaults = {
 }
 const safe = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
+const repository = (v: unknown) => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v) &&
+  !v.includes("..") && !v.split("/").includes(".")
+function project({ id, name, repos, primary_repo, tasks_url = null }: Data, created_at = new Date().toISOString()) {
+  valid(safe(id) && typeof name === "string" && name.trim() && Array.isArray(repos) && repos.every(repository))
+  primary_repo ??= repos[0] ?? null
+  valid(repos.includes(primary_repo) || (id === "default" && !repos.length && primary_repo === null))
+  if (tasks_url !== null) {
+    const url = new URL(tasks_url)
+    valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
+  }
+  return { id, name, repos, primary_repo, tasks_url, created_at }
+}
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0
 const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
 const valid = (condition: unknown) => {
@@ -134,19 +152,79 @@ export class Fleet {
   private put(id: string, value: unknown) {
     this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
   }
-  async github(url: URL, method: string, d: Data, admin: boolean) {
-    const action = url.pathname.slice(12)
+  async openrouter(url: URL, request: Request, admin: boolean) {
+    const action = url.pathname.slice("/api/openrouter/".length)
+    const get = request.method === "GET"
+    if (action === "oauth/callback" && get) {
+      const pending = this.get("or_flow")
+      const code = url.searchParams.get("code")
+      if (!pending || !code || pending.expires <= Date.now() || pending.state !== cookie(request, "or_flow") ||
+        pending.state !== url.searchParams.get("state")) return fail(403)
+      this.put("or_flow", null)
+      const result = await fetch("https://openrouter.ai/api/v1/auth/keys", {
+        method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, code_verifier: pending.verifier, code_challenge_method: "S256" }),
+      })
+      const { key } = await result.json<Data>()
+      valid(result.ok && typeof key === "string" && key)
+      this.put("openrouter", key)
+      return redirect("/#settings", setCookie("or_flow", "", 0))
+    }
+    if (!admin) return fail(401)
+    if (action === "status" && get) {
+      const connected = !!this.get("openrouter")
+      return json({ connected, key_masked: connected ? "sk-or-****" : null })
+    }
+    if (action === "disconnect" && request.method === "POST") {
+      this.put("openrouter", null)
+      this.put("or_flow", null)
+      return json({ ok: true })
+    }
+    valid(action === "oauth/start" && get)
+    const state = crypto.randomUUID(), verifier = crypto.randomUUID() + crypto.randomUUID()
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+    this.put("or_flow", { state, verifier, expires: Date.now() + 600000 })
+    const target = "https://openrouter.ai/auth?" + new URLSearchParams({
+      callback_url: url.origin + "/api/openrouter/oauth/callback?state=" + state,
+      code_challenge: challenge, code_challenge_method: "S256",
+    })
+    const header = setCookie("or_flow", state, 600)
+    return url.searchParams.has("json")
+      ? Response.json({ url: target }, { headers: { "Set-Cookie": header, "Cache-Control": "no-store" } })
+      : redirect(target, header)
+  }
+
+  async launch(node: Data, url: URL, token: string) {
+    const binding = this.env.FOREMAN_CONTAINER!
+    await binding.get(binding.idFromName(node.node_id)).launch({
+      FOREMAN_CONTROL_PLANE_URL: url.origin, FOREMAN_WORKER_TOKEN: token, FOREMAN_NODE_ID: node.node_id,
+      FOREMAN_LABELS: node.labels.join(","), FOREMAN_PROVIDERS: node.providers.join(","),
+      FOREMAN_MAX_JOBS: String(node.max_concurrency), FOREMAN_REPO: node.repo || "",
+      OPENROUTER_API_KEY: this.get("openrouter") || this.env.OPENROUTER_API_KEY || "",
+      OPENAI_API_KEY: this.env.OPENAI_API_KEY || "",
+    })
+  }
+
+  async github(url: URL, request: Request, d: Data, admin: boolean) {
+    const method = request.method
+    const browser = url.pathname.startsWith("/auth/")
+    const action = browser
+      ? (url.pathname === "/auth/github/login" ? "oauth/start" : "oauth/" + url.pathname.slice(13))
+      : url.pathname.slice(12)
+    if (browser && (!configured(this.env) || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
+    const flow = browser ? "gh_flow" : "oauth"
     const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = this.env
     const oauth_configured = !!(id && secret)
     const callback = action === "oauth/callback" && oauth_configured
-    if (!admin && !callback) return fail(401)
+    if (!admin && !callback && !browser) return fail(401)
     valid(method === (["connect", "disconnect", "pulls/merge"].includes(action) ? "POST" : "GET"))
     const stored = this.get("github")
     const api = async (path: string, token: string, body?: Data) => {
       valid(token)
       const res = await fetch("https://api.github.com/" + path, {
         method: body ? "PUT" : "GET",
-        redirect: "error",
+        redirect: "manual",
         headers: {
           Authorization: "Bearer " + token,
           "User-Agent": "agent-foreman",
@@ -164,17 +242,20 @@ export class Fleet {
         auth_mode: stored?.mode ?? null,
         token_masked: stored ? (stored.mode === "oauth" ? "gho_****" : "ghp_****") : null,
         oauth_configured,
+        browser_login: configured(this.env),
       })
     if (action === "disconnect") {
       this.put("github", null)
       this.put("oauth", null)
       return json({ ok: true })
     }
-    const redirect_uri = url.origin + "/api/github/oauth/callback"
+    const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
     if (action === "oauth/start" && id && secret) {
       const state =
         crypto.randomUUID() + "." + encodeURIComponent(url.searchParams.get("project") || "default")
-      this.put("oauth", { state, expires: Date.now() + 600000 })
+      this.put(flow, { state, expires: Date.now() + 600000 })
+      if (browser) return redirect("https://github.com/login/oauth/authorize?" +
+        new URLSearchParams({ client_id: id, scope: "repo", state, redirect_uri }), setCookie(flow, state, 600))
       return json({
         url:
           "https://github.com/login/oauth/authorize?" +
@@ -184,17 +265,17 @@ export class Fleet {
     if (callback || action === "connect") {
       let token = d.token
       if (callback) {
-        const pending = this.get("oauth")
+        const pending = this.get(flow)
         if (
-          !pending ||
+          !pending || (browser && cookie(request, flow) !== pending.state) ||
           pending.expires < Date.now() ||
           !equal(url.searchParams.get("state") ?? "", pending.state)
         )
           return fail(403)
-        this.put("oauth", null)
+        this.put(flow, null)
         const result = await fetch("https://github.com/login/oauth/access_token", {
           method: "POST",
-          redirect: "error",
+          redirect: "manual",
           headers: { Accept: "application/json", "Content-Type": "application/json" },
           body: JSON.stringify({
             client_id: id,
@@ -203,10 +284,13 @@ export class Fleet {
             redirect_uri,
           }),
         })
+        valid(result.ok)
         token = (await result.json<Data>()).access_token
       }
       const { login } = await api("user", token)
+      if (browser && !allowed(this.env, login)) return fail(403)
       this.put("github", { token, login, mode: callback ? "oauth" : "pat" })
+      if (browser) return redirect("/", setCookie("foreman", await session(this.env, login), 86400))
       return callback
         ? Response.redirect(
             url.origin + "/?project=" + encodeURIComponent(url.searchParams.get("project") || "default"),
@@ -224,14 +308,17 @@ export class Fleet {
       return json(repos)
     }
     const repo = d.repo ?? url.searchParams.get("repo")
-    valid(/^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.includes(".."))
+    valid(repository(repo))
+    const pid = url.searchParams.get("project") || d.project || "default"
+    const p = this.read().s.projects?.[pid]
+    valid(safe(pid) && p && (!p.repos.length || p.repos.includes(repo)))
     const path = "repos/" + repo + "/pulls"
     if (action === "pulls") return json(await api(path + "?per_page=100", stored.token))
     valid(action === "pulls/merge" && positive(d.number) && d.sha)
     return json(await api(path + "/" + d.number + "/merge", stored.token, { sha: d.sha }))
   }
 
-  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+  private read() {
     const before = this.sql
       .exec("SELECT data FROM fleet ORDER BY part")
       .toArray()
@@ -240,15 +327,38 @@ export class Fleet {
     const s: Data = before
       ? JSON.parse(before)
       : { nodes: {}, jobs: {}, tokens: {}, config: defaults, config_version: 1, paused: false }
+    if (!s.projects) {
+      s.projects = { default: project({ id: "default", name: "Default", repos: [] }) }
+      s.queues = { default: s.jobs }
+      delete s.jobs
+    }
+    return { before, s }
+  }
+
+  ensureProject(id: string) {
+    valid(safe(id))
+    if (id === "default") return
+    const { s } = this.read()
+    if (!s.projects?.[id]) {
+      s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null }
+      s.queues[id] = {}
+      this.write(JSON.stringify(s))
+    }
+  }
+
+  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+    const { before, s } = this.read()
     const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
     const after = JSON.stringify(s)
-    if (response?.ok && before !== after) {
-      this.sql.exec("DELETE FROM fleet")
-      let part = 0
-      for (const chunk of after.match(/[\s\S]{1,200000}/gu) ?? [])
-        this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
-    }
+    if (response?.ok && before !== after) this.write(after)
     return response
+  }
+
+  private write(after: string) {
+    this.sql.exec("DELETE FROM fleet")
+    let part = 0
+    for (const chunk of after.match(/[\s\S]{1,200000}/gu) ?? [])
+      this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
   }
 
   private dispatch(
@@ -264,8 +374,7 @@ export class Fleet {
     const path = url.pathname,
       now = Date.now() / 1000,
       ttl = Number(this.env.LEASE_TTL) || 120
-    const { nodes, tokens, jobs, config: c } = s
-    const all = Object.values<Data>(jobs)
+    const { nodes, tokens, config: c } = s
     const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
     const name = worker?.[1] ?? d.node_id
     const entry = tokens[token.split(".")[0]]
@@ -278,6 +387,26 @@ export class Fleet {
       )
         return fail(403)
     } else if (!admin) return fail(401)
+    const { projects, queues } = s
+    const pid = url.searchParams.get("project") || d.project || "default"
+    if (path === "/api/projects" && method === "POST") {
+      const p = project(d)
+      if (projects[p.id]) return fail(409)
+      projects[p.id] = p
+      queues[p.id] = {}
+      return json(p)
+    }
+    const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
+    if (update && method === "PUT") {
+      const id = update[1]
+      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url"].includes(k)))
+      return json(projects[id] = project({ ...projects[id], ...d }, projects[id].created_at))
+    }
+    valid(safe(pid) && projects[pid])
+    if (path === "/api/projects" && method === "GET")
+      return json({ projects: Object.values(projects), active_project: pid })
+    const jobs = queues[pid], scoped = Object.values<Data>(jobs)
+    const all = Object.values<Data>(queues).flatMap(q => Object.values<Data>(q))
     for (const j of all) if (j.lease_expires_at <= now) release(j)
     const running = all.filter((j) => j.status === "running")
     if (path === "/api/config" && ["GET", "PUT"].includes(method)) {
@@ -302,20 +431,21 @@ export class Fleet {
           status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
           active_leases: running
             .filter((j) => j.node_id === n.node_id)
-            .map(({ task_id, lease_id, lease_expires_at }) => ({ task_id, lease_id, lease_expires_at })),
+            .map(({ task_id, lease_id, lease_expires_at, project = "default" }) =>
+              ({ task_id, lease_id, lease_expires_at, project })),
         }
       })
       if (path === "/api/nodes") return json({ nodes: listing })
-      for (const j of all) legacy.counts[j.status] = (legacy.counts[j.status] ?? 0) + 1
+      for (const j of scoped) legacy.counts[j.status] = (legacy.counts[j.status] ?? 0) + 1
       return json({
-        ...legacy,
+        ...legacy, project: pid,
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...legacy.jobs, ...all.map(({ events, patch, report, tasks, ...rest }) => rest)],
+        jobs: [...legacy.jobs, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
@@ -330,6 +460,18 @@ export class Fleet {
     if (path === "/api/control") {
       if (["pause", "resume"].includes(d.action)) s.paused = d.action === "pause"
       return json({ ok: true })
+    }
+    if (path === "/api/nodes/container") {
+      const { name, max_concurrency = 1, labels = [], providers = ["openrouter"] } = d
+      valid(safe(name) && positive(max_concurrency) && strings(labels) && strings(providers) && providers.length)
+      valid(providers.every((p: string) => safe(p) && ["openrouter", "openai_compatible"].includes(c.providers[p]?.type ?? p)))
+      if (nodes[name]) return fail(409)
+      const node = nodes[name] = { node_id: name, managed: true, kind: "container", max_concurrency,
+        labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
+      if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
+        hint: "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker." })
+      tokens[d.tid] = { hash: d.hash, node_id: name }
+      return json({ node, status: "starting" })
     }
     if (path === "/api/nodes/tokens") {
       tokens[d.tid] = { hash: d.hash }
@@ -347,7 +489,7 @@ export class Fleet {
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
       const task_ids = []
-      for (const raw of d.tasks ?? [{ prompt: d.spec || d.spec_url || d.prompt, kind: d.kind }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, kind: d.kind }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -364,6 +506,10 @@ export class Fleet {
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
+        const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
+        const depends_on = raw.depends_on ?? d.depends_on ?? []
+        valid((repo === null || repository(repo)) && (!projects[pid].repos.length || projects[pid].repos.includes(repo)))
+        valid(Array.isArray(depends_on) && depends_on.every(safe) && !depends_on.includes(id))
         if (jobs[id]) return fail(409)
         jobs[id] = {
           id,
@@ -377,7 +523,7 @@ export class Fleet {
           events: [],
           labels: d.labels ?? [],
           provider: d.provider,
-          repo: d.repo,
+          repo, depends_on, project: pid,
         }
         task_ids.push(id)
       }
@@ -412,6 +558,7 @@ export class Fleet {
       entry.node_id = name
       nodes[name] = {
         node_id: name,
+        managed: nodes[name]?.managed, kind: nodes[name]?.kind,
         hostname,
         version,
         repo,
@@ -447,6 +594,8 @@ export class Fleet {
       if (!s.paused && own.length < n.max_concurrency)
         for (const j of all) {
           if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
+          const queue = queues[j.project ?? "default"]
+          if (j.depends_on?.some((id: string) => queue[id]?.status !== "review")) continue
           if (j.repo && j.repo !== n.repo) continue
           const rule = c.routes?.find(
             (r: Data) =>

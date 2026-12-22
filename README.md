@@ -19,7 +19,7 @@
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. The API stays disabled until you set it.
+1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. Alternatively, configure GitHub browser sign-in below.
 2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
@@ -51,9 +51,50 @@ For the local dashboard set `FOREMAN_API_TOKEN` and `FOREMAN_PUBLIC_URL` (the ex
 
 Keep CLI paths, proxy environment and credentials local. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
 
+### Multi-repo projects
+
+Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings, credentials and usage are shared. Projects organize trusted administrators' work and do not provide separate access controls.
+
+`GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
+
+```json
+{"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api"}
+```
+
+Use `?project=store` on state, events, submissions, job details and answers, or include `project` in a submission or answer. Without a selection, existing jobs and the standalone dashboard use `default`. Connect a worker in each checkout. Paste this array into New work to queue a change across repositories.
+
+```json
+[
+  {"id":"service","prompt":"Expose the delivery date"},
+  {"id":"checkout","repo":"team/web","depends_on":["service"],"prompt":"Show the delivery date"}
+]
+```
+
+The service task targets the primary repository. Checkout waits until every dependency in this project reaches `review`. Missing IDs and cycles stay waiting. A dependency controls scheduling only. It does not apply a patch or merge a PR. Standalone runs use the configured checkout and check dependencies in the local state directory on each run or watch cycle. Use fleet submissions for automatic checkout selection.
+
+Cloudflare uses one shared Durable Object named `default`. Existing default data stays in place. Legacy sync heartbeats repopulate other projects. Before upgrading, export any queues, credentials or pending replies in older non-default Durable Objects. They are not migrated automatically.
+
+### Browser sign-in
+
+For **Sign in with GitHub**, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+
+Allowed users are administrators. Sign-in connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
+
+In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
+
+### Cloudflare Container workers
+
+> Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.
+
+Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. Use **Machines → Add Cloudflare Container Worker** to enter a name, parallel job count, provider names and labels without a terminal. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
+
+### Quota countdown
+
+**AI Usage & Load** shows remaining quota in green at 40% or more, amber from 15% to below 40%, and red below 15%. Report an ISO timestamp with a timezone in `quota_reset_at` for a live countdown in days and hours, or hours and minutes inside one day. Other text is displayed as supplied. The separate active bar shows occupied concurrency slots.
+
 ### GitHub and the dashboard
 
-In **Settings**, connect a personal access token with repository access. For Cloudflare OAuth set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and keeps the credential server-side. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head. Fleet patches stay available for review and do not automatically become PRs.
+In **Settings**, connect a personal access token with repository access. For Cloudflare repository-only OAuth without browser login, set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and keeps the credential server-side. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head. Fleet patches stay available for review and do not automatically become PRs.
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 
@@ -224,7 +265,7 @@ agent-foreman ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
 Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
-terminal using the same state directory. Without `FOREMAN_API_TOKEN`, legacy dashboard routes are unauthenticated and fleet administration is disabled. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
+terminal using the same state directory. Without `FOREMAN_API_TOKEN` or browser login, legacy dashboard routes are unauthenticated and fleet administration is disabled. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
 
@@ -236,21 +277,19 @@ stream plain stdout and stderr. The UI uses server-sent events for live refreshe
 ### Legacy watch sync with the remote control plane
 
 ```text
-Browser → Cloudflare Worker → Durable Object per project
+Browser → Cloudflare Worker → Shared Durable Object
                                     ↑ HTTPS heartbeat and command polling
                               Execution workers → local Git, agent CLIs, tests, gh
 ```
 
 The Worker hosts the dashboard and persists worker state, pending replies and commands,
-and the most recent 2,000 project events. Code execution stays on machines you manage.
-Cloudflare Containers are a possible future execution environment.
+and the most recent 2,000 legacy events.
 
 1. Use the deploy button or run `npm install`, `npm run check` and `npm run deploy`
    in `cloudflare/`. Use `npm run dev` for local development. The optional manual
    GitHub workflow uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
 2. **Before connecting any worker**, set `FOREMAN_API_TOKEN` with
-   `npx wrangler secret put FOREMAN_API_TOKEN` or the Cloudflare dashboard. Without
-   it, the remote API is disabled. The dashboard prompts on HTTP 401 and stores the bearer
+   `npx wrangler secret put FOREMAN_API_TOKEN` or the Cloudflare dashboard. In bearer-only mode, the dashboard prompts on HTTP 401 and stores the bearer
    token in sessionStorage. For legacy watch sync only, set the same value in the execution worker's environment
    as `AGENT_FOREMAN_TOKEN`. Keep secrets out of configs and logs.
 3. Add this section to the execution worker's config and run `watch --execute`.

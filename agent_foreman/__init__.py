@@ -4,6 +4,7 @@ from .daemon import Daemon
 from .models import (
     CoordinatorConfig,
     JobRecord,
+    Project,
     ProviderConfig,
     ProviderResult,
     QueueConfig,
@@ -17,13 +18,14 @@ from .providers import CodingProvider, ProviderRegistry
 from .router import TaskRouter
 from .runner import QueueRunner
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 __all__ = [
     "CodingProvider",
     "CoordinatorConfig",
     "Daemon",
     "JobRecord",
+    "Project",
     "ProviderConfig",
     "ProviderRegistry",
     "ProviderResult",

@@ -92,6 +92,8 @@ class QueueRunner:
         """Return tasks still to run: new, waiting, or blocked with an edited prompt."""
         pending = []
         for task in tasks:
+            if any(not (dep := self.state.load(key)) or dep.status != "review" for key in task.depends_on):
+                continue
             record = self.state.load(task.id)
             changed = record is not None and (record.prompt, record.kind) != (task.prompt, task.kind)
             if changed and record.status != "blocked":

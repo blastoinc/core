@@ -17,12 +17,22 @@ pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;paddin
 pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus,[data-status=review]{color:var(--good)}.minus,#error,[data-status=blocked]{color:var(--bad)}
 .hunk,[data-status=needs_human],#thinking{color:var(--accent)}.badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--bg)}
 #thinking{animation:pulse 1.5s infinite alternate}@keyframes pulse{to{opacity:.4}}
-dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}progress{accent-color:var(--accent);width:100%}
+dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height:7px;border-radius:12px;background:var(--line);overflow:hidden;margin:6px 0 12px}
+.fill{height:100%;border-radius:inherit;transition:width .35s}.quota{display:block;font-size:22px;margin-top:14px}
+#metrics,#nodes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
+#metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
+dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
+.caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
+#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+@media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
 @media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
 @media(max-width:620px){main{display:block}aside{max-height:240px;overflow:auto}header{gap:5px}strong{font-size:16px}button{padding:8px}#version{display:none}}
 </style>
-<header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
+<header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
+<select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select>
+<button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
@@ -42,9 +52,14 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}progress{acce
 <h3>Live activity</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
 <section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
-<section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button></article><div id="nodes"></div></section>
+<section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
+<button id="container">Add Cloudflare Container Worker</button></article>
+<p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
-<article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Connect with GitHub</button>
+<article><h2>Provider sign-in</h2><div class="row"><button id="orLogin">Sign in with OpenRouter</button>
+<span id="orStatus"></span><button hidden id="orDisconnect">Disconnect</button></div>
+<p>Use the official CLIs on persistent machines · <code>codex login</code> · <code>claude login</code> · <code>gemini</code></p></article>
+<article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
 <article><h2>Global AI Config</h2><div class="row">
@@ -59,10 +74,26 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}progress{acce
 </div></div>
 <dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
+<dialog id="newProject"><h2>New Project</h2><form id="projectForm">
+<label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
+<label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
+<label>Tasks URL (optional)<input id="tasksUrl" type="url"></label>
+<div class="row"><button class="primary">Create project</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
+<dialog id="cloud"><h2>Add Cloudflare Container Worker</h2>
+<p class="caution">Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.</p>
+<form id="cloudForm"><label>Worker name<input id="nodeName" required placeholder="cloud-1"></label>
+<label>Parallel jobs<input id="capacity" type="number" min="1" required value="1"></label>
+<label>API providers from Settings<input id="cloudProviders" list="apiProviders" required placeholder="openrouter_free, openai_compatible"></label>
+<datalist id="apiProviders"></datalist>
+<small>Save provider presets in Settings first. Connect OpenRouter or set API keys in Cloudflare secrets. Uses the project's primary public repository.</small>
+<label>Labels<input id="nodeLabels" placeholder="linux, cloud"></label>
+<div class="row"><button class="primary">Add worker</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id), form=document.querySelector('form'), input=form.querySelector('input')
-let lastRefresh=0, lastJob=''
-let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage.repo||''
+const project=new URLSearchParams(location.search).get('project')||'default'
+const repoKey=project==='default'?'repo':'repo:'+project
+let current, lastRefresh=0, lastJob=''
+let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?'☀ Light':'☾ Dark'}
@@ -73,8 +104,7 @@ $('dismiss').onclick=()=>{localStorage.dismiss='1';$('quick').hidden=true}
 $('menu').onclick=()=>$('nav').classList.toggle('open')
 async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
-  const project=new URLSearchParams(location.search).get('project')
-  if(project)url.searchParams.set('project',project)
+  url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   if(token)headers.Authorization='Bearer '+token
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
@@ -109,9 +139,9 @@ async function inspect(id){
   const serialized=JSON.stringify(j)
   if(serialized===lastJob)return
   lastJob=serialized
-  $('title').textContent=id+' · '+(labels[j.status]||j.status)
+  $('title').textContent=[id,j.repo,labels[j.status]||j.status].filter(Boolean).join(' · ')
   $('thinking').hidden=j.status!=='running'
-  $('promptText').textContent=j.prompt
+  $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt
   const log=$('activity'), open=Array.from(log.children,x=>x.open)
   log.replaceChildren()
   for(const [i,e] of (j.events||[]).entries()){
@@ -139,6 +169,63 @@ async function inspect(id){
     for(const o of q.options||[]){const b=add($('options'),'button',o);b.type='button';b.onclick=()=>input.value=o}
   }
 }
+function formatQuotaReset(value, now=Date.now()){
+  if(!value)return ''
+  if(!/^\d{4}-\d\d-\d\d(?:T| |$)/.test(value))return value
+  const date=new Date(value)
+  if(isNaN(date))return value
+  if(date<=now)return 'Reset due'
+  const minutes=Math.floor((date-now)/60000), hours=Math.floor(minutes/60)
+  const left=hours>=24?Math.floor(hours/24)+'d '+hours%24+'h':hours+'h '+minutes%60+'m'
+  return left+' left · resets '+date.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+}
+function meter(parent,pct,color){
+  const track=add(parent,'div',''), fill=add(track,'div','')
+  track.className='track'
+  fill.className='fill'
+  fill.style.width=Math.min(100,Math.max(0,pct))+'%'
+  fill.style.background=color
+}
+const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
+function switchProject(id){
+  location.assign('/?project='+encodeURIComponent(id))
+}
+$('projects').onchange=e=>switchProject(e.target.value)
+$('create').onclick=()=>$('newProject').showModal()
+$('projectForm').onsubmit=async e=>{
+  e.preventDefault()
+  const repos=list($('repos').value)
+  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null})
+  switchProject(p.id)
+}
+$('container').onclick=async()=>{
+  const {config}=await api('config')
+  const names=Object.keys(config.providers).filter(n=>['openrouter','openai_compatible'].includes(config.providers[n].type||n))
+  $('apiProviders').replaceChildren(...names.map(n=>new Option(n,n)))
+  $('cloudProviders').value=names[0]||'openrouter'
+  $('cloud').showModal()
+}
+$('cloudForm').onsubmit=async e=>{
+  e.preventDefault()
+  const result=await api('nodes/container',{name:$('nodeName').value,labels:list($('nodeLabels').value),
+    max_concurrency:Number($('capacity').value),providers:list($('cloudProviders').value)})
+  $('cloud').close()
+  $('hint').textContent=result.hint||'Starting '+result.node.node_id
+  refresh()
+}
+$('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
+$('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
+$('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+async function start(){
+  const {projects,active_project}=await api('projects')
+  for(const p of projects)$('projects').add(new Option(p.name,p.id))
+  $('projects').value=active_project
+  current=projects.find(p=>p.id===active_project)
+  if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
+  $('target').textContent=repo||'Current checkout'
+  $('spec').value=current.tasks_url||''
+  if(location.hash==='#settings')$('nav').lastElementChild.click()
+}
 async function refresh(){
   const s=await api('state')
   lastRefresh=Date.now()
@@ -151,8 +238,8 @@ async function refresh(){
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
       add(a,'strong',n.node_id+' · '+n.status)
-      add(a,'p',[n.hostname,n.version,...n.labels||[],...n.providers||[]].join(' · '))
-      add(a,'p',n.active_leases.length+'/'+n.max_concurrency+' active · '+n.active_leases.map(l=>l.task_id).join(', '))
+      add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
+      add(a,'p',n.active_leases.length+'/'+n.max_concurrency+' active · '+n.active_leases.map(l=>(l.project||'default')+'/'+l.task_id).join(', '))
       if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{if(confirm('Release jobs and revoke this machine?')){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
     }
   }
@@ -161,10 +248,20 @@ async function refresh(){
     for(const [name,m] of Object.entries(s.provider_metrics)){
       const a=add($('metrics'),'article','')
       const cost={included:'Included',free:'Free',paid:'Paid'}[m.cost]||'Included'
-      add(a,'strong',name+' · '+cost+' · '+(m.active_jobs||0)+'/'+(m.max_concurrency||1))
-      const bar=add(a,'progress','');bar.max=m.max_concurrency||1;bar.value=m.active_jobs||0
+      const head=add(a,'div','');head.className='row'
+      add(head,'strong',name);add(head,'span',cost).className='badge'
+      const pct=m.quota_remaining_pct
+      if(pct!=null){
+        const color=pct>=40?'var(--good)':pct>=15?'#ca8916':'var(--bad)'
+        const q=add(a,'b',pct+'% quota remaining');q.className='quota';q.style.color=color
+        meter(a,pct,color)
+      }else add(a,'p','Quota unavailable')
+      add(a,'small',formatQuotaReset(m.quota_reset_at))
+      const active=m.active_jobs||0, max=m.max_concurrency||1
+      add(a,'p',active+' / '+max+' active')
+      meter(a,100*active/max,'var(--muted)')
       add(a,'p',['completed','failed','fallbacks','rate_limits'].map(k=>k.replace('_',' ')+' '+(m[k]||0)).join(' · '))
-      add(a,'small',(m.policy||'')+' · weight '+(m.weight||1)+' · avg '+(m.avg_duration_s||0)+'s · cooldown '+Math.ceil(m.cooldown_remaining_s||0)+'s · quota '+(m.quota_remaining_pct==null?'unknown':m.quota_remaining_pct+'%')+' '+(m.quota_reset_at||''))
+      add(a,'small',(m.policy||'')+' · weight '+(m.weight||1)+' · avg '+(m.avg_duration_s||0)+'s · cooldown '+Math.ceil(m.cooldown_remaining_s||0)+'s')
     }
   }
   if(page>2)return
@@ -233,11 +330,17 @@ async function settings(){
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
   $('paid').checked=!!cfg.allow_paid_fallback
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
+  const status=await api('openrouter/status')
+  $('orStatus').textContent=status.connected?'Connected · '+status.key_masked:''
+  $('orLogin').hidden=status.connected
+  $('orDisconnect').hidden=!status.connected
   const g=await api('github/status')
   $('connection').textContent=g.connected?g.login+' · '+g.token_masked:'Disconnected'
   $('oauth').hidden=!g.oauth_configured
+  $('oauth').dataset.browser=g.browser_login?'yes':''
   $('repo').replaceChildren(new Option('Current checkout',''))
-  if(g.connected)for(const r of await api('github/repos'))$('repo').add(new Option(r.full_name,r.full_name))
+  if(current?.repos.length)$('repo').replaceChildren(...current.repos.map(r=>new Option(r,r)))
+  else if(g.connected)for(const r of await api('github/repos'))$('repo').add(new Option(r.full_name,r.full_name))
   $('repo').value=repo
 }
 $('save').onclick=async()=>{
@@ -251,10 +354,10 @@ $('save').onclick=async()=>{
   await api('config',cfg,'PUT');settings()
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
-$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage.repo='';$('target').textContent='Current checkout';settings()}
-$('oauth').onclick=async()=>location.assign((await api('github/oauth/start')).url)
+$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';$('target').textContent=repo||'Current checkout';settings()}
+$('oauth').onclick=async()=>location.assign($('oauth').dataset.browser?'/auth/github/login':(await api('github/oauth/start')).url)
 $('target').textContent=repo||'Current checkout'
-$('repo').onchange=()=>{repo=localStorage.repo=$('repo').value;$('target').textContent=repo||'Current checkout'}
+$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;$('target').textContent=repo||'Current checkout'}
 $('pulls').onclick=async()=>{
   if(!repo)throw Error('Choose a repository in Settings')
   $('prs').replaceChildren()
@@ -264,7 +367,14 @@ $('pulls').onclick=async()=>{
     add(a,'button','Merge #'+p.number).onclick=async()=>{if(confirm('Merge '+p.title+'?')){await api('github/pulls/merge',{repo:targetRepo,number:p.number,sha:p.head.sha});a.remove()}}
   }
 }
-window.onunhandledrejection=e=>$('error').textContent=e.reason
+window.onunhandledrejection=e=>{
+  $('error').textContent=e.reason
+  const dialog=document.querySelector('dialog[open]')
+  if(dialog){
+    const error=dialog.querySelector('.minus')||add(dialog,'p','')
+    error.className='minus';error.textContent=e.reason
+  }
+}
 async function live(){
   try{
     await refresh()
@@ -277,7 +387,12 @@ async function live(){
   }catch(e){$('error').textContent=e+' · reconnecting'}
   setTimeout(live,3000)
 }
-setInterval(()=>{if(token && Date.now()-lastRefresh>5000)refresh()},5000)
-live()
+setInterval(()=>{if(Date.now()-lastRefresh>5000)refresh()},5000)
+start().finally(live)
 </script></html>
 `
+
+export const loginPage = String.raw`<!doctype html><title>Agent Foreman</title>
+<style>body{color-scheme:light dark;background:Canvas;color:CanvasText;text-align:center;margin:25vh auto;font:16px system-ui}
+a{display:inline-block;background:#ad4828;color:white;padding:14px 24px;border-radius:10px;text-decoration:none}</style>
+<h1>Agent Foreman</h1><a href="/auth/github/login">Sign in with GitHub</a>`

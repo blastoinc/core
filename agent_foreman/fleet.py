@@ -21,8 +21,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, events
-from .models import QueueConfig, Task, _check_name
+from . import __version__, auth as browser_auth, events
+from .models import Project, QueueConfig, Task, _check_name, check_repo
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 
@@ -143,9 +143,10 @@ def github(state, path, data, query):
         return {
             "connected": bool(token),
             "login": state.get("login", ""),
-            "auth_mode": "pat" if token else None,
-            "token_masked": "ghp_****" if token else None,
-            "oauth_configured": False,
+            "auth_mode": state.get("github_mode", "pat") if token else None,
+            "token_masked": ("gho_****" if state.get("github_mode") == "oauth" else "ghp_****") if token else None,
+            "oauth_configured": browser_auth.configured(),
+            "browser_login": browser_auth.configured(),
         }
     if path == "disconnect":
         state.pop("github", None)
@@ -157,7 +158,7 @@ def github(state, path, data, query):
         if not token:
             raise ValueError()
         state["login"] = request_json(api + "user", token)["login"]
-        state["github"] = token
+        state.update(github=token, github_mode="pat")
         return {"ok": True}
     if not token:
         raise ValueError()
@@ -170,8 +171,7 @@ def github(state, path, data, query):
                 break
         return result
     repo = data.get("repo") or parse_qs(query)["repo"][0]
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or ".." in repo:
-        raise ValueError()
+    check_repo(repo)
     url = api + "repos/" + repo + "/pulls"
     if path == "pulls":
         return request_json(url + "?per_page=100", token)
@@ -223,12 +223,16 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, method, url, data, auth, base):
+    def dispatch(self, s, method, url, data, auth, base, cookies=""):
         path, _, query = url.partition("?")
-        jobs, nodes, tokens = s["jobs"], s["nodes"], s["tokens"]
+        nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
         privileged = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"))
+        privileged = privileged or bool(login)
+        if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login)
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         if (
             worker
@@ -247,13 +251,39 @@ class Fleet:
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
         elif not privileged and (
-            admin or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
+            admin or browser_auth.configured()
+            or (path.startswith("/api/projects") and method != "GET")
+            or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
         ):
             raise Denied()
-        for j in jobs.values():
+        if "projects" not in s:
+            s["projects"] = {"default": asdict(Project("default", "Default", []))}
+            s["queues"] = {"default": s.pop("jobs")}
+        projects, queues = s["projects"], s["queues"]
+        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        if path == "/api/projects" and method == "POST":
+            project = Project(
+                data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url")
+            )
+            if project.id in projects:
+                raise Conflict()
+            queues[project.id] = {}
+            projects[project.id] = asdict(project)
+            return projects[project.id]
+        if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
+            key = update[1]
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url"}:
+                raise ValueError()
+            projects[key] = asdict(Project(**(projects[key] | data)))
+            return projects[key]
+        project, jobs = projects[pid], queues[pid]
+        if path == "/api/projects" and method == "GET":
+            return {"projects": list(projects.values()), "active_project": pid}
+        all_jobs = [job for queue in queues.values() for job in queue.values()]
+        for j in all_jobs:
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
-        running = [j for j in jobs.values() if j["status"] == "running"]
+        running = [j for j in all_jobs if j["status"] == "running"]
         paused = (self.root / "STOP").exists()
         if path == "/api/config" and method in ("GET", "PUT"):
             if method == "PUT":
@@ -264,6 +294,10 @@ class Fleet:
         if path.startswith("/api/github/"):
             action = path[12:]
             if method == ("GET" if action in ("status", "repos", "pulls") else "POST"):
+                if action.startswith("pulls") and project["repos"]:
+                    repo = data.get("repo") or parse_qs(query)["repo"][0]
+                    if repo not in project["repos"]:
+                        raise ValueError()
                 return github(s, action, data, query)
         if method == "GET" and path in ("/api/state", "/api/nodes"):
             listing = []
@@ -279,6 +313,7 @@ class Fleet:
                 )
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
+                    | {"project": j.get("project", "default")}
                     for j in running
                     if j["node_id"] == name
                 ]
@@ -290,6 +325,7 @@ class Fleet:
             if path == "/api/nodes":
                 return {"nodes": listing}
             return {
+                "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,
                 "jobs": [
@@ -306,8 +342,29 @@ class Fleet:
                 raise ValueError()
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
             return {"ok": True}
+        if match and pid != "default":
+            return 404, {}, ""
         if method != "POST":
             return None
+        if path == "/api/nodes/container":
+            name = data["name"]
+            _check_name("node", name)
+            if name in nodes:
+                raise Conflict()
+            capacity = data.get("max_concurrency", 1)
+            providers = strings(data.get("providers", ["openrouter"]))
+            if type(capacity) != int or capacity < 1 or not providers:
+                raise ValueError()
+            for provider in providers:
+                _check_name("provider", provider)
+                kind = s["config"]["providers"].get(provider, {}).get("type", provider)
+                if kind not in ("openrouter", "openai_compatible"):
+                    raise ValueError()
+            nodes[name] = dict(node_id=name, managed=True, kind="container", last_heartbeat=0,
+                               labels=strings(data.get("labels", [])), providers=providers,
+                               repo=project["primary_repo"], max_concurrency=capacity)
+            return {"node": nodes[name], "status": "setup_required",
+                    "hint": "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker."}
         if path == "/api/nodes/tokens":
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)
@@ -326,12 +383,18 @@ class Fleet:
                 "tasks",
                 [
                     {
+                        **({"id": data["id"]} if "id" in data else {}),
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
                         "kind": data.get("kind", "code"),
                     }
                 ],
             ):
-                task = Task(**dict({"id": secrets.token_hex(8)}, **raw))
+                fields = {"id": secrets.token_hex(8), "depends_on": data.get("depends_on", [])} | raw
+                if fields.get("repo") is None:
+                    fields["repo"] = data.get("repo") or project["primary_repo"]
+                task = Task(**fields)
+                if project["repos"] and task.repo not in project["repos"]:
+                    raise ValueError()
                 if task.id in jobs:
                     raise Conflict()
                 jobs[task.id] = dict(
@@ -341,7 +404,7 @@ class Fleet:
                     events=[],
                     labels=data.get("labels", []),
                     provider=data.get("provider"),
-                    repo=data.get("repo"),
+                    project=pid,
                 )
                 ids.append(task.id)
             if not ids:
@@ -384,6 +447,8 @@ class Fleet:
                 )
                 if k in data
             }
+            if nodes.get(node_id, {}).get("managed"):
+                node.update(managed=True, kind="container")
             nodes[node_id] = dict(node, node_id=node_id, last_heartbeat=now)
             return {"ok": True, "config_version": s["config_version"]}
         if not worker:
@@ -409,7 +474,10 @@ class Fleet:
         if worker[2] == "claim":
             if not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
-                for j in jobs.values():
+                for j in all_jobs:
+                    queue = queues[j.get("project", "default")]
+                    if any(queue.get(dep, {}).get("status") != "review" for dep in j.get("depends_on", [])):
+                        continue
                     if j["status"] != "waiting" or not set(j["labels"]) <= set(node.get("labels", [])):
                         continue
                     if j["repo"] and j["repo"] != node.get("repo"):
@@ -499,6 +567,8 @@ class Worker:
                 self.pool.shutdown()
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
         available = [n for n, p in runner.providers.items() if p.check_available()]
+        if selected := os.getenv("FOREMAN_PROVIDERS"):
+            available = [n for n in available if n in selected.split(",")]
         gate = runner.router._gate
         runner.router._gate = lambda p, t: p.name in available and (not gate or gate(p, t))
         repo = None

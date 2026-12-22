@@ -1,0 +1,205 @@
+import base64
+import hashlib
+import json
+import os
+import secrets
+import unittest
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import test_fleet
+from test_runner import RepoTestCase
+from test_ui import serve
+
+from agent_foreman import JobRecord, Task, auth
+from agent_foreman.ui import HTML, format_quota_reset
+
+
+class ProjectTests(RepoTestCase):
+    api = test_fleet.FleetTests.api
+    rejected = test_fleet.FleetTests.rejected
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.local = self.runner({"fake": test_fleet.agent("pass")})
+        self.url = serve(self, test_fleet.server(self.local, port=0))
+
+    def project(self):
+        return self.api("projects", dict(id="demo", name="Demo", repos=["org/api", "org/web"]))
+
+    def test_projects(self):
+        self.assertEqual(self.api("projects")["active_project"], "default")
+        p = self.project()
+        self.assertEqual(p["primary_repo"], "org/api")
+        self.rejected(409, "projects", p)
+        for change in [{"repos": []}, {"primary_repo": "outside/repo"}, {"name": " "},
+                       {"repos": ["../bad"]}, {"tasks_url": "file:///tasks"}]:
+            self.rejected(400, "projects/demo", change, "offline-test", "PUT")
+        changes = dict(name="Site", primary_repo="org/web", tasks_url="https://example.invalid/tasks")
+        updated = self.api("projects/demo", changes, method="PUT")
+        self.assertEqual(updated, p | changes)
+        result = self.api("projects?project=demo")
+        self.assertEqual(result["active_project"], "demo")
+        self.assertIn(updated, result["projects"])
+        self.rejected(400, "tasks/submit?project=demo", {"repo": "other/repo", "spec": "test"})
+        self.rejected(400, "state?project=unknown")
+
+    def register(self, name):
+        token = self.api("nodes/tokens", {})["token"]
+        self.api("nodes/register", dict(node_id=name, repo="org/" + name, providers=["codex"],
+                  provider_metrics={"codex": {"quota_remaining_pct": 50}}), token)
+        return token
+
+    def test_shared_fleet_isolated_queues(self):
+        self.project()
+        a, b = self.register("api"), self.register("web")
+        first = dict(id="a", prompt="service")
+        second = dict(id="b", prompt="site", repo="org/web", depends_on=["a"])
+        self.api("tasks/submit?project=demo", dict(tasks=[second, first]))
+        self.api("tasks/submit", dict(tasks=[first], labels=["other"]))
+        self.local.state.save(JobRecord("local", "S", "prompt", status="needs_human"))
+        self.rejected(404, "jobs/local?project=demo")
+        self.rejected(404, "jobs/local/answer?project=demo", {"answer": "x"})
+        self.assertIsNone(self.api("nodes/web/claim", {}, b)["task"])
+        lease = self.api("nodes/api/claim", {}, a)
+        self.assertEqual(lease["task"]["repo"], "org/api")
+        self.api("nodes/api/complete", dict(lease_id=lease["lease_id"], status="needs_human",
+                                            human_question="Which version?"), a)
+        self.assertEqual(self.api("jobs/a")["status"], "waiting")
+        self.assertEqual(self.api("jobs/a?project=demo")["status"], "needs_human")
+        self.assertIsNone(self.api("nodes/web/claim", {}, b)["task"])
+        self.api("jobs/a/answer", {"project": "demo", "answer": "latest"})
+        lease = self.api("nodes/api/claim", {}, a)
+        self.api("nodes/api/complete", dict(lease_id=lease["lease_id"], status="review"), a)
+        self.assertEqual(self.api("nodes/web/claim", {}, b)["task"]["id"], "b")
+        state = self.api("state?project=demo")
+        self.assertEqual(state["counts"]["needs_human"], 0)
+        self.assertEqual(self.api("state")["counts"]["needs_human"], 1)
+        self.assertEqual(len(state["nodes"]), 2)
+        self.assertEqual(state["provider_metrics"]["api/codex"]["quota_remaining_pct"], 50)
+        self.assertEqual(self.api("config"), self.api("config?project=demo"))
+
+    def test_upgrade_preserves_default_jobs(self):
+        root = self.local.state.root
+        root.mkdir(exist_ok=True)
+        old = dict(tokens={}, nodes={}, config={}, config_version=1,
+                   jobs={"old": dict(task_id="old", status="review")})
+        (root / "fleet.json").write_text(json.dumps(old))
+        self.project()
+        self.assertEqual(self.api("jobs/old")["status"], "review")
+        self.rejected(404, "jobs/old?project=demo")
+        self.api("tasks/submit", dict(project="demo", id="old", prompt="new"))
+        self.assertEqual(self.api("jobs/old?project=demo")["status"], "waiting")
+
+    def test_pending(self):
+        task = Task("web", "web", repo="org/web", depends_on=["a", "b"])
+        for key in task.depends_on:
+            self.assertFalse(self.local.pending([task]))
+            self.local.state.save(JobRecord(key, "S", "api", status="review"))
+        self.assertEqual(self.local.pending([task]), [task])
+        with self.assertRaises(ValueError):
+            Task("x", "bad", depends_on="a")
+
+    def test_container(self):
+        data = dict(name="cloud", max_concurrency=3, providers=["openrouter"], labels=["ci"])
+        self.rejected(401, "nodes/container", data, "invalid")
+        self.rejected(400, "nodes/container", data | {"max_concurrency": 0})
+        result = self.api("nodes/container", data)
+        self.assertEqual(result["status"], "setup_required")
+        self.assertIn("binding", result["hint"])
+        node, = self.api("nodes")["nodes"]
+        self.assertTrue(node["managed"])
+        self.assertEqual(node["max_concurrency"], 3)
+        self.assertEqual(node["status"], "offline")
+
+    def request(self, path, cookie="", method="GET", admin=False, status=200):
+        conn = HTTPConnection(urlsplit(self.url).netloc, timeout=3)
+        self.addCleanup(conn.close)
+        headers = {"Cookie": cookie}
+        if admin:
+            headers["Authorization"] = "Bearer offline-test"
+        conn.request(method, path, headers=headers)
+        response = conn.getresponse()
+        body = response.read().decode()
+        self.assertEqual(response.status, status, path)
+        return response.headers, body
+
+    def test_github_login(self):
+        self.enterContext(patch.dict(os.environ, GITHUB_CLIENT_ID="client", GITHUB_CLIENT_SECRET="test",
+                                     ALLOWED_GITHUB_USERS="Sam, Jo"))
+        self.assertIn("Sign in with GitHub", self.request("/")[1])
+        self.assertFalse(auth.verify_session(auth.sign_session("jo", 1)))
+        self.assertFalse(auth.verify_session(auth.sign_session("jo") + "x"))
+        self.assertTrue(auth.verify_session(auth.sign_session("JO")))
+        self.request("/api/state", status=401)
+        self.request("/api/state", admin=True)
+        for user, status in [("other", 403), ("sam", 302)]:
+            headers, _ = self.request("/auth/github/login", status=302)
+            state = parse_qs(urlsplit(headers["Location"]).query)["state"][0]
+            callback = "/auth/github/callback?code=test&state=" + state
+            self.request(callback, status=403)
+            with patch.object(auth, "exchange", return_value={"access_token": secrets.token_hex()}), \
+                    patch("agent_foreman.fleet.request_json", return_value={"login": user}):
+                headers, _ = self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)
+        cookie = headers["Set-Cookie"]
+        self.assertIn("HttpOnly; Secure; SameSite=Lax", cookie)
+        session = cookie.split(";")[0]
+        self.assertEqual(json.loads(self.request("/api/auth/me", session)[1])["login"], "sam")
+        self.assertTrue(json.loads(self.request("/api/github/status", session)[1])["connected"])
+        self.assertIn("Max-Age=0", self.request("/auth/logout", session, "POST")[0]["Set-Cookie"])
+
+    def test_openrouter_pkce(self):
+        key, received = secrets.token_hex(), {}
+
+        class Exchange(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"key": key}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        mock = serve(self, ThreadingHTTPServer(("127.0.0.1", 0), Exchange))
+        self.enterContext(patch.object(auth, "OPENROUTER_KEYS", mock))
+        headers, _ = self.request("/api/openrouter/oauth/start", admin=True, status=302)
+        params = parse_qs(urlsplit(headers["Location"]).query)
+        self.assertEqual(params["code_challenge_method"], ["S256"])
+        callback = urlsplit(params["callback_url"][0])
+        url = callback.path + "?" + callback.query + "&code=test"
+        cookie = headers["Set-Cookie"].split(";")[0]
+        self.request(url, status=403)
+        self.request(url.replace("state=", "state=x"), cookie, status=403)
+        headers, body = self.request(url, cookie, status=302)
+        self.assertEqual(headers["Location"], "/#settings")
+        self.assertNotIn(key, body)
+        self.request(url, cookie, status=403)
+        digest = hashlib.sha256(received["code_verifier"].encode()).digest()
+        self.assertEqual(params["code_challenge"], [base64.urlsafe_b64encode(digest).decode().rstrip("=")])
+        self.assertEqual(self.api("openrouter/status"), {"connected": True, "key_masked": "sk-or-****"})
+        for path in ("state", "config", "openrouter/status"):
+            self.assertNotIn(key, json.dumps(self.api(path)))
+        self.api("openrouter/disconnect", {})
+        self.assertFalse(self.api("openrouter/status")["connected"])
+
+
+class DisplayTests(unittest.TestCase):
+    def test_countdown(self):
+        now = datetime(2026, 12, 22, 0, 58, tzinfo=timezone.utc)
+        for delta, expected in [(timedelta(days=4, hours=16), "4d 16h left · resets Dec 26, 4:58 PM"),
+                                (timedelta(hours=14, minutes=22), "14h 22m left · resets Dec 22, 3:20 PM"),
+                                (timedelta(seconds=-1), "Reset due")]:
+            self.assertEqual(format_quota_reset((now + delta).isoformat(), now), expected)
+        self.assertEqual(format_quota_reset("tomorrow", now), "tomorrow")
+
+    def test_dashboard(self):
+        for item in ("Project Switcher", "+ New Project", ".track", ".fill", "% quota remaining",
+                     "formatQuotaReset", "Add Cloudflare Container Worker", "Containers are ephemeral",
+                     "Sign in with GitHub", "Sign in with OpenRouter", "claude login"):
+            self.assertIn(item, HTML)
+        self.assertNotIn("'progress'", HTML)
