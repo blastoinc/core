@@ -3,6 +3,12 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
   "observability": {"enabled": true},
+  // Optional storage bindings. Replace example IDs and uncomment the desired lines.
+  // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
+  // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
+  // Hyperdrive also requires changing main to hyperdrive/index.js and installing its dependencies.
+  // "compatibility_flags": ["nodejs_compat"],
+  // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
   // Optional Cloudflare Containers. Uncomment all three entries together.
   // "containers": [{"class_name": "ContainerWorker", "image": "./container/Dockerfile", "image_build_context": "..", "max_instances": 5}],
   "durable_objects": {"bindings": [
