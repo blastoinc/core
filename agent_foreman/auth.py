@@ -11,7 +11,7 @@ import urllib.request
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, quote, urlencode
 
-from .connections import CATALOG, OAUTH_REASON, account_options, oauth_client
+from .connections import CATALOG, OAUTH_REASON, account_options, oauth_client, oauth_tokens
 from .models import _check_name
 
 
@@ -207,6 +207,8 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
         params = dict(client_id=client_id, response_type="code", redirect_uri=callback)
         if oauth["scope"]:
             params["scope"] = oauth["scope"]
+        if provider == "gcp":
+            params.update(access_type="offline", prompt="consent")  # ask Google for a refresh token
         if style == "basic":
             params["owner"] = "user"
         verifier = None
@@ -233,7 +235,7 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
         result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
                           basic=f"{client_id}:{secret}" if style == "basic" else None)
         store.create(dict(provider=provider, auth_mode="oauth", **pending["options"],
-                          env={oauth["env_var"]: result["access_token"]}))
+                          env={oauth["env_var"]: result["access_token"]}, oauth=oauth_tokens(result)))
     except (OSError, ValueError, KeyError, TypeError):
         # Persist consumption of state even when the upstream exchange fails.
         return 400, {"error": "Could not connect account"}, clear

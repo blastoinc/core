@@ -350,3 +350,32 @@ print(os.environ['VENDOR_KEY'], file=sys.stderr)
         log = (worker.runner.state.job_dir("test") / "1-codex.log").read_text()
         self.assertNotIn(value, log)
         self.assertEqual(log.count("[REDACTED]"), 2)
+
+
+class OAuthRefreshTests(ConnectionsTests):
+    def test_region_is_not_treated_as_secret(self):
+        from agent_foreman.providers.base import TaskSecrets
+        store = SecretStore(self.root)
+        store.create({"provider": "aws", "env": {"AWS_ACCESS_KEY_ID": "AKIAEXAMPLEKEY",
+                     "AWS_SECRET_ACCESS_KEY": "aws-private-key", "AWS_DEFAULT_REGION": "us-east-1"}})
+        secrets = self.runner_local.local_secrets()
+        self.assertNotIn("us-east-1", secrets.values)
+        self.assertIn("aws-private-key", secrets.values)
+        self.assertEqual(store.resolve()["AWS_DEFAULT_REGION"], "us-east-1")
+
+    def test_expiring_oauth_token_is_refreshed(self):
+        import time
+        os.environ.update(FOREMAN_PUBLIC_URL="https://foreman.example.org",
+                          FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
+        store = SecretStore(self.root)
+        store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},
+                      "oauth": {"refresh_token": "gitlab-refresh", "expires_at": time.time() - 1}})
+        self.assertNotIn("gitlab-refresh", json.dumps(store.list()))
+        with patch.object(auth, "exchange", return_value={
+                "access_token": "new-gitlab-token", "refresh_token": "next-refresh", "expires_in": 7200}) as send:
+            self.assertEqual(SecretStore(self.root).resolve(), {"GITLAB_TOKEN": "new-gitlab-token"})
+        self.assertEqual(send.call_args.args[1]["grant_type"], "refresh_token")
+        saved = SecretStore(self.root)
+        self.assertEqual(saved._items[0]["oauth"]["refresh_token"], "next-refresh")
+        self.assertGreater(saved._items[0]["oauth"]["expires_at"], time.time() + 7000)
+        self.assertIn("next-refresh", saved.values())

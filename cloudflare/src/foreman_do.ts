@@ -223,8 +223,10 @@ export class ForemanState extends DurableObject<Env> {
       if (!get) this.initialize()
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
-      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
+      if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
+        if (path.startsWith("/api/github/")) await this.fleet.refreshOAuth(url.origin)
         return await this.fleet.github(url, request, body, admin)
+      }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))
@@ -235,6 +237,8 @@ export class ForemanState extends DurableObject<Env> {
           value = tid + "." + crypto.randomUUID() + crypto.randomUUID()
         Object.assign(body, { tid, value, hash: await hash(value) })
       }
+      if (path === "/api/nodes/secrets" || /^\/api\/nodes\/[\w.-]+\/claim$/.test(path))
+        await this.fleet.refreshOAuth(url.origin)
       const execute = () =>
         this.fleet.run(
           url,

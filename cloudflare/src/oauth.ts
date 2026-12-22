@@ -20,6 +20,10 @@ export async function authorize(client: Client, state: string) {
   const { id, oauth, redirect_uri } = client
   const params = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri, state })
   if (oauth.scope) params.set("scope", oauth.scope)
+  if (oauth.env_var === "CLOUDSDK_AUTH_ACCESS_TOKEN") {
+    params.set("access_type", "offline")  // ask Google for a refresh token
+    params.set("prompt", "consent")
+  }
   if (oauth.style === "basic") params.set("owner", "user")
   let verifier
   if (oauth.style === "pkce") {
@@ -45,7 +49,58 @@ export async function exchange(client: Client, code: string, verifier?: string) 
   const res = await fetch(oauth.token, {
     method: "POST", redirect: "manual", headers, body: json ? JSON.stringify(data) : new URLSearchParams(data),
   })
-  const { access_token } = await res.json<{ access_token?: string }>()
+  const result = await res.json<TokenResponse>()
+  const { access_token } = result
   if (!res.ok || typeof access_token !== "string" || !access_token.trim()) throw Error("OAuth exchange failed")
   return access_token
+}
+
+export interface TokenResponse {
+  access_token?: string
+  refresh_token?: string
+  expires_in?: number | string
+}
+
+export interface Grant {
+  access_token: string
+  refresh_token?: string
+  expires_at?: number
+}
+
+function grant(result: TokenResponse, previous?: Grant): Grant {
+  const out: Grant = { access_token: result.access_token! }
+  const refresh = typeof result.refresh_token === "string" && result.refresh_token.trim()
+    ? result.refresh_token : previous?.refresh_token
+  if (refresh) out.refresh_token = refresh
+  const seconds = Number(result.expires_in)
+  if (result.expires_in !== undefined && Number.isFinite(seconds)) out.expires_at = Date.now() / 1000 + seconds
+  else if (previous?.expires_at) out.expires_at = previous.expires_at
+  return out
+}
+
+async function tokenRequest(client: Client, data: Record<string, string>) {
+  const { id, secret, oauth } = client
+  const headers = new Headers({ Accept: "application/json", "User-Agent": "agent-foreman" })
+  if (oauth.style === "basic") headers.set("Authorization", "Basic " + btoa(id + ":" + secret))
+  else Object.assign(data, { client_id: id, client_secret: secret })
+  const json = oauth.style === "json" || oauth.style === "basic"
+  headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
+  const res = await fetch(oauth.token, {
+    method: "POST", redirect: "manual", headers, body: json ? JSON.stringify(data) : new URLSearchParams(data),
+  })
+  const result = await res.json<TokenResponse>()
+  if (!res.ok || typeof result.access_token !== "string" || !result.access_token.trim()) throw Error("OAuth exchange failed")
+  return result
+}
+
+// Full grant, including refresh token and expiry when the provider returns them.
+export async function exchangeGrant(client: Client, code: string, verifier?: string): Promise<Grant> {
+  const data: Record<string, string> = { code, redirect_uri: client.redirect_uri, grant_type: "authorization_code" }
+  if (verifier) data.code_verifier = verifier
+  return grant(await tokenRequest(client, data))
+}
+
+export async function refreshGrant(client: Client, previous: Grant): Promise<Grant> {
+  const result = await tokenRequest(client, { grant_type: "refresh_token", refresh_token: previous.refresh_token! })
+  return grant(result, previous)
 }

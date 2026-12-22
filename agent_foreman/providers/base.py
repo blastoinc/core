@@ -61,7 +61,9 @@ class TaskSecrets:
         if token := self.env.get("GITHUB_TOKEN"):
             self.env["GH_TOKEN"] = token  # gh prefers this alias over GITHUB_TOKEN
         self.prompt_snippet = prompt_snippet
-        self.values = set(known) | set(env.values()) | credential_values(os.environ)
+        from ..connections import NON_SECRET_FIELDS
+        sensitive = {v for k, v in self.env.items() if k not in NON_SECRET_FIELDS}
+        self.values = set(known) | sensitive | credential_values(os.environ)
         # A PEM file or pretty-printed JSON may arrive over multiple stdout events.
         self.values |= {line for v in self.values if "\n" in v for line in v.splitlines()}
         self.clean = make_redactor(self.values, keys=False)

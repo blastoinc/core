@@ -1,5 +1,6 @@
 import catalog from "../../agent_foreman/catalog.json"
 import type { Env } from "./index"
+import { refreshGrant, type Grant } from "./oauth"
 
 type Data = Record<string, any>
 type Fields = Record<string, string>
@@ -14,6 +15,7 @@ interface Account {
   created_at: string
   updated_at: string
   env: Fields
+  oauth?: { access_token: string; refresh_token?: string; expires_at?: number }
 }
 
 function check(ok: unknown): asserts ok {
@@ -56,7 +58,7 @@ export function publicCatalog(env: Env, origin: string, app?: Data) {
   })
 }
 
-function metadata({ env, ...account }: Account) {
+function metadata({ env, oauth, ...account }: Account) {
   const masked_preview = Object.fromEntries(Object.entries(env).map(([key, value]) =>
     [key, "****" + (value.length >= 6 ? value.slice(-4) : "")]))
   return { ...account, env_vars: Object.keys(env), masked_preview, status: "connected" }
@@ -146,6 +148,8 @@ export class Connections {
         check(!names(a).some(k => names(account).includes(k)))
       }
     }
+    if (oauth && d.oauth) account.oauth = d.oauth
+    else if (old?.oauth && auth_mode === "oauth") account.oauth = old.oauth
     if (old) this.accounts[this.accounts.indexOf(old)] = account
     else this.accounts.push(account)
     this.ensureDefaults(now)
@@ -195,6 +199,24 @@ export class Connections {
     const prompt_snippet = lines.length ? "Available environment variables (never print or commit values):\n" +
       lines.join("\n") : ""
     return this.redact({ project, connections, custom_secrets, prompt_snippet })
+  }
+
+  // Renew OAuth access tokens that expire within a minute when a refresh token exists.
+  async refresh(env: Env, origin: string, app?: Data) {
+    let changed = false
+    for (const a of this.accounts) {
+      const g = a.oauth
+      if (a.auth_mode !== "oauth" || !g?.refresh_token || (g.expires_at ?? Infinity) > Date.now() / 1000 + 60) continue
+      const client = oauthClient(env, origin, a.provider, app)
+      if (!client) continue
+      try {
+        const next: Grant = await refreshGrant(client, g)
+        a.env[client.oauth.env_var] = next.access_token
+        a.oauth = { ...next, access_token: next.access_token }
+        changed = true
+      } catch {}  // keep the stored token; the provider call reports any failure
+    }
+    return changed
   }
 
   redact<T>(data: T, keys = false): T {

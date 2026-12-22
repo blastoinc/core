@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -108,6 +109,26 @@ def _open(envelope, key):
     if not hmac.compare_digest(tag, hmac.digest(_key(key, b"mac", nonce), data, "sha256")):
         raise ValueError("Secret store authentication failed")
     return json.loads(_crypt(data, key, nonce))
+
+
+# Connection fields that identify or configure an account but are not credentials.
+NON_SECRET_FIELDS = frozenset({
+    "AWS_DEFAULT_REGION", "CLOUDFLARE_ACCOUNT_ID", "AZURE_CLIENT_ID", "AZURE_TENANT_ID",
+    "AZURE_SUBSCRIPTION_ID", "GOOGLE_CLOUD_PROJECT", "JIRA_BASE_URL", "JIRA_EMAIL", "DD_SITE",
+    "TWILIO_ACCOUNT_SID",
+})
+
+
+def oauth_tokens(result):
+    """Keep the refresh token and expiry of an OAuth grant next to its access token."""
+    info = {}
+    if isinstance(result.get("refresh_token"), str) and result["refresh_token"].strip():
+        info["refresh_token"] = result["refresh_token"]
+    try:
+        info["expires_at"] = time.time() + float(result["expires_in"])
+    except (KeyError, TypeError, ValueError):
+        pass
+    return info
 
 
 def account_options(data, fallback, previous=None):
@@ -216,8 +237,40 @@ class SecretStore:
         self.app = app
         self._save()
 
+    def refresh(self, items):
+        """Renew OAuth access tokens that expire within a minute when a refresh token exists."""
+        changed = False
+        for item in items:
+            info = item.get("oauth") or {}
+            if not info.get("refresh_token") or info.get("expires_at", float("inf")) > time.time() + 60:
+                continue
+            client = oauth_client(item["provider"], self.app)
+            if not client:
+                continue
+            client_id, secret, _ = client
+            oauth = CATALOG[item["provider"]]["oauth"]
+            style = oauth.get("style")
+            payload = dict(grant_type="refresh_token", refresh_token=info["refresh_token"])
+            if style != "basic":
+                payload.update(client_id=client_id, client_secret=secret)
+            try:
+                from .auth import exchange
+                result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
+                                  basic=f"{client_id}:{secret}" if style == "basic" else None)
+                token = result["access_token"]
+                if not isinstance(token, str) or not token.strip():
+                    continue
+            except Exception:
+                continue  # keep the stored token; the provider call reports any failure
+            item["env"][oauth["env_var"]] = token
+            item["oauth"] = {**info, **oauth_tokens(result)}
+            changed = True
+        if changed:
+            self._save()
+
     def values(self):
-        values = [v for item in self._items for v in item["env"].values()]
+        values = [v for item in self._items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
+        values += [i["oauth"]["refresh_token"] for i in self._items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(v for k, v in os.environ.items() if k in (
             "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
         ) or k.startswith("FOREMAN_OAUTH_") and k.endswith("_CLIENT_SECRET"))
@@ -252,6 +305,8 @@ class SecretStore:
         stamp = now()
         item = dict(id=prev.get("id") or secrets.token_hex(16), provider=provider, auth_mode=mode,
                     env=env, created_at=prev.get("created_at", stamp), updated_at=stamp, **options)
+        if mode == "oauth" and data.get("oauth"):
+            item["oauth"] = data["oauth"]
         for other in self._items:
             if other is old or other["provider"] == provider:
                 continue
@@ -300,10 +355,13 @@ class SecretStore:
         return list(chosen.values())
 
     def resolve(self, project="default", ids=None):
-        return {k: v for item in self._scoped(project, ids) for k, v in item["env"].items()}
+        items = self._scoped(project, ids)
+        self.refresh(items)
+        return {k: v for item in items for k, v in item["env"].items()}
 
     def github(self, project, account_id=None):
         items = self._scoped(project, [account_id] if account_id else None)
+        self.refresh(items)
         return next((i for i in items if i["provider"] == "github"), None)
 
     def context(self, project="default", selected=False):

@@ -1,6 +1,6 @@
 import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
-import { authorize, continueWithPost, exchange } from "./oauth"
+import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { taskTitle } from "./titles"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
@@ -240,6 +240,11 @@ export class Fleet {
     return new Connections(this.get("connections") ?? [], [nodeToken, ...values, this.get("gh_app")?.secret ?? ""])
   }
 
+  async refreshOAuth(origin: string) {
+    const vault = this.connections()
+    if (await vault.refresh(this.env, origin, this.get("gh_app"))) this.saveConnections(vault)
+  }
+
   private saveConnections(vault: Connections) {
     const first = this.get("connections") === null
     this.put("connections", vault.accounts)
@@ -278,10 +283,11 @@ export class Fleet {
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
       this.put(flow, null)
-      const token = await exchange(client, url.searchParams.get("code")!, pending.verifier)
+      const grant = await exchangeGrant(client, url.searchParams.get("code")!, pending.verifier)
       // Reload after the network call so concurrent account edits survive.
       const vault = this.connections()
-      vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: token } }, undefined, true)
+      vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: grant.access_token }, oauth: grant },
+        undefined, true)
       this.saveConnections(vault)
       const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
