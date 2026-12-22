@@ -119,6 +119,17 @@ Use `?project=store` on state, events, submissions, job details and answers, or 
 
 The service task targets the primary repository. Checkout waits for service to succeed in this project. Use fleet submissions for automatic checkout selection. Standalone runs use the configured checkout and resolve dependencies in the local state directory. See [Running tasks in order](#running-tasks-in-order) for serial batches and dependency rules.
 
+#### Picking a model
+
+- **Project:** choose a provider and model in **+ New Project**, or later under **Settings → Project**. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
+- **Work:** choose them next to **Queue work**, or set `provider` and `model` on a submission or on single tasks in a JSON array.
+
+The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider, so a model alone is accepted only where a provider is inherited. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
+
+A picked provider replaces routes, `planner_provider` and `default_fallback`. If that provider sets its own `fallback_order` list, those providers may still take over, each with its own configured model. Paid rules still apply: picking an OpenRouter model that does not end in `:free` needs `allow_paid_fallback`, otherwise the job stays queued. A `command` provider needs `{model}` in its template for the model to have an effect.
+
+The choice is stored when work is queued, so changing the project model does not affect queued jobs. Jobs report what actually ran as `result_provider` and `result_model`. Upgrade workers together with the control plane, because older workers ignore the picked model.
+
 Cloudflare uses one shared Durable Object named `default`. Existing default data stays in place. Legacy sync heartbeats repopulate other projects. Before upgrading, export any queues, credentials or pending replies in older non-default Durable Objects. They are not migrated automatically.
 
 ### Browser sign-in
@@ -440,6 +451,10 @@ Entries without an `id` are numbered by position in the file: `BLASTO-001`, `SPE
 Append new tasks rather than inserting them, or set ids. If an id that already has a result
 shows up with a different prompt, the run stops instead of overwriting it.
 
+A task can pick its own provider and model, overriding the routes and the config:
+`{"id": "hard", "provider": "claude", "model": "opus", "prompt": "..."}`. For a default across the
+whole queue, set `default_providers` and that provider's `model` in the config.
+
 ### Running tasks in order
 
 To run a whole batch one task at a time, use `"serial": true` in `tasks.json` or in a
@@ -587,7 +602,7 @@ resolved against the target repository.
 | `needs_human` | Waiting for an answer | Skips it |
 | `blocked` | No provider succeeded and at least one failed with a real error | Skips it |
 
-To retry a blocked task, edit its prompt or delete its job directory. Do not run two queues
+To retry a blocked task, edit its prompt, change its `provider` or `model`, or delete its job directory. Do not run two queues
 against the same state directory at once.
 
 ## Routing and load balancing

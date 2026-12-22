@@ -21,6 +21,12 @@ def _entry(job, project, entries, local):
     stable = {k: v for k, v in job.items() if k not in PR_FIELDS}
     result = digest(json.dumps([project, stamp, stable], sort_keys=True))
     saved = entries.get(task_id)
+    if saved and saved["result"] != result and PR_FIELDS & job.keys():
+        # Entries saved before PR fields were excluded fingerprinted the entire job.
+        legacy = digest(json.dumps([project, stamp, job], sort_keys=True))
+        if saved["result"] == legacy:
+            saved = saved | {"result": result}
+            entries[task_id] = saved
     if saved and saved["result"] == result:
         return saved
     return {

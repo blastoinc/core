@@ -115,8 +115,11 @@ class OpenAICompatibleProvider(CodingProvider):
     def build_command(self, prompt):
         raise NotImplementedError("HTTP provider")
 
+    def has_credentials(self):
+        return not self.key_env or bool(os.getenv(self.key_env))
+
     def check_available(self):
-        return bool(self.config.model and (not self.key_env or os.getenv(self.key_env)))
+        return bool(self.config.model and self.has_credentials())
 
     def run_task(self, kind, prompt, cwd, **kwargs):
         return self.run(prompt, cwd, kind=kind, **kwargs)

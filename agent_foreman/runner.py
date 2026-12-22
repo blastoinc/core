@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from . import events, human, planner
-from .models import JobRecord, ProviderResult, QueueConfig, Task, _check_name, with_additions
-from .providers import ProviderRegistry
+from .models import JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, with_additions
+from .providers import CodingProvider, ProviderRegistry
 from .router import QuotaGate, TaskRouter
 
 
@@ -110,7 +110,8 @@ class TaskSchedule:
                     f"task {task.id} already has a result for a different prompt; "
                     "give the new task its own id or use another state_dir"
                 )
-            if record and record.status not in ("waiting", "running") and not changed:
+            repicked = record and record.status == "blocked" and record.pick != task.pick
+            if record and record.status not in ("waiting", "running") and not changed and not repicked:
                 continue
             unmet = set(task.depends_on) - succeeded
             if not unmet:
@@ -145,16 +146,30 @@ class QueueRunner:
         self.config = config
         self.repo = Path(config.repo).expanduser().resolve()
         self.state = StateStore(self.repo / Path(config.state_dir).expanduser())
-        registry = registry or ProviderRegistry()
-        self.providers = {n: registry.create(c) for n, c in config.providers.items()}
-        if config.control_plane and "token_env" in config.control_plane:
-            for provider in self.providers.values():
-                provider.control_token_env = config.control_plane["token_env"]
+        self._registry = registry or ProviderRegistry()
+        self.providers = {n: self._create(c) for n, c in config.providers.items()}
         self.router = TaskRouter(config, quota_gate)
         # A remote cap can grow during a run, up to available provider capacity.
         capacity = sum(p.max_concurrency for p in config.providers.values())
         self.pool_size = max(config.max_jobs, capacity) if config.control_plane else config.max_jobs
         self._git_lock = threading.Lock()  # worktree add/remove touch shared metadata
+
+    def _create(self, config: ProviderConfig) -> CodingProvider:
+        provider = self._registry.create(config)
+        plane = self.config.control_plane
+        if plane and "token_env" in plane:
+            provider.control_token_env = plane["token_env"]
+        return provider
+
+    def _provider(self, name: str, task: Task) -> CodingProvider:
+        config = self.config.resolve(name, task)
+        return self.providers[name] if config is self.config.providers[name] else self._create(config)
+
+    def check(self, tasks: list[Task]) -> None:
+        """Reject tasks that pick a provider missing from the config."""
+        for task in tasks:
+            if task.provider and task.provider not in self.config.providers:
+                raise ValueError(f"task {task.id}: unknown provider {task.provider}")
 
     def pending(self, tasks: list[Task], limit: int | None = None) -> list[Task]:
         """Return only tasks that can start now."""
@@ -164,6 +179,7 @@ class QueueRunner:
         self, tasks: list[Task], limit: int | None = None, *, fresh: bool = False
     ) -> list[tuple[Task, list[str]]]:
         """Preview reachable tasks in dependency order, assuming their prerequisites succeed."""
+        self.check(tasks)
         router = TaskRouter(self.config)
         schedule = TaskSchedule(tasks, None if fresh else self.state, limit)
         plan = []
@@ -188,11 +204,13 @@ class QueueRunner:
                 JobRecord.from_task(
                     task,
                     provider=chain[0] if chain else None,
-                    model=self.config.providers[chain[0]].model if chain else None,
+                    model=self.config.resolve(chain[0], task).model if chain else None,
+                    pick=task.pick,
                 )
                 for task, chain in self.plan(tasks, limit)
             ]
 
+        self.check(tasks)
         stop = self.state.root / "STOP"
         if stop.exists():
             return []
@@ -228,17 +246,17 @@ class QueueRunner:
                 raise
 
     def run_task(
-        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None, *, provider: str | None = None
+        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None
     ) -> JobRecord:
         """Run one task to completion, starting with a provider slot from reserve() if given."""
-        record = JobRecord.from_task(task, base_sha=sha)
+        record = JobRecord.from_task(task, base_sha=sha, pick=task.pick)
         previous = self.state.load(task.id)
         if previous and previous.prompt == task.prompt:
             record.human_question = previous.human_question
             record.human_answer = previous.human_answer
         tried: list[str] = []
         try:
-            while name := self.router.acquire(task, tried, cancel, reserved, provider=provider):
+            while name := self.router.acquire(task, tried, cancel, reserved):
                 reserved = None
                 tried.append(name)
                 try:
@@ -288,7 +306,7 @@ class QueueRunner:
         self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event
     ) -> ProviderResult:
         """Run one provider in a fresh worktree and add the outcome to the record."""
-        provider = self.providers[name]
+        provider = self._provider(name, task)
         job_dir = self.state.job_dir(task.id)
         record.provider = name
         record.status = "running"
@@ -351,7 +369,7 @@ class QueueRunner:
                         dst.write_text(output, encoding="utf-8")
                     record.report_path = str(dst)
                 elif task.kind == "plan":
-                    planner.write_tasks(output, job_dir / "tasks.json")
+                    self.check(planner.write_tasks(output, job_dir / "tasks.json"))
                 else:
                     self._capture(worktree, sha, job_dir / "change.patch", record)
                     if record.patch_path:

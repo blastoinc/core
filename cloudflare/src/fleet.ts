@@ -33,10 +33,24 @@ const safe = (x: unknown) =>
   typeof x === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(x) && !(x in Object.prototype)
 const repository = (v: unknown) => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v) &&
   !v.includes("..") && !v.split("/").includes(".")
+// A model name only means something to one provider. No leading dash, so a CLI cannot read it as an option.
+const validPick = (provider: unknown, model: unknown) =>
+  (provider === null || safe(provider)) &&
+  (model === null || (provider !== null && typeof model === "string" && model.length <= 200 && /^[^\s-]\S*$/.test(model)))
+// The most specific level that names a provider wins. A more specific level may name only a model.
+function resolvePick(...levels: Data[]) {
+  let model: string | null = null
+  for (const level of levels) {
+    model ||= level.model || null
+    if (level.provider) return { provider: level.provider, model }
+  }
+  return { provider: null, model }
+}
 function project(
-  { id, name, repos, primary_repo, tasks_url = null, max_active_tasks = null }: Data,
+  { id, name, repos, primary_repo, tasks_url = null, max_active_tasks = null, provider = null, model = null }: Data,
   created_at = new Date().toISOString(),
 ) {
+  valid(validPick(provider, model))
   valid(max_active_tasks === null || positive(max_active_tasks))
   valid(safe(id) && typeof name === "string" && name.trim() && Array.isArray(repos) && repos.every(repository))
   primary_repo ??= repos[0] ?? null
@@ -45,7 +59,7 @@ function project(
     const url = new URL(tasks_url)
     valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
   }
-  return { id, name, repos, primary_repo, tasks_url, max_active_tasks, created_at }
+  return { id, name, repos, primary_repo, tasks_url, max_active_tasks, created_at, provider, model }
 }
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0
 const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
@@ -505,7 +519,7 @@ export class Fleet {
     const { s } = this.read()
     if (!s.projects?.[id]) {
       s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
-        max_active_tasks: null }
+        max_active_tasks: null, provider: null, model: null }
       s.queues[id] = {}
       this.write(JSON.stringify(s))
     }
@@ -587,8 +601,10 @@ export class Fleet {
     } else if (!admin) return fail(401)
     const { projects, queues } = s
     const pid = url.searchParams.get("project") || d.project || "default"
+    const known = (provider: any) => !provider || Object.hasOwn(c.providers, provider)
     if (path === "/api/projects" && method === "POST") {
       const p = project(d)
+      valid(known(p.provider))
       if (projects[p.id]) return fail(409)
       projects[p.id] = p
       queues[p.id] = {}
@@ -597,17 +613,27 @@ export class Fleet {
     const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
     if (update && method === "PUT") {
       const id = update[1]
-      valid(safe(id) && projects[id] && Object.keys(d).every(k =>
-        ["name","repos","primary_repo","tasks_url","max_active_tasks"].includes(k)))
+      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url","max_active_tasks","provider","model"].includes(k)))
+      valid(known(d.provider))
       return json(projects[id] = project({ ...projects[id], ...d }, projects[id].created_at))
     }
     valid(safe(pid) && projects[pid])
     if (path === "/api/projects" && method === "GET")
-      return json({ projects: Object.values(projects), active_project: pid })
+      return json({
+        projects: Object.values(projects),
+        active_project: pid,
+        providers: Object.fromEntries(Object.entries<Data>(c.providers).map(([n, p]) =>
+          [n, { type: p.type ?? n, model: p.model ?? null }])),
+      })
     const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs)
     if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d)
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
     for (const j of all) {
+      // Older completions stored the attempted model in the task's model field.
+      if (j.model && !("result_model" in j) && ("result_provider" in j || !j.provider)) {
+        j.result_model = j.model
+        j.model = null
+      }
       j.title ||= taskTitle(j.prompt ?? "", j.task_id)
       if (j.lease_expires_at <= now) release(j)
       // Automatically published PRs are stored as pr_url; treat them as the linked PR.
@@ -708,7 +734,7 @@ export class Fleet {
       })
     }
     if (path === "/api/tasks/submit") {
-      valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
+      valid(strings(d.labels ?? []) && known(d.provider))
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       const task_ids: string[] = []
@@ -732,6 +758,8 @@ export class Fleet {
             (role === null || typeof role === "string"),
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
+        const { provider, model } = resolvePick(raw, d, projects[pid])
+        valid(validPick(provider, model) && known(provider))
         valid((repo === null || repository(repo)) && (!projects[pid].repos.length || projects[pid].repos.includes(repo)))
         valid(Array.isArray(dependencies) && dependencies.every(safe))
         if (jobs[id]) return fail(409)
@@ -750,7 +778,7 @@ export class Fleet {
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
-          provider: d.provider,
+          provider, model,
           repo, depends_on: [...depends_on], project: pid,
         }
         task_ids.push(id)
@@ -779,10 +807,11 @@ export class Fleet {
         repo,
         labels = [],
         providers,
+        requires_model = [],
         max_concurrency = 1,
         provider_metrics = {},
       } = d
-      valid(strings(providers) && strings(labels) && positive(max_concurrency))
+      valid(strings(providers) && strings(requires_model) && strings(labels) && positive(max_concurrency))
       entry.node_id = name
       nodes[name] = {
         node_id: name,
@@ -792,6 +821,7 @@ export class Fleet {
         repo,
         labels,
         providers,
+        requires_model,
         max_concurrency,
         provider_metrics,
         last_heartbeat: now,
@@ -847,8 +877,12 @@ export class Fleet {
             }
           }
           if (!pool.some((name) => {
-            const p = c.providers[name], type = p.type ?? name
-            const paid = p.cost ? p.cost === "paid" : type === "openai_compatible" ||
+            const p = c.providers[name]
+            if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
+            const type = p.type ?? name
+            // A picked OpenRouter model decides whether the job is billed.
+            const picked = type === "openrouter" && j.provider === name && j.model
+            const paid = picked ? !picked.endsWith(":free") : p.cost ? p.cost === "paid" : type === "openai_compatible" ||
               (type === "openrouter" && !p.model?.endsWith(":free"))
             return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
               n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
@@ -870,11 +904,11 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
-    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s model".split(
-      " ",
-    ))
+    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s".split(" "))
       if (k in d) job[k] = d[k]
+    // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider
+    job.result_model = d.model ?? null
     if (job.pr_url && !job.pr) Object.assign(job, { pr: job.pr_url, merge_status: job.merge_status ?? "open" })
     ensureReview(job)
     release(job)

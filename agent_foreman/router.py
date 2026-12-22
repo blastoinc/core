@@ -73,12 +73,16 @@ class TaskRouter:
         self._credit: dict[tuple[str, ...], dict[str, float]] = {}  # weighted state per pool
 
     def match(self, task: Task) -> RouteRule:
+        if task.provider:
+            return RouteRule([task.provider])
         if task.kind == "plan" and self.config.planner_provider:
             return RouteRule([self.config.planner_provider])
         return next((r for r in self.config.routes if r.matches(task)), self.config.default_rule)
 
-    def _tiers(self, rule):
+    def _tiers(self, rule, task):
         providers = self.config.providers
+        if task.provider and task.provider not in providers:
+            return []
         fallback = list(rule.fallback)
         for name in rule.providers:
             order = providers[name].fallback_order
@@ -86,9 +90,9 @@ class TaskRouter:
                 fallback.extend(order)
         groups = {}
         for i, name in enumerate(dict.fromkeys([*rule.providers, *fallback])):
-            spec = providers[name]
+            spec = self.config.resolve(name, task)
             paid = spec.cost == "paid"
-            if not self.config.permits(name):
+            if not self.config.permits(name, task):
                 continue
             rank = spec.fallback_order if isinstance(spec.fallback_order, int) else 0
             secondary = name not in rule.providers
@@ -99,7 +103,7 @@ class TaskRouter:
     def preview(self, task: Task) -> list[str]:
         """Return the expected provider order, ignoring caps, cooldowns and the gate."""
         rule = self.match(task)
-        tiers = self._tiers(rule)
+        tiers = self._tiers(rule, task)
         if not tiers:
             return []
         with self._cond:
@@ -112,8 +116,6 @@ class TaskRouter:
         exclude: Collection[str] = (),
         cancel: threading.Event | None = None,
         reserved: str | None = None,
-        *,
-        provider: str | None = None,
     ) -> str | None:
         """Reserve a slot on the next eligible provider, waiting while it is busy.
 
@@ -121,7 +123,7 @@ class TaskRouter:
         name must be passed to release(), with the task's stream if streams are capped.
         A slot already taken with reserve() is tried first.
         """
-        rule = RouteRule([provider]) if provider else self.match(task)
+        rule = self.match(task)
         skip = set(exclude)
         name = reserved
         while True:
@@ -129,7 +131,7 @@ class TaskRouter:
                 while name is None:
                     if cancel is not None and cancel.is_set():
                         return None
-                    tier = self._eligible_tier(rule, skip)
+                    tier = self._eligible_tier(rule, task, skip)
                     if not tier:
                         return None
                     name = self._take(rule, tier, task.stream)
@@ -149,13 +151,14 @@ class TaskRouter:
         """Take a slot that is free right now, without waiting or asking the gate."""
         rule = self.match(task)
         with self._cond:
-            return self._take(rule, self._eligible_tier(rule, set()), task.stream)
+            return self._take(rule, self._eligible_tier(rule, task, set()), task.stream)
 
     def cooldown(self, task: Task) -> float:
         """Return the seconds until some provider for task is out of cooldown."""
         rule = self.match(task)
         with self._cond:
-            until = min((self.states[p].unavailable_until for tier in self._tiers(rule) for p in tier), default=0)
+            names = [p for tier in self._tiers(rule, task) for p in tier]
+            until = min((self.states[p].unavailable_until for p in names), default=0)
         return max(0.0, until - time.monotonic())
 
     def release(self, name: str, stream: str | None = None) -> None:
@@ -185,9 +188,9 @@ class TaskRouter:
                 state.unavailable_until = max(state.unavailable_until, time.monotonic() + delay)
             self._cond.notify_all()
 
-    def _eligible_tier(self, rule: RouteRule, skip: set[str]) -> list[str]:
+    def _eligible_tier(self, rule: RouteRule, task: Task, skip: set[str]) -> list[str]:
         now = time.monotonic()
-        for tier in self._tiers(rule):
+        for tier in self._tiers(rule, task):
             if names := [p for p in tier if p not in skip and self.states[p].unavailable_until <= now]:
                 return names
         return []
@@ -209,7 +212,7 @@ class TaskRouter:
         if self._gate is None:
             return True
         try:
-            return bool(self._gate(self.config.providers[name], task))
+            return bool(self._gate(self.config.resolve(name, task), task))
         except Exception:  # noqa: BLE001 - custom gates must fail closed
             return False
 
