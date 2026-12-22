@@ -223,7 +223,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     current = fleet.authorize(authorization, cookies, assertion, self.command, path,
                                               self.headers.get("X-Foreman-MFA", ""), uid)
-                    if not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
+                    origin = self.headers.get("Origin")
+                    if not authorization.startswith("Bearer ") and (origin != base if path != "/api/update" else (origin is not None and origin != base)):
                         raise trust.Reject("forbidden")
                     bound = caller.user.get("token_surface") if caller.kind == "token" else None
                     if bound:

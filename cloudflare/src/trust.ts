@@ -220,6 +220,7 @@ export class Trust {
         if (key in preview.body) preview.body[key] = "[REDACTED]"
     const result: Data = { action, risk_tier: risk, decision: "allow", preview,
       side_effects: external ? ["external_action"] : risk === "read" ? [] : ["write"], headroom: this.usage(ctx).headroom }
+    let approval: Data | undefined
     try {
       check(!this.paused(ctx), "paused")
       if (["model.infer", "jobs.run"].includes(action))
@@ -231,7 +232,7 @@ export class Trust {
         const lease = this.lease(prepared.digest, ctx, [action.replace(".", ":")])
         this.origin = surface(this.origin, lease.surface)
       }
-      let approval = find(this.rows("approvals"), data.approval_id)
+      approval = find(this.rows("approvals"), data.approval_id)
       if (data.approval_id != null) {
         check(approval && approval.status === "approved" && approval.binding === prepared.binding &&
           approval.risk_tier === risk, "approval_invalid")
