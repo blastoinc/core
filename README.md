@@ -227,6 +227,32 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 **AI Usage & Load** shows remaining quota in green at 40% or more, amber from 15% to below 40%, and red below 15%. Report an ISO timestamp with a timezone in `quota_reset_at` for a live countdown in days and hours, or hours and minutes inside one day. Other text is displayed as supplied. The separate active bar shows occupied concurrency slots.
 
+### Source control across products
+
+In **Settings → Connections & Secrets**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, paste a repository URL or select a provider and enter `blastoinc/core`. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
+
+Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
+
+Use the following routes under `/api/vcs/`. Pass `project` and either `repo` with optional `provider`, or a bound `product`. GET takes query parameters and writes take JSON. Lists return the provider's first page as an array of native records.
+
+| Route | Operations |
+| --- | --- |
+| `providers` | GET supported providers and products |
+| `bindings` | GET bindings, POST a product and repository, or DELETE by product |
+| `prs` | GET pull requests or POST with `title`, `head`, `base` and optional `body` |
+| `prs/{number}` | GET details |
+| `prs/{number}/reviews` | GET reviews or POST an `event` of `APPROVE`, `REQUEST_CHANGES` or `COMMENT`. Bitbucket exposes participant decisions. Send review text separately as a comment. |
+| `prs/{number}/comments` | GET comments or POST a `body` |
+| `prs/{number}/merge-status` | GET a read-only verdict and provider details. A null verdict means unknown. |
+| `prs/{number}/merge` | POST explicitly with `method` of `merge`, `squash` or `rebase`. GitHub and Origin accept an optional head `sha`. Bitbucket maps rebase to fast-forward. |
+| `actions` | GET runs |
+| `actions/trigger` | POST `ref` and `workflow`. Omit workflow for the default Bitbucket pipeline. |
+| `actions/{id}/steps` | GET pipeline steps or workflow jobs |
+| `actions/{id}/steps/{step}` | GET a Bitbucket step or POST to its `/trigger` subpath to resume it |
+| `actions/{id}/cancel` | POST to cancel the entire run |
+
+Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cursor.com/v1`. The adapter appends `/origin/repos/{owner}/{repo}` and assumes GitHub-style Actions routes under that path. Confirm Actions support and allowed merge methods on your Origin deployment. Origin may merge parent PRs in a stack. The dashboard requests confirmation before merging and never enables automatic merging.
+
 ### GitHub and the dashboard
 
 Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. In **Settings → Project** choose the account used to browse repositories, list PRs and confirm merges. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.

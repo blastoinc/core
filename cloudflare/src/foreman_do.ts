@@ -279,6 +279,10 @@ export class ForemanState extends DurableObject<Env> {
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
       const prefix = pid === "default" ? "" : pid + "/"
+      if (path.startsWith("/api/vcs/")) {
+        if (post) await this.fleet.refreshOAuth(url.origin)
+        return await this.fleet.vcs(url, request.method, body, pid)
+      }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
         return await this.fleet.github(url, request, body, admin)

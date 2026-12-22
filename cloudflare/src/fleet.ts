@@ -1,3 +1,4 @@
+import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
@@ -352,6 +353,46 @@ export class Fleet {
     this.put("gh_flow", { state, expires: Date.now() + 600000 })
     const params = new URLSearchParams({ client_id: id, state, redirect_uri: url.origin + "/auth/github/callback" })
     return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
+  }
+
+  async vcs(url: URL, method: string, body: Data, pid: string) {
+    const project = this.read().s.projects[pid]
+    valid(safe(pid) && project)
+    const path = url.pathname.slice(9)
+    const d: Data = { ...Object.fromEntries(url.searchParams), ...body }
+    const key = "vcs:" + pid
+    const bindings = this.get(key) ?? {}
+    if (path === "providers" && method === "GET")
+      return json({
+        providers: vcs.providers, products: vcs.products, api_version: "2026-12",
+        capabilities: {
+          vcs_providers: vcs.providers, actions: true, pulls: true, reviews: true,
+          merge_management: true, cross_product_bindings: true,
+        },
+      })
+    if (d.product !== undefined) valid(vcs.products.includes(d.product))
+    if (path === "bindings") {
+      if (method === "GET") return json(bindings)
+      valid(d.product && ["POST", "DELETE"].includes(method))
+      if (method === "DELETE") {
+        delete bindings[d.product]
+        this.put(key, bindings)
+        return json(bindings)
+      }
+    }
+    const target = d.repo === undefined ? bindings[d.product] : vcs.repository(d.repo, d.provider)
+    valid(target && (!project.repos.length || project.repos.includes(target.repo)))
+    if (path === "bindings") {
+      bindings[d.product] = target
+      this.put(key, bindings)
+      return json(bindings)
+    }
+    const vault = this.connections()
+    const account = vault.vcs(pid, target.provider, d.account_id)
+    if (!account) return fail(403)
+    const token = account.env[target.provider.toUpperCase() + "_TOKEN"]
+    return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d,
+      this.env.ORIGIN_API_URL)))
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean) {
@@ -771,7 +812,7 @@ export class Fleet {
       const node = nodes[name] = { node_id: name, managed: true, kind: "container", max_concurrency,
         labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
       if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
-        hint: "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker." })
+        hint: "Enable the Cloudflare container binding to launch this Blasto worker." })
       tokens[d.tid] = { hash: d.hash, node_id: name }
       return json({ node, status: "starting" })
     }
@@ -785,7 +826,7 @@ export class Fleet {
       return json({
         token_id: d.tid,
         token: d.value,
-        join_command: "agent-foreman worker --control-plane '" + base + "' --token " + d.value + " --execute",
+        join_command: "blasto worker --control-plane '" + base + "' --token " + d.value + " --execute",
       })
     }
     if (path === "/api/tasks/submit") {

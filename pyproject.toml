@@ -14,6 +14,7 @@ authors = [{ name = "Chris Muench" }]
 dependencies = ["cryptography>=41"]
 
 [project.scripts]
+blasto = "agent_foreman.cli:main"
 agent-foreman = "agent_foreman.cli:main"
 
 [tool.setuptools.packages.find]

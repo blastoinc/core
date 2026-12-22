@@ -640,6 +640,11 @@ class Fleet:
                 # Only automatic routing uses voice models, and older workers reject settings they do not know.
                 cfg = {k: v for k, v in cfg.items() if k != "voice_models"}
             return {"config": cfg, "config_version": s["config_version"]}
+
+        if path.startswith("/api/vcs/"):
+            from .control_plane import vcs_request
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            return vcs_request(s, store, project, method, path[9:], params | data)
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
@@ -755,7 +760,7 @@ class Fleet:
                                labels=strings(data.get("labels", [])), providers=providers,
                                repo=project["primary_repo"], max_concurrency=capacity)
             return {"node": nodes[name], "status": "setup_required",
-                    "hint": "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker."}
+                    "hint": "Enable the Cloudflare container binding to launch this Blasto worker."}
         if path == "/api/nodes/tokens":
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)
@@ -763,7 +768,7 @@ class Fleet:
             return {
                 "token_id": tid,
                 "token": token,
-                "join_command": f"agent-foreman worker --control-plane {shlex.quote(base)} --token {token} --execute",
+                "join_command": f"blasto worker --control-plane {shlex.quote(base)} --token {token} --execute",
             }
         if path == "/api/tasks/submit":
             strings(data.get("labels", []))
