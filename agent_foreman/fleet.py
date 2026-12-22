@@ -208,6 +208,11 @@ def release(job):
         job["status"] = "waiting"
 
 
+def is_admin_token(auth):
+    admin = os.getenv("FOREMAN_API_TOKEN", "")
+    return bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+
+
 class Fleet:
     def __init__(self, root, ttl=120):
         if ttl <= 0:
@@ -217,11 +222,23 @@ class Fleet:
 
     def sign_in(self, cookies):
         """Sign-in page mode for this browser, or None to open the dashboard."""
-        path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
-        state = json.loads(path.read_text()) if path.exists() else {}
+        state = self.peek()
         if browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), state):
             return None
         return browser_auth.mode(state)
+
+    def peek(self):
+        path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def authorize(self, auth, cookies, read_only):
+        """Require an administrator. An open standalone dashboard still allows reads."""
+        state = self.peek()
+        session = browser_auth.read_cookie(cookies, "foreman")
+        if is_admin_token(auth) or browser_auth.verify_session(session, state):
+            return
+        if not read_only or browser_auth.mode(state):
+            raise Denied()
 
     def handle(self, *args):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -251,7 +268,7 @@ class Fleet:
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        bearer = is_admin_token(auth)
         login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), s)
         privileged = bearer or bool(login)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):

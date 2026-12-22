@@ -31,7 +31,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
-#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
 #submit .row+.row{margin-top:10px}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
@@ -80,7 +80,7 @@ button:disabled{opacity:.55;cursor:default}
 </style>
 <header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
 <select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
-<button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
+<button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
@@ -160,7 +160,10 @@ button:disabled{opacity:.55;cursor:default}
 <select id="presetGroup" aria-label="Preset category"><option value="">All</option><option value="subscription_cli">Subscription CLI</option><option value="cloud_api">Cloud API</option><option value="self_hosted">Self-hosted</option></select>
 <input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
+<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
+<div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
+<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
 </div></div>
 <dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
@@ -218,6 +221,7 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
+  if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
   if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
   if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
@@ -690,7 +694,54 @@ async function start(){
   if(!draft.value)draft.value=current.tasks_url||''
   updateQueueButton()
   if(location.hash==='#settings')$('nav').lastElementChild.click()
+  else checkUpdate().catch(()=>{})
 }
+let release, updating=false
+async function checkUpdate(refresh){
+  release=await api('update/check'+(refresh?'?refresh=1':''))
+  const r=release, found=r.update_available
+  $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
+    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
+  $('updateHint').textContent='Update '+r.latest_version
+  $('updateHint').hidden=$('updateBadge').hidden=!found
+  $('releaseLink').hidden=!r.release_url
+  if(r.release_url)$('releaseLink').href=r.release_url
+  $('updateStart').disabled=updating||!found||!r.method
+}
+function showUpdate(s){
+  const box=$('updateStatus')
+  box.textContent=s.message+' '
+  if(s.run_url){const a=add(box,'a','View deployment');a.href=s.run_url;a.target='_blank';a.rel='noopener noreferrer'}
+  return ['running','restarting'].includes(s.state)
+}
+async function watchUpdate(){
+  if(updating)return
+  updating=$('updateStart').disabled=true
+  while(true){
+    let s
+    try{s=await api('update/status')}
+    catch{$('updateStatus').textContent='Waiting for the control plane to come back...'}
+    if(s&&!showUpdate(s)){
+      if(s.state==='succeeded')add($('updateStatus'),'button','Reload dashboard').onclick=()=>location.reload()
+      break
+    }
+    await new Promise(done=>setTimeout(done,3000))
+  }
+  updating=false
+  await checkUpdate(true)
+}
+async function updatePanel(){
+  await checkUpdate()
+  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+}
+$('updateHint').onclick=e=>{e.preventDefault();$('nav').lastElementChild.click()}
+$('updateCheck').onclick=()=>checkUpdate(true)
+$('updateStart').onclick=async()=>{
+  if(!confirm('Update the control plane to '+release.latest_version+'? It will restart.'))return
+  showUpdate(await api('update',{}))
+  await watchUpdate()
+}
+setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 async function refresh(){
   const request=++refreshId, s=await api('state')
   if(request!==refreshId||(page===2&&saving))return
@@ -906,6 +957,7 @@ $('saveProject').onclick=async()=>{
   $('projectSaved').textContent='Saved'
 }
 async function settings(){
+  updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
   $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''

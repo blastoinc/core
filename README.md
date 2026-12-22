@@ -449,6 +449,37 @@ current Python interpreter's pip to upgrade from Git. Use a trusted ref and rest
 running processes afterward. GitHub API requests support `GITHUB_TOKEN` or `GH_TOKEN`.
 Configure Git credentials separately for private clones.
 
+### Update the control plane from the dashboard
+
+The header shows a badge when a newer [GitHub Release](https://github.com/blasto333/agent-foreman/releases)
+exists. **Settings → Control Plane** shows the running and latest versions, and
+**Update Control Plane** installs the release and follows its progress. Only administrators can
+start an update. Releases need plain version tags such as `v1.2.3`. Workers on other machines
+are not updated.
+
+**Python.** A Git checkout runs `git pull --ff-only` on its current branch. Other installations
+use pip to install the release tag. The dashboard restarts with the same arguments and process ID
+once the new version loads. If anything fails, the running version stays up and details go to the
+server log. Set `FOREMAN_API_TOKEN` or browser login to enable the button.
+
+**Cloudflare.** Choose one method and store its values with `npx wrangler secret put NAME`, so
+that deployments keep them:
+
+| Name | Value |
+| --- | --- |
+| `FOREMAN_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
+| `FOREMAN_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
+| `FOREMAN_UPDATE_REF` | Branch to deploy (default `main`) |
+| `FOREMAN_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `FOREMAN_UPDATE_REPO` is not set |
+
+The workflow method uses the GitHub token connected in Settings, which needs write access to
+Actions in that repository. A deploy hook reports success once the new version is running, and
+fails after 20 minutes otherwise. Both deploy **your** repository. If it is a fork or copy, sync it
+with the release first.
+
+`GET /api/update/check` returns the version comparison (cached for an hour, `?refresh=1` to skip
+the cache), `POST /api/update` starts an update and `GET /api/update/status` reports it.
+
 ## Tasks
 
 A task file mixes `[stream, prompt]` pairs and full objects:
