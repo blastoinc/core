@@ -128,6 +128,7 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 | `watch --execute` | Polls tasks locally | Also receives answers, pause/resume and concurrency changes |
 | `coordinate --execute` | Runs tasks, reviews and tests locally | Also syncs job results |
 | `answer` | Saves an answer for the next pass | Also syncs job state |
+| `append` | Adds instructions to a queued task | Also syncs job state |
 | `ui` | Serves the local dashboard on loopback | Also syncs local jobs while open |
 | `status` | Reads local job records | Same local records |
 | `update` | Checks GitHub or reinstalls via pip | Same direct GitHub access |
@@ -215,6 +216,18 @@ enters `needs_human` and releases its provider slot. Other jobs continue. An opt
 Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
+
+### Add instructions to a queued task
+
+While a task is `waiting`, select it in either dashboard and use **Append to task**, or run
+`agent-foreman append export-plan "Also cover Excel files."`. You can append several times.
+The agent, and the coordinator's reviewer, get the additions after the original prompt, which
+itself stays unchanged. Once a task has started, appending is refused (HTTP 409).
+
+The CLI and standalone dashboard need a job record, which exists once a run or watch cycle has
+queued the task. Before that, edit the task list. With legacy watch sync, text reaches the
+worker on its next sync. If the task started first, its activity log says the text was not added.
+Upgrade workers along with the control plane, because older ones ignore appended instructions.
 
 ## Coordinator
 
@@ -310,7 +323,8 @@ Use it only for data you can share with the deployment. Sync uses standard proxy
 environment variables and backs off on failures. Local execution can continue offline.
 
 Both servers expose GET `/api/state`, `/api/jobs/:id`, `/api/events` and JSON POST
-`/api/jobs/:id/answer` with `{"answer":"CSV"}` or `/api/control` with
+`/api/jobs/:id/answer` with `{"answer":"CSV"}`, `/api/jobs/:id/append` with
+`{"text":"Also cover Excel files."}` or `/api/control` with
 `{"action":"pause"}` or `{"action":"resume"}`. The remote endpoint also accepts
 `{"action":"max_jobs","max_jobs":2}` to adjust the live scheduling cap.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands

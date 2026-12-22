@@ -204,9 +204,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                     control(runner, data["action"])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/answer", path):
                     human.answer(runner.state, match[1], data.get("answer"))
+                elif match := re.fullmatch(r"/api/jobs/([^/]+)/append", path):
+                    human.append(runner.state, match[1], data.get("text"))
                 else:
                     return self.send_error(404)
                 self.send({"ok": True})
+            except human.NotQueued as exc:
+                self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
                 self.send({"error": str(exc)}, code=400)
 
@@ -272,6 +276,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <section id="work"><main><aside><h2 id="listTitle">Workers</h2><div id="jobs"></div></aside>
 <article><h2 id="title">Select a job</h2><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <form hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
+<form hidden id="appendForm"><textarea id="appendText" required aria-label="Additional instructions" placeholder="Add instructions before this task starts"></textarea><button>Append to task</button></form>
 <h3>Live activity</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
 <section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
@@ -336,6 +341,7 @@ async function api(path,data,method=data?'POST':'GET'){
     sessionStorage.foreman=token
     if(token)return api(path,data,method)
   }
+  if(r.status===409)throw Error('Not saved. The task already started, or that name or ID is taken.')
   if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
   $('error').textContent=''
   return path==='events'?r.body:r.json()
@@ -354,7 +360,7 @@ async function inspect(id){
     lastJob=""
     $('title').textContent='No jobs here yet'
     for(const key of ['activity','artifact','promptText'])$(key).replaceChildren()
-    form.hidden=$('thinking').hidden=true
+    form.hidden=$('appendForm').hidden=$('thinking').hidden=true
     return
   }
   const j=await api('jobs/'+id)
@@ -364,7 +370,9 @@ async function inspect(id){
   lastJob=serialized
   $('title').textContent=[id,j.repo,labels[j.status]||j.status].filter(Boolean).join(' · ')
   $('thinking').hidden=j.status!=='running'
-  $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt
+  $('promptText').textContent=(j.depends_on?.length?'Depends on '+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>'\n\nAdded: '+a.text).join('')
+  $('appendForm').hidden=j.status!=='waiting'
+  if($('appendForm').dataset.job!==id){$('appendForm').dataset.job=id;$('appendText').value=''}
   const log=$('activity'), open=Array.from(log.children,x=>x.open)
   log.replaceChildren()
   for(const [i,e] of (j.events||[]).entries()){
@@ -502,6 +510,14 @@ async function refresh(){
 }
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
+$('appendForm').onsubmit=async e=>{
+  e.preventDefault()
+  const id=$('appendForm').dataset.job, box=$('appendText'), text=box.value
+  box.value=''
+  try{await api('jobs/'+id+'/append',{text})}
+  catch(error){if($('appendForm').dataset.job===id)box.value=text;throw error}
+  refresh()
+}
 $('send').onclick=async()=>{
   const spec=$('spec').value.trim()
   let body={spec,kind:$('kind').value,repo}

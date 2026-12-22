@@ -448,10 +448,17 @@ export class Fleet {
         jobs: [...legacy.jobs, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
-    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer)?$/)
+    const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
     if (match && Object.hasOwn(jobs, match[1])) {
       const j = jobs[match[1]]
       if (method === "GET") return json(j)
+      if (method === "POST" && match[2] === "/append") {
+        const text = d.text.trim()
+        valid(text)
+        if (j.status !== "waiting") return fail(409)
+        j.additions = [...(j.additions ?? []), { text, added_at: new Date().toISOString() }]
+        return json({ ok: true })
+      }
       valid(method === "POST" && match[2] && j.status === "needs_human" && d.answer.trim())
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })

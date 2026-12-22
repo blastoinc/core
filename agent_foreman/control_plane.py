@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from socket import gethostname
 from urllib.parse import urlsplit
 
-from .human import answer, now
+from .events import event_sink
+from .human import answer, append, now
 from .sources import digest
 from .ui import artifacts, control, snapshot
 
@@ -71,6 +72,17 @@ class ControlPlane:
                     answer(self.runner.state, item["task_id"], item["answer"])
                 if "id" in item:
                     self.ack.append(item["id"])
+            for item in result.get("appends", []):
+                task_id = item["task_id"]
+                try:
+                    append(self.runner.state, task_id, item["text"], item["id"])
+                except ValueError as exc:  # it started before the text arrived; show that
+                    directory = self.runner.state.job_dir(task_id)
+                    if directory.is_dir():
+                        event_sink(directory, task_id, None)(
+                            "error", f"Instructions not added, {exc}: {item['text']}"
+                        )
+                self.ack.append(item["id"])
             for command in result.get("commands", []):
                 control(self.runner, command["action"], command.get("max_jobs"))
                 if "id" in command:

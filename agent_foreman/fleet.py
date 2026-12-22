@@ -22,7 +22,8 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, auth as browser_auth, events
-from .models import Project, QueueConfig, Task, _check_name, check_repo
+from .human import now as timestamp
+from .models import Project, QueueConfig, Task, _check_name, check_repo, with_additions
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 
@@ -333,11 +334,19 @@ class Fleet:
                     for j in jobs.values()
                 ],
             }
-        match = re.fullmatch(r"/api/jobs/([\w.-]+)(/answer)?", path)
+        match = re.fullmatch(r"/api/jobs/([\w.-]+)(/answer|/append)?", path)
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
                 return j
+            if method == "POST" and match[2] == "/append":
+                text = data["text"].strip()
+                if not text:
+                    raise ValueError()
+                if j["status"] != "waiting":
+                    raise Conflict()
+                j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
+                return {"ok": True}
             if method != "POST" or not match[2] or j["status"] != "needs_human" or not data["answer"].strip():
                 raise ValueError()
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
@@ -609,6 +618,7 @@ class Worker:
             from .sources import read_text
 
             task.prompt = read_text(task.prompt.strip())
+        task.prompt = with_additions(task.prompt, job.get("additions"))
         if job.get("human_answer"):
             task.prompt += (
                 "\nQuestion: "
