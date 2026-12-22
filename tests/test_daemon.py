@@ -360,6 +360,21 @@ class RolloverTests(DaemonTestCase):
         self.daemon(max_cycles=2).run()  # a restart with only the formatting changed
         self.assertEqual((self.prompts(), self.archives()), (["T1"], []))
 
+    def test_title_is_visible_during_work_and_does_not_trigger_rollover(self):
+        task = {"id": "T1", "prompt": "Fix signup. Cover invalid emails."}
+        self.source.write_text(json.dumps([task]))
+        running = []
+
+        def inspect(prompt, cwd, cancel):
+            running.append(json.loads((self.state / "jobs/T1/job.json").read_text()))
+
+        self.daemon(inspect, max_cycles=1).run()
+        self.assertEqual(running[0]["status"], "running")
+        self.assertEqual(running[0]["title"], "Fix signup")
+        self.source.write_text(json.dumps([dict(task, title="Signup validation")]))
+        self.daemon(max_cycles=1).run()
+        self.assertEqual((self.prompts(), self.archives()), ([task["prompt"]], []))
+
     def test_rollover_waits_for_unfinished_tasks_even_after_a_restart(self):
         self.tasks("T1", "T2")
         self.daemon(quota_gate=lambda p, t: t.id == "T1", max_cycles=2).run()

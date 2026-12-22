@@ -17,14 +17,14 @@ import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events
+from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
 from .human import now as timestamp
-from .models import Project, QueueConfig, Task, _check_name, check_repo, with_additions
+from .models import Project, QueueConfig, Task, _check_name, check_repo, task_title, with_additions
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -123,6 +123,14 @@ class Denied(Exception):
 
 class Conflict(Exception):
     pass
+
+
+@dataclass
+class LocalJob:
+    """Defer reading the local job, artifacts and logs until the fleet lock is released."""
+
+    task_id: str
+    reviews: dict
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -303,6 +311,8 @@ class Fleet:
             return {"projects": list(projects.values()), "active_project": pid}
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         for j in all_jobs:
+            if not j.get("title"):
+                j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
         running = [j for j in all_jobs if j["status"] == "running"]
@@ -321,6 +331,13 @@ class Fleet:
                     if repo not in project["repos"]:
                         raise ValueError()
                 return github(s, action, data, query)
+        entries = s.get("reviews", {}).get(pid, {})
+        if method == "POST" and path == "/api/review":
+            updated = reviews.update(data, pid, entries, jobs, StateStore(self.root))
+            if updated is None:
+                raise Conflict()
+            s.setdefault("reviews", {})[pid] = entries
+            return {"ok": True, "count": len(updated), "items": updated}
         if method == "GET" and path in ("/api/state", "/api/nodes"):
             listing = []
             metrics = {}
@@ -336,6 +353,7 @@ class Fleet:
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
                     | {"project": j.get("project", "default")}
+                    | ({"title": j["title"]} if j.get("project", "default") == pid else {})
                     for j in running
                     if j["node_id"] == name
                 ]
@@ -350,8 +368,10 @@ class Fleet:
                 "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,
+                "reviews": entries,
                 "jobs": [
-                    {k: v for k, v in j.items() if k not in ("events", "patch", "report", "tasks")}
+                    {k: v for k, v in reviews.present(j, pid, entries).items()
+                     if k not in ("events", "patch", "report", "tasks")}
                     for j in jobs.values()
                 ],
             }
@@ -359,7 +379,7 @@ class Fleet:
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return j
+                return reviews.present(j, pid, entries)
             if method == "POST" and match[2] == "/append":
                 text = data["text"].strip()
                 if not text:
@@ -374,6 +394,8 @@ class Fleet:
             return {"ok": True}
         if match and pid != "default":
             return 404, {}, ""
+        if match and method == "GET" and not match[2]:
+            return LocalJob(match[1], entries)
         if method != "POST":
             return None
         if path == "/api/nodes/container":
@@ -415,6 +437,7 @@ class Fleet:
                     {
                         **({"id": data["id"]} if "id" in data else {}),
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
+                        "title": data.get("title"),
                         "kind": data.get("kind", "code"),
                     }
                 ],

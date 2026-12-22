@@ -10,13 +10,13 @@ const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
 function dashboard() {
   const elements = {}
   for (const [, id] of html.matchAll(/ id="(\w+)"/g)) {
-    elements[id] = { value: "", children: [], append() {}, setAttribute(k, v) { this[k] = String(v) } }
+    elements[id] = { value: "", children: [], dataset: {}, append() {}, replaceChildren() {}, querySelector: () => ({ textContent: "" }), setAttribute(k, v) { this[k] = String(v) } }
   }
   const posts = []
   runInNewContext(script, {
-    document: {
+    document: { addEventListener() {},
       getElementById: id => elements[id], createElement: () => ({}),
-      querySelector: () => ({ querySelector() {} }), documentElement: { classList: { toggle() {} } },
+      createElementNS: () => ({ setAttribute() {}, append() {} }), querySelectorAll: () => [], querySelector: () => ({ querySelector() {}, textContent: "" }), documentElement: { classList: { toggle() {} } },
     },
     window: {}, localStorage: {}, sessionStorage: {}, matchMedia: () => ({}), setInterval() {},
     URL, URLSearchParams, location: new URL("https://dashboard.test/"),
