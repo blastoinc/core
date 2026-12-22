@@ -49,29 +49,29 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _github_token(url: str) -> str | None:
+def _github_token(url: str, scoped: str | None = None) -> str | None:
     parts = urlsplit(url)
     if parts.scheme != "https" or parts.hostname not in _GITHUB_HOSTS:
         return None
-    return (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip() or None
+    return (scoped or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip() or None
 
 
-def _request(url: str, etag: str | None = None) -> urllib.request.Request:
+def _request(url: str, etag: str | None = None, github_token: str | None = None) -> urllib.request.Request:
     request = urllib.request.Request(url)
     request.add_header("User-Agent", USER_AGENT)
     if etag:
         request.add_header("If-None-Match", etag)
-    if token := _github_token(url):
+    if token := _github_token(url, github_token):
         # Unredirected, so a redirect cannot carry the token to another host.
         request.add_unredirected_header("Authorization", f"Bearer {token}")
     return request
 
 
-def fetch(url: str, etag: str | None = None) -> tuple[str, str | None] | None:
+def fetch(url: str, etag: str | None = None, *, github_token: str | None = None) -> tuple[str, str | None] | None:
     """Return (text, etag), or None if the content still matches etag."""
     error: object
     try:
-        request = _request(normalize_url(url), etag)
+        request = _request(normalize_url(url), etag, github_token)
         with urllib.request.urlopen(request, timeout=_FETCH_TIMEOUT_S) as response:
             return response.read().decode("utf-8"), response.headers.get("ETag")
     except HTTPError as exc:
@@ -86,9 +86,9 @@ def fetch(url: str, etag: str | None = None) -> tuple[str, str | None] | None:
     raise SourceError(f"cannot fetch {display(url)}: {error}")
 
 
-def read_text(source: str | Path) -> str:
+def read_text(source: str | Path, *, github_token: str | None = None) -> str:
     if is_url(source):
-        text, _ = fetch(str(source))
+        text, _ = fetch(str(source), github_token=github_token)
         return text
     return Path(source).read_text(encoding="utf-8")
 

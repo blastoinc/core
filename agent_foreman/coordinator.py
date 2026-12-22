@@ -1,13 +1,15 @@
 """One scheduling pass. Open PRs are revisited on subsequent passes."""
 
 import json
+import os
 import re
 import subprocess
 from collections import defaultdict
 
 from . import human
-from .events import current_sink, event_sink, final_text
+from .events import event_sink, final_text
 from .models import Task, load_tasks, with_additions
+from .providers.base import execution_env
 from .runner import GitError, _git
 from .sources import digest
 
@@ -66,12 +68,16 @@ class Coordinator:
             if self.config.auto_pr or any(j.status == "review" for j in jobs):
                 self.bundle(jobs, self.runner.resolve_ref())
 
-    def command(self, argv, cwd):
-        return subprocess.run(argv, cwd=cwd, shell=isinstance(argv, str), check=True,
+    def command(self, argv, cwd, env=None):
+        token_env = (self.runner.config.control_plane or {}).get("token_env")
+        env = execution_env({**os.environ, **(env or {})}, token_env)
+        return subprocess.run(argv, cwd=cwd, env=env, shell=isinstance(argv, str), check=True,
                               capture_output=True, text=True, timeout=self.runner.config.timeout_s).stdout.strip()
 
     def gh(self, *args):
-        return self.command(["gh", "pr", *args], self.runner.repo)
+        secrets = self.runner.local_secrets()
+        env = {k: v for k, v in secrets.env.items() if k in ("GH_TOKEN", "GITHUB_TOKEN")}
+        return secrets.clean(self.command(["gh", "pr", *args], self.runner.repo, env))
 
     def review(self, job, sha):
         name = self.config.reviewer_provider
@@ -87,19 +93,14 @@ class Coordinator:
             prompt += f"\nQuestion: {job.human_question['question']}\nAnswer: {job.human_answer['answer']}"
         with self.runner._worktree(sha) as tree:
             _git(tree, "apply", "--index", job.patch_path)
-            emit = event_sink(self.state.job_dir(job.task_id), job.task_id, name)
+            secrets = self.runner.local_secrets()
+            emit = event_sink(self.state.job_dir(job.task_id), job.task_id, name, secrets.values)
             emit("status", "reviewing patch")
-            token = current_sink.set(emit)
-            try:
-                result = self.runner.providers[name].run_task(
-                    "review", prompt, tree, timeout=self.runner.config.timeout_s
-                )
-            finally:
-                current_sink.reset(token)
-            text = final_text(result.stdout)
+            result = self.runner.run_provider(self.runner.providers[name], "review", prompt, tree, emit, secrets)
+            text = secrets.clean(final_text(result.stdout))
             (self.state.job_dir(job.task_id) / "review.txt").write_text(text)
             if question := human.question(tree, text):
-                job.status, job.human_question, job.human_answer = "needs_human", question, None
+                job.status, job.human_question, job.human_answer = "needs_human", secrets.clean(question), None
                 self.state.save(job)
                 human.notify(self.runner.config.human_notify_command, job)
                 return False

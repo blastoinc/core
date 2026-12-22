@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 from . import events, human, planner
+from .connections import SecretStore
 from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, transition, with_additions
 from .providers import CodingProvider, ProviderRegistry
+from .providers.base import TaskSecrets, credential_values, execution_env
 from .router import QuotaGate, TaskRouter
 
 
@@ -29,7 +31,7 @@ class GitError(RuntimeError):
 
 
 def _git(cwd: Path, *args: str) -> bytes:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    result = subprocess.run(["git", *args], cwd=cwd, env=execution_env(os.environ), capture_output=True)
     if result.returncode:
         detail = result.stderr.decode(errors="replace").strip()
         raise GitError(f"git {args[0]} failed: {detail}")
@@ -254,6 +256,22 @@ class QueueRunner:
         config = self.config.resolve(name, task)
         return self.providers[name] if config is self.config.providers[name] else self._create(config)
 
+    def task_secrets(self, env, prompt_snippet, known) -> TaskSecrets:
+        values = set(known)
+        for provider in self.config.providers.values():
+            values.update(credential_values(provider.env))
+        token_name = (self.config.control_plane or {}).get("token_env")
+        if token_name and token_name in os.environ:
+            values.add(os.environ[token_name])
+        return TaskSecrets(env, prompt_snippet, values)
+
+    def local_secrets(self) -> TaskSecrets:
+        """A local or heartbeat-only queue has no fleet lease and uses its own vault."""
+        project = (self.config.control_plane or {}).get("project", "default")
+        store = SecretStore(self.state.root)
+        snippet = store.context(project, selected=True)["prompt_snippet"]
+        return self.task_secrets(store.resolve(project), snippet, store.values())
+
     def check(self, tasks: list[Task]) -> None:
         """Reject tasks that pick a provider missing from the config."""
         for task in tasks:
@@ -337,7 +355,8 @@ class QueueRunner:
         return record
 
     def run_task(
-        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None
+        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None,
+        *, secrets: TaskSecrets | None = None,
     ) -> JobRecord:
         """Run one task to completion, starting with a provider slot from reserve() if given."""
         record = JobRecord.from_task(task, base_sha=sha, pick=task.pick)
@@ -353,7 +372,8 @@ class QueueRunner:
                 reserved = None
                 tried.append(name)
                 try:
-                    result = self._attempt(task, name, sha, record, cancel)
+                    secrets = secrets or self.local_secrets()
+                    result = self._attempt(task, name, sha, record, cancel, secrets)
                 finally:
                     self.router.release(name, task.stream)
                 if record.status == "needs_human":
@@ -368,12 +388,12 @@ class QueueRunner:
                 self._finish_failed(record, cancel.is_set())
         except Exception as exc:  # git or filesystem failure: isolate it to this task
             record.status = "waiting" if cancel.is_set() else "blocked"
-            record.error = f"{type(exc).__name__}: {exc}"
+            record.error = (secrets or TaskSecrets({})).clean(f"{type(exc).__name__}: {exc}")
         self.state.save(record, attempt=True)
         if record.status == "deleted":
             return record
         if record.provider:
-            emit =events.event_sink(self.state.job_dir(task.id), task.id, record.provider)
+            emit = events.event_sink(self.state.job_dir(task.id), task.id, record.provider, secrets.values)
             emit("error" if record.error else "result", record.error or record.status)
         if record.status == "needs_human":
             human.notify(self.config.human_notify_command, record)
@@ -389,8 +409,29 @@ class QueueRunner:
         elif not record.attempts:
             record.error = "no eligible provider (cooldown or quota gate)"
 
+    def run_provider(self, provider, kind, prompt, worktree, emit, secrets, cancel=None):
+        """Apply the same execution and output controls to workers and reviewers."""
+        provider = provider.with_secrets(secrets)
+        available = secrets.env.keys() & provider.build_env().keys()
+        if available:
+            # A subscription-only CLI can intentionally strip its own paid API key.
+            snippet = secrets.prompt_snippet if available == secrets.env.keys() else ""
+            prompt += "\n\n" + (snippet or "Available environment variables (never print values): "
+                               + ", ".join(sorted(available)))
+        token = events.current_sink.set(emit)
+        try:
+            result = provider.run_task(kind, prompt, worktree, timeout=self.config.timeout_s, cancel=cancel)
+        except Exception as exc:  # a faulty custom provider should still fall back
+            result = ProviderResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        finally:
+            events.current_sink.reset(token)
+        result.stdout = secrets.clean(result.stdout)
+        result.stderr = secrets.clean(result.stderr)
+        result.error = secrets.clean(result.error)
+        return result
+
     def _attempt(
-        self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event
+        self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event, secrets: TaskSecrets
     ) -> ProviderResult:
         """Run one provider in a fresh worktree and add the outcome to the record."""
         route = self.router.route(task, name)
@@ -410,7 +451,7 @@ class QueueRunner:
             record.status = "waiting"
             cancel.set()
             return ProviderResult(ok=False, error="cancelled")
-        emit = events.event_sink(job_dir, task.id, name)
+        emit = events.event_sink(job_dir, task.id, name, secrets.values)
         emit("status", "running")
         if route:
             emit("status", route.reason)
@@ -422,15 +463,7 @@ class QueueRunner:
         if record.human_answer:
             prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
         with self._worktree(sha) as worktree:
-            token = events.current_sink.set(emit)
-            try:
-                result = provider.run_task(
-                    task.kind, prompt, worktree, timeout=self.config.timeout_s, cancel=cancel
-                )
-            except Exception as exc:  # a faulty custom provider should still fall back
-                result = ProviderResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-            finally:
-                events.current_sink.reset(token)
+            result = self.run_provider(provider, task.kind, prompt, worktree, emit, secrets, cancel)
             record.status = "waiting"
             if cancel.is_set():
                 return ProviderResult(ok=False, error="cancelled")
@@ -457,23 +490,23 @@ class QueueRunner:
             log_path.write_text(log, encoding="utf-8")
             output = result.stdout
             if provider.config.options.get("stream_json"):
-                output = events.final_text(output)
+                output = secrets.clean(events.final_text(output))
             if not cancel.is_set() and (question := human.question(worktree, output)):
                 record.status = "needs_human"
-                record.human_question = question
+                record.human_question = secrets.clean(question)
                 record.human_answer = record.error = None
             elif result.ok:
                 if task.kind == "research":
                     src, dst = worktree / "report.md", job_dir / "report.md"
                     if src.is_file() and not src.is_symlink():
-                        dst.write_bytes(src.read_bytes())
+                        dst.write_text(secrets.clean(src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
                     else:
                         dst.write_text(output, encoding="utf-8")
                     record.report_path = str(dst)
                 elif task.kind == "plan":
                     self.check(planner.write_tasks(output, job_dir / "tasks.json"))
                 else:
-                    self._capture(worktree, sha, job_dir / "change.patch", record)
+                    self._capture(worktree, sha, job_dir / "change.patch", record, secrets)
                     if record.patch_path:
                         emit("diff", "change.patch", {"files": record.changed_files})
             else:
@@ -495,17 +528,22 @@ class QueueRunner:
                     subprocess.run(
                         ["git", "worktree", "remove", "--force", str(path)],
                         cwd=self.repo,
+                        env=execution_env(os.environ),
                         capture_output=True,
                     )
 
     @staticmethod
-    def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord) -> None:
+    def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord, secrets: TaskSecrets) -> None:
         """Save everything that differs from sha, including commits the agent made."""
         _git(worktree, "add", "--all")
         # Plumbing, so user settings such as diff.noprefix cannot alter the patch.
         diff = ("diff-index", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames")
         names = _git(worktree, *diff, "--name-only", "-z", sha)
-        record.changed_files = [os.fsdecode(n) for n in names.split(b"\0") if n]
-        if record.changed_files:
-            patch_path.write_bytes(_git(worktree, *diff, "--patch", "--binary", sha))
+        if names:
+            patch = _git(worktree, *diff, "--patch", "--binary", sha)
+            # Never silently change a patch, especially one destined for a PR.
+            if any(v.encode() in patch or v.encode() in names for v in secrets.values if len(v) >= 6):
+                raise ValueError("patch contains a known secret")
+            record.changed_files = [os.fsdecode(n) for n in names.split(b"\0") if n]
+            patch_path.write_bytes(patch)
             record.patch_path = str(patch_path)

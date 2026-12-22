@@ -80,7 +80,7 @@ export class Updater {
   }
 
   private get token(): string | undefined {
-    return this.fleet.get("github")?.token
+    return this.fleet.connections().github("default")?.env.GITHUB_TOKEN
   }
 
   private async check(refresh: boolean) {

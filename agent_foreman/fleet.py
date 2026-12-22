@@ -23,6 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import tier_models
 from .human import now as timestamp
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
@@ -152,28 +153,26 @@ def request_json(url, token, data=None, method=None):
         return json.load(response)
 
 
-def github(state, path, data, query):
-    token = state.get("github")
+def github(store, project, path, data, query):
+    params = parse_qs(query)
+    account_id = data.get("account_id") or params.get("account_id", [None])[0]
+    try:
+        account = store.github(project, account_id)
+    except PermissionError:
+        raise Denied() from None
+    if account_id and not account:
+        raise Denied()
+    token = account["env"]["GITHUB_TOKEN"] if account else None
     if path == "status":
         return {
-            "connected": bool(token),
-            "login": state.get("login", ""),
-            "auth_mode": state.get("github_mode", "pat") if token else None,
-            "token_masked": ("gho_****" if state.get("github_mode") == "oauth" else "ghp_****") if token else None,
-            "oauth_configured": False,
+            "connected": bool(account),
+            "login": account["account_label"] if account else "",
+            "auth_mode": account["auth_mode"] if account else None,
+            "token_masked": "****" if account else None,
+            "oauth_configured": bool(oauth_client("github", store.app)),
+            "browser_login": browser_auth.legacy_github(),
         }
-    if path == "disconnect":
-        state.pop("github", None)
-        state.pop("login", None)
-        return {"ok": True}
     api = "https://api.github.com/"
-    if path == "connect":
-        token = data["token"].strip()
-        if not token:
-            raise ValueError()
-        state["login"] = request_json(api + "user", token)["login"]
-        state.update(github=token, github_mode="pat")
-        return {"ok": True}
     if not token:
         raise ValueError()
     if path == "repos":
@@ -207,9 +206,27 @@ def release(job):
         job["status"] = "waiting"
 
 
-def is_admin_token(auth):
-    admin = os.getenv("FOREMAN_API_TOKEN", "")
-    return bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+def node_secrets(state, store, node_id, data, now):
+    """Derive the project from exactly one live claim, ignoring any supplied project."""
+    node = state["nodes"].get(node_id)
+    if not node or node.get("revoked") or data.get("node_id", node_id) != node_id:
+        raise Denied()
+    if not data.get("lease_id") and not data.get("task_id"):
+        raise Denied()
+    matches = [
+        pid for pid, queue in state.get("queues", {}).items() for job in queue.values()
+        if job.get("node_id") == node_id and job.get("status") == "running"
+        and job.get("lease_id") and job.get("lease_expires_at", 0) > now
+        and all(job[k] == data[k] for k in ("task_id", "lease_id") if k in data)
+    ]
+    if len(matches) != 1:
+        raise Denied()
+    requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
+    ids = [key for group in requested for key in group] if requested else None
+    try:
+        return {"env": store.resolve(matches[0], ids)}
+    except PermissionError:
+        raise Denied() from None
 
 
 class Fleet:
@@ -221,7 +238,10 @@ class Fleet:
 
     def peek(self):
         path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
-        return json.loads(path.read_text()) if path.exists() else {}
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if app := SecretStore(self.root).app or (state.get("owner") or {}).get("github"):
+            state["gh_app"] = app
+        return state
 
     def authorize(self, auth, cookies, assertion=""):
         """Require the signed-in owner, the admin token, or the owner's API token."""
@@ -236,18 +256,54 @@ class Fleet:
             return
         raise Denied()
 
-    def handle(self, *args):
+    @contextlib.contextmanager
+    def _lock(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        path = self.root / "fleet.json"
+        from .connections import _held
+        depth = getattr(_held, "depth", 0)
+        if depth:
+            _held.depth = depth + 1
+            try:
+                yield
+            finally:
+                _held.depth -= 1
+            return
         with (self.root / "fleet.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            _held.depth = 1
+            try:
+                yield
+            finally:
+                _held.depth = 0
+
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None):
+        path = self.root / "fleet.json"
+        # Atomic replacement lets readers take a snapshot without creating a lock file.
+        read_only = method == "GET" and not url.startswith(
+            ("/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
+        with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
                 if path.exists()
                 else {"tokens": {}, "nodes": {}, "jobs": {}, "config": DEFAULT, "config_version": 1}
             )
-            before = json.dumps(state)
-            result = self.dispatch(state, *args)
+            before = None if read_only else json.dumps(state)
+            store = SecretStore(self.root)
+            if store.app or (state.get("owner") or {}).get("github"):
+                state["gh_app"] = store.app or state["owner"]["github"]
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin)
+            if read_only:
+                if url.startswith(("/api/connections", "/api/secrets")):
+                    return result  # already projected to public metadata
+                return redact(result, store.values(), keys=False)
+            # Keep application credentials out of fleet.json, including on upgrades.
+            app = state.pop("gh_app", None)
+            if app != store.app:
+                store.set_app(app)
+            # Never republish an old shared token to newly scoped workers.
+            if store.changed:
+                for key in ("github", "login", "github_mode", "openrouter", "or_flow"):
+                    state.pop(key, None)
             after = json.dumps(state, allow_nan=False)
             if before != after:
                 with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
@@ -259,7 +315,7 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, method, url, data, auth, base, cookies="", assertion="", origin=None):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -281,27 +337,46 @@ class Fleet:
         privileged = bearer or signed
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
+        if oauth := re.fullmatch(r"/api/connections/oauth/([a-z0-9]+)/(start|callback)", path):
+            return browser_auth.connection_oauth(
+                s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
+            )
+        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
+            if not privileged:
+                raise Denied()
+            collection, key = endpoint.groups()
+            if method == "GET":
+                if path == "/api/connections/catalog":
+                    return {"catalog": catalog(s.get("gh_app"))}
+                if path == "/api/connections/context":
+                    return store.context(pid)
+                if not key:
+                    return {collection: store.list()}
+            if key and method in ("DELETE", "PATCH", "PUT"):
+                try:
+                    return store.delete(key) if method == "DELETE" else store.update(key, data)
+                except KeyError:
+                    return 404, {}, ""
+            if not key and method == "POST":
+                if data.get("auth_mode", "api_key") != "api_key":
+                    raise ValueError("Use the OAuth start endpoint")
+                return store.create(data)
+            return 404, {}, ""
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
-        github_token = path == "/api/nodes/github-token" and method == "GET"
-        if (
-            github_token
-            or worker
-            or path == "/api/nodes/register"
-            or (path == "/api/config" and method == "GET" and not privileged)
-        ):
+        fetch_secrets = path == "/api/nodes/secrets" and method == "POST"
+        if (fetch_secrets or worker or path == "/api/nodes/register"
+                or (path == "/api/config" and method == "GET" and not privileged)):
             if not auth.startswith("Bearer "):
                 raise Denied()
             token = auth.removeprefix("Bearer ")
             entry = tokens.get(token.partition(".")[0])
             if not entry or not hmac.compare_digest(entry["hash"], digest(token)):
                 raise Denied()
-            if github_token:
-                node = nodes.get(entry.get("node_id"))
-                if not node or node.get("revoked") or now - node["last_heartbeat"] >= self.ttl:
-                    raise Denied()
-                if not s.get("github"):
-                    return 404, {"error": "GitHub is not connected"}, ""
-                return {"token": s["github"]}
+            if fetch_secrets:
+                return node_secrets(s, store, entry.get("node_id"), data, now)
+            if worker or path == "/api/nodes/register":
+                data = redact(data, [token, *store.values()])
             node_id = worker[1] if worker else data.get("node_id")
             if path != "/api/config":
                 _check_name("node", node_id)
@@ -314,7 +389,6 @@ class Fleet:
             s["queues"] = {"default": s.pop("jobs")}
         projects, queues = s["projects"], s["queues"]
         configured = s["config"].get("providers", {})
-        pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         if path == "/api/projects" and method == "POST":
             project = Project(
                 data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
@@ -357,12 +431,14 @@ class Fleet:
             return {"config": s["config"], "config_version": s["config_version"]}
         if path.startswith("/api/github/"):
             action = path[12:]
-            if method == ("GET" if action in ("status", "repos", "pulls") else "POST"):
+            if (method == "GET" and action in ("status", "repos", "pulls")
+                    or method == "POST" and action == "pulls/merge"):
                 if action.startswith("pulls") and project["repos"]:
                     repo = data.get("repo") or parse_qs(query)["repo"][0]
                     if repo not in project["repos"]:
                         raise ValueError()
-                return github(s, action, data, query)
+                result = github(store, pid, action, data, query)
+                return redact(result, store.values(), keys=False) if action == "pulls/merge" else result
         entries = s.get("reviews", {}).get(pid, {})
         if method == "POST" and path == "/api/review":
             updated = reviews.update(data, pid, entries, jobs, StateStore(self.root))
@@ -532,6 +608,10 @@ class Fleet:
                 raise Conflict()
             strings(data["providers"])
             strings(data.get("requires_model", []))
+            for name, variable in data.get("requires_env", {}).items():
+                _check_name("provider", name)
+                if not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", variable):
+                    raise ValueError("invalid variable name")
             strings(data.get("labels", []))
             capacity = data.get("max_concurrency", 1)
             if type(capacity) != int or capacity < 1:
@@ -546,6 +626,7 @@ class Fleet:
                     "version",
                     "providers",
                     "requires_model",
+                    "requires_env",
                     "max_concurrency",
                     "provider_metrics",
                 )
@@ -596,8 +677,12 @@ class Fleet:
                         continue
                     task = task_from(j)
                     pool = [task.provider] if task.provider else router.preview(task)
+                    project_id = j.get("project", "default")
+                    required = node.get("requires_env", {})
+                    env = store.resolve(project_id) if required else {}
                     if not any(
                         p in configured and router.permits(p, task) and p in node["providers"]
+                        and (p not in required or required[p] in env)
                         and (p not in node.get("requires_model", []) or (task.provider == p and task.model))
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
@@ -610,7 +695,9 @@ class Fleet:
                         lease_expires_at=now + self.ttl,
                         events=[],
                     )
-                    return dict(task=j, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
+                    snippet = store.context(project_id, selected=True)["prompt_snippet"]
+                    claimed = j | {"prompt_snippet": snippet} if snippet else j
+                    return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
             return {"task": None}
         j = next((j for j in own if j["lease_id"] == data["lease_id"]), None)
         if not j:
@@ -709,19 +796,18 @@ class Worker:
             if self.pool:
                 self.pool.shutdown()
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
-        # HTTP credentials are machine-specific, but a job or automatic routing can supply the model.
-        no_model = [
-            n for n, p in runner.providers.items()
-            if isinstance(p, OpenAICompatibleProvider) and not p.config.model and p.has_credentials()
-        ]
+        # HTTP credentials can come from a lease, and a job or automatic routing can supply the model.
+        http = {n: p for n, p in runner.providers.items() if isinstance(p, OpenAICompatibleProvider)}
+        available = [n for n, p in runner.providers.items() if n in http or p.check_available()]
+        if selected := os.getenv("FOREMAN_PROVIDERS"):
+            available = [n for n in available if n in selected.split(",")]
+        requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
+        no_model = [n for n, p in http.items() if not p.config.model and (p.has_credentials() or n in requires_env)]
         # Any tier model covers every difficulty, so only the rest need a job that picks a model.
         requires_model = [
             n for n in no_model
             if not (cfg.router.auto_model_selection and tier_models(cfg.providers[n]))
         ]
-        available = [n for n, p in runner.providers.items() if n in no_model or p.check_available()]
-        if selected := os.getenv("FOREMAN_PROVIDERS"):
-            available = [n for n in available if n in selected.split(",")]
         runner.router.quota = self.quota
         gate = runner.router._gate
         runner.router._gate = lambda p, t: (
@@ -739,7 +825,8 @@ class Worker:
                 "labels": list(filter(None, self.args.labels.split(","))),
                 "version": __version__,
                 "providers": available,
-                "requires_model": [n for n in requires_model if n in available],
+                "requires_model": requires_model,
+                "requires_env": requires_env,
                 "max_concurrency": cfg.max_jobs,
                 "provider_metrics": self.quota,
             },
@@ -752,6 +839,7 @@ class Worker:
         self.version = doc["config_version"]
 
     def execute(self, job, runner, cancel):
+        from .control_plane import fetch_node_secrets
         from .ui import artifacts
 
         task = task_from(job)
@@ -759,10 +847,12 @@ class Worker:
             origin = _git(runner.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git")
             if not origin.replace(":", "/").endswith("/" + job["repo"]):
                 return {"status": "blocked", "error": "Checkout does not match selected repository"}
+        env = fetch_node_secrets(self.api, job)
+        github_token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
         if re.fullmatch(r"https://\S+", task.prompt.strip()):
             from .sources import read_text
 
-            task.prompt = read_text(task.prompt.strip())
+            task.prompt = read_text(task.prompt.strip(), github_token=github_token)
         task.prompt = with_additions(task.prompt, job.get("additions"))
         if job.get("human_answer"):
             task.prompt += (
@@ -772,7 +862,8 @@ class Worker:
                 + job["human_answer"]["answer"]
             )
         sha = runner.resolve_ref()
-        record = runner.run_task(task, sha, cancel)
+        credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
+        record = runner.run_task(task, sha, cancel, secrets=credentials)
         directory = runner.state.job_dir(task.id)
         result = dict(
             status=record.status,
@@ -790,7 +881,9 @@ class Worker:
         if (runner.config.coordinator.auto_pr and task.kind == "code" and record.status == "review"
                 and result.get("patch", "").strip() and not cancel.is_set()):
             try:
-                token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN") or self.api("nodes/github-token")["token"]
+                token = github_token or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+                if not token:
+                    raise PublishError("No GitHub credential available for this project")
                 patch = (directory / "change.patch").read_bytes()
                 result.update(open_pr(runner, task, sha, patch, token, request_json))
             except HTTPError as exc:
@@ -800,7 +893,7 @@ class Worker:
                 result["pr_error"] = str(exc)
             except Exception:
                 result["pr_error"] = "Could not open GitHub PR. Check credentials and repository settings."
-        return result
+        return credentials.clean(result)
 
     def tick(self):
         if not self.version:

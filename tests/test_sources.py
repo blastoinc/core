@@ -92,6 +92,11 @@ class UrlTests(ServerTestCase):
 
         github = "https://github.com/OWNER/REPO/blob/main/t.json"
         self.assertIsNone(header(github))
+        with mock.patch.dict(os.environ, GITHUB_TOKEN="machine"):
+            self.assertEqual(sources._request(github, github_token=SECRET).get_header("Authorization"),
+                             f"Bearer {SECRET}")
+            self.assertIsNone(sources._request("https://example.com/x", github_token=SECRET)
+                              .get_header("Authorization"))
         for name in ("GH_TOKEN", "GITHUB_TOKEN"):
             with mock.patch.dict(os.environ, {name: f"{SECRET}\n"}):
                 for url in (github, "https://raw.githubusercontent.com/OWNER/REPO/main/t.json"):
@@ -108,7 +113,7 @@ class UrlTests(ServerTestCase):
     def test_token_is_not_forwarded_by_redirects(self):
         other = self.serve()
         self.pages = {"/from": f"{other}/to", "/to": "[]"}
-        with mock.patch.object(sources, "_github_token", lambda url: SECRET):
+        with mock.patch.object(sources, "_github_token", return_value=SECRET):
             self.assertEqual(load_tasks(f"{self.url}/from"), [])
         sent = [(path, headers["Authorization"]) for path, headers, _ in self.requests]
         self.assertEqual(sent, [("/from", f"Bearer {SECRET}"), ("/to", None)])
@@ -121,7 +126,7 @@ class UrlTests(ServerTestCase):
                 sources.fetch(url)
             self.assertNotIn(SECRET, str(caught.exception))
         # http.client quotes an invalid header value in its error.
-        with (mock.patch.object(sources, "_github_token", lambda url: f"{SECRET}\nx"),
+        with (mock.patch.object(sources, "_github_token", return_value=f"{SECRET}\nx"),
               self.assertRaises(sources.SourceError) as caught):
             sources.fetch(f"{self.url}/x")
         self.assertNotIn(SECRET, str(caught.exception))

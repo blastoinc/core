@@ -95,7 +95,8 @@ test("GitHub matches only the configured username", async t => {
     const state = new URL(start.headers.get("Location")).searchParams.get("state")
     const path = "/auth/github/callback?code=test&state=" + state
     await request(path, undefined, {}, 403)
-    const result = await request(path, undefined, { Cookie: cookie(start) }, login === "Jo" ? 403 : 302)
+    assert.match(await (await request(path, undefined, { Cookie: cookie(start) })).text(), /method="post"/)
+    const result = await request(path, {}, { Cookie: cookie(start) }, login === "Jo" ? 403 : 302)
     if (result.status === 302) await request("/api/state", undefined, { Cookie: cookie(result) })
   }
   await request("/api/auth/providers", {}, session)

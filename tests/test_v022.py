@@ -317,6 +317,16 @@ class ProjectTests(RepoTestCase):
         self.assertFalse(self.api("openrouter/status")["connected"])
 
 
+    def test_openrouter_connection(self):
+        key = secrets.token_hex()
+        entry = self.api("connections", {"provider": "openrouter", "env": {"OPENROUTER_API_KEY": key}})
+        self.assertEqual(entry["masked_preview"], {"OPENROUTER_API_KEY": "****" + key[-4:]})
+        for path in ("state", "config", "connections", "connections/context"):
+            self.assertNotIn(key, json.dumps(self.api(path)))
+        self.api("connections/" + entry["id"], method="DELETE")
+        self.assertFalse(self.api("connections")["connections"])
+
+
 class DisplayTests(unittest.TestCase):
     def test_countdown(self):
         now = datetime(2026, 12, 22, 0, 58, tzinfo=timezone.utc)
@@ -329,7 +339,7 @@ class DisplayTests(unittest.TestCase):
     def test_dashboard(self):
         for item in ("Project Switcher", "+ New Project", ".track", ".fill", "% quota remaining",
                      "formatQuotaReset", "Add Cloudflare Container Worker", "Containers are ephemeral",
-                     "Sign in with GitHub", "Sign in with OpenRouter", "claude login",
+                     "Connections &amp; Secrets", "Custom Secret", "Add Connection", "claude auth login",
                      'id="github"', "'https://github.com/'+r", "a.target='_blank'"):
             self.assertIn(item, HTML)
         self.assertNotIn("'progress'", HTML)

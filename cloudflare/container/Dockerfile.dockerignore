@@ -4,5 +4,6 @@
 !LICENSE
 !agent_foreman/
 !agent_foreman/**/*.py
+!agent_foreman/catalog.json
 !cloudflare/container/start.sh
 **/__pycache__/

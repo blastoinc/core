@@ -227,9 +227,10 @@ def _dispatch(args, runner):
         print(args.out)
         return 0
     if args.command == "providers":
+        secrets = runner.local_secrets()
         rows = [
             (n, p.config.type, p.config.model or "default", p.config.max_concurrency,
-             "yes" if p.check_available() else "no")
+             "yes" if p.with_secrets(secrets).check_available() else "no")
             for n, p in runner.providers.items()
         ]
         _table(("PROVIDER", "TYPE", "MODEL", "CAP", "AVAILABLE"), rows)

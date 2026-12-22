@@ -12,6 +12,9 @@ import urllib.request
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlencode
 
+from .connections import CATALOG, OAUTH_REASON, account_options, oauth_client, oauth_tokens
+from .models import _check_name
+
 
 def legacy_github():
     """An older deployment protected by GitHub sign-in through environment variables."""
@@ -160,12 +163,14 @@ def read_cookie(header, name):
     return item.value if item else ""
 
 
-def exchange(url, data):
+def exchange(url, data, *, form=False, basic=None):
     from .fleet import NoRedirect
 
-    req = urllib.request.Request(url, json.dumps(data).encode(), {
-        "Accept": "application/json", "Content-Type": "application/json",
-    })
+    mime = "application/x-www-form-urlencoded" if form else "application/json"
+    body = urlencode(data) if form else json.dumps(data)
+    req = urllib.request.Request(url, body.encode(), {"Accept": "application/json", "Content-Type": mime})
+    if basic:
+        req.add_unredirected_header("Authorization", "Basic " + base64.b64encode(basic.encode()).decode())
     with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
         return json.load(response)
 
@@ -250,3 +255,59 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data):
         raise ValueError()
     s["openrouter"] = key
     return 302, "/#settings", cookie(flow, "", 0)
+
+
+def connection_oauth(s, store, provider, action, method, data, query, cookies, privileged):
+    """Start with an administrator POST. Bind the callback to that browser and provider."""
+    from .fleet import Denied
+
+    start = method == "POST" and action == "start"
+    if not (start and privileged or method == "GET" and action == "callback"):
+        raise Denied()
+    client_info = oauth_client(provider, s.get("gh_app"))
+    if not client_info:
+        return 400, {"error": OAUTH_REASON}, ""
+    client_id, secret, callback = client_info
+    spec = CATALOG[provider]
+    oauth = spec["oauth"]
+    style = oauth.get("style")
+    flow = "connection_" + provider
+    if start:
+        params = dict(client_id=client_id, response_type="code", redirect_uri=callback)
+        if oauth["scope"]:
+            params["scope"] = oauth["scope"]
+        if provider == "gcp":
+            params.update(access_type="offline", prompt="consent")  # ask Google for a refresh token
+        if style == "basic":
+            params["owner"] = "user"
+        verifier = None
+        if style == "pkce":
+            verifier = secrets.token_urlsafe(48)
+            params.update(code_challenge=challenge(verifier), code_challenge_method="S256")
+        options = account_options(data, spec["display_name"])
+        project = parse_qs(query).get("project", [data.get("project", "default")])[0]
+        _check_name("project", project)
+        params["state"], header = begin(s, flow, options=options, verifier=verifier, project=project)
+        return 200, {"url": oauth["authorize"] + "?" + urlencode(params)}, header
+
+    done = finish(s, flow, query, cookies)
+    if not done:
+        return 403, {}, ""
+    pending, code = done
+    payload = dict(code=code, redirect_uri=callback, grant_type="authorization_code")
+    if style != "basic":
+        payload.update(client_id=client_id, client_secret=secret)
+    if pending["verifier"]:
+        payload["code_verifier"] = pending["verifier"]
+    clear = cookie(flow, "", 0)
+    try:
+        result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
+                          basic=f"{client_id}:{secret}" if style == "basic" else None)
+        store.create(dict(provider=provider, auth_mode="oauth", **pending["options"],
+                          env={oauth["env_var"]: result["access_token"]}, oauth=oauth_tokens(result)))
+    except (OSError, ValueError, KeyError, TypeError):
+        # Persist consumption of state even when the upstream exchange fails.
+        return 400, {"error": "Could not connect account"}, clear
+    project = pending["project"]
+    target = "/" if project == "default" else "/?" + urlencode({"project": project})
+    return 302, target + "#settings", clear

@@ -94,11 +94,11 @@ For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and
 }
 ```
 
-Keep CLI paths, proxy environment and credentials local. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
+Keep CLI paths and proxy settings local. Use Connections & Secrets for shared credentials. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
 
 ### Multi-repo projects
 
-Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings, credentials and usage are shared. Projects organize trusted administrators' work and do not provide separate access controls.
+Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings and usage are shared. Each credential has a project scope. Projects organize trusted administrators' work and do not provide separate access controls.
 
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
@@ -140,7 +140,33 @@ During setup or in **Settings → Auth & Security**, optionally enter a GitHub O
 
 Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and foreman-team. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. API requests require authentication even before setup.
 
-In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
+### Connections & Secrets
+
+Open **Settings → Connections & Secrets** as an administrator. **Add Connection** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Custom Secret** for any other environment variable. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
+
+**Upgrading** — Upgrade the control plane and workers together. Reconnect previous GitHub and OpenRouter credentials here and explicitly choose their scope. The old shared tokens are unused and removed on the first successful vault change. Existing browser sign-in stays linked.
+
+The UI starts with the current project. You can list several project IDs or enter `*` to include every current and future project. Workers select the default account for each provider if it is in scope, otherwise the first eligible account. Custom secrets are selected by variable name. Changing a default or deleting a credential affects future fetches. Already-running agents may still have their original credentials.
+
+**Local storage** — Set `FOREMAN_API_TOKEN` to enable local administration. Foreman writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
+
+**OAuth** — API Key / Token works without a callback. For providers that support OAuth, set `FOREMAN_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `FOREMAN_OAUTH_<PROVIDER>_CLIENT_ID` and `FOREMAN_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
+
+**API** — Authenticate with an administrator bearer token or session. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
+
+```json
+{"provider":"github","account_label":"Work","env":{"GITHUB_TOKEN":"<token>"},"projects":["store"],"is_default":true}
+```
+
+```json
+{"provider":"custom","name":"DB_URL","value":"<value>","account_label":"Staging","projects":["store"]}
+```
+
+Use `PATCH /api/connections/<id>` to change a label, scope or individual fields, or send `{"is_default":true}` to choose a default. Omitted values are retained. Use `DELETE` at the same URL to remove the entry. OAuth starts with `POST /api/connections/oauth/<provider>/start` and the label, scope and default fields. Follow the returned URL in the same browser.
+
+**Worker access** — For `foreman-team` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
+
+Only run trusted tasks and nodes. Agents can use the credentials in their environment. Foreman redacts known values of six or more characters from captured output and events, but encoded or transformed values may still be visible. Keep credentials out of prompts, source files and artifacts.
 
 ### Cloudflare Container workers
 
@@ -154,7 +180,7 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 ### GitHub and the dashboard
 
-In **Settings**, connect a personal access token with repository access. For Cloudflare repository-only OAuth without browser login, set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and stores the credential. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. In **Settings → Project** choose the account used to browse repositories, list PRs and confirm merges. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
 
 ### Automatic pull requests for fleet workers
 
@@ -162,7 +188,7 @@ In **Settings**, select **Auto-open GitHub PRs (auto_pr)** and save, or set `"co
 
 For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `foreman/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Select **View PR** in **Ready for Review**. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
 
-The worker uses `GH_TOKEN`, then `GITHUB_TOKEN`, then requests the connected GitHub PAT or OAuth token through `GET /api/nodes/github-token`. Grant permission to push branches and open PRs. No GitHub CLI is required. The endpoint requires a registered, active, non-revoked node's bearer token and returns 404 if GitHub is disconnected. **Every active node can retrieve this shared credential**, even when automatic PRs are disabled. Register only trusted machines. Revoking a node stops future requests. Rotate the GitHub credential if a machine was compromised.
+For automatic PRs the worker uses its leased GitHub credential, falling back to a machine-local `GH_TOKEN` or `GITHUB_TOKEN`. Grant permission to push branches and open PRs. No GitHub CLI is required. Revoking a node stops future requests. Rotate any credentials a compromised machine may have received.
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 
@@ -603,9 +629,9 @@ retried with exponential backoff, up to 5 minutes. A hook's stdout is discarded.
 stays `waiting` and is tried again after the poll interval, or sooner if a cooldown ends.
 
 **Rollover.** The task list's SHA-256 is recorded in `daemon.json`. Once it changes and the current queue
-has no waiting, running or paused jobs, unanswered questions or tracked open PRs, the state directory is renamed to
-`<state_dir>-archive-<UTC timestamp>` and the new list starts right away. Until then the old list
-is finished first, even across restarts.
+has no waiting, running or paused jobs, unanswered questions or tracked open PRs, Foreman moves the jobs,
+cooldowns and queue metadata to `<state_dir>-archive-<UTC timestamp>` and starts the new list.
+The secret store and fleet state stay in place. Until rollover, the old list finishes first, even across restarts.
 
 - The new queue runs **every** task in the new list, including ones already done in the archived
   queue. Publish only the new tasks for each wave instead of appending to the old list.
@@ -632,6 +658,7 @@ tasks.json -> QueueRunner -> TaskRouter -> CodingProvider -> git worktree -> cha
 | `providers/` | CLI adapters and registry |
 | `runner.py` | Worktrees, patches, state, concurrency |
 | `daemon.py` | Continuous mode |
+| `connections.py`, `catalog.json` | Secret storage, project scope, provider definitions and prompt context |
 | `sources.py` | Files and URLs, GitHub authentication, URL cache |
 | `cli.py` | Command line |
 
@@ -808,7 +835,7 @@ and a valid `Retry-After` overrides the delay.
 | Type | Setup |
 | --- | --- |
 | `gemini_cli` | Sign in with the Gemini CLI. Runs `gemini -p` with optional `-m` and `--yolo`. Included mode removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`. |
-| `openrouter` | Set `OPENROUTER_API_KEY` in the worker environment. Pick a model such as `qwen/qwen3-coder:free`. Defaults to `https://openrouter.ai/api/v1`. Override `HTTP-Referer` and `X-Title` in `options.headers`. |
+| `openrouter` | Add an OpenRouter connection or set `OPENROUTER_API_KEY` locally. Pick a model such as `qwen/qwen3-coder:free`. Defaults to `https://openrouter.ai/api/v1`. Override `HTTP-Referer` and `X-Title` in `options.headers`. |
 | `ollama` | Start Ollama and specify an installed model. Uses loopback port 11434 and `/v1/chat/completions` without a key. |
 | `openai_compatible` | Set `model` and `options.base_url` including any version prefix. Optionally set `options.api_key_env` to an environment variable name. |
 

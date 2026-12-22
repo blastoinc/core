@@ -8,8 +8,8 @@ export interface Env {
   FOREMAN_API_TOKEN?: string
   GITHUB_CLIENT_ID?: string
   GITHUB_CLIENT_SECRET?: string
-  OPENAI_API_KEY?: string
-  OPENROUTER_API_KEY?: string
+  FOREMAN_PUBLIC_URL?: string
+  [name: `FOREMAN_OAUTH_${string}`]: string | undefined
   LEASE_TTL?: string
   FOREMAN_UPDATE_REPO?: string
   FOREMAN_UPDATE_WORKFLOW?: string

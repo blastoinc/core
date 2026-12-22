@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 from test_runner import RepoTestCase, agent
 
 from agent_foreman import JobRecord
-from agent_foreman.ui import HTML, server
+from agent_foreman.ui import HTML, LOGIN, server
 
 
 def serve(case, httpd):
@@ -24,6 +24,18 @@ def serve(case, httpd):
 
 
 class DashboardTests(RepoTestCase):
+    def test_unified_connections(self):
+        self.assertIn('href="/auth/github/login"', LOGIN)
+        self.assertEqual(HTML.count('id="connectionForm"'), 1)
+        for control in ("category", "connectionSearch", "accountLabel", "connectionProjects",
+                        "defaultAccount", "connectionOAuth", "secretName", "githubAccount", "repo"):
+            self.assertIn(f'id="{control}"', HTML)
+        for text in ("connections/catalog", "API Key / Token", "Set default", "masked_preview",
+                     "github/repos", "github/pulls/merge", "account_id"):
+            self.assertIn(text, HTML)
+        for legacy in ('id="pat"', "github/connect", "github/status", "openrouter/status", "openrouter/oauth"):
+            self.assertNotIn(legacy, HTML)
+
     def test_submission_options(self):
         self.assertIn('Depends on <input id="dependsOn"', HTML)
         self.assertIn('<input type="checkbox" id="serial"> Run JSON tasks in order', HTML)

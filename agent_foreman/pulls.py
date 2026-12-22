@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from .models import check_repo
+from .providers.base import execution_env
 from .runner import _git
 
 API = "https://api.github.com"
@@ -41,7 +42,8 @@ esac
 """)
     askpass.chmod(0o700)
     # Ignore URL rewrites, credential helpers, hooks and tracing from the host.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env = {k: v for k, v in execution_env(os.environ).items()
+           if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
                GIT_ASKPASS=str(askpass), LC_ALL="C")
     tree = root / "tree"
