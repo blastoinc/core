@@ -160,8 +160,7 @@ def github(state, path, data, query):
             "login": state.get("login", ""),
             "auth_mode": state.get("github_mode", "pat") if token else None,
             "token_masked": ("gho_****" if state.get("github_mode") == "oauth" else "ghp_****") if token else None,
-            "oauth_configured": browser_auth.configured(),
-            "browser_login": browser_auth.configured(),
+            "oauth_configured": False,
         }
     if path == "disconnect":
         state.pop("github", None)
@@ -220,25 +219,22 @@ class Fleet:
         self.root = Path(root)
         self.ttl = ttl
 
-    def sign_in(self, cookies):
-        """Sign-in page mode for this browser, or None to open the dashboard."""
-        state = self.peek()
-        if browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), state):
-            return None
-        return browser_auth.mode(state)
-
     def peek(self):
         path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def authorize(self, auth, cookies, read_only):
-        """Require an administrator. An open standalone dashboard still allows reads."""
-        state = self.peek()
-        session = browser_auth.read_cookie(cookies, "foreman")
-        if is_admin_token(auth) or browser_auth.verify_session(session, state):
+    def authorize(self, auth, cookies, assertion=""):
+        """Require the signed-in owner, the admin token, or the owner's API token."""
+        owner = self.peek().get("owner")
+        admin = os.getenv("FOREMAN_API_TOKEN", "")
+        if admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()):
             return
-        if not read_only or browser_auth.mode(state):
-            raise Denied()
+        if owner and owner.get("token") and auth.startswith("Bearer ") and \
+                hmac.compare_digest(owner["token"], digest(auth[7:])):
+            return
+        if not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion):
+            return
+        raise Denied()
 
     def handle(self, *args):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -263,16 +259,28 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, method, url, data, auth, base, cookies=""):
+    def dispatch(self, s, method, url, data, auth, base, cookies="", assertion="", origin=None):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        bearer = is_admin_token(auth)
-        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), s)
-        privileged = bearer or bool(login)
+        bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        owner = s.get("owner")
+        if owner and owner.get("token") and auth.startswith("Bearer "):
+            bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
+        api_client = auth.startswith("Bearer ") and path.startswith("/api/") and not path.startswith("/api/auth/")
+        signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
+        if path in ("/", "/security"):
+            if signed:
+                return "settings" if path == "/security" else "dashboard"
+            if not owner:
+                return "protected" if admin or browser_auth.legacy_github() else "setup"
+            return "github" if owner["github"] else "login"
+        if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
+            return 403, {}, ""
+        privileged = bearer or signed
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login, bearer)
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         github_token = path == "/api/nodes/github-token" and method == "GET"
         if (
@@ -299,11 +307,7 @@ class Fleet:
                 _check_name("node", node_id)
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
-        elif not privileged and (
-            admin or browser_auth.client(s)
-            or (path.startswith("/api/projects") and method != "GET")
-            or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
-        ):
+        elif not privileged:
             raise Denied()
         if "projects" not in s:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}

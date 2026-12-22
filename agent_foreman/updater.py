@@ -150,6 +150,10 @@ class SelfUpdater:
             # Output goes to the server log only. It may name private remotes.
             subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, timeout=600,
                            env=os.environ | {"GIT_TERMINAL_PROMPT": "0"})
+            if self.method == "git":
+                # Pulls only update source; install any newly declared dependencies too.
+                subprocess.run([sys.executable, "-m", "pip", "install", str(ROOT)], check=True,
+                               stdin=subprocess.DEVNULL, timeout=600)
             # Load the new code in a fresh process before giving up the working one.
             probe = "import agent_foreman.cli; print(agent_foreman.__version__)"
             version = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, check=True, timeout=60,

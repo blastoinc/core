@@ -136,10 +136,11 @@ button:disabled{opacity:.55;cursor:default}
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
+<article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article><h2>Provider sign-in</h2><div class="row"><button id="orLogin">Sign in with OpenRouter</button>
 <span id="orStatus"></span><button hidden id="orDisconnect">Disconnect</button></div>
 <p>Use the official CLIs on persistent machines · <code>codex login</code> · <code>claude login</code> · <code>gemini</code></p></article>
-<article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
+<article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button>
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
 <article><h2>Project</h2><div class="row"><label>Max active tasks <input id="projectCap" type="number" min="1" step="1" placeholder="No limit"></label>
@@ -193,7 +194,7 @@ const $=id=>document.getElementById(id), form=$('answerForm'), input=form.queryS
 const project=new URLSearchParams(location.search).get('project')||'default'
 const repoKey=project==='default'?'repo':'repo:'+project
 let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
-let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
+let selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
 const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
@@ -212,12 +213,8 @@ async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
   url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
-  if(token)headers.Authorization='Bearer '+token
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
   if(r.status===401){
-    token='';sessionStorage.removeItem('foreman')
-    const me=await (await fetch('/api/auth/me')).json()
-    if(!me.sign_in)throw Error('Set FOREMAN_API_TOKEN on the server to use this feature.')
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
@@ -980,7 +977,6 @@ async function settings(){
   const g=await api('github/status')
   $('connection').textContent=g.connected?g.login+' · '+g.token_masked:'Disconnected'
   $('oauth').hidden=!g.oauth_configured
-  $('oauth').dataset.browser=g.browser_login?'yes':''
   $('repo').replaceChildren(new Option('Current checkout',''))
   if(current?.repos.length)$('repo').replaceChildren(...current.repos.map(r=>new Option(r,r)))
   else if(g.connected)for(const r of await api('github/repos'))$('repo').add(new Option(r.full_name,r.full_name))
@@ -999,7 +995,7 @@ $('save').onclick=async()=>{
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
 $('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';showRepo();settings()}
-$('oauth').onclick=async()=>location.assign($('oauth').dataset.browser?'/auth/github/login':(await api('github/oauth/start')).url)
+$('oauth').onclick=async()=>location.assign((await api('github/oauth/start')).url)
 showRepo()
 $('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo()}
 $('pulls').onclick=async()=>{
@@ -1038,63 +1034,113 @@ start().finally(live)
 
 export const loginPage = String.raw`<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
-<style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText;text-align:center;max-width:380px;margin:20vh auto;padding:0 20px;font:16px/1.5 system-ui}
-a,button,input{box-sizing:border-box;display:block;width:100%;padding:13px 20px;margin:12px 0;border:1px solid #8886;border-radius:10px;font:inherit}
-a,#link{background:#ad4828;color:white;text-decoration:none}button,summary{cursor:pointer}details{margin-top:24px}label{text-align:left}[hidden]{display:none!important}</style>
-<h1>Agent Foreman</h1><a id="github" href="/auth/github/login">Sign in with GitHub</a>
-<p id="note" role="status"></p>
-<details id="more"><summary>Use the API token</summary><form id="form">
-<label>API token<input id="key" type="password" autocomplete="off" required></label>
-<button id="link">Link a GitHub account</button>
-<button id="use" type="button">Continue with API token</button>
-<button id="reset" type="button">Reset GitHub sign-in</button></form></details>
+<style>
+:root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
+h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
+label,output,code{display:block;margin:.8em 0}input:not([type=checkbox]),button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
+button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}button:disabled{opacity:.5}
+section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
+[hidden]{display:none!important}
+</style><body>
+<strong>Agent Foreman</strong><h1 id="title"></h1><p role="status" id="message"></p>
+<a hidden href="/#settings" id="back">← Dashboard settings</a>
+<form id="account" method="post">
+<label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
+<label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
+<label hidden id="upgrade">Existing FOREMAN_API_TOKEN<input type="password" id="setupToken" autocomplete="off"></label>
+<div id="options" hidden>
+<section><label><input type="checkbox" id="gh"> Enable GitHub sign-in</label>
+<div id="github" hidden>GitHub OAuth app callback URL<code id="callback"></code>
+<label>Client ID<input id="client"></label>
+<label>Client secret <small id="masked"></small><input id="secret" type="password" autocomplete="off"></label>
+<label>Allowed GitHub username<input id="user"></label></div></section>
+<section><label><input type="checkbox" id="cf"> Enable Cloudflare Access</label>
+<div id="access" hidden><label>Team domain<input id="domain" placeholder="team.cloudflareaccess.com"></label>
+<label>AUD tag<input id="aud"></label><label>Allowed email<input type="email" id="email"></label></div></section>
+</div>
+<button id="submit"></button></form>
+<a hidden id="signin" href="/auth/github/login">Sign in with GitHub</a>
+<div id="security" hidden><form id="providers" method="post"><button>Save sign-in options</button></form>
+<section><h2>Programmatic API token</h2>For CLI clients and automation. Rotating or revoking stops the previous token immediately.
+<button id="rotate">Generate token</button><button hidden id="revoke">Revoke token</button><output id="issued"></output></section></div>
 <script>
 const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
-function dashboard(){
-  const query=new URLSearchParams(location.search)
-  query.set('auth','token')
-  location.replace('/?'+query+location.hash)
+const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
+$('title').textContent=settings?'Auth & Security':setup?'Set up Agent Foreman':'Sign in'
+$('submit').textContent=settings?'Update username and password':setup?'Create owner':'Sign in'
+$('signin').hidden=mode!=='github'
+$('upgrade').hidden=!($('setupToken').required=mode==='protected')
+$('old').hidden=!($('current').required=settings)
+if(settings)$('passwordLabel').textContent='New password'
+if(!settings&&!setup)$('password').autocomplete='current-password'
+$('callback').textContent=location.origin+'/auth/github/callback'
+$('options').hidden=!settings&&!setup
+function toggle(){
+  for(const [id,flag] of [['github','gh'],['access','cf']]){
+    const off=!$(flag).checked
+    $(id).hidden=off
+    for(const input of $(id).querySelectorAll('input')){
+      input.disabled=off
+      input.required=!off&&(input.id!=='secret'||!$('masked').textContent)
+    }
+  }
 }
-if(sessionStorage.foreman)dashboard()
-$('github').hidden=mode==='setup'||mode==='token'
-$('link').hidden=mode==='env'||mode==='token'
-$('reset').hidden=mode!=='ready'
-$('more').open=mode==='setup'||mode==='token'
-if(mode==='setup'){
-  $('link').textContent='Sign in with GitHub'
-  $('note').textContent='First time here? Enter your API token once to set up GitHub sign-in. GitHub will ask you to create a small app that can only identify you.'
+$('gh').onchange=$('cf').onchange=toggle
+toggle()
+function options(){
+  return {github:$('gh').checked?{id:$('client').value,secret:$('secret').value,user:$('user').value}:null,
+    access:$('cf').checked?{domain:$('domain').value,aud:$('aud').value,email:$('email').value}:null}
 }
-if(mode==='token')$('note').textContent='Set FOREMAN_PUBLIC_URL on the server to enable GitHub sign-in.'
-if(location.hash==='#unlinked'){
-  $('note').textContent='That GitHub account is not linked yet. Enter the API token once to link it.'
-  $('more').open=true
+async function request(path,data){
+  $('message').textContent=''
+  const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  if(!res.ok)throw Error(({401:'Check your credentials or sign in again.',403:'Check the current password and site origin.',409:'Settings changed. Reload the page.'})[res.status]||'Check the fields and try again.')
+  return res.json()
 }
-async function send(action){
-  const headers={Authorization:'Bearer '+$('key').value,'Content-Type':'application/json'}
-  const r=await fetch('/auth/github/'+action,{method:'POST',headers})
-  if(!r.ok)throw Error({401:'That API token was not accepted.',503:'Set FOREMAN_API_TOKEN on the server first.'}[r.status]||'Request failed ('+r.status+').')
-  return r.json()
+function action(element,fn){
+  element[element.tagName==='FORM'?'onsubmit':'onclick']=async e=>{
+    e.preventDefault()
+    const button=e.submitter||element
+    button.disabled=true
+    try{await fn()}catch(err){$('message').textContent=err.message}
+    finally{button.disabled=false}
+  }
 }
-function use(){
-  if(!$('form').reportValidity())return
-  sessionStorage.foreman=$('key').value
-  dashboard()
+action($('account'),async()=>{
+  const data={username:$('username').value,password:$('password').value}
+  if(settings)data.current=$('current').value
+  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value})
+  await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
+  location.replace(settings?'/#settings':'/'+location.search+location.hash)
+})
+function tokenStatus(active){
+  $('rotate').textContent=active?'Rotate token':'Generate token'
+  $('revoke').hidden=!active
 }
-$('use').onclick=use
-$('reset').onclick=async()=>{
-  if(!$('form').reportValidity()||!confirm('Unlink every GitHub account and set up sign-in again?'))return
-  try{await send('reset');location.replace('/')}catch(e){$('note').textContent=e.message}
+if(settings){
+  $('back').hidden=false
+  $('providers').prepend($('options'))
+  request('/api/auth/settings').then(({username,github,access,token})=>{
+    $('username').value=username
+    $('gh').checked=!!github
+    if(github){
+      $('client').value=github.id
+      $('user').value=github.user
+      $('masked').textContent='•••• saved · leave blank to keep'
+    }
+    $('cf').checked=!!access
+    if(access)for(const key of ['domain','aud','email'])$(key).value=access[key]
+    toggle()
+    tokenStatus(token)
+    $('security').hidden=false
+  }).catch(err=>$('message').textContent=err.message)
+  action($('providers'),async()=>{await request('/api/auth/providers',options());location.reload()})
+  for(const id of ['rotate','revoke'])action($(id),async()=>{
+    const {token}=await request('/api/auth/token',{revoke:id==='revoke'})
+    tokenStatus(!!token)
+    $('issued').textContent=token?'Copy now. Shown only once. '+token:'Revoked'
+  })
 }
-$('form').onsubmit=async e=>{
-  e.preventDefault()
-  if($('link').hidden)return use()
-  try{
-    const next=await send('setup')
-    if(next.url)return location.assign(next.url)
-    const form=document.createElement('form'), field=document.createElement('input')
-    form.method='post';form.action=next.action;form.hidden=true
-    field.name='manifest';field.value=JSON.stringify(next.manifest)
-    form.append(field);document.body.append(form);form.submit()
-  }catch(e){$('note').textContent=e.message}
-}
-</script></html>`
+</script></body></html>
+`

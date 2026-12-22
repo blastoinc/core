@@ -86,18 +86,22 @@ class SelfUpdateTests(ServerTestCase):
         self.rejected(409, "update", {})  # already running
         self.install.assert_called_once()
 
+    def owner_cookie(self):
+        data = dict(username="owner", password="owner-password", setup_token="offline-test")
+        headers = {"Content-Type": "application/json", "Origin": self.dashboard}
+        with urlopen(Request(self.dashboard + "/auth/setup", json.dumps(data).encode(), headers), timeout=5) as r:
+            return r.headers["Set-Cookie"].split(";")[0]
+
     def test_trigger_with_browser_session(self):
-        self.enterContext(patch.dict(os.environ, GITHUB_CLIENT_ID="client", GITHUB_CLIENT_SECRET="test",
-                                     ALLOWED_GITHUB_USERS="sam"))
-        self.rejected(401, "update", {}, token="", cookie="foreman=" + auth.sign_session("other"))
-        self.install.assert_not_called()
-        self.api("update", {}, token="", cookie="foreman=" + auth.sign_session("sam"))
+        cookie = self.owner_cookie()
+        self.rejected(401, "update", {}, token="", cookie="foreman=other")
+        self.api("update", {}, token="", cookie=cookie)
         self.assertTrue(self.started.wait(5))
         self.install.assert_called_once()
 
-    def test_open_dashboard_cannot_update(self):
+    def test_signed_out_dashboard_cannot_update(self):
         self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN=""))
-        self.assertTrue(self.api("update/check", token="")["update_available"])
+        self.rejected(401, "update/check", token="")
         self.rejected(401, "update", {}, token="")
         self.install.assert_not_called()
 
