@@ -59,7 +59,12 @@ async function manifest(key: string, publicKey: string, now: number) {
   const verifier = await crypto.subtle.importKey("raw", decode(publicKey), "Ed25519", false, ["verify"])
   if (parts.length !== 2 || !await crypto.subtle.verify("Ed25519", verifier, decode(sig), new TextEncoder().encode(payload)))
     throw Error("invalid signature")
-  const claims = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decode(payload)))
+  const bytes = decode(payload)
+  const json = new TextDecoder().decode(bytes)
+  const encoded = new TextEncoder().encode(json)
+  if (encoded.length !== bytes.length || bytes.some((byte, i) => byte !== encoded[i]))
+    throw Error("invalid manifest encoding")
+  const claims = JSON.parse(json)
   const result = verified(claims, "offline", now)
   if (!result.valid || result.expires_at == null) throw Error("invalid manifest")
   return result

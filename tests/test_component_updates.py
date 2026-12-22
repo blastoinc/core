@@ -146,6 +146,7 @@ class ComponentTests(unittest.TestCase):
         from agent_foreman.ui import server
 
         runner = Mock()
+        runner.license.status.return_value = {"valid": True}
         runner.state.root = Path(self.root)
         self.enterContext(patch.dict("os.environ", FOREMAN_API_TOKEN="test", BLASTO_UPDATE_ADAPTERS="{}"))
         with patch("agent_foreman.ui.ThreadingHTTPServer") as http:

@@ -3,9 +3,7 @@
 }
 (public) {
     tls {
-        issuer acme {
-            ca https://acme-v02.api.letsencrypt.org/directory
-        }
+        issuer acme
     }
 }
 {$BLASTO_DOMAIN:localhost}, app.{$BLASTO_DOMAIN:localhost} {

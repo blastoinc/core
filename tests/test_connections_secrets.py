@@ -340,6 +340,7 @@ print(os.environ['VENDOR_KEY'], file=sys.stderr)
         claim = worker.api("nodes/machine/claim", {})
         with patch("agent_foreman.sources.urllib.request.urlopen") as fetch:
             fetch.return_value.__enter__.return_value.read.return_value = b"test"
+            worker.licensed_until = float("inf")  # Direct execution skips the Core heartbeat.
             result = worker.execute(claim["task"], worker.runner, threading.Event())
             request = fetch.call_args.args[0]
             self.assertEqual(request.full_url, "https://raw.githubusercontent.com/org/app/main/spec.md")

@@ -79,6 +79,19 @@ class LicenseTests(unittest.TestCase):
 class EndpointTests(RepoTestCase):
     mock_license = False
 
+    @patch("agent_foreman.licensing._post", return_value={"valid": False, "status": "suspended_unpaid"})
+    def test_denied_license_blocks_registration(self, post):
+        for local in ("false", "true"):
+            with self.subTest(local=local), patch.dict(os.environ, BLASTO_LOCAL_MODE=local,
+                    LICENSE_ED25519_PUBLIC_KEY=PUBLIC, BLASTO_LICENSE_KEY=signed(),
+                    ADMIN_PUBLIC_URL="https://admin.test"):
+                url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
+                with self.assertRaises(HTTPError) as blocked:
+                    urlopen(Request(url + "/api/nodes/register", b"{}", {"Content-Type": "application/json"}))
+                self.assertEqual(blocked.exception.code, 402)
+                self.assertEqual(json.load(blocked.exception)["code"], "LICENSE_SUSPENDED")
+        self.assertEqual(post.call_count, 2)
+
     def test_local_cookie_and_cors(self):
         self.enterContext(patch.dict(os.environ, BLASTO_LOCAL_MODE="true", BLASTO_PUBLIC_URL=""))
         url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
