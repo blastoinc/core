@@ -58,9 +58,13 @@ class Project:
     primary_repo: str | None = None
     tasks_url: str | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    max_active_tasks: int | None = None  # running fleet tasks across all nodes, None for no cap
 
     def __post_init__(self) -> None:
         _check_name("project", self.id)
+        cap = self.max_active_tasks
+        if cap is not None and (type(cap) is not int or cap < 1):
+            raise ValueError("max_active_tasks must be a positive integer")
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("invalid project name")
         if not isinstance(self.repos, list) or (not self.repos and self.id != "default"):
@@ -339,6 +343,14 @@ class JobRecord:
     pr: str | None = None
     base_sha: str | None = None
     pr_head: str | None = None
+    additions: list[dict[str, Any]] = field(default_factory=list)  # appended while queued
+
+
+def with_additions(prompt: str, additions: list[dict[str, Any]] | None) -> str:
+    """Return the prompt followed by the instructions appended while the task was queued."""
+    if not additions:
+        return prompt
+    return "\n\n".join([prompt, "Additional instructions:", *(a["text"] for a in additions)])
 
 
 def parse_tasks(data: Any) -> list[Task]:
