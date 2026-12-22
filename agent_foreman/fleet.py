@@ -23,6 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from .auto import tier_models
 from .human import now as timestamp
 from .models import Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title, transition, with_additions
 from .providers import OpenAICompatibleProvider
@@ -92,6 +93,7 @@ def validate(cfg):
         "planner_provider",
         "quota_cooldown_s",
         "rate_limit_cooldown_s",
+        "router",
     }:
         raise ValueError("unsupported global setting")
     for name, spec in cfg["providers"].items():
@@ -477,6 +479,7 @@ class Fleet:
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
                         "title": data.get("title"),
                         "kind": data.get("kind", "code"),
+                        "difficulty": data.get("difficulty", "auto"),
                     }
                 ],
             ):
@@ -590,7 +593,7 @@ class Fleet:
                     task = task_from(j)
                     pool = [task.provider] if task.provider else router.preview(task)
                     if not any(
-                        p in configured and router.config.permits(p, task) and p in node["providers"]
+                        p in configured and router.permits(p, task) and p in node["providers"]
                         and (p not in node.get("requires_model", []) or (task.provider == p and task.model))
                         and node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
@@ -635,6 +638,7 @@ class Fleet:
                     "events",
                     "attempts",
                     "duration_s",
+                    "routing_reason",
                 )
                 if k in data
             }
@@ -701,17 +705,23 @@ class Worker:
             if self.pool:
                 self.pool.shutdown()
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
-        # HTTP credentials are machine-specific, but a job can supply the model.
-        requires_model = [
+        # HTTP credentials are machine-specific, but a job or automatic routing can supply the model.
+        no_model = [
             n for n, p in runner.providers.items()
             if isinstance(p, OpenAICompatibleProvider) and not p.config.model and p.has_credentials()
         ]
-        available = [n for n, p in runner.providers.items() if n in requires_model or p.check_available()]
+        # Any tier model covers every difficulty, so only the rest need a job that picks a model.
+        requires_model = [
+            n for n in no_model
+            if not (cfg.router.auto_model_selection and tier_models(cfg.providers[n]))
+        ]
+        available = [n for n, p in runner.providers.items() if n in no_model or p.check_available()]
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
+        runner.router.quota = self.quota
         gate = runner.router._gate
         runner.router._gate = lambda p, t: (
-            p.name in available and (p.name not in requires_model or bool(p.model)) and (not gate or gate(p, t))
+            p.name in available and (p.name not in no_model or bool(p.model)) and (not gate or gate(p, t))
         )
         repo = None
         with contextlib.suppress(GitError, OSError):
@@ -765,6 +775,7 @@ class Worker:
             provider=record.provider,
             model=record.model,
             attempts=record.attempts,
+            routing_reason=record.routing_reason,
             duration_s=record.duration_s,
             error=record.error,
             human_question=record.human_question,

@@ -1,4 +1,5 @@
 import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
+import { isPaid } from "./routing"
 import { taskTitle } from "./titles"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
@@ -87,12 +88,18 @@ function validate(c: Data) {
   })
   valid(
     Object.keys(c).every((k) =>
-      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s"
+      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router"
         .split(" ")
         .includes(k),
     ),
   )
   valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
+  const router = c.router === undefined ? {} : c.router
+  valid(router !== null && typeof router === "object" && !Array.isArray(router) &&
+    Object.keys(router).every((k) => ["auto_model_selection", "quota_reserve_pct"].includes(k)))
+  valid(router.auto_model_selection === undefined || typeof router.auto_model_selection === "boolean")
+  const reserve = router.quota_reserve_pct === undefined ? 10 : router.quota_reserve_pct
+  valid(typeof reserve === "number" && reserve >= 0 && reserve <= 100)
   valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
   valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
   valid(
@@ -128,8 +135,11 @@ function validate(c: Data) {
     valid(
       typeof (p.model ?? "") === "string" &&
         typeof (p.options ?? {}) === "object" &&
-        Object.keys(p.options ?? {}).every((k) => options[p.type ?? name].includes(k)),
+        Object.keys(p.options ?? {}).every((k) => k === "tier_models" || options[p.type ?? name].includes(k)),
     )
+    const tiers = p.options?.tier_models === undefined ? {} : p.options.tier_models
+    valid(tiers !== null && typeof tiers === "object" && !Array.isArray(tiers) && Object.entries(tiers).every(([k, v]) =>
+      ["low", "medium", "high"].includes(k) && typeof v === "string" && v.trim()))
     valid(
       Object.keys(p).every((k) =>
         "cost priority fallback_order type model options included_only proxy_passthrough max_concurrency weight".split(" ").includes(k),
@@ -711,7 +721,7 @@ export class Fleet {
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       const task_ids: string[] = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -719,6 +729,7 @@ export class Fleet {
           stream = "DEFAULT",
           tags = [],
           role = null,
+          difficulty = "auto",
           depends_on: dependencies = [],
         } = raw
         valid(
@@ -727,6 +738,7 @@ export class Fleet {
             (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
+            ["auto", "low", "medium", "high"].includes(difficulty) &&
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
@@ -748,6 +760,7 @@ export class Fleet {
           stream,
           tags,
           role,
+          difficulty,
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
@@ -852,11 +865,7 @@ export class Fleet {
           if (!pool.some((name) => {
             const p = c.providers[name]
             if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
-            const type = p.type ?? name
-            // A picked OpenRouter model decides whether the job is billed.
-            const picked = type === "openrouter" && j.provider === name && j.model
-            const paid = picked ? !picked.endsWith(":free") : p.cost ? p.cost === "paid" : type === "openai_compatible" ||
-              (type === "openrouter" && !p.model?.endsWith(":free"))
+            const paid = isPaid(name, p, j, !!c.router?.auto_model_selection)
             return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
               n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
           }))
@@ -877,7 +886,9 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
-    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s".split(" "))
+    for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s routing_reason".split(
+      " ",
+    ))
       if (k in d) job[k] = d[k]
     // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider

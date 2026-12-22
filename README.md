@@ -697,6 +697,43 @@ busy provider is waited for, not skipped, and the waiting task keeps its job slo
 `stream_concurrency` optionally limits streams the same way, for example
 `{"BLASTO": 4, "SPEC": 4}`; streams that are not listed have no limit of their own.
 
+### Automatic model and family selection
+
+Turn on **Settings → Auto-pick model & family by difficulty and usage**, or set:
+
+```json
+{"router": {"auto_model_selection": true, "quota_reserve_pct": 10}}
+```
+
+It is off by default, and routing then works exactly as described above. When on:
+
+- Each task is rated `low` (typos, docs, formatting), `medium` or `high` (architecture,
+  security, concurrency, migrations, long specs) by a keyword heuristic, without a model
+  call. Set `"difficulty": "low" | "medium" | "high"` on a task to choose it yourself.
+- The providers in the matching route's pool and fallback list, or the default ones, are
+  scored on capability, remaining quota and free slots. This replaces `policy`. Routes,
+  **Prefer**, pinned providers, cooldowns and the quota gate still limit the choice.
+- Quota comes from a worker's `provider_metrics`. Without a reading it counts as neutral.
+  Low quota matters less when `quota_reset_at` is under a day away. A provider at or below
+  `quota_reserve_pct` is used only when no other provider is eligible.
+- Paid providers still need `allow_paid_fallback`. They come after healthy included and free
+  providers, but before any provider that is at its reserve.
+- For OpenRouter the selected model decides the cost, whatever the provider's `cost` says: a
+  tier model without the `:free` suffix is paid. The Cloudflare control plane does not rate
+  prompts, so when tiers mix free and paid models it treats a task without an explicit
+  `difficulty` as paid.
+- The run uses the provider's model for that tier **instead of its configured `model`**.
+  Override the built-in choices with `"options": {"tier_models": {"low": "…", "high": "…"}}`.
+  Providers with no known tiers, such as local servers, keep their `model`. Codex also gets
+  a matching `reasoning_effort` and Claude a high `effort` for hard tasks, unless you set one.
+- A [picked](#picking-a-model) provider still goes first, followed only by its own
+  `fallback_order` list. A picked model is used as it is, never replaced by a tier model.
+  With only a provider picked, the tier model applies.
+
+Job details and each attempt record the reason, for example
+`auto: high difficulty -> claude/opus (78% quota remaining, 1/4 slots)`. Older workers reject
+the `router` and `tier_models` settings, so update every machine first.
+
 **Quota gate.** `quota_gate` is a shell string or argument list run before each attempt, for
 example to hold back a usage reserve. Exit code 0 allows the provider; anything else skips it
 for that task. The command receives `AGENT_FOREMAN_PROVIDER`, `AGENT_FOREMAN_MODEL`,
@@ -760,7 +797,16 @@ and a valid `Retry-After` overrides the delay.
   `fallback_order` may list additional names after route fallbacks, for example
   `"fallback_order": ["gemini_cli", "ollama"]`. An integer instead gives a
   secondary sort rank within the same priority, lowest first.
-- In either dashboard, open **Settings**, pick a preset and **Save settings**.
+- In either dashboard, open **Settings → Popular Provider Presets**, filter or search, **Add**
+  one and **Save settings**. The catalog covers subscription CLIs, cloud APIs (Anthropic,
+  OpenAI, xAI, Gemini, Workers AI, OpenRouter, DeepSeek, Groq, Fireworks, Together, Mistral,
+  Bedrock, Azure) and self-hosted servers (Ollama, vLLM, llama.cpp, LM Studio). It holds only
+  environment variable names and URLs. Export the keys on each worker and replace
+  placeholders such as `YOUR_ACCOUNT_ID`. Model names are editable defaults that providers
+  may retire. Aider and OpenCode run commands, which global config forbids, so their presets
+  show a snippet for the config file of a standalone or local queue instead. The fleet cannot
+  route to them: jobs are leased by the providers in the global config, so a provider that is
+  only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
   default pool they join its fallback list. **Advanced JSON** exposes the model,
   routes and options. **AI Usage & Load** shows each provider's cost. Local CLI

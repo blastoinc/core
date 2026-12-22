@@ -4,7 +4,7 @@ import type { Env } from "./index"
 type Data = Record<string, any>
 
 // Keep in step with agent_foreman.__version__ (checked by the Python tests).
-export const VERSION = "0.2.3"
+export const VERSION = "0.2.4"
 const UPSTREAM = "blasto333/agent-foreman"
 const DEPLOY_LIMIT = 20 * 60000 // give up on a deployment after this long
 const ROLLOUT_LIMIT = 2 * 60000 // time for a finished deployment to replace this code
