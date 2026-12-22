@@ -1,6 +1,6 @@
 export const html = String.raw`<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Foreman</title>
+<title>Blasto</title>
 <style>
 :root{color-scheme:light;--bg:#f7f6f2;--card:#fffefa;--ink:#302d29;--muted:#716e68;--line:#dedbd4;--accent:#ad4828;--blue:#315d99;--good:#10734f;--bad:#bc3438}
 :root.dark{color-scheme:dark;--bg:#1f1e1d;--card:#282725;--ink:#eeeae3;--muted:#b2aba1;--line:#45413d;--accent:#f29a75;--blue:#a0cafa;--good:#70dbab;--bad:#ff9393}
@@ -93,7 +93,7 @@ button:disabled{opacity:.55;cursor:default}
   #reviewFilters select{flex-basis:110px}#reviewActions button{padding:7px;font-size:14px}
 }
 </style>
-<header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
+<header><button id="menu" aria-label="Menu">☰</button><strong>Blasto</strong>
 <select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
 <button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
@@ -150,7 +150,8 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
-<p id="hint" role="status"></p><div id="nodes"></div></section>
+<p id="hint" role="status"></p><div id="nodes"></div>
+<h3>Workspaces</h3><div id="workspaces"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
@@ -223,7 +224,7 @@ button:disabled{opacity:.55;cursor:default}
 <div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button>
 <button class="primary" id="saveConnection">Save connection</button></div>
 </form></dialog>
-<dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
+<dialog id="modal"><h2>Add Machine</h2>Install the Blasto CLI, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
 <dialog id="newProject"><h2>New Project</h2><form id="projectForm">
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
@@ -856,11 +857,26 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    const {workspaces}=await api('workspaces?project_id='+encodeURIComponent(project))
+    if(request!==refreshId)return
+    $('workspaces').replaceChildren()
+    if(!workspaces.length)add($('workspaces'),'p','No workspaces for this project.')
+    for(const w of workspaces){
+      const row=add($('workspaces'),'article','')
+      add(row,'strong',[w.workspace_id,w.worker_id,w.status].join(' · '))
+      add(row,'button','Clean up').onclick=async()=>{
+        if(confirm('Delete this workspace and its snapshot?')){
+          await api('workspaces/'+w.workspace_id,{},'DELETE')
+          refresh()
+        }
+      }
+    }
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
       add(a,'strong',n.node_id+' · '+n.status)
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
+      if(n.toolchains?.length)add(a,'p','Toolchains · '+n.toolchains.join(', '))
       const leases=n.active_leases.map(l=>{
         const path=(l.project||'default')+'/'+l.task_id
         return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
@@ -1584,7 +1600,7 @@ start().finally(live)
 `
 
 export const loginPage = String.raw`<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Blasto</title>
 <style>
 :root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
 h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
@@ -1593,7 +1609,7 @@ button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:60
 section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
 [hidden]{display:none!important}
 </style><body>
-<strong>Agent Foreman</strong><h1 id="title"></h1><p role="status" id="message"></p>
+<strong>Blasto</strong><h1 id="title"></h1><p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">← Dashboard settings</a>
 <form id="account" method="post">
 <label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
@@ -1618,7 +1634,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <script>
 const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
-$('title').textContent=settings?'Auth & Security':setup?'Set up Agent Foreman':'Sign in'
+$('title').textContent=settings?'Auth & Security':setup?'Set up Blasto':'Sign in'
 $('submit').textContent=settings?'Update username and password':setup?'Create owner':'Sign in'
 $('signin').hidden=mode!=='github'
 $('upgrade').hidden=!($('setupToken').required=mode==='protected')

@@ -13,7 +13,7 @@ from .rbac import CORE_ROLES
 METHODS = ("totp", "security_key", "passkey")
 MODES = ("optional", "required", "required_for_roles")
 DEFAULT_POLICY = {"mode": "optional", "required_roles": [], "allowed_methods": list(METHODS), "required_methods": []}
-ISSUER = "Agent Foreman"
+ISSUER = "Blasto"
 _UP, _UV, _BE, _AT = 0x01, 0x04, 0x08, 0x40  # authenticator data flags
 
 

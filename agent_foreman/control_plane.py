@@ -7,8 +7,9 @@ import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import asdict
 from socket import gethostname
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT
 from .connections import redact
@@ -135,3 +136,31 @@ def syncing(runner):
         thread.join(timeout=6)
         if not thread.is_alive():
             client.sync()
+
+
+def workspace_request(manager, method, url, data):
+    parts = urlsplit(url)
+    path = parts.path.split("/")[3:]
+    manager.sweep()
+    if not path:
+        if method == "GET":
+            query = parse_qs(parts.query)
+            filters = {k: query[k][0] for k in ("worker_id", "project_id", "status") if k in query}
+            return 200, {"workspaces": [asdict(w) for w in manager.list(**filters)]}
+        if method == "POST":
+            return 200, asdict(manager.create(**data))
+    try:
+        match method, path:
+            case "GET", [key]:
+                return 200, asdict(manager.get(key))
+            case "DELETE", [key]:
+                manager.destroy(key)
+                return 200, {"ok": True}
+            case "POST", [key, "exec"]:
+                return 200, manager.exec(key, **data)
+            case "POST", [key, "reset"]:
+                operation = manager.snapshot if data.get("snapshot") else manager.reset
+                return 200, asdict(operation(key))
+    except KeyError:
+        pass
+    return 404, {}

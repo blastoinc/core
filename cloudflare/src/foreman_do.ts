@@ -292,6 +292,8 @@ export class ForemanState extends DurableObject<Env> {
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
+      if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.env.FOREMAN_WORKSPACE_EXECUTOR)
+        return await this.executeWorkspace(res, this.env.FOREMAN_WORKSPACE_EXECUTOR)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
@@ -306,6 +308,28 @@ export class ForemanState extends DurableObject<Env> {
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
       return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
     }
+  }
+
+  private async executeWorkspace(response: Response, executor: Fetcher) {
+    const record = await response.json<Record<string, any>>()
+    const start = Date.now()
+    let result
+    try {
+      const reply = await executor.fetch("https://workspace/exec", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record),
+        signal: AbortSignal.timeout(Math.ceil(record.timeout * 1000)),
+      })
+      const { exit_code, stdout, stderr } = await reply.json<Record<string, unknown>>()
+      if (!reply.ok || !Number.isInteger(exit_code) || typeof stdout !== "string" || typeof stderr !== "string")
+        throw Error("Invalid executor response")
+      result = { status: "completed", exit_code, stdout, stderr }
+    } catch {
+      result = { status: "failed", exit_code: null, stdout: "", stderr: "Workspace executor failed or timed out" }
+    }
+    delete record.env
+    Object.assign(result, { duration_ms: Date.now() - start })
+    this.ctx.storage.transactionSync(() => this.fleet.finishCommand(record.workspace_id, record.id, result))
+    return Response.json({ ...record, ...result })
   }
 
   private legacy(prefix: string, path: string, get: boolean, post: boolean, body: any) {

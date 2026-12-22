@@ -1,3 +1,5 @@
+import { advertisement, matches, registry } from "./toolchains"
+import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
@@ -501,7 +503,7 @@ export class Fleet {
       const now = Date.now() / 1000
       const name = url.pathname.split("/")[3]
       const n = s.nodes[name]
-      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      if (n) this.live.set(name, { ...advertisement(n), last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
       for (const queue of Object.values<Data>(s.queues ?? {}))
         for (const j of Object.values<Data>(queue))
           if (j.lease_id && j.node_id === name && j.status === "running")
@@ -522,6 +524,14 @@ export class Fleet {
       }
     } else if (flushing) this.flushedOk()
     return response
+  }
+
+  finishCommand(id: string, command: string, result: Data) {
+    const { s } = this.read()
+    const record = s.workspaces?.[id]?.commands.find((r: Data) => r.id === command)
+    if (!record) return
+    Object.assign(record, result)
+    this.write(JSON.stringify(s))
   }
 
   private write(after: string) {
@@ -577,6 +587,8 @@ export class Fleet {
       )
         return fail(403)
     } else if (!admin) return fail(401)
+    if (admin && /^\/api\/workspaces(\/|$)/.test(path))
+      return new WorkspaceManager(s.workspaces ??= {}).handle(url, method, d)
     const { projects, queues } = s
     const vault = this.connections(worker || register ? token : "")
     if (worker || register) d = vault.redact(d, true)
@@ -637,7 +649,7 @@ export class Fleet {
       const config = admin || s.config.router?.auto_model_selection ? s.config : rest
       return visible({ config, config_version: s.config_version })
     }
-    if (method === "GET" && ["/api/state", "/api/nodes"].includes(path)) {
+    if (method === "GET" && ["/api/state", "/api/nodes", "/api/toolchains"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
       const listing: Data[] = Object.values<Data>(nodes).map((n) => {
         const age = now - n.last_heartbeat
@@ -655,6 +667,12 @@ export class Fleet {
               ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project })),
         }
       })
+      if (path === "/api/toolchains") {
+        const required = (url.searchParams.get("required") ?? "").split(",").map(v => v.trim()).filter(Boolean)
+        const capable = listing.filter(n => matches(n, required))
+        return visible({ toolchains: [...registry.profiles.values()], workers: listing, matches: capable,
+          fallback_image: capable.length ? null : registry.fallbackImage(required) ?? null })
+      }
       if (path === "/api/nodes") return visible({ nodes: listing })
       const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
       const synced = legacy.jobs.filter((j: ReviewJob) => !Object.hasOwn(jobs, j.task_id))
@@ -751,6 +769,7 @@ export class Fleet {
           role = null,
           difficulty = "auto",
           work_type = "auto",
+          required_toolchains = d.required_toolchains ?? [],
           depends_on: dependencies = [],
         } = raw
         valid(
@@ -762,6 +781,8 @@ export class Fleet {
             ["auto", "low", "medium", "high"].includes(difficulty) &&
             ["auto", ...WORK_TYPES].includes(work_type) &&
             strings(tags) &&
+            strings(required_toolchains) &&
+            required_toolchains.every(safe) &&
             (role === null || typeof role === "string"),
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
@@ -786,6 +807,7 @@ export class Fleet {
           work_type,
           status: "waiting",
           events: [],
+          required_toolchains,
           labels: d.labels ?? [],
           provider, model,
           repo, depends_on: [...depends_on], project: pid,
@@ -837,6 +859,7 @@ export class Fleet {
         requires_env,
         max_concurrency,
         provider_metrics,
+        ...advertisement(d),
         last_heartbeat: now,
       }
       return json({ ok: true, config_version: s.config_version })
@@ -847,6 +870,7 @@ export class Fleet {
     if (d.provider_metrics) n.provider_metrics = d.provider_metrics
     const own = running.filter((j) => j.node_id === name)
     if (worker[2] === "heartbeat") {
+      Object.assign(n, advertisement(d))
       for (const j of own)
         if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
           j.lease_expires_at = now + ttl
@@ -869,6 +893,8 @@ export class Fleet {
         for (const j of all) {
           if (full.has(j.project ?? "default")) continue
           if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
+          if (j.required_toolchains?.length &&
+              (!matches(n, j.required_toolchains) || own.length >= (n.workspace_slots ?? 1))) continue
           const queue = queues[j.project ?? "default"]
           if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
           if (j.repo && j.repo !== n.repo) continue

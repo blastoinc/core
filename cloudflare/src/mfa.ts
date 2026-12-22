@@ -28,7 +28,7 @@ export interface Policy {
 }
 
 export const METHODS = ["totp", "security_key", "passkey"]
-const ISSUER = "Agent Foreman"
+const ISSUER = "Blasto"
 const UP = 0x01, UV = 0x04, BE = 0x08, AT = 0x40 // authenticator data flags
 
 const encoder = new TextEncoder()
