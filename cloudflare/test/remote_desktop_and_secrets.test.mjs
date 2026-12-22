@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import { buildSync } from "esbuild"
 import { webcrypto } from "node:crypto"
 
@@ -181,8 +182,8 @@ test("authenticated Worker routes persist only encrypted workspace records", asy
   }
   const dispatch = (path, body, token = "owner-token") => {
     const obj = new mod.exports.ForemanState(
-      { storage: { sql }, id: "test-store" },
-      { FOREMAN_API_TOKEN: "owner-token", BLASTO_MASTER_KEY: "test-master" },
+      { storage: licenseStorage({ sql }), id: "test-store" },
+      { FOREMAN_API_TOKEN: "owner-token", BLASTO_MASTER_KEY: "test-master", ...licenseEnv },
     )
     return obj.fetch(
       new Request("https://local/api/" + path, {
