@@ -109,12 +109,14 @@ test("The API contract is versioned and discoverable", async t => {
   assert.deepEqual(await api("capabilities"), { ok: true, service: "core", api_version, capabilities: {
     db_backends: ["durable_object", "d1", "hyperdrive"],
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
+    component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
     health_recovery: true, state_sync: true, storage_policy: true,
     worker_telemetry: true, capability_routing: true, browser_control: true, human_takeover: true, browser_stream: true,
     multi_tenant_workspaces: true, project_sharing: true, system_wide_bots: true,
     shared_spaces: true, vibe_bot_activity: true,
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
+    sso_broker: true,
     guided_setup: true, cloudflare_email: true, password_reset: true, email_verification: true } })
   for (const path of ["workers", "browser/sessions"]) {
     const found = await api(path)
