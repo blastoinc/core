@@ -318,7 +318,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 @media(max-width:620px){main{display:block}aside{max-height:240px;overflow:auto}header{gap:5px}strong{font-size:16px}button{padding:8px}#version{display:none}}
 </style>
 <header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
-<select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select>
+<select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
 <button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
@@ -522,13 +522,26 @@ $('cloudForm').onsubmit=async e=>{
 $('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
 $('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
+function showRepo(){
+  $('target').textContent=repo||'Current checkout'
+  const repos=current?.repos.length?current.repos:repo?[repo]:[]
+  $('github').hidden=!repos.length
+  $('github').replaceChildren()
+  for(const r of repos){
+    const a=add($('github'),'a',(repos.length>1?r:'GitHub')+' ↗')
+    a.href='https://github.com/'+r
+    a.target='_blank'
+    a.rel='noopener noreferrer'
+    a.title='Open '+r+' on GitHub in a new window'
+  }
+}
 async function start(){
   const {projects,active_project}=await api('projects')
   for(const p of projects)$('projects').add(new Option(p.name,p.id))
   $('projects').value=active_project
   current=projects.find(p=>p.id===active_project)
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
-  $('target').textContent=repo||'Current checkout'
+  showRepo()
   $('spec').value=current.tasks_url||''
   if(location.hash==='#settings')$('nav').lastElementChild.click()
 }
@@ -677,10 +690,10 @@ $('save').onclick=async()=>{
   await api('config',cfg,'PUT');settings()
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
-$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';$('target').textContent=repo||'Current checkout';settings()}
+$('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';showRepo();settings()}
 $('oauth').onclick=async()=>location.assign($('oauth').dataset.browser?'/auth/github/login':(await api('github/oauth/start')).url)
-$('target').textContent=repo||'Current checkout'
-$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;$('target').textContent=repo||'Current checkout'}
+showRepo()
+$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo()}
 $('pulls').onclick=async()=>{
   if(!repo)throw Error('Choose a repository in Settings')
   $('prs').replaceChildren()
