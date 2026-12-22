@@ -27,7 +27,8 @@ class DashboardTests(RepoTestCase):
     def test_dashboard(self):
         runner = self.runner({"a": agent("pass")})
         url = serve(self, server(runner, port=0))
-        job = JobRecord("T", "S", "prompt", status="needs_human", human_question={"question": "why?"})
+        prompt = "# Fix signup\nAdd a regression test."
+        job = JobRecord("T", "S", prompt, status="needs_human", human_question={"question": "why?"})
         runner.state.save(job)
         (runner.state.job_dir("T") / "report.md").write_text("memo")
 
@@ -42,9 +43,14 @@ class DashboardTests(RepoTestCase):
                 return json.load(response)
 
         self.assertIn(b"Agent Foreman", request("/"))
-        self.assertEqual(request("/api/state")["counts"]["needs_human"], 1)
+        state = request("/api/state")
+        self.assertEqual(state["counts"]["needs_human"], 1)
+        self.assertEqual(state["jobs"][0]["title"], "Fix signup")
         self.assertTrue(request("/api/events").startswith(b"data:"))
-        self.assertEqual(request("/api/jobs/T")["report"], "memo")
+        detail = request("/api/jobs/T")
+        self.assertEqual(detail["title"], "Fix signup")
+        self.assertEqual(detail["prompt"], prompt)
+        self.assertEqual(detail["report"], "memo")
         request("/api/jobs/T/answer", answer="because")
         self.assertEqual(request("/api/jobs/T")["status"], "waiting")
         request("/api/jobs/T/append", text="more")

@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import USER_AGENT, __version__, auth as browser_auth, events
 from .human import now as timestamp
-from .models import Project, QueueConfig, Task, _check_name, check_repo, with_additions
+from .models import Project, QueueConfig, Task, _check_name, check_repo, task_title, with_additions
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -303,6 +303,8 @@ class Fleet:
             return {"projects": list(projects.values()), "active_project": pid}
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         for j in all_jobs:
+            if not j.get("title"):
+                j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
         running = [j for j in all_jobs if j["status"] == "running"]
@@ -336,6 +338,7 @@ class Fleet:
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
                     | {"project": j.get("project", "default")}
+                    | ({"title": j["title"]} if j.get("project", "default") == pid else {})
                     for j in running
                     if j["node_id"] == name
                 ]
@@ -415,6 +418,7 @@ class Fleet:
                     {
                         **({"id": data["id"]} if "id" in data else {}),
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
+                        "title": data.get("title"),
                         "kind": data.get("kind", "code"),
                     }
                 ],

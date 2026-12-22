@@ -1,4 +1,5 @@
 import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
+import { taskTitle } from "./titles"
 
 type Data = Record<string, any>
 export const equal = (a: string, b: string) => {
@@ -498,7 +499,10 @@ export class Fleet {
       return json({ projects: Object.values(projects), active_project: pid })
     const jobs = queues[pid], scoped = Object.values<Data>(jobs)
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data>(q))
-    for (const j of all) if (j.lease_expires_at <= now) release(j)
+    for (const j of all) {
+      j.title ||= taskTitle(j.prompt ?? "", j.task_id)
+      if (j.lease_expires_at <= now) release(j)
+    }
     const running = all.filter((j) => j.status === "running")
     if (path === "/api/config" && ["GET", "PUT"].includes(method)) {
       if (method === "PUT") {
@@ -522,8 +526,8 @@ export class Fleet {
           status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
           active_leases: running
             .filter((j) => j.node_id === n.node_id)
-            .map(({ task_id, lease_id, lease_expires_at, project = "default" }) =>
-              ({ task_id, lease_id, lease_expires_at, project })),
+            .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
+              ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project })),
         }
       })
       if (path === "/api/nodes") return json({ nodes: listing })
@@ -587,7 +591,7 @@ export class Fleet {
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
       const task_ids = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, kind: d.kind }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -599,6 +603,7 @@ export class Fleet {
         valid(
           safe(id) &&
             prompt.trim() &&
+            (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
             strings(tags) &&
@@ -613,6 +618,7 @@ export class Fleet {
           id,
           task_id: id,
           prompt,
+          title: taskTitle(prompt, id, raw.title),
           kind,
           stream,
           tags,
