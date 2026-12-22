@@ -6,6 +6,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .sources import read_text
+
 POLICIES = ("round_robin", "weighted", "least_busy")
 
 # Task IDs and provider names become file names inside the state directory.
@@ -15,6 +17,13 @@ _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 def _check_name(kind: str, value: Any) -> None:
     if not isinstance(value, str) or not _SAFE_NAME.fullmatch(value):
         raise ValueError(f"{kind} {value!r} must contain only letters, digits, '.', '_' and '-'")
+
+
+def _check_command(name: str, value: Any) -> None:
+    if value is None or (isinstance(value, str) and value.strip()):
+        return
+    if not (isinstance(value, list) and value and all(isinstance(arg, str) for arg in value)):
+        raise ValueError(f"config: {name} must be a shell string or a list of arguments")
 
 
 def _build(cls: type, data: Any, where: str) -> Any:
@@ -122,6 +131,12 @@ class QueueConfig:
     rate_limit_cooldown_s: float = 300
     quota_cooldown_s: float = 3600
     quota_gate: str | list[str] | None = None  # shell string or argv; exit 0 allows
+    stream_concurrency: dict[str, int] = field(default_factory=dict)  # cap per stream
+    tasks: str | None = None  # default task list, a path or URL
+    # Used by the daemon only:
+    sync_command: str | list[str] | None = None  # runs before the base ref is resolved
+    preflight_command: str | list[str] | None = None  # exit 0 allows launching
+    poll_interval_s: float = 30
 
     def __post_init__(self) -> None:
         if not self.providers:
@@ -129,6 +144,16 @@ class QueueConfig:
         self.default_providers = self.default_providers or list(self.providers)
         if self.max_jobs < 1 or self.timeout_s <= 0:
             raise ValueError("config: max_jobs and timeout_s must be positive")
+        if not isinstance(self.poll_interval_s, (int, float)) or not self.poll_interval_s > 0:
+            raise ValueError("config: poll_interval_s must be a positive number")
+        if self.tasks is not None and not (isinstance(self.tasks, str) and self.tasks):
+            raise ValueError("config: tasks must be a path or URL")
+        if not isinstance(self.stream_concurrency, dict) or not all(
+            isinstance(cap, int) and cap > 0 for cap in self.stream_concurrency.values()
+        ):
+            raise ValueError("config: stream_concurrency must map streams to positive integers")
+        for name in ("sync_command", "preflight_command"):
+            _check_command(name, getattr(self, name))
         for rule in [*self.routes, self.default_rule]:
             if not rule.providers:
                 raise ValueError("config: every route needs at least one provider")
@@ -206,9 +231,15 @@ def parse_tasks(data: Any) -> list[Task]:
     return tasks
 
 
-def load_tasks(path: str | Path) -> list[Task]:
-    return parse_tasks(json.loads(Path(path).read_text(encoding="utf-8")))
+def parse_tasks_json(text: str) -> list[Task]:
+    return parse_tasks(json.loads(text))
 
 
-def load_config(path: str | Path) -> QueueConfig:
-    return QueueConfig.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+def load_tasks(source: str | Path) -> list[Task]:
+    """Load a task list from a file or an http(s) URL."""
+    return parse_tasks_json(read_text(source))
+
+
+def load_config(source: str | Path) -> QueueConfig:
+    """Load a queue config from a file or an http(s) URL."""
+    return QueueConfig.from_dict(json.loads(read_text(source)))

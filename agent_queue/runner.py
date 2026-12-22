@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .models import JobRecord, ProviderResult, QueueConfig, Task
 from .providers import ProviderRegistry
@@ -46,14 +47,17 @@ class StateStore:
 
     def save(self, record: JobRecord) -> None:
         record.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        job_dir = self.job_dir(record.task_id)
-        job_dir.mkdir(parents=True, exist_ok=True)
+        self.write_json(self.job_dir(record.task_id) / "job.json", asdict(record))
+
+    def write_json(self, path: Path, data: dict[str, Any]) -> None:
+        """Atomically write a file below the state directory."""
+        path.parent.mkdir(parents=True, exist_ok=True)
         ignore = self.root / ".gitignore"
         if not ignore.exists():  # keep the state directory out of the target repo
             ignore.write_text("*\n", encoding="utf-8")
-        tmp = job_dir / "job.json.tmp"
-        tmp.write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, job_dir / "job.json")
+        tmp = path.with_name(f"{path.name}.tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
     def all(self) -> list[JobRecord]:
         paths = sorted((self.root / "jobs").glob("*/job.json"))
@@ -95,6 +99,11 @@ class QueueRunner:
         router = TaskRouter(self.config)
         return [(task, router.preview(task)) for task in self.pending(tasks, limit)]
 
+    def resolve_ref(self) -> str:
+        """Return the commit SHA that the configured ref points to."""
+        sha = _git(self.repo, "rev-parse", "--verify", f"{self.config.ref}^{{commit}}")
+        return sha.decode().strip()
+
     def run(
         self, tasks: list[Task], *, execute: bool = False, limit: int | None = None
     ) -> list[JobRecord]:
@@ -112,30 +121,33 @@ class QueueRunner:
             ]
 
         pending = self.pending(tasks, limit)
-        base = _git(self.repo, "rev-parse", "--verify", f"{self.config.ref}^{{commit}}")
-        sha = base.decode().strip()
+        sha = self.resolve_ref()
         for task in pending:
             self.state.save(JobRecord(task.id, task.stream, task.prompt))
 
         cancel = threading.Event()
         with ThreadPoolExecutor(max_workers=self.config.max_jobs) as pool:
             try:
-                futures = [pool.submit(self._run_task, t, sha, cancel) for t in pending]
+                futures = [pool.submit(self.run_task, t, sha, cancel) for t in pending]
                 return [future.result() for future in futures]
             except BaseException:  # e.g. Ctrl-C: stop agents, leave their tasks waiting
                 cancel.set()
                 raise
 
-    def _run_task(self, task: Task, sha: str, cancel: threading.Event) -> JobRecord:
+    def run_task(
+        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None
+    ) -> JobRecord:
+        """Run one task to completion, starting with a provider slot from reserve() if given."""
         record = JobRecord(task.id, task.stream, task.prompt)
         tried: list[str] = []
         try:
-            while name := self.router.acquire(task, tried, cancel):
+            while name := self.router.acquire(task, tried, cancel, reserved):
+                reserved = None
                 tried.append(name)
                 try:
                     result = self._attempt(task, name, sha, record, cancel)
                 finally:
-                    self.router.release(name)
+                    self.router.release(name, task.stream)
                 if result.ok:
                     record.status = "review"
                     record.error = None
@@ -145,7 +157,7 @@ class QueueRunner:
             if record.status != "review":
                 self._finish_failed(record, cancel.is_set())
         except Exception as exc:  # git or filesystem failure: isolate it to this task
-            record.status = "blocked"
+            record.status = "waiting" if cancel.is_set() else "blocked"
             record.error = f"{type(exc).__name__}: {exc}"
         self.state.save(record)
         return record

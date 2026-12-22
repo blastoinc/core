@@ -1,5 +1,6 @@
 """Route coding tasks across agent CLIs and collect reviewable patches."""
 
+from .daemon import Daemon
 from .models import (
     JobRecord,
     ProviderConfig,
@@ -19,6 +20,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CodingProvider",
+    "Daemon",
     "JobRecord",
     "ProviderConfig",
     "ProviderRegistry",

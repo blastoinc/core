@@ -4,6 +4,7 @@ import os
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
@@ -61,6 +62,7 @@ class TaskRouter:
             quota_gate = command_gate(config.quota_gate)
         self._gate = quota_gate
         self._cond = threading.Condition()
+        self._streams: Counter[str] = Counter()  # running tasks per stream
         self._last: dict[tuple[str, ...], str] = {}  # round_robin position per pool
         self._credit: dict[tuple[str, ...], dict[str, float]] = {}  # weighted state per pool
 
@@ -79,38 +81,55 @@ class TaskRouter:
         task: Task,
         exclude: Collection[str] = (),
         cancel: threading.Event | None = None,
+        reserved: str | None = None,
     ) -> str | None:
         """Reserve a slot on the next eligible provider, waiting while it is busy.
 
         Returns None when no provider is eligible or cancel is set. Every returned
-        name must be passed to release().
+        name must be passed to release(), with the task's stream if streams are capped.
+        A slot already taken with reserve() is tried first.
         """
         rule = self.match(task)
         skip = set(exclude)
+        name = reserved
         while True:
             with self._cond:
-                while True:
+                while name is None:
                     if cancel is not None and cancel.is_set():
                         return None
                     tier = self._eligible_tier(rule, skip)
                     if not tier:
                         return None
-                    if free := [p for p in tier if self._has_slot(p)]:
-                        break
-                    self._cond.wait(timeout=0.2)
-                name = self._choose(rule, tier, free)
-                self.states[name].active += 1
+                    name = self._take(rule, tier, task.stream)
+                    if name is None:
+                        self._cond.wait(timeout=0.2)
             # The gate may be slow, so it runs outside the lock on the reserved slot.
             if self._allowed(name, task):
                 return name
-            self.release(name)
+            self.release(name, task.stream)
             skip.add(name)
+            name = None
 
-    def release(self, name: str) -> None:
+    def reserve(self, task: Task) -> str | None:
+        """Take a slot that is free right now, without waiting or asking the gate."""
+        rule = self.match(task)
+        with self._cond:
+            return self._take(rule, self._eligible_tier(rule, set()), task.stream)
+
+    def cooldown(self, task: Task) -> float:
+        """Return the seconds until some provider for task is out of cooldown."""
+        rule = self.match(task)
+        with self._cond:
+            until = min(self.states[p].unavailable_until for p in [*rule.providers, *rule.fallback])
+        return max(0.0, until - time.monotonic())
+
+    def release(self, name: str, stream: str | None = None) -> None:
         with self._cond:
             if self.states[name].active < 1:
                 raise RuntimeError(f"provider {name} released more often than acquired")
             self.states[name].active -= 1
+            if stream is not None:
+                self._streams[stream] -= 1
             self._cond.notify_all()
 
     def report(self, name: str, result: ProviderResult) -> None:
@@ -134,6 +153,16 @@ class TaskRouter:
             ]:
                 return names
         return []
+
+    def _take(self, rule: RouteRule, tier: list[str], stream: str) -> str | None:
+        cap = self.config.stream_concurrency.get(stream)
+        free = [p for p in tier if self._has_slot(p)]
+        if not free or (cap is not None and self._streams[stream] >= cap):
+            return None
+        name = self._choose(rule, tier, free)
+        self.states[name].active += 1
+        self._streams[stream] += 1
+        return name
 
     def _has_slot(self, name: str) -> bool:
         return self.states[name].active < self.config.providers[name].max_concurrency
