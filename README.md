@@ -19,7 +19,7 @@
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL and enter it. Alternatively, configure GitHub browser sign-in below.
+1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL, enter it once and choose **Sign in with GitHub**. After that you sign in with GitHub alone.
 2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
@@ -76,9 +76,15 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-For **Sign in with GitHub**, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+**Sign in with GitHub** is the default. On the first visit, enter `FOREMAN_API_TOKEN` once. GitHub asks you to create a small GitHub App for this deployment. It requests no repository permissions and only identifies you. Foreman stores its credentials server-side and links your account, so no client ID or secret needs configuring. On the Python dashboard set `FOREMAN_PUBLIC_URL` to your HTTPS origin first.
 
-Allowed users are administrators. Sign-in connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
+To add a teammate, have them open **Use the API token → Link a GitHub account** and enter the token once. Linked accounts are administrators. **Continue with API token** signs in without GitHub for the current tab. **Reset GitHub sign-in** unlinks everyone and starts again, for example after changing the deployment's address or deleting the app on GitHub. Keep `FOREMAN_API_TOKEN` set: it signs browser sessions (unless `SESSION_SECRET` is set) and is your way back in. This sign-in does not grant repository access. Connect a token in Settings to list repositories and review PRs.
+
+#### Use your own OAuth app
+
+To let sign-in also connect repositories, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+
+These variables take precedence over the automatic setup. Allowed users are administrators. Sign-in with your own OAuth app connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
 
 In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
 
