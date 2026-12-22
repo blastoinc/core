@@ -15,7 +15,7 @@ from .rbac import (OWNER_ID, PERMISSIONS, Refused, delete_user, has_permission, 
 MFA_COOKIE = "foreman_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
 MAX_FAILURES, LOCK_S = 5, 300
-_PRIVATE = {"mfa", "token", "failures"}
+_PRIVATE = {"mfa", "token", "failures", "token_surface"}
 _METHOD_PRIVATE = {"secret", "public_key", "last_counter"}
 
 
@@ -76,6 +76,8 @@ def _needs(method, path, pid):
     read = method == "GET"
     tasks = ("tasks:read", "project:read") if read else ("tasks:write", "project:write")
     match path.split("/")[2:]:
+        case ["trust", *_]:
+            return pid, ("fleet:manage",)
         case ["rbac", _] | ["auth", "me"]:
             return pid, ()
         case ["mfa", "policy"]:
@@ -204,6 +206,7 @@ def _users(s, users, caller, method, parts, data, base, token, now):
         if key == OWNER_ID:
             raise Refused("Manage the sign-in owner's token under Auth & Security", 409)
         issued = None if data.get("revoke") else secrets.token_urlsafe(32)
+        target["token_surface"] = "carplay" if str(data.get("surface")).strip().lower() == "carplay" else None
         target["token"] = _digest(issued) if issued else None
         s["users"][key] = target
         return {"token": issued}

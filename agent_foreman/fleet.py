@@ -41,7 +41,8 @@ from .human import now as timestamp
 from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_backend
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import remote_desktop
+from . import remote_desktop, trust
+from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
     transition, with_additions,
@@ -219,7 +220,7 @@ def ai_credentials(store, owner_user_id="owner"):
     }
 
 
-def workers_ai_chat(credentials, payload, lang):
+def workers_ai_chat(credentials, payload, lang, observe=None):
     token = credentials["token"]
     if not token or not credentials["account_id"]:
         return 503, {"error": t("server_ai_missing", lang)}, ""
@@ -227,6 +228,9 @@ def workers_ai_chat(credentials, payload, lang):
         reply = request_json(workers_ai_url(credentials["account_id"]), token, payload, timeout=120)
         message = reply["choices"][0]["message"]
         if isinstance(message["content"], str) and token not in json.dumps(message, ensure_ascii=False):
+            message = scrub(message)
+            if observe:
+                message = observe(reply.get("usage"), message)
             return {"choices": [{"message": message}]}
     except HTTPError as exc:
         exc.close()
@@ -277,7 +281,7 @@ def model_server(data, now, external=False):
                 **model_state(data["models"], data.get("active_requests", 0)))
 
 
-def inference(state, store, node, path, data, now, ttl, uid="owner"):
+def inference(state, store, node, path, data, now, ttl, uid="owner", observe=None):
     nodes = state["nodes"]
     owner = node["node_id"]
     reservations = state.get("reservations", {})
@@ -302,7 +306,7 @@ def inference(state, store, node, path, data, now, ttl, uid="owner"):
             raise ValueError()
         # Do not hold the fleet lock during inference.
         credentials = ai_credentials(store, uid)
-        return lambda: workers_ai_chat(credentials, {"model": model, "messages": messages}, user_language(state, uid))
+        return lambda: workers_ai_chat(credentials, {"model": model, "messages": messages}, user_language(state, uid), observe)
     for rid in list(reservations):
         if reservations[rid]["expires"] <= now:
             del reservations[rid]
@@ -435,6 +439,8 @@ def node_secrets(state, store, node_id, data, now):
     if not data.get("lease_id") and not data.get("task_id"):
         raise Denied()
     project, job = live_claim(state, node_id, data, now)
+    if job.get("bot_id"):
+        return {"env": {}}  # bot tasks use scoped connector operations, never the project vault
     requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
     ids = [key for group in requested for key in group] if requested else None
     try:
@@ -661,12 +667,40 @@ class Fleet:
             finally:
                 _held.depth = 0
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None):
+    def policy_transaction(self, user, origin, run):
+        """Protect dispatchers outside handle, without reading the fleet credential store."""
+        with self._lock():
+            path = self.root / "fleet.json"
+            state = json.loads(path.read_text()) if path.exists() else dict(
+                tokens={}, nodes={}, jobs={}, config=copy.deepcopy(DEFAULT), config_version=1)
+            policy = trust.Trust(state, user, time.time(), origin)
+            try:
+                result = run(policy)
+            except trust.Reject:
+                self._write_state(path, json.dumps(state, allow_nan=False))
+                raise
+            self._write_state(path, json.dumps(state, allow_nan=False))
+            return result
+
+    def _write_state(self, path, after):
+        with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
+            tmp.write(after.encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+        if not (self.root / ".gitignore").exists():
+            (self.root / ".gitignore").write_text("*\n")
+
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None, surface=""):
         path = self.root / "fleet.json"
         # Help reads an atomic snapshot and never loads the fleet credential store.
         if url.partition("?")[0] in ("/api/help/docs", "/api/help/ask"):
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
-            return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id, lang)
+            try:
+                return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion,
+                                     origin, mfa, user_id, lang, surface)
+            except trust.Reject as error:
+                return error.response(lang)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
             (sso.PREFIX, "/api/updates/status", "/auth/github/", "/api/connectors/",
@@ -681,7 +715,12 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id, lang)
+            try:
+                result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
+                                       origin, mfa, user_id, lang, surface)
+            except trust.Reject as error:
+                result = error.response(user_language(state, store.request_user_id) or lang)
+
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -701,18 +740,12 @@ class Fleet:
                     storage = Storage(self.root, state["storage"])
                     storage.save("state", "fleet", {k: state.get(k) for k in ("projects", "queues", "checkpoints")})
                     storage.save("health", "fleet", dict(nodes=state["nodes"], events=state.get("recoveries", [])))
-                with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
-                    tmp.write(after.encode())
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                os.replace(tmp.name, path)
-                if not (self.root / ".gitignore").exists():
-                    (self.root / ".gitignore").write_text("*\n")
+                self._write_state(path, after)
         from .email_service import deliver
         deliver(messages)
         return result() if callable(result) else result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None, surface=""):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -737,6 +770,8 @@ class Fleet:
             return "github" if owner["github"] else "login"
         context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
+            if path.startswith("/api/trust/"):
+                raise trust.Reject("forbidden")
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
             return metadata()
@@ -757,12 +792,49 @@ class Fleet:
                     raise Denied()
                 access.authorize(s, caller, method, path, pid, access.session_token(mfa, cookies), now)
             return sso.route(s, method, path, query, base, cookies, caller, data, local_token)
+        scoped = not caller and path.startswith("/api/connectors/") and auth.startswith("Bearer bt_")
+        if scoped:
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            command = trust.control(path, method, data, params)
+            current = store.request_user_id = trust.connector_lease(s, auth[7:], command)
+            lang = user_language(s, current) or lang
+            source = trust.surface(surface, params.get("surface"), data.get("surface"))
+            policy = trust.Trust(s, current, now, source, lambda v: scrub(redact(v, store.values(current))))
+            policy.gate(command)
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
             verified = access.session_token(mfa, cookies)
             access.authorize(s, caller, method, path, pid, verified, now)
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            bound = caller.user.get("token_surface") if caller.kind == "token" else None
+            source = trust.surface(bound, surface, params.get("surface"), data.get("surface"))
+            if bound and method != "GET" and not path.startswith("/api/trust/"):
+                raise trust.Reject("carplay_forbidden")
+            if path.startswith("/api/trust/"):
+                if method == "POST" and path == "/api/trust/leases" and caller.user["core_role"] != "owner":
+                    raise trust.Reject("forbidden")
+                policy = trust.Trust(s, current, now, source, lambda v: scrub(redact(v, store.values(current))))
+                result = policy.route(method, path, params if method == "GET" else data)
+                if isinstance(result, str):
+                    return result
+                if "drained" in result and current == "owner" and policy.paused({}):
+                    local_jobs = StateStore(self.root)
+                    for record in local_jobs.all():
+                        if record.status in ("waiting", "running", "needs_human"):
+                            try:
+                                local_jobs.control(record.task_id, "stop")
+                            except ValueError:
+                                pass  # already finished
+                return dict(ok=True, api_version="v1", **result)
+            if command := trust.control(path, method, data, params):
+                policy = trust.Trust(s, current, now, source, lambda v: scrub(redact(v, store.values(current))))
+                policy.gate(command)
+            if path == "/api/control" and data.get("action") == "resume" and trust.Trust(s, current, now).paused({}):
+                raise trust.Reject("paused")
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
+        if path.startswith("/api/trust/") and not caller:
+            return 401, dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", lang)), ""
         if path in ("/api/help/docs", "/api/help/ask"):
             from . import help_docs
 
@@ -780,7 +852,12 @@ class Fleet:
                 return help_docs.docs(language, identity)
             if method == "POST" and path == "/api/help/ask":
                 try:
-                    return help_docs.ask(data, language, identity)
+                    if os.getenv("BLASTO_AI_" + identity.encode().hex()):
+                        self.policy_transaction(caller.user["id"], source, lambda p: p.reserve_run(
+                            {}, "model.infer", {"product": data.get("product", "core")}))
+                    reply = help_docs.ask(data, language, identity)
+                    reply["answer"] = scrub(reply["answer"])
+                    return reply
                 except ValueError:
                     return 400, {"ok": False, "error": t("invalid_request", language)}, ""
             return 405, {}, ""
@@ -832,11 +909,19 @@ class Fleet:
         if path.startswith("/api/connectors/") or path == "/api/connections/providers":
             from .connectors import Hub, META
 
-            if not privileged:
+            if not privileged and not scoped:
                 return 401, META | {"error": t("hub_auth", lang)}, ""
             params = {k: v[0] for k, v in parse_qs(query).items()}
             hub = Hub(self.root, store.app, owner_user_id=current)
-            return hub.handle(method, path.split("/", 3)[3], params | data, lang)
+            arguments = command["payload"]["body"] if command else params | data
+            reply = hub.handle(method, path.split("/", 3)[3], arguments, lang)
+            if command:
+                if isinstance(reply, dict):
+                    reply = policy.clean(reply)
+                policy.audit(command["action"], "failed" if isinstance(reply, tuple) else "completed",
+                             command, outputs=reply[1] if isinstance(reply, tuple) else reply,
+                             risk=trust.tier(command["action"], command.get("risk_tier")))
+            return reply
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -879,7 +964,7 @@ class Fleet:
                 node = nodes.get(entry.get("node_id"))
                 if not node or node.get("role") == "model_server" or node_status(node, now, self.ttl) == "offline":
                     raise Denied()
-                uid = current
+                uid, claim = current, {}
                 if path != "/api/nodes/model-release" and (
                     "lease_id" in data or "task_id" in data or any(
                         j.get("node_id") == node["node_id"] and j["status"] == "running"
@@ -887,7 +972,20 @@ class Fleet:
                 ):
                     _, claim = live_claim(s, node["node_id"], data, now)
                     uid = claim.get("owner_user_id", "owner")
-                return inference(s, store, node, path, data, now, self.ttl, uid)
+                observe = None
+                if path != "/api/nodes/model-release":
+                    def clean(value):
+                        return scrub(redact(value, store.values(uid)))
+                    policy = trust.Trust(s, uid, now, "worker", clean)
+                    reserved = policy.reserve_run(claim, "model.infer", {"model": data.get("model"),
+                                                                        "messages": data.get("messages")})
+
+                    def observe(usage, message):
+                        output = clean(message)
+                        self.policy_transaction(uid, "worker", lambda p: p.model_result(
+                            claim, reserved, usage, output))
+                        return output
+                return inference(s, store, node, path, data, now, self.ttl, uid, observe)
             if fetch_secrets:
                 return node_secrets(s, store, entry.get("node_id"), data, now)
             if checkpoint:
@@ -895,7 +993,7 @@ class Fleet:
                 if not node_id or nodes[node_id].get("revoked"):
                     raise Denied()
             if worker or path == "/api/nodes/register":
-                data = redact(data, [token, *store.redaction_values()])
+                data = scrub(redact(data, [token, *store.redaction_values()]))
             node_id = entry.get("node_id") if checkpoint else worker[1] if worker else data.get("node_id")
             if path != "/api/config":
                 _check_name("node", node_id)
@@ -1120,6 +1218,8 @@ class Fleet:
                 return reviews.present(j, pid, entries) | {"resolved": resolved_route(queue_config(s, current), j)}
             if method != "POST" or not match[2]:
                 raise ValueError()
+            if match[2] in ("answer", "resume") and trust.Trust(s, j.get("owner_user_id", "owner"), now).paused(j):
+                raise trust.Reject("paused")
             if match[2] == "append":
                 text = data["text"].strip()
                 if not text:
@@ -1227,6 +1327,7 @@ class Fleet:
                     raise Conflict()
                 queues[pid][task.id] = dict(
                     asdict(task),
+                    **{k: data[k] for k in ("bot_id", "store_id", "org_id") if k in data},
                     owner_user_id=current,
                     task_id=task.id,
                     status="waiting",
@@ -1234,6 +1335,7 @@ class Fleet:
                     labels=data.get("labels", []),
                     project=pid,
                 )
+            policy.queued(pid, [queues[pid][task.id] for task in tasks], data)
             return {
                 "task_ids": [task.id for task in tasks],
                 "routes": [{"task_id": task.id, **(resolved_route(config, queues[pid][task.id]) or {})} for task in tasks],
@@ -1332,13 +1434,19 @@ class Fleet:
             for j in own:
                 if j["lease_id"] in data.get("lease_ids", [data.get("lease_id")]):
                     j["lease_expires_at"] = now + self.ttl
-                    j["events"] = data.get("streams", {}).get(j["lease_id"], j["events"])[-100:]
+                    events = data.get("streams", {}).get(j["lease_id"], j["events"])[-100:]
+                    policy = trust.Trust(s, j.get("owner_user_id", "owner"), now, "worker")
+                    if policy.report_tools(j, events, j["events"]):
+                        j.update(status="stopped", error="cap_exceeded")
+                        release(j)
+                        policy.finish_run(j, j)
+                    j["events"] = events
             return {
                 "ok": True,
                 "config_version": s["config_version"],
                 "paused": paused,
                 "revoked": False,
-                "lease_ids": [j["lease_id"] for j in own],
+                "lease_ids": [j["lease_id"] for j in own if "lease_id" in j],
                 "ttl": self.ttl,
                 **worker_updates.run(s, running, now, "heartbeat", data, node_id),
             }
@@ -1404,6 +1512,13 @@ class Fleet:
                         best = select_worker(ready, j, loads, homes.get(workspace))
                         if best is not node and now - j.setdefault("deferred_at", now) < _DEFER_S:
                             continue
+                    policy = trust.Trust(s, j.get("owner_user_id", "owner"), now, "worker",
+                                         lambda v: scrub(redact(v, store.redaction_values())))
+                    try:
+                        policy.reserve_run(j, "jobs.run", {"prompt": j.get("prompt")})
+                    except trust.Reject:
+                        continue
+                    j.pop("submission_id", None)
                     j.pop("deferred_at", None)
                     if workspace:
                         homes[workspace] = node_id
@@ -1415,7 +1530,8 @@ class Fleet:
                         events=[],
                     )
                     uid = j.get("owner_user_id", "owner")
-                    snippet = store.context(project_id, selected=True, owner_user_id=uid)["prompt_snippet"]
+                    snippet = "" if j.get("bot_id") else store.context(
+                        project_id, selected=True, owner_user_id=uid)["prompt_snippet"]
                     claimed = j | {"prompt_snippet": snippet} if snippet else j
                     if uid != "owner":
                         claimed = claimed | {"job_config": user_config(s, uid)}
@@ -1437,6 +1553,9 @@ class Fleet:
             data["human_question"] = question
         if "pr_url" in data:
             check_pr_url(data["pr_url"])
+        uid = j.get("owner_user_id", "owner")
+        policy = trust.Trust(s, uid, now, "worker")
+        policy.report_tools(j, data.get("events"), j["events"])
         j.update(
             {
                 k: data[k]
@@ -1464,7 +1583,7 @@ class Fleet:
             j.update(pr=j["pr_url"], merge_status=j.get("merge_status") or "open")
         ran = data.get("resolved")
         j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
-        uid = j.get("owner_user_id", "owner")
+        policy.finish_run(j, data)
         record_job(tenants.user_root(self.root, uid), j)
         release(j)
         from .email_service import task_update
@@ -1720,7 +1839,7 @@ class Worker(NodeClient):
         sha = runner.resolve_ref()
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
         credentials.lease_id = job.get("lease_id")
-        credentials.isolated = job.get("owner_user_id", "owner") != "owner"
+        credentials.isolated = bool(job.get("bot_id")) or job.get("owner_user_id", "owner") != "owner"
         if scope := job.get("checkpoint_scope"):
             previous = self.api("state/checkpoints/" + scope + "/latest")
             task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
@@ -1743,7 +1862,7 @@ class Worker(NodeClient):
             events=events.recent(directory),
         )
 
-        if (runner.config.coordinator.auto_pr and task.kind == "code" and record.status == "review"
+        if (not job.get("bot_id") and runner.config.coordinator.auto_pr and task.kind == "code" and record.status == "review"
                 and result.get("patch", "").strip() and not cancel.is_set()):
             try:
                 token = github_token or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")

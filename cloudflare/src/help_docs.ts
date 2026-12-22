@@ -1,3 +1,4 @@
+import { scrub } from "./redaction"
 import { metadata } from "./contract"
 import { t } from "./i18n"
 import type { Language } from "./languages"
@@ -82,7 +83,7 @@ export async function ask(env: Env, identity: string, language: Language, data: 
     return { ...result, answer, ai_configured: true, provider: config.provider, model: config.model }
   } catch {
     const excerpts = hits.map(a => a.title + "\n" + [...a.body].slice(0, 480).join(""))
-    return { ...result, answer: [t("help_fallback", language), ...excerpts].join("\n\n"),
+    return { ...result, answer: scrub([t("help_fallback", language), ...excerpts].join("\n\n")),
       ai_configured: false, provider: null, model: null }
   }
 }
@@ -123,5 +124,5 @@ async function complete(config: Record<string, string>, system: string, content:
   const answer = clean(provider === "anthropic" ? data.content[0].text :
     provider === "workers_ai" ? data.result.response : data.choices[0].message.content, 4000)
   if (key && answer.includes(key)) throw new Error()
-  return answer
+  return scrub(answer)
 }

@@ -1,6 +1,9 @@
+import trust from "../../agent_foreman/trust.json"
+
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,
   capabilities: {
+    trust_guardrails: trust.capabilities,
     db_backends: ["durable_object", "d1", "hyperdrive"],
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,

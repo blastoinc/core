@@ -1,3 +1,5 @@
+import { Trust, Reject, context, surface } from "./trust"
+import { scrub } from "./redaction"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
@@ -432,7 +434,7 @@ export class Fleet {
   }
 
   // Called after worker authorization, outside the fleet storage transaction.
-  async workersAI({ model, messages }: Data, lang: Language, current = "owner") {
+  async workersAI({ model, messages, metering }: Data, lang: Language, current = "owner") {
     const fail = reject(lang)
     const ai = this.aiCredentials(current)
     if (!ai) return fail(503)
@@ -447,7 +449,9 @@ export class Fleet {
       const result = await response.json<Data>()
       const message = result.choices?.[0]?.message
       if (typeof message?.content !== "string" || JSON.stringify(message).includes(ai.token)) return fail(502)
-      return json({ choices: [{ message }] })
+      const output = scrub(this.connections("", current).redact(message))
+      this.trust(current, "worker", policy => policy.modelResult(metering.job, metering.reserved, result.usage, output))
+      return json({ choices: [{ message: output }] })
     } catch {
       return fail(502)
     }
@@ -827,6 +831,46 @@ export class Fleet {
     return { before, s }
   }
 
+  connectorLease(digest: string, command?: Data): string {
+    if (!command || command.action === "data.delete") throw new Reject("invalid_lease")
+    const { s } = this.read()
+    for (const db of Object.values<Data>(s.trust ?? {}))
+      for (const lease of db.leases ?? []) {
+        if (!equal(lease.digest, digest)) continue
+        for (const [key, value] of Object.entries(context(lease))) {
+          if (key in command && command[key] !== value) throw new Reject("invalid_lease")
+          command[key] = value
+        }
+        return lease.user
+      }
+    throw new Reject("invalid_lease")
+  }
+
+  // Never await between loading a policy and committing both the policy and the live queue.
+  trust<T>(user: string, origin: string, run: (policy: Trust) => T, readOnly = false) {
+    if (!readOnly) this.initialize()
+    const execute = () => {
+      const { before, s } = this.read()
+      this.restore(s)
+      const vault = this.connections("", user)
+      const policy = new Trust(s, user, Date.now() / 1000, origin, v => scrub(vault.redact(v, true)))
+      let result: T | Reject
+      try { result = run(policy) }
+      catch (e) {
+        if (!(e instanceof Reject)) throw e
+        result = e
+      }
+      if (!readOnly) {
+        const after = JSON.stringify(s)
+        if (after !== before) this.write(after)
+      }
+      return result
+    }
+    const value = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
+    if (value instanceof Reject) throw value
+    return value
+  }
+
   snapshot() {
     const { s } = this.read()
     this.restore(s)
@@ -914,7 +958,8 @@ export class Fleet {
     const name = url.pathname.split("/")[3]
     const updateSnapshot = () => {
       const n = s.nodes[name]
-      return JSON.stringify([s.worker_updates, n?.installed_versions, n?.worker_classes, n?.healthy, n?.update_result])
+      const audits = Object.values<Data>(s.trust ?? {}).map(db => db.audit?.length)
+      return JSON.stringify([audits, s.worker_updates, n?.installed_versions, n?.worker_classes, n?.healthy, n?.update_result])
     }
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
@@ -1004,13 +1049,20 @@ export class Fleet {
       if (modelRequest) {
         if (!entry.node_id || !node || node.role === "model_server" || node.revoked || now - node.last_heartbeat >= ttl)
           return fail(403)
-        let uid = current
+        let uid = current, job: Data = {}
         if (path !== "/api/nodes/model-release" && ("lease_id" in d || "task_id" in d ||
             Object.values<Data>(s.queues).some(q => Object.values<Data>(q).some(j =>
               j.node_id === entry.node_id && j.status === "running")))) {
           const claim = liveClaim(s, entry.node_id, d, now)
           if (!claim) return fail(403)
-          uid = claim.job.owner_user_id ?? "owner"
+          job = claim.job
+          uid = job.owner_user_id ?? "owner"
+        }
+        if (path !== "/api/nodes/model-release") {
+          const vault = this.connections(token, uid)
+          const policy = new Trust(s, uid, now, "worker", v => scrub(vault.redact(v, true)))
+          const reserved = policy.reserveRun(job, "model.infer", { model: d.model, messages: d.messages }, this.env)
+          d.metering = { job: context(job), reserved }
         }
         d.owner_user_id = uid
         return serveModel(s, node, path, d, now, ttl, lang, uid)
@@ -1023,6 +1075,7 @@ export class Fleet {
         if (!d.task_id && !d.lease_id) return fail(403)
         const claim = liveClaim(s, entry.node_id, d, now)
         if (!claim) return fail(403)
+        if (claim.job.bot_id) return json({ env: {} })
         const requested = ["connection_ids", "secret_ids"].filter(k => k in d).map(k => d[k])
         if (!requested.every(strings)) return fail(403)
         const vault = this.connections("", claim.job.owner_user_id ?? "owner")
@@ -1042,7 +1095,7 @@ export class Fleet {
     let c = userConfig(s, current)
     const { projects, queues } = s
     const vault = this.connections(worker || register ? token : "", current)
-    if (worker || register) d = vault.redact(d, true)
+    if (worker || register) d = scrub(vault.redact(d, true))
     const visible = (data: unknown) => json(vault.redact(data))
     const pid = url.searchParams.get("project") || d.project || "default"
     const known = (provider: any) => !provider || Object.hasOwn(c.providers, provider)
@@ -1187,6 +1240,8 @@ export class Fleet {
         ensureReview(j, "fleet/" + pid + "/" + j.task_id)
         return visible({ ...j, resolved: resolved(c, j) })
       }
+      if (method === "POST" && ["resume", "answer"].includes(match[2]) &&
+          new Trust(s, j.owner_user_id ?? "owner", now).paused(j)) throw new Reject("paused")
       if (method === "POST" && match[2] === "append") {
         const text = d.text.trim()
         valid(text)
@@ -1212,6 +1267,7 @@ export class Fleet {
     }
     if (method !== "POST") return null
     if (path === "/api/control") {
+      if (d.action === "resume" && new Trust(s, current, now).paused({})) throw new Reject("paused")
       if (["pause", "resume"].includes(d.action)) s.paused = d.action === "pause"
       return json({ ok: true })
     }
@@ -1290,6 +1346,7 @@ export class Fleet {
         if (serial && task_ids.length) depends_on.add(task_ids[task_ids.length - 1])
         valid(!depends_on.has(id))
         jobs[id] = {
+          ...context(d),
           owner_user_id: current,
           id,
           task_id: id,
@@ -1311,6 +1368,7 @@ export class Fleet {
         task_ids.push(id)
       }
       valid(task_ids.length)
+      new Trust(s, current, now, surface(d.surface)).queued(pid, task_ids.map(id => jobs[id]), d)
       return json({ task_ids, routes: task_ids.map((task_id) => ({ task_id, ...resolved(c, jobs[task_id]) })) })
     }
     const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
@@ -1402,7 +1460,14 @@ export class Fleet {
       for (const j of own)
         if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
           j.lease_expires_at = now + ttl
-          j.events = (d.streams?.[j.lease_id] ?? j.events).slice(-100)
+          const events = (d.streams?.[j.lease_id] ?? j.events).slice(-100)
+          const policy = new Trust(s, j.owner_user_id ?? "owner", now, "worker")
+          if (policy.reportTools(j, events, j.events)) {
+            Object.assign(j, { status: "stopped", error: "cap_exceeded" })
+            release(j)
+            policy.finishRun(j, j)
+          }
+          j.events = events
         }
       return json({
         ok: true,
@@ -1411,7 +1476,7 @@ export class Fleet {
         revoked: false,
         ttl,
         ...updates.run(s, running, now, "heartbeat", d, name),
-        lease_ids: own.map((j) => j.lease_id),
+        lease_ids: own.filter(j => j.lease_id).map(j => j.lease_id),
       })
     }
     if (worker[2] === "claim") {
@@ -1465,6 +1530,13 @@ export class Fleet {
             const best = selectWorker(ready, j, loads, homes[j.workspace_affinity])
             if (best !== n && now - (j.deferred_at ??= now) < DEFER_S) continue
           }
+          const policy = new Trust(s, j.owner_user_id ?? "owner", now, "worker", v => scrub(vault.redact(v, true)))
+          try { policy.reserveRun(j, "jobs.run", { prompt: j.prompt }, this.env) }
+          catch (e) {
+            if (e instanceof Reject) continue
+            throw e
+          }
+          delete j.submission_id
           delete j.deferred_at
           if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
@@ -1473,7 +1545,7 @@ export class Fleet {
           const { prompt_snippet } = this.connections("", uid).context(project, true)
           const task: Data = { ...j }
           if (uid !== "owner") task.job_config = userConfig(s, uid)
-          if (prompt_snippet) task.prompt_snippet = prompt_snippet
+          if (!j.bot_id && prompt_snippet) task.prompt_snippet = prompt_snippet
           if (this.get(checkpointKey(uid, scopeId(j)))) task.checkpoint_scope = scopeId(j)
           return json({ ...lease, task })
         }
@@ -1489,6 +1561,8 @@ export class Fleet {
     }
     if ("pr_url" in d)
       valid(typeof d.pr_url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(d.pr_url))
+    const policy = new Trust(s, job.owner_user_id ?? "owner", now, "worker")
+    policy.reportTools(job, d.events, job.events)
     for (const k of "status patch pr_url branch pr_error report tasks human_question error events attempts duration_s routing_reason".split(
       " ",
     ))
@@ -1501,6 +1575,7 @@ export class Fleet {
       ["provider", "model", "family", "speed", "work_type"].filter((k) => k in d.resolved)
         .map((k) => [k, String(d.resolved[k]).slice(0, 200)])) : null
     ensureReview(job)
+    policy.finishRun(job, d)
     autoLearnFromJob(this, job)
     release(job)
     return json({ ok: true })
