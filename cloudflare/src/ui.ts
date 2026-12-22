@@ -1,6 +1,6 @@
 export const html = String.raw`<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Foreman</title>
+<title>Blasto Core</title>
 <style>
 :root{color-scheme:light;--bg:#f7f6f2;--card:#fffefa;--ink:#302d29;--muted:#716e68;--line:#dedbd4;--accent:#ad4828;--blue:#315d99;--good:#10734f;--bad:#bc3438}
 :root.dark{color-scheme:dark;--bg:#1f1e1d;--card:#282725;--ink:#eeeae3;--muted:#b2aba1;--line:#45413d;--accent:#f29a75;--blue:#a0cafa;--good:#70dbab;--bad:#ff9393}
@@ -89,7 +89,7 @@ button:disabled{opacity:.55;cursor:default}
   #reviewFilters select{flex-basis:110px}#reviewActions button{padding:7px;font-size:14px}
 }
 </style>
-<header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
+<header><button id="menu" aria-label="Menu">☰</button><strong>Blasto Core</strong>
 <select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
 <button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
@@ -97,6 +97,14 @@ button:disabled{opacity:.55;cursor:default}
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
 <button>Ready for Review <span class="badge" id="reviewBadge">0</span></button><button>AI Usage &amp; Load</button><button>Machines</button><button>Settings</button></nav>
 <div>
+<article hidden id="guide"><h2>Setup Walkthrough</h2>
+<p>Check each step as you review it. Refresh to check connections.</p>
+<ol id="guideSteps"></ol>
+<a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">Deployment and pairing guide</a> ·
+<a href="/security">Verify email &amp; manage sign-in</a>
+<button id="guideMachines">Add a machine</button> <button id="guideSettings">Settings</button>
+<button id="guideTest">Send test email</button> <button id="guideRefresh">Refresh</button>
+<button id="guideDismiss">Dismiss</button><p role="status" id="guideResult"></p></article>
 <article id="quick"><button id="dismiss">Dismiss</button><h2>Quick Start</h2>
 <ol><li>Connect GitHub in Settings or paste your spec or repo URL below.</li>
 <li>Click Add Machine in Machines and paste one command on your laptop or VM.</li>
@@ -147,6 +155,12 @@ button:disabled{opacity:.55;cursor:default}
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
+<article><h2>Cloudflare Email Sending</h2>
+<button id="guideOpen">Reopen Setup Walkthrough</button>
+<p id="mailStatus"></p><input type="email" id="testTo" placeholder="Test recipient" aria-label="Test recipient">
+<button id="mailTest">Send test email</button><p role="status" id="mailResult"></p>
+<h3>Email notification preferences</h3><div id="mailPrefs"></div>
+<p>Security alerts and account recovery emails are always enabled.</p></article>
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
@@ -201,7 +215,7 @@ button:disabled{opacity:.55;cursor:default}
 <div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button>
 <button class="primary" id="saveConnection">Save connection</button></div>
 </form></dialog>
-<dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
+<dialog id="modal"><h2>Add Machine</h2>Install the Blasto Core CLI, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
 <dialog id="newProject"><h2>New Project</h2><form id="projectForm">
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
@@ -731,7 +745,7 @@ async function checkUpdate(refresh){
   release=await api('update/check'+(refresh?'?refresh=1':''))
   const r=release, found=r.update_available
   $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
-    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
+    (found&&!r.method?' · Configure a release repository or deployment hook on the Worker to update from here':'')
   $('updateHint').textContent='Update '+r.latest_version
   $('updateHint').hidden=$('updateBadge').hidden=!found
   $('releaseLink').hidden=!r.release_url
@@ -1133,7 +1147,55 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function showGuide(change){
+  const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
+  const {progress,steps,backend}=walkthrough
+  $('guide').hidden=progress.dismissed
+  $('guideSteps').replaceChildren(...steps.map(step=>{
+    const li=document.createElement('li'),label=document.createElement('label'),box=document.createElement('input')
+    box.type='checkbox'
+    box.checked=progress.completed.includes(step.id)
+    box.title='Mark reviewed'
+    box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
+    label.append(box,' '+step.title+(step.id==='storage'?' ('+backend+')':'')+' — '+step.status)
+    li.append(label)
+    return li
+  }))
+}
+$('guideMachines').onclick=()=>$('nav').children[4].click()
+$('guideSettings').onclick=()=>$('nav').children[5].click()
+$('guideDismiss').onclick=()=>showGuide({dismissed:true})
+$('guideOpen').onclick=async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()}
+$('guideRefresh').onclick=()=>showGuide()
+async function mailSettings(){
+  const status=await api('email/status')
+  $('mailStatus').textContent=status.mode+' · '+(status.email||'No recovery email')+(status.verified?' (verified)':'')+
+    (status.tested?' · Last test accepted':'')
+  $('testTo').value=status.email||''
+  const prefs=await api('notifications/email/preferences')
+  $('mailPrefs').replaceChildren(...Object.entries(prefs).map(([key,value])=>{
+    const label=document.createElement('label'),box=document.createElement('input')
+    box.type='checkbox';box.checked=value
+    box.onchange=async()=>{
+      try{await api('notifications/email/preferences',{[key]:box.checked},'PUT')}
+      catch(e){box.checked=!box.checked;$('mailResult').textContent=e.message}
+    }
+    label.append(box,' '+key.replaceAll('_',' '));return label
+  }))
+}
+for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]){
+  $(id).onclick=async()=>{
+    try{
+      const r=await api('email/test',{to:id==='mailTest'?$('testTo').value:undefined})
+      $(result).textContent=!r.ok?'Delivery failed. Check sender configuration.':r.mode==='outbox'?'Saved to the development outbox.':'Accepted by Cloudflare.'
+      await showGuide()
+      if(id==='mailTest')await mailSettings()
+    }catch(e){$(result).textContent='Check the test recipient in Settings.'}
+  }
+}
+showGuide().catch(e=>$('error').textContent=e.message)
 async function settings(){
+  mailSettings().catch(e=>$('mailResult').textContent=e.message)
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
@@ -1243,7 +1305,7 @@ start().finally(live)
 `
 
 export const loginPage = String.raw`<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Blasto Core</title>
 <style>
 :root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
 h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
@@ -1252,13 +1314,14 @@ button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:60
 section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
 [hidden]{display:none!important}
 </style><body>
-<strong>Agent Foreman</strong><h1 id="title"></h1><p role="status" id="message"></p>
+<strong>Blasto Core</strong><h1 id="title"></h1><p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">← Dashboard settings</a>
 <form id="account" method="post">
 <label>Username<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<label hidden id="signupAddress">Recovery email (optional)<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
 <label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
-<label hidden id="upgrade">Existing FOREMAN_API_TOKEN<input type="password" id="setupToken" autocomplete="off"></label>
+<label hidden id="upgrade">Existing admin API token<input type="password" id="setupToken" autocomplete="off"></label>
 <div id="options" hidden>
 <section><label><input type="checkbox" id="gh"> Enable GitHub sign-in</label>
 <div id="github" hidden>GitHub OAuth app callback URL<code id="callback"></code>
@@ -1270,6 +1333,13 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>AUD tag<input id="aud"></label><label>Allowed email<input type="email" id="email"></label></div></section>
 </div>
 <button id="submit"></button></form>
+<details hidden id="recovery"><summary>Forgot password or verify email</summary>
+<label>Email<input id="recoveryEmail" type="email" autocomplete="email"></label>
+<button id="forgot">Send reset code</button> <button id="verifyRequest">Send verification code</button>
+<label>One-time code<input id="code" autocomplete="one-time-code"></label>
+<button id="confirmEmail">Verify email</button>
+<label>New password for reset<input id="replacement" type="password" autocomplete="new-password"></label>
+<button id="resetPassword">Reset password</button></details>
 <a hidden id="signin" href="/auth/github/login">Sign in with GitHub</a>
 <div id="security" hidden><form id="providers" method="post"><button>Save sign-in options</button></form>
 <section><h2>Programmatic API token</h2>For CLI clients and automation. Rotating or revoking stops the previous token immediately.
@@ -1277,7 +1347,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <script>
 const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
-$('title').textContent=settings?'Auth & Security':setup?'Set up Agent Foreman':'Sign in'
+$('title').textContent=settings?'Auth & Security':setup?'Set up Blasto Core':'Sign in'
 $('submit').textContent=settings?'Update username and password':setup?'Create owner':'Sign in'
 $('signin').hidden=mode!=='github'
 $('upgrade').hidden=!($('setupToken').required=mode==='protected')
@@ -1317,10 +1387,28 @@ function action(element,fn){
     finally{button.disabled=false}
   }
 }
+$('signupAddress').hidden=!setup
+if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
+$('recovery').hidden=setup
+for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
+  action($(id),async()=>{
+    await request('/api/auth/'+path,{email:$('recoveryEmail').value})
+    $('message').textContent='If eligible, check your email for a code. It expires in 30 minutes.'
+  })
+}
+action($('confirmEmail'),async()=>{
+  await request('/api/auth/verify-email/confirm',{token:$('code').value.trim()})
+  $('message').textContent='Email verified.'
+  $('code').value=''
+})
+action($('resetPassword'),async()=>{
+  await request('/api/auth/reset-password',{token:$('code').value.trim(),password:$('replacement').value})
+  location.replace('/')
+})
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
-  if(settings)data.current=$('current').value
-  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value})
+  if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
+  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })

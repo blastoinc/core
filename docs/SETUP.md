@@ -1,0 +1,126 @@
+# Set up Blasto Core
+
+Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
+
+## Follow a task through Blasto
+
+```text
+vibe-app (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-app (Flutter)
+                         ↕              ↕
+                    Blasto Core API and dashboard
+                         ↕              ↘ Cloudflare Email Sending
+                queue and leases
+                         ↕
+                execution machines → provider CLI → Git worktree
+```
+
+Blasto Core owns projects, jobs, leases, credentials and review. A Cloudflare Worker handles HTTP traffic and routes it to a SQLite-backed Durable Object. A **worker machine** is a separate process that connects outbound, claims work, runs a provider and reports a result. No inbound SSH port is needed.
+
+Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can collect plans and human input, including a Planning Worksheet. Their Flutter clients connect to their respective services. The arrows describe integration points. This checkout deploys Core only. Connecting a service requires an adapter on that service. A convenient domain layout is `core.blasto.dev`, `bots.blasto.dev` and `vibe.blasto.dev`. Substitute domains you control throughout.
+
+## 1. Prepare the CLI
+
+Install Git and Python 3.11 or later on Linux or macOS. In a terminal run
+
+```sh
+git clone https://github.com/blastoinc/core.git
+cd core
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+```
+
+Keep this environment active when you change directories. The command and environment variable names below are stable compatibility interfaces.
+
+### Option A · Local dashboard
+
+In a test Git repository with at least one commit, run
+
+```sh
+agent-foreman init
+agent-foreman plan
+agent-foreman ui --host 127.0.0.1 --port 8765
+```
+
+Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `FOREMAN_PUBLIC_URL` to its exact external origin and set a strong `FOREMAN_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
+
+### Option B · Hosted dashboard
+
+1. Install Node.js and npm. Sign in to the Cloudflare account that will own the Worker and Durable Object. From the Core checkout run
+
+   ```sh
+   cd cloudflare
+   npm ci
+   npx wrangler login
+   npx wrangler whoami
+   npm run check
+   npm run dev
+   ```
+
+2. Visit the development URL printed by Wrangler. Development state stays local. Stop the server with Ctrl+C. Inspect `wrangler.jsonc`. Keep the existing Worker name on upgrades. The `FOREMAN_STATE` binding points to `ForemanState` and the v1 migration creates SQLite storage. Keep deployed migration tags and the namespace intact.
+3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `FOREMAN_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put FOREMAN_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager.
+4. Run `npm run deploy`. In the Worker domain settings add your custom domain. Use HTTPS and protect any remaining workers.dev route as well. Set `FOREMAN_PUBLIC_URL` to the public origin if needed. Confirm that the dashboard loads and prompts for protected setup. If it offers unrestricted owner creation, restrict access immediately and check the secret.
+5. Use the same deployment for subsequent updates. The default routing selects one Durable Object named `default`. Creating another domain on the same Worker does not isolate its data.
+
+## 2. Claim the workspace and choose storage
+
+Create the owner with a unique password and a recovery email. Enter the setup secret if prompted. You can also use an email as the username. Existing owners without a recovery address can add one when changing their password at `/security`. Configure GitHub sign-in or Cloudflare Access there if desired. For Access, supply the team domain, application audience and allowed email. Keep a working password while testing in a separate browser.
+
+**Tenant boundary** — Each deployment has one owner. Projects organize repositories and queues within that trust boundary. Use separate Workers, Durable Object namespaces, credentials and storage for independent tenants, or separate Python processes with distinct private state directories. A programmatic owner token has administrative access. Issue individual machine tokens and revoke unused ones.
+
+Open **Setup Walkthrough**. Refresh to check the current backend and worker heartbeat. Checkboxes record your own progress independently of detected status. Dismiss the panel and reopen it in Settings. The storage check identifies the native backend that served the request. It does not test backup integrity.
+
+### Optional data services
+
+The default backend needs no external database or bucket. The following extensions require adapter code and a migration plan. Adding bindings alone leaves the existing data path in place.
+
+1. For relational reporting, create a D1 database with `npx wrangler d1 create blasto-reports`, add the returned database ID and a binding under `d1_databases`, then apply your adapter's schema in staging. For an existing PostgreSQL database, create a Hyperdrive configuration in Cloudflare with a dedicated database user and add its ID under `hyperdrive`. Use a compatible driver in the adapter.
+2. For large artifacts, create a private R2 bucket with `npx wrangler r2 bucket create blasto-artifacts` and map it under `r2_buckets`. Alternatively provision an S3 bucket, Azure Blob container or GCS bucket and give the adapter credentials scoped to its tenant prefix. Keep keys in server secrets. Store object references with the job and authorize downloads.
+3. Test a write, read, restore and delete in staging. Verify cross-tenant denial and retention rules before copying live data. Keep leases in Core so only one coordinator assigns work.
+
+## 3. Deliver email
+
+For real signup mail, complete this section before creating the owner. Otherwise request a fresh verification code after configuration.
+
+1. In the account managing your sender domain run `npx wrangler email sending enable blasto.dev` from the Cloudflare directory. Use your own zone if different. Complete the requested DNS records and wait for verification.
+2. For the hosted Worker, uncomment `"send_email": [{ "name": "EMAIL" }],` in `wrangler.jsonc`. Set Worker variables `EMAIL_FROM`, `EMAIL_FROM_NAME` and `EMAIL_REPLY_TO` to a sender on the verified domain, a display name and a monitored reply address. Run `npm run deploy`. The binding needs no REST token.
+3. For Python, create a token authorized for Email Sending on that account. Inject these values into the server process and restart it. For a local Bash session use
+
+   ```sh
+   export CLOUDFLARE_ACCOUNT_ID="your-account-id"
+   read -rs -p "Email API token " CLOUDFLARE_EMAIL_API_TOKEN
+   export CLOUDFLARE_EMAIL_API_TOKEN
+   export EMAIL_FROM="hello@blasto.dev"
+   export EMAIL_FROM_NAME="Blasto Core"
+   export EMAIL_REPLY_TO="support@blasto.dev"
+   ```
+
+   Python sends a bearer-authenticated POST to `https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send`. Keep credentials out of Git, mobile builds and task prompts.
+4. In Settings check the delivery mode and send a test to your mailbox. A successful binding or REST call means accepted for delivery. Confirm receipt separately. Without configuration the last 100 messages stay in process memory in `agent_foreman.email_service.outbox` or the Worker module's exported `outbox`. Inspect them in a debugger or test. They include private codes, disappear on restart or eviction and are never listed by the HTTP API.
+5. At `/security` or on the sign-in page expand **Forgot password or verify email**. Enter the verification code. To reset, request a reset code, enter it with a new password and sign in again. Codes expire after 30 minutes and work once. Wait a minute before requesting another. Reset invalidates browser cookies. Rotate independent API tokens and revoke external identity sessions separately if compromised.
+6. In Settings choose which invitations, requests for input, activity and worker alerts to receive. Password and security alerts always remain enabled. Successful fleet completion reports generate input or activity notices. Other services can POST JSON to `/api/email/event` with an `event` of `worksheet`, `milestone`, `rollout`, `2fa_enabled`, `2fa_disabled`, `project_invite` or `space_invite`. Invites accept an optional recipient `to`. The calling service manages membership and permissions. This endpoint only sends mail.
+
+## 4. Connect an execution machine
+
+1. On the machine install the Core CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
+2. In **Machines → Add Machine** copy the generated command. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
+3. Refresh the walkthrough. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands”. Start the queue, watch Workers, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
+
+## 5. Link services and pair mobile clients
+
+1. In each trusted service backend configure the workspace's Core HTTPS origin. Generate a programmatic token at `/security` and store it server-side. Only give it to services trusted to administer the workspace. For narrower access put a restricted server-side adapter in front of Core.
+2. With the bearer token, GET `/api/capabilities`. Check `api_version` and the `guided_setup`, `cloudflare_email`, `password_reset` and `email_verification` flags. Older deployments may lack discovery. Keep existing sign-in and task flows available when a feature is missing.
+3. Have each backend verify its workspace with GET `/api/state?project=default`. After a successful link, POST `{"client":"bots"}` or `{"client":"vibe"}` to `/api/setup/walkthrough/progress`. Both acknowledgments complete the services step.
+4. Configure the Flutter builds of `bots-app` and `vibe-app` with their respective service URLs. Sign in through that service, select the matching workspace and verify that a known task is visible. After a successful pairing, the backend posts the same acknowledgment with `bots-app` or `vibe-app`. Never embed a Core admin or node token in Flutter.
+5. GET `/api/setup/walkthrough` to inspect the saved clients. These optional checks record authenticated acknowledgments, not ongoing connectivity. Clients without the adapter continue to work and leave these steps optional.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Sign-in loops or 403 | Match scheme, hostname and port to the public origin. Preserve cookies and Origin through the proxy. |
+| Empty workspace after deploy | Check account, Worker name, environment and Durable Object namespace before making changes. |
+| Email stays pending | Check Settings for outbox mode, verify DNS and sender, confirm the token account, then send a fresh test. Check spam and delivery logs. |
+| Reset returns success without mail | The response is deliberately generic. Check the owner address, delivery mode and cooldown. Use the newest code. |
+| Worker stays pending | Check machine logs, URL, token revocation and heartbeat age. Verify provider login under the same OS user. |
+| Mobile or service stays optional | Verify the workspace and authenticated acknowledgment from the backend. A dashboard checkbox only records manual progress. |

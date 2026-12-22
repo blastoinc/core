@@ -2,6 +2,8 @@
   "name": "agent-foreman",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
+  // Optional: run npx wrangler email sending enable blasto.dev and verify DNS before uncommenting.
+  // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},
   // Optional Cloudflare Containers. Uncomment all three entries together.
   // "containers": [{"class_name": "ContainerWorker", "image": "./container/Dockerfile", "image_build_context": "..", "max_instances": 5}],

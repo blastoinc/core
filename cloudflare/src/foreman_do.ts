@@ -1,3 +1,4 @@
+import { mailRoute, notifier, publicMail, type Notify } from "./email"
 import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -100,7 +101,7 @@ export class ForemanState extends DurableObject<Env> {
     })
   }
 
-  private sync(body: Heartbeat) {
+  private sync(body: Heartbeat, owner: Owner | null, notify: Notify) {
     this.fleet.ensureProject(body.project)
     const { state, heartbeat, events, ack } = body
     const prefix = body.project === "default" ? "" : body.project + "/"
@@ -149,6 +150,15 @@ export class ForemanState extends DurableObject<Env> {
       this.sql.exec("DELETE FROM events WHERE id <= (SELECT max(id) FROM events)-2000")
       for (const id of ack) this.sql.exec("DELETE FROM pending WHERE id=? AND worker=?", id, worker)
     })
+    if (owner?.email) {
+      for (const job of jobs) {
+        if (!["needs_human", "review", "blocked"].includes(job.status)) continue
+        const previous = stored.get(prefix + job.task_id)
+        if (previous && readJob(previous).status === job.status) continue
+        notify(owner, "notification", "Review task " + job.task_id + " (" + job.status + ") in Blasto Core.",
+          job.status === "needs_human" ? "human_needed" : "activity")
+      }
+    }
     this.broadcast(body.project)
     return this.pendingReply(worker)
   }
@@ -240,24 +250,28 @@ export class ForemanState extends DurableObject<Env> {
         return new Response(null, { status: 403 })
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
-      if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+      const recovery = post && publicMail.includes(path)
+      if (!admin && !recovery && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
       if (!get) this.initialize()
+      const notify = notifier(this.env, promise => this.ctx.waitUntil(promise))
+      if (recovery || (admin && /^\/api\/(capabilities$|setup\/|email\/|notifications\/email\/)/.test(path)))
+        return await mailRoute(this.fleet, this.env, owner, request.method, path, body, notify)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
-          legacyGithub(this.env))
+          legacyGithub(this.env), notify)
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
         if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
-        return await this.fleet.github(url, request, body, admin)
+        return await this.fleet.github(url, request, body, admin, notify)
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin)
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.updater.handle(url, request.method, admin)
-      if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true))
+      if (admin && post && path === "/api/sync/heartbeat") return this.sync(this.fleet.connections().redact(body, true), owner, notify)
 
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {
         const tid = crypto.randomUUID(),
@@ -278,6 +292,11 @@ export class ForemanState extends DurableObject<Env> {
         )
       // No schema, housekeeping or state writes on GET, including a cold start.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
+      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
+        notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
+      if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path))
+        notify(owner, "notification", "Open Blasto Core to review a task (" + body.status + ").",
+          body.status === "needs_human" ? "human_needed" : "activity")
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()

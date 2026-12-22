@@ -1,8 +1,9 @@
+import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./foreman_do"
 export { ForemanState }
 
-export interface Env {
+export interface Env extends MailEnv {
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_API_TOKEN?: string

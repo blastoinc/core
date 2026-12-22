@@ -1,28 +1,22 @@
-# Agent Foreman
+# Blasto Core
 
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
-**[Website & Live Demo](https://foreman.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://foreman.blasto.dev/agent-foreman-demo.mp4)**
+**[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blastoinc/core/tree/main/cloudflare)
 
-## Why Agent Foreman?
+## Why Blasto Core?
 
 Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own — but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.
 
-**Agent Foreman is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
+**Blasto Core is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
 
-- **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Agent Foreman breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
+- **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Blasto Core breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
 - **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
 - **Works with or without Cloudflare.** Run 100% standalone on a single machine using Python 3.11+, or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
-
-## Demo
-
-[![Watch the 38-second Agent Foreman demo](docs/demo-poster.jpg)](https://foreman.blasto.dev/agent-foreman-demo.mp4)
-
-Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## Screenshots
 
@@ -43,10 +37,10 @@ Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 ## 60-Second Setup
 
 1. Deploy with the button above. Protect first setup with a strong `FOREMAN_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
-   agent-foreman worker --control-plane https://foreman.example.org --token <node-token> --execute
+   agent-foreman worker --control-plane https://core.blasto.dev --token <node-token> --execute
    ```
 
 3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
@@ -138,7 +132,7 @@ Open `/` on either dashboard and create the single owner with a username and pas
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
-Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and foreman-team. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. API requests require authentication even before setup.
+Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and Blasto Bots. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. Administrative API requests require authentication even before setup.
 
 ### Connections & Secrets
 
@@ -148,7 +142,7 @@ Open **Settings → Connections & Secrets** as an administrator. **Add Connectio
 
 The UI starts with the current project. You can list several project IDs or enter `*` to include every current and future project. Workers select the default account for each provider if it is in scope, otherwise the first eligible account. Custom secrets are selected by variable name. Changing a default or deleting a credential affects future fetches. Already-running agents may still have their original credentials.
 
-**Local storage** — Set `FOREMAN_API_TOKEN` to enable local administration. Foreman writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
+**Local storage** — Set `FOREMAN_API_TOKEN` to enable local administration. Blasto Core writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
 
 **OAuth** — API Key / Token works without a callback. For providers that support OAuth, set `FOREMAN_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `FOREMAN_OAUTH_<PROVIDER>_CLIENT_ID` and `FOREMAN_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
 
@@ -164,9 +158,9 @@ The UI starts with the current project. You can list several project IDs or ente
 
 Use `PATCH /api/connections/<id>` to change a label, scope or individual fields, or send `{"is_default":true}` to choose a default. Omitted values are retained. Use `DELETE` at the same URL to remove the entry. OAuth starts with `POST /api/connections/oauth/<provider>/start` and the label, scope and default fields. Follow the returned URL in the same browser.
 
-**Worker access** — For `foreman-team` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
+**Worker access** — For `Blasto Bots` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
 
-Only run trusted tasks and nodes. Agents can use the credentials in their environment. Foreman redacts known values of six or more characters from captured output and events, but encoded or transformed values may still be visible. Keep credentials out of prompts, source files and artifacts.
+Only run trusted tasks and nodes. Agents can use the credentials in their environment. Blasto Core redacts known values of six or more characters from captured output and events, but encoded or transformed values may still be visible. Keep credentials out of prompts, source files and artifacts.
 
 ### Cloudflare Container workers
 
@@ -192,7 +186,7 @@ For automatic PRs the worker uses its leased GitHub credential, falling back to 
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 
-# agent-foreman
+## Blasto Core CLI
 
 Plan, research and run coding tasks through several agent CLIs (Claude Code, Codex, Grok, or
 your own) and collect reviewable patches, reports and follow-up tasks.
@@ -210,7 +204,7 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 Run `agent-foreman init` inside a Git repository with at least one commit. Review
 `tasks.json`, then try `agent-foreman plan` and `agent-foreman run --execute`.
 The CLI looks for `queue.json` first for compatibility, then `agent-foreman.json`.
-Use `-c` to select a file explicitly. Local queues need no deployment or Foreman token.
+Use `-c` to select a file explicitly. Local queues need no deployment or Blasto Core token.
 
 | Command | Standalone | With the control plane |
 | --- | --- | --- |
@@ -231,7 +225,7 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 Every config-taking command accepts `--control-plane URL` to override
 `control_plane.url`. Without a configured section the project is `default` and
 the token comes from `AGENT_FOREMAN_TOKEN`. For example, run
-`agent-foreman watch --execute --control-plane https://foreman.example.org`.
+`agent-foreman watch --execute --control-plane https://core.blasto.dev`.
 Dry runs and read-only inspections stay local. Heartbeat failures log a warning and
 back off while local execution continues. Use `worker` for queues owned by the
 control plane. Standalone mode still needs access to any remote providers, sources,
@@ -431,7 +425,7 @@ and the most recent 2,000 legacy events.
 
 ```json
 "control_plane": {
-  "url": "https://foreman.example.org",
+  "url": "https://core.blasto.dev",
   "project": "demo",
   "worker": "build-1",
   "token_env": "AGENT_FOREMAN_TOKEN"
@@ -459,7 +453,7 @@ on their next sync.
 ```sh
 agent-foreman update --check
 agent-foreman update --dry-run
-agent-foreman update --repo blasto333/agent-foreman --ref main
+agent-foreman update --repo blastoinc/core --ref main
 ```
 
 The updater compares the installed version to the GitHub ref's package version and
@@ -470,7 +464,7 @@ Configure Git credentials separately for private clones.
 
 ### Update the control plane from the dashboard
 
-The header shows a badge when a newer [GitHub Release](https://github.com/blasto333/agent-foreman/releases)
+The header shows a badge when a newer [GitHub Release](https://github.com/blastoinc/core/releases)
 exists. **Settings → Control Plane** shows the running and latest versions, and
 **Update Control Plane** installs the release and follows its progress. Only administrators can
 start an update. Releases need plain version tags such as `v1.2.3`. Workers on other machines
@@ -512,9 +506,9 @@ A task file mixes `[stream, prompt]` pairs and full objects:
 ```
 
 The CLI and both dashboards show a title alongside each task ID, including for jobs
-already in progress. Foreman uses the opening heading or sentence of the prompt,
+already in progress. Blasto Core uses the opening heading or sentence of the prompt,
 or the host and filename for a spec URL. This requires no extra provider call.
-To choose the wording, include an optional `title` in the task object. Foreman
+To choose the wording, include an optional `title` in the task object. Blasto Core
 collapses whitespace and limits titles to 72 characters. The full prompt stays
 in the job details.
 
@@ -543,7 +537,7 @@ array alone and check **Run JSON tasks in order**.
 }
 ```
 
-Foreman adds the preceding task's ID to each task after the first, including when
+Blasto Core adds the preceding task's ID to each task after the first, including when
 IDs are generated. Here, `export` waits for `audit`, then `docs` waits for `export`.
 Unrelated tasks can still run in parallel.
 
@@ -560,7 +554,7 @@ to every task. These combine with each task's own dependencies and any serial or
   also satisfy prerequisites. Failed jobs, pending questions, missing IDs and cycles
   leave dependent tasks waiting.
 - Dependencies control scheduling only. Each agent starts in an isolated worktree.
-  Foreman does not pass along reports, apply earlier patches or wait for a PR merge.
+  Blasto Core does not pass along reports, apply earlier patches or wait for a PR merge.
 
 ## Tasks and configs from URLs
 
@@ -629,7 +623,7 @@ retried with exponential backoff, up to 5 minutes. A hook's stdout is discarded.
 stays `waiting` and is tried again after the poll interval, or sooner if a cooldown ends.
 
 **Rollover.** The task list's SHA-256 is recorded in `daemon.json`. Once it changes and the current queue
-has no waiting, running or paused jobs, unanswered questions or tracked open PRs, Foreman moves the jobs,
+has no waiting, running or paused jobs, unanswered questions or tracked open PRs, Blasto Core moves the jobs,
 cooldowns and queue metadata to `<state_dir>-archive-<UTC timestamp>` and starts the new list.
 The secret store and fleet state stay in place. Until rollover, the old list finishes first, even across restarts.
 
