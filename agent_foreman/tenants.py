@@ -1,5 +1,6 @@
 """Blasto Core identities and project grants stored in fleet state."""
 
+import hashlib
 import re
 from urllib.parse import unquote
 
@@ -8,6 +9,19 @@ from .human import now
 
 VERSION = metadata()["api_version"]
 CAPABILITIES = metadata()["capabilities"]
+
+
+def validate_user_id(value):
+    if (not isinstance(value, str) or not value.strip() or len(value) > 128
+            or not value.isprintable() or any(part in value for part in ("/", "\\", ".."))):
+        raise ValueError()
+    return value
+
+
+def user_root(root, uid):
+    if uid == "owner":
+        return root
+    return root / "users" / hashlib.sha256(uid.encode()).hexdigest()
 
 
 def field(value):
@@ -45,12 +59,12 @@ def route(state, method, path, data, current):
 
     if method == "GET":
         if path == "/api/tenants/me":
-            return dict(identity(profile(field(current))), capabilities=CAPABILITIES)
+            return dict(identity(profile(current)), capabilities=CAPABILITIES)
         if match := re.fullmatch(r"/api/users/([^/]+)/workspaces", path):
             uid = field(unquote(match[1], errors="strict"))
             return dict(api_version=VERSION, user_id=uid, workspaces=workspaces(uid))
         if path == "/api/projects/shared":
-            uid = field(current)
+            uid = current
             return dict(api_version=VERSION, projects=[
                 dict(projects[pid], role=shares[uid]["role"])
                 for pid, shares in grants.items() if uid in shares and pid in projects

@@ -17,7 +17,7 @@ from .daemon import license_routes
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
-from .fleet import Conflict, Denied, Fleet, LocalJob, versioned
+from .fleet import Conflict, Denied, Fleet, LocalJob, current_user, user_language, versioned
 from .rbac import Refused
 from .system_context import BASE, failure
 from .updater import SelfUpdater
@@ -132,7 +132,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def language(self, *, public=False):
             cookie = re.search(r"(?:^|;\s*)blasto_language=([^;]+)", self.headers.get("Cookie", ""))
             browser = normalize_language(cookie[1] if cookie else None)
-            workspace = normalize_language(fleet.peek().get("preferred_language"))
+            workspace = normalize_language(user_language(fleet.peek(), getattr(self, "current", "owner")))
             preferred = (browser or workspace) if public else (workspace or browser)
             return resolve_language(preferred, self.headers.get("Accept-Language"))
 
@@ -197,6 +197,16 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             else:
                 base = "http://" + self.headers.get("Host", "")
             try:
+                uid = self.headers.get("X-Blasto-User-Id", "")
+                if "X-Blasto-User-Id" in self.headers and not uid:
+                    uid = None  # distinguish an invalid empty header from an omitted argument
+                self.current = "owner"
+                authorization = self.headers.get("Authorization", "")
+                assertion = self.headers.get("Cf-Access-Jwt-Assertion", "")
+                if not path.startswith("/api/help/") and (
+                        authorization.startswith("Bearer ") or auth.read_cookie(cookies, "foreman").startswith("sso.")):
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
+                    self.current = current_user(caller, uid)
                 worker_rollout = path == "/api/updates/rollout" and any(
                     key in (data or {}) for key in ("scope", "worker_ids", "force", "dry_run"))
                 if (path in ("/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback")
@@ -205,9 +215,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.send(result, code=code)
                     return True
                 if path.startswith("/api/license/"):
-                    authorization = self.headers.get("Authorization", "")
-                    fleet.authorize(authorization, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""),
-                                    self.command, path, self.headers.get("X-Foreman-MFA", ""))
+                    fleet.authorize(authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""))
                     if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
                         self.send({}, code=403)
                         return True
@@ -219,9 +227,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 if path.startswith("/api/browser/"):
                     code, body = browser_api(
-                        fleet, sessions, self.command, self.path, data or {}, self.headers.get("Authorization", ""),
-                        base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
-                        self.headers.get("X-Foreman-MFA", ""),
+                        fleet, sessions, self.command, self.path, data or {}, authorization,
+                        base, cookies, assertion, self.headers.get("Origin"),
+                        self.headers.get("X-Foreman-MFA", ""), uid,
                     )
                     if isinstance(body, dict):
                         self.send(body, code=code)
@@ -229,14 +237,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         self.stream(json.dumps(versioned(frame)) for frame in body)
                     return True
                 if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
-                    fleet.authorize(self.headers.get("Authorization", ""), cookies,
-                                    self.headers.get("Cf-Access-Jwt-Assertion", ""), self.command, path,
-                                    self.headers.get("X-Foreman-MFA", ""))
-                    if (self.command != "GET" and not self.headers.get("Authorization", "").startswith("Bearer ")
-                            and self.headers.get("Origin") != base.rstrip("/")):
+                    current = fleet.authorize(
+                        authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""), uid,
+                    )
+                    if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
                         self.send({}, code=403)
                         return True
-                    code, body = workspace_request(workspaces, self.command, self.path, data or {})
+                    code, body = workspace_request(workspaces, self.command, self.path, data or {}, current)
                     self.send(body, code=code)
                     return True
                 lang = None
@@ -248,10 +255,10 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.command,
                     self.path,
                     data or {},
-                    self.headers.get("Authorization", ""),
-                    base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
+                    authorization,
+                    base, cookies, assertion, self.headers.get("Origin"),
                     self.headers.get("X-Foreman-MFA", ""),
-                    self.headers.get("X-Blasto-User-Id", ""),
+                    uid,
                     lang=lang,
                 )
                 if path in ("/", "/security"):
@@ -275,7 +282,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     directory = runner.state.job_dir(record.task_id)
                     job = reviews.present(asdict(record), "default", result.reviews, runner.state)
                     detail = dict(job, **artifacts(directory), events=recent(directory))
-                    result = redact(detail, SecretStore(runner.state.root).values(), keys=False)
+                    result = redact(detail, SecretStore(runner.state.root).values(self.current), keys=False)
                 if path == "/api/preferences" and self.command == "GET":
                     result = {"preferred_language": self.language()}
                 if path == "/api/state" and result:
@@ -285,19 +292,21 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     local = snapshot(runner, exclude)
                     local["project"] = pid
                     local["preferred_language"] = self.language()
-                    if pid == "default":
+                    if pid == "default" and self.current == "owner":
                         local["jobs"] = [
                             reviews.present(j, pid, result["reviews"], runner.state) for j in local["jobs"]
                         ]
                     else:
                         local["jobs"] = []
                         local["counts"] = dict.fromkeys(local["counts"], 0)
+                    if self.current != "owner":
+                        local.update(providers={}, provider_metrics={})
                     local["jobs"].extend(result["jobs"])
                     local["provider_metrics"].update(result["provider_metrics"])
                     for j in result["jobs"]:
                         local["counts"][j["status"]] = local["counts"].get(j["status"], 0) + 1
                     result = redact(dict(local, nodes=result["nodes"], api_version=result["api_version"],
-                                         capabilities=[*result["capabilities"], *API["capabilities"]]), SecretStore(runner.state.root).values(), keys=False)
+                                         capabilities=[*result["capabilities"], *API["capabilities"]]), SecretStore(runner.state.root).values(self.current), keys=False)
                 if result is None:
                     return False
                 self.send(result)

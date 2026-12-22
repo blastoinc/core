@@ -5,6 +5,13 @@
   "registry": "../agent_foreman/catalog.json",
   "base": "/api/connectors",
   "authentication": "Core workspace owner session with same-origin writes or administrator bearer",
+  "tenant_isolation": [
+    "Use the authenticated user for every operation. Only service or installation API bearers can delegate with X-Blasto-User-Id. Unmarked records belong only to owner.",
+    "Partition accounts, custom connectors, Apple device snapshots, OAuth states, PKCE verifiers, grants, refresh tokens and secrets by owner_user_id. Check ownership before consuming state or dispatching requests.",
+    "Resolve defaults per user and provider. Never fall back to another user's keys, Workers AI account, 1Password configuration, Core vault or AI provider, model and voice settings.",
+    "Keep preferences, workspaces and sessions private. Explicit project grants expose eligible jobs only. Resolve worker credentials from the live job owner.",
+    "Only platform OAuth app credentials and broker configuration at oauth.blasto.dev and public health and capability metadata are shared."
+  ],
   "response_required": ["api_version", "capabilities"],
   "contracts": {
     "Account": {

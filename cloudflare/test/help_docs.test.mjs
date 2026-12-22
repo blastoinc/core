@@ -28,9 +28,9 @@ test("authenticated help, provider isolation and custom product grounding", asyn
       return Response.json({ choices: [{ message: { content: "Choose Export. [report]" } }] })
     } })
   t.after(() => mf.dispose())
-  async function api(path, data, token = "admin", status = 200) {
+  async function api(path, data, token = "admin", status = 200, user = token === "admin" ? "sam" : scope) {
     const response = await mf.dispatchFetch("https://blasto.dev/api/" + path, {
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Blasto-User-Id": scope },
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Blasto-User-Id": user },
       method: data ? "POST" : "GET", body: data && JSON.stringify(data) })
     assert.equal(response.status, status, path)
     return response.json()
@@ -58,8 +58,10 @@ test("authenticated help, provider isolation and custom product grounding", asyn
   assert.equal(other.ai_configured, false)
   assert.deepEqual(other.citations, [{ id: "report", title: "Reports", category: "" }])
   assert.match(other.answer, /Choose Export/)
-  await api("preferences", { preferred_language: "es" })
+  await api("preferences", { preferred_language: "es" }, "admin", 200, "owner")
   assert.equal((await api("help/docs?lang=en")).language, "es")
+  assert.equal((await api("help/docs", undefined, token)).language, "en")
+  await api("preferences", { preferred_language: "es" })
   const fallback = await api("help/ask", { messages: [{ ...question, content: "OAuth" }] }, token)
   assert.match(fallback.answer, /fragmentos/)
   assert.equal(fallback.citations[0].id, "vault")

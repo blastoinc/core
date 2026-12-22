@@ -55,7 +55,8 @@ export class ContainerWorker extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env) {
-    if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities")
+    if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
+        !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)
     return env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default")).fetch(request)
   },

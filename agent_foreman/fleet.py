@@ -190,7 +190,29 @@ def request_json(url, token, data=None, method=None, *, timeout=15):
         return json.load(response)
 
 
-def ai_credentials(store):
+def current_user(caller, user_id):
+    if caller and caller.kind == "service" and user_id != "":
+        return tenants.validate_user_id(user_id)
+    return tenants.validate_user_id(caller.user["id"]) if caller else "owner"
+
+
+def user_config(state, uid):
+    if uid == "owner":
+        return state["config"]
+    configs = state.setdefault("user_configs", {})
+    if uid not in configs:
+        configs[uid] = copy.deepcopy(DEFAULT)
+    return configs[uid]
+
+
+def user_language(state, uid):
+    legacy = state.get("preferred_language") if uid == "owner" else None
+    return state.get("user_preferences", {}).get(uid, {}).get("preferred_language", legacy)
+
+
+def ai_credentials(store, owner_user_id="owner"):
+    if owner_user_id != "owner":
+        return store.user_workers_ai.get(owner_user_id, {"account_id": "", "token": ""})
     return store.workers_ai or {
         "account_id": os.getenv("CLOUDFLARE_ACCOUNT_ID", ""),
         "token": os.getenv("CLOUDFLARE_API_TOKEN", ""),
@@ -255,7 +277,7 @@ def model_server(data, now, external=False):
                 **model_state(data["models"], data.get("active_requests", 0)))
 
 
-def inference(state, store, node, path, data, now, ttl):
+def inference(state, store, node, path, data, now, ttl, uid="owner"):
     nodes = state["nodes"]
     owner = node["node_id"]
     reservations = state.get("reservations", {})
@@ -268,7 +290,7 @@ def inference(state, store, node, path, data, now, ttl):
             nodes[server]["retry_at"] = now + 30
         return {"ok": True}
     model = model_id(data["model"])
-    cfg = QueueConfig.from_dict(state["config"])
+    cfg = QueueConfig.from_dict(user_config(state, uid))
     kind = "workers_ai" if path == "/api/nodes/workers-ai" else "model_server"
     eligible = [p for name, p in cfg.providers.items()
                 if p.type == kind and name in node["providers"] and cfg.permits(name)]
@@ -279,8 +301,8 @@ def inference(state, store, node, path, data, now, ttl):
         if not isinstance(messages, list) or not messages:
             raise ValueError()
         # Do not hold the fleet lock during inference.
-        credentials = ai_credentials(store)
-        return lambda: workers_ai_chat(credentials, {"model": model, "messages": messages}, state.get("preferred_language"))
+        credentials = ai_credentials(store, uid)
+        return lambda: workers_ai_chat(credentials, {"model": model, "messages": messages}, user_language(state, uid))
     for rid in list(reservations):
         if reservations[rid]["expires"] <= now:
             del reservations[rid]
@@ -298,11 +320,11 @@ def inference(state, store, node, path, data, now, ttl):
     return {"reservation_id": rid, "server": {k: nodes[name][k] for k in ("node_id", "endpoint_url", "backend")}}
 
 
-def github(store, project, path, data, query, jobs, repos):
+def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"):
     params = parse_qs(query)
     account_id = data.get("account_id") or params.get("account_id", [None])[0]
     try:
-        account = store.github(project, account_id)
+        account = store.github(project, account_id, owner_user_id)
     except PermissionError:
         raise Denied() from None
     if account_id and not account:
@@ -412,20 +434,25 @@ def node_secrets(state, store, node_id, data, now):
         raise Denied()
     if not data.get("lease_id") and not data.get("task_id"):
         raise Denied()
+    project, job = live_claim(state, node_id, data, now)
+    requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
+    ids = [key for group in requested for key in group] if requested else None
+    try:
+        return {"env": store.resolve(project, ids, job.get("owner_user_id", "owner"))}
+    except PermissionError:
+        raise Denied() from None
+
+
+def live_claim(state, node_id, data, now):
     matches = [
-        pid for pid, queue in state.get("queues", {}).items() for job in queue.values()
+        (pid, job) for pid, queue in state.get("queues", {}).items() for job in queue.values()
         if job.get("node_id") == node_id and job.get("status") == "running"
         and job.get("lease_id") and job.get("lease_expires_at", 0) > now
         and all(job[k] == data[k] for k in ("task_id", "lease_id") if k in data)
     ]
     if len(matches) != 1:
         raise Denied()
-    requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
-    ids = [key for group in requested for key in group] if requested else None
-    try:
-        return {"env": store.resolve(matches[0], ids)}
-    except PermissionError:
-        raise Denied() from None
+    return matches[0]
 
 
 TOOLCHAINS = {
@@ -596,20 +623,23 @@ class Fleet:
         return state, {name: node for name, node in state.get("nodes", {}).items()
                        if node.get("role") != "model_server" and node_status(node, now, self.ttl) == "online"}
 
-    def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa=""):
-        """Require the signed-in owner, an API token of the owner, or a user with the permissions needed."""
-        state = self.peek()
+    def identify(self, state, auth, cookies, assertion):
         owner = state.get("owner")
         admin = os.getenv("FOREMAN_API_TOKEN", "")
         service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
         if owner and owner.get("token") and auth.startswith("Bearer "):
             service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
-        caller = access.identify(state, auth, service, session)
-        caller = caller or sso.identify(state, auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman"))
+        token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
+        return access.identify(state, auth, service, session) or sso.identify(state, token)
+
+    def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id=""):
+        state = self.peek()
+        caller = self.identify(state, auth, cookies, assertion)
         if not caller:
             raise Denied()
         access.authorize(state, caller, method, path, "default", access.session_token(mfa, cookies), time.time())
+        return current_user(caller, user_id)
 
     @contextlib.contextmanager
     def _lock(self):
@@ -645,7 +675,7 @@ class Fleet:
             state = (
                 json.loads(path.read_text())
                 if path.exists()
-                else {"tokens": {}, "nodes": {}, "jobs": {}, "config": DEFAULT, "config_version": 1}
+                else {"tokens": {}, "nodes": {}, "jobs": {}, "config": copy.deepcopy(DEFAULT), "config_version": 1}
             )
             before = None if read_only else json.dumps(state)
             store = SecretStore(self.root)
@@ -655,7 +685,7 @@ class Fleet:
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
-                return redact(result, store.values(), keys=False)
+                return redact(result, store.values(store.request_user_id), keys=False)
             # Keep application credentials out of fleet.json, including on upgrades.
             app = state.pop("gh_app", None)
             if app != store.app:
@@ -691,7 +721,7 @@ class Fleet:
         owner = s.get("owner")
         if owner and owner.get("token") and auth.startswith("Bearer "):
             bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
-        api_client = auth.startswith("Bearer ") and path.startswith("/api/") and not path.startswith("/api/auth/")
+        api_client = auth.startswith("Bearer ") and path.startswith("/api/")
         signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
         local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
         local = sso.identify(s, local_token) if not signed and not bearer else None
@@ -712,9 +742,11 @@ class Fleet:
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
-        caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
-        if not path.startswith("/auth/"):
-            caller = caller or local
+        caller = None if path.startswith("/auth/") else (access.identify(s, auth, bearer, signed) or local)
+        current = current_user(caller, user_id)
+        if store is not None:
+            store.request_user_id = current
+            lang = user_language(s, current) or lang
         if path == "/auth/login" and not sso.password_allowed(s, data):
             raise Denied()
         if path == "/auth/logout" and method == "POST":
@@ -723,8 +755,7 @@ class Fleet:
             if path in (sso.ADMIN, sso.PREFIX + "link/confirm"):
                 if not caller:
                     raise Denied()
-                access.authorize(s, caller, method, path if path == sso.ADMIN else "/api/tenants/me",
-                                 pid, access.session_token(mfa, cookies), now)
+                access.authorize(s, caller, method, path, pid, access.session_token(mfa, cookies), now)
             return sso.route(s, method, path, query, base, cookies, caller, data, local_token)
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
@@ -743,7 +774,8 @@ class Fleet:
             if data.get("expected_user", identity) != identity:
                 raise Denied()
             requested = parse_qs(query).get("lang", [None])[0] if method == "GET" else data.get("language")
-            language = normalize_language(s.get("preferred_language")) or normalize_language(requested) or lang or "en"
+            saved = user_language(s, caller.user["id"])
+            language = normalize_language(saved) or normalize_language(requested) or lang or "en"
             if method == "GET" and path == "/api/help/docs":
                 return help_docs.docs(language, identity)
             if method == "POST" and path == "/api/help/ask":
@@ -758,7 +790,7 @@ class Fleet:
 
             if not privileged:
                 return 401, failure("unauthorized", "Authentication required"), ""
-            return system_context_route(self.root, method, path, query, data)
+            return system_context_route(tenants.user_root(self.root, current), method, path, query, data)
         if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
                 and not admin and not browser_auth.legacy_github()):
             return tenants.route({}, method, path, data, "owner")
@@ -769,7 +801,7 @@ class Fleet:
             def connected():
                 return any(not n.get("revoked") and now - n["last_heartbeat"] < self.ttl for n in nodes.values())
 
-            return handle(s, method, path, data, privileged, connected, (self.root / "fleet.json").is_file())
+            return handle(s, method, path, data, privileged, connected, (self.root / "fleet.json").is_file(), current)
         if path == "/api/preferences" and method in ("GET", "POST"):
             if not privileged:
                 raise Denied()
@@ -777,29 +809,34 @@ class Fleet:
                 language = normalize_language(data.get("preferred_language", data.get("locale")))
                 if not language:
                     raise ValueError("invalid language")
-                s["preferred_language"] = language
-            return {"preferred_language": s.get("preferred_language", "en")}
+                s.setdefault("user_preferences", {})[current] = {"preferred_language": language}
+                if current == "owner":
+                    s["preferred_language"] = language
+                lang = language
+            return {"preferred_language": lang or "en"}
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
+            if path.startswith("/api/openrouter/") and current != "owner":
+                s = s.setdefault("user_openrouter", {}).setdefault(current, {})
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth:
             return browser_auth.connection_oauth(
-                s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
+                s, store, oauth[1], oauth[2], method, data, query, cookies, privileged, current
             )
         if remote_desktop.accepts(path, method, data):
             if not caller:
                 raise Denied()
             if caller.user["core_role"] == "owner":
-                return remote_desktop.handle(self, s, method, path, query, data, store)
+                return remote_desktop.handle(self, s, method, path, query, data, store, current)
             if path != "/api/secrets" or method != "GET":
                 return 403, {}, ""
         if path.startswith("/api/connectors/") or path == "/api/connections/providers":
             from .connectors import Hub, META
 
-            lang = s.get("preferred_language") or lang
             if not privileged:
                 return 401, META | {"error": t("hub_auth", lang)}, ""
             params = {k: v[0] for k, v in parse_qs(query).items()}
-            return Hub(self.root, store.app).handle(method, path.split("/", 3)[3], params | data, lang)
+            hub = Hub(self.root, store.app, owner_user_id=current)
+            return hub.handle(method, path.split("/", 3)[3], params | data, lang)
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -808,18 +845,18 @@ class Fleet:
                 if path == "/api/connections/catalog":
                     return {"catalog": catalog(s.get("gh_app"))}
                 if path == "/api/connections/context":
-                    return store.context(pid)
+                    return store.context(pid, owner_user_id=current)
                 if not key:
-                    return {collection: store.list()}
+                    return {collection: store.list(current)}
             if key and method in ("DELETE", "PATCH", "PUT"):
                 try:
-                    return store.delete(key) if method == "DELETE" else store.update(key, data)
+                    return store.delete(key, current) if method == "DELETE" else store.update(key, data, current)
                 except KeyError:
                     return 404, {}, ""
             if not key and method == "POST":
                 if data.get("auth_mode", "api_key") != "api_key":
                     raise ValueError("Use the OAuth start endpoint")
-                return store.create(data)
+                return store.create(data, current)
             return 404, {}, ""
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         infer = method == "POST" and path in ("/api/nodes/model-route", "/api/nodes/model-release",
@@ -837,11 +874,20 @@ class Fleet:
                 raise Denied()
             if (path == "/api/config" or checkpoint or fetch_secrets) and entry.get("role") == "model_server":
                 raise Denied()
+            current = store.request_user_id = entry.get("owner_user_id", "owner")
             if infer:
                 node = nodes.get(entry.get("node_id"))
                 if not node or node.get("role") == "model_server" or node_status(node, now, self.ttl) == "offline":
                     raise Denied()
-                return inference(s, store, node, path, data, now, self.ttl)
+                uid = current
+                if path != "/api/nodes/model-release" and (
+                    "lease_id" in data or "task_id" in data or any(
+                        j.get("node_id") == node["node_id"] and j["status"] == "running"
+                        for queue in s.get("queues", {}).values() for j in queue.values())
+                ):
+                    _, claim = live_claim(s, node["node_id"], data, now)
+                    uid = claim.get("owner_user_id", "owner")
+                return inference(s, store, node, path, data, now, self.ttl, uid)
             if fetch_secrets:
                 return node_secrets(s, store, entry.get("node_id"), data, now)
             if checkpoint:
@@ -849,7 +895,7 @@ class Fleet:
                 if not node_id or nodes[node_id].get("revoked"):
                     raise Denied()
             if worker or path == "/api/nodes/register":
-                data = redact(data, [token, *store.values()])
+                data = redact(data, [token, *store.redaction_values()])
             node_id = entry.get("node_id") if checkpoint else worker[1] if worker else data.get("node_id")
             if path != "/api/config":
                 _check_name("node", node_id)
@@ -863,13 +909,13 @@ class Fleet:
                 workers_ai_url(account)
                 if not token or not token.isprintable():
                     raise ValueError()
-                store.set_workers_ai(dict(account_id=account, token=token))
+                store.set_workers_ai(dict(account_id=account, token=token), current)
             else:
-                store.set_workers_ai(None)
+                store.set_workers_ai(None, current)
             s["config_version"] += 1
             return {"ok": True}
         if path in ("/api/workers-ai/status", "/api/config"):
-            credentials = ai_credentials(store)
+            credentials = ai_credentials(store, current)
             connected = bool(credentials["token"] and credentials["account_id"])
             if method == "GET" and path == "/api/workers-ai/status":
                 return dict(connected=connected, account_id=credentials["account_id"],
@@ -878,7 +924,6 @@ class Fleet:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
         if caller:
-            current = (user_id or "owner") if bearer else caller.user["id"]
             result = tenants.route(s, method, path, data, current)
             if result is not None:
                 return result
@@ -886,7 +931,8 @@ class Fleet:
         if path.startswith("/api/storage/"):
             from .control_plane import storage_request
             return storage_request(s, self.root, method, path, data)
-        configured = s["config"].get("providers", {})
+        cfg = user_config(s, current)
+        configured = cfg.get("providers", {})
         if path == "/api/projects" and method == "POST":
             project = Project(
                 data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
@@ -918,10 +964,11 @@ class Fleet:
             return {"projects": [p for key, p in projects.items() if readable(key)], "active_project": pid,
                     "providers": choices}
         if path == "/api/voice-models" and method in ("GET", "PUT"):
-            settings = s["config"].get("voice_models")
+            settings = cfg.get("voice_models")
             if method == "PUT":
                 settings = voice.update(settings, data)
-                s.update(config={**s["config"], "voice_models": settings}, config_version=s["config_version"] + 1)
+                cfg["voice_models"] = settings
+                s["config_version"] += 1
             return voice.resolve(settings)
         all_jobs = [job for queue in queues.values() for job in queue.values()]
         manual = re.fullmatch(r"/api/workers/([\w.-]+)/recover", path) if method == "POST" else None
@@ -943,6 +990,15 @@ class Fleet:
                 j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
+
+        def visible(job):
+            key = job.get("project", "default")
+            return (job.get("owner_user_id", "owner") == current
+                    or current in s.get("project_shares", {}).get(key, {})
+                    or (caller and caller.user["id"] == current and key in caller.user.get("projects", {})))
+
+        if caller:
+            jobs = {key: job for key, job in jobs.items() if visible(job)}
         entries = s.get("reviews", {}).get(pid, {})
         for j in jobs.values():
             auto = j.get("pr_url") and not j.get("pr") and not j.get("pr_unlinked")
@@ -958,6 +1014,10 @@ class Fleet:
             return worker_updates.api(s, running, now, method, path, data)
         if checkpoint:
             scope = latest[1] if latest else data["scope_id"]
+            if privileged:
+                linked = next((j for j in all_jobs if scope_id(j) == scope), None)
+                if (linked and not visible(linked)) or (not linked and current != "owner"):
+                    raise Denied()
             if not privileged and not any(
                 j.get("node_id") == node_id and scope_id(j) == scope
                 and (latest or j["lease_id"] == data.get("lease_id")) for j in running
@@ -965,14 +1025,17 @@ class Fleet:
                 raise Denied()
             if latest:
                 return latest_checkpoint(s, self.root, scope)
-            return save_checkpoint(s, self.root, redact(data, [auth[7:], *store.values()]), now)
+            return save_checkpoint(s, self.root, redact(data, [auth[7:], *store.redaction_values()]), now)
         paused = (self.root / "STOP").exists()
         if path == "/api/config" and method in ("GET", "PUT"):
             if method == "PUT":
                 cfg = data.get("config", data)
                 validate(cfg)
-                s.update(config=cfg, config_version=s["config_version"] + 1)
-            cfg = s["config"]
+                if current == "owner":
+                    s["config"] = cfg
+                else:
+                    s["user_configs"][current] = cfg
+                s["config_version"] += 1
             if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
                 # Only automatic routing uses voice models, and older workers reject settings they do not know.
                 cfg = {k: v for k, v in cfg.items() if k != "voice_models"}
@@ -981,14 +1044,18 @@ class Fleet:
         if path.startswith("/api/vcs/"):
             from .control_plane import vcs_request
             params = {k: v[0] for k, v in parse_qs(query).items()}
-            return vcs_request(s, store, project, method, path[9:], params | data)
+            return vcs_request(s, store, project, method, path[9:], params | data, current)
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
                     or method == "POST" and action in ("pulls/merge", "pulls/link")):
-                result = github(store, pid, action, data, query, jobs, project["repos"])
-                return redact(result, store.values(), keys=False) if action == "pulls/merge" else result
+                result = github(store, pid, action, data, query, jobs, project["repos"], current)
+                return redact(result, store.values(current), keys=False) if action == "pulls/merge" else result
         if method == "POST" and path == "/api/review":
+            for item in data["items"]:
+                key = item["task_id"]
+                if key not in jobs and (key in queues[pid] or current != "owner"):
+                    raise Denied()
             updated = reviews.update(data, pid, entries, jobs, StateStore(self.root))
             if updated is None:
                 raise Conflict()
@@ -998,7 +1065,7 @@ class Fleet:
             listing = []
             metrics = {}
             load = model_load(s, now)
-            sessions = BrowserSessions(self.root).loads()
+            sessions = BrowserSessions(self.root).for_user(current).loads()
             for name, node in nodes.items():
                 age = now - node["last_heartbeat"]
                 leases = [
@@ -1006,7 +1073,7 @@ class Fleet:
                     | {"project": j.get("project", "default")}
                     | ({"title": j["title"]} if j.get("project", "default") == pid else {})
                     for j in running
-                    if j["node_id"] == name and readable(j.get("project", "default"))
+                    if visible(j) and j["node_id"] == name and readable(j.get("project", "default"))
                 ]
                 listing.append(dict(
                     node, role=node.get("role", "worker"), status=node_status(node, now, self.ttl), active_leases=leases,
@@ -1030,14 +1097,16 @@ class Fleet:
                 return {"nodes": listing}
             if path == "/api/workers":
                 return {"workers": [dict(node, worker_id=node["node_id"]) for node in listing]}
-            config = queue_config(s)
+            config = queue_config(s, current)
             return {
                 **remote_desktop.INFO,
                 "capabilities": ["system_context", *remote_desktop.INFO["capabilities"]],
                 "project": pid,
+                "preferred_language": lang or "en",
                 "nodes": listing,
                 "provider_metrics": metrics,
-                "reviews": entries,
+                "reviews": {k: v for k, v in entries.items()
+                            if k in jobs or (current == "owner" and k not in queues[pid])},
                 "jobs": [
                     {k: v for k, v in reviews.present(j, pid, entries).items()
                      if k not in ("events", "patch", "report", "tasks")} | {"resolved": resolved_route(config, j)}
@@ -1048,7 +1117,7 @@ class Fleet:
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return reviews.present(j, pid, entries) | {"resolved": resolved_route(queue_config(s), j)}
+                return reviews.present(j, pid, entries) | {"resolved": resolved_route(queue_config(s, current), j)}
             if method != "POST" or not match[2]:
                 raise ValueError()
             if match[2] == "append":
@@ -1062,7 +1131,9 @@ class Fleet:
             if match[2] != "answer":
                 status = transition(match[2], j["status"])
                 if status == "deleted":
-                    del jobs[match[1]]
+                    entries.pop(match[1], None)
+                    s.get("checkpoints", {}).pop(scope_id(j), None)
+                    del queues[pid][match[1]]
                     return {"ok": True}
                 if j["status"] == "needs_human":  # any earlier answer was to another question
                     j.pop("human_answer", None)
@@ -1073,7 +1144,7 @@ class Fleet:
                 raise ValueError()
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
             return {"ok": True}
-        if match and pid != "default":
+        if match and (pid != "default" or current != "owner" or match[1] in queues[pid]):
             return 404, {}, ""
         if match and method == "GET" and not match[2]:
             return LocalJob(match[1], entries)
@@ -1097,20 +1168,20 @@ class Fleet:
                 raise ValueError()
             for provider in providers:
                 _check_name("provider", provider)
-                kind = s["config"]["providers"].get(provider, {}).get("type", provider)
+                kind = configured.get(provider, {}).get("type", provider)
                 if kind not in ("openrouter", "openai_compatible", "workers_ai", "model_server"):
                     raise ValueError()
             nodes[name] = dict(node_id=name, role="worker", managed=True, kind="container", last_heartbeat=0,
                                labels=strings(data.get("labels", [])), providers=providers,
                                repo=project["primary_repo"], max_concurrency=capacity)
             return {"node": nodes[name], "status": "setup_required",
-                    "hint": t("container_hint", s.get("preferred_language"))}
+                    "hint": t("container_hint", lang)}
         if path == "/api/nodes/tokens":
             if data.get("role", "worker") not in ("worker", "model_server"):
                 raise ValueError()
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)
-            tokens[tid] = {"hash": digest(token), "role": data.get("role")}
+            tokens[tid] = {"hash": digest(token), "role": data.get("role"), "owner_user_id": current}
             result = {"token_id": tid, "token": token, "control_plane": base}
             if data.get("role") != "model_server":
                 result["join_command"] = f"blasto worker --control-plane {shlex.quote(base)} --token {token} --execute"
@@ -1119,7 +1190,7 @@ class Fleet:
             strings(data.get("labels", []))
             if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
-            config = queue_config(s)
+            config = queue_config(s, current)
             tasks = []
             for raw in data.get(
                 "tasks",
@@ -1152,10 +1223,11 @@ class Fleet:
                 raise ValueError()
             apply_dependencies(tasks, data)
             for task in tasks:
-                if task.id in jobs:
+                if task.id in queues[pid]:
                     raise Conflict()
-                jobs[task.id] = dict(
+                queues[pid][task.id] = dict(
                     asdict(task),
+                    owner_user_id=current,
                     task_id=task.id,
                     status="waiting",
                     events=[],
@@ -1164,7 +1236,7 @@ class Fleet:
                 )
             return {
                 "task_ids": [task.id for task in tasks],
-                "routes": [{"task_id": task.id, **(resolved_route(config, jobs[task.id]) or {})} for task in tasks],
+                "routes": [{"task_id": task.id, **(resolved_route(config, queues[pid][task.id]) or {})} for task in tasks],
             }
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
@@ -1274,7 +1346,10 @@ class Fleet:
             if worker_updates.blocked(s, node_id):
                 return {"task": None}
             if node["health"] == "healthy" and not paused and len(own) < node.get("max_concurrency", 1):
-                router = TaskRouter(QueueConfig.from_dict(s["config"]))
+                @functools.lru_cache(maxsize=None)
+                def job_router(uid):
+                    return TaskRouter(QueueConfig.from_dict(user_config(s, uid)))
+
                 load = model_load(s, now)
                 active = Counter(j.get("project", "default") for j in running)
                 full = {
@@ -1293,12 +1368,14 @@ class Fleet:
                             return False
                     if j["repo"] and j["repo"] != worker_node.get("repo"):
                         return False
+                    uid = j.get("owner_user_id", "owner")
+                    router = job_router(uid)
                     task = task_from(j)
                     pool = [task.provider] if task.provider else router.preview(task)
                     required = worker_node.get("requires_env", {})
-                    env = store.resolve(j.get("project", "default")) if required else {}
+                    env = store.resolve(j.get("project", "default"), owner_user_id=uid) if required else {}
                     return any(
-                        p in configured and router.permits(p, task) and p in worker_node["providers"]
+                        p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
                             nodes, load, router.effective(p, task).model, now, self.ttl))
                         and (p not in required or required[p] in env)
@@ -1309,6 +1386,8 @@ class Fleet:
 
                 for j in all_jobs:
                     project_id = j.get("project", "default")
+                    if current != "owner" and j.get("owner_user_id", "owner") != current:
+                        continue
                     if project_id in full or j["status"] != "waiting":
                         continue
                     queue = queues[project_id]
@@ -1335,8 +1414,11 @@ class Fleet:
                         lease_expires_at=now + self.ttl,
                         events=[],
                     )
-                    snippet = store.context(project_id, selected=True)["prompt_snippet"]
+                    uid = j.get("owner_user_id", "owner")
+                    snippet = store.context(project_id, selected=True, owner_user_id=uid)["prompt_snippet"]
                     claimed = j | {"prompt_snippet": snippet} if snippet else j
+                    if uid != "owner":
+                        claimed = claimed | {"job_config": user_config(s, uid)}
                     if scope_id(j) in s.get("checkpoints", {}):
                         claimed = claimed | {"checkpoint_scope": scope_id(j)}
                     return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
@@ -1382,10 +1464,11 @@ class Fleet:
             j.update(pr=j["pr_url"], merge_status=j.get("merge_status") or "open")
         ran = data.get("resolved")
         j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
-        record_job(self.root, j)
+        uid = j.get("owner_user_id", "owner")
+        record_job(tenants.user_root(self.root, uid), j)
         release(j)
         from .email_service import task_update
-        task_update(s, j["task_id"], j["status"])
+        task_update(s, j["task_id"], j["status"], uid)
         return {"ok": True}
 
 
@@ -1405,10 +1488,10 @@ def resolve_pick(*levels):
 RESOLVED = ("provider", "model", "family", "speed", "work_type")
 
 
-def queue_config(s):
-    """Return the shared settings, or None if this version cannot read them."""
+def queue_config(s, current="owner"):
+    """Return the routing settings, or None if this version cannot read them."""
     try:
-        return QueueConfig.from_dict(s["config"])
+        return QueueConfig.from_dict(user_config(s, current))
     except (ValueError, TypeError, AttributeError):
         return None
 
@@ -1550,7 +1633,11 @@ class Worker(NodeClient):
                 provider.api = self.api
         # HTTP credentials can come from a lease, and a job or automatic routing can supply the model.
         http = {n: p for n, p in runner.providers.items() if isinstance(p, OpenAICompatibleProvider)}
-        available = [n for n, p in runner.providers.items() if n in http or p.check_available()]
+        # Tenant leases supply their own Workers AI configuration and proxy credentials.
+        available = [n for n, p in runner.providers.items()
+                     if n in http or p.config.type == "workers_ai" or p.check_available()]
+        if "workers_ai" not in runner.providers:
+            available.append("workers_ai")
         if selected := os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
         requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
@@ -1593,6 +1680,20 @@ class Worker(NodeClient):
         self.runner = runner
         self.version = doc["config_version"]
 
+    def job_runner(self, job):
+        runner = copy.copy(self.runner)
+        if "job_config" in job:
+            cfg = job["job_config"]
+            validate(cfg)
+            runner.config = QueueConfig.from_dict(cfg)
+            runner.router = TaskRouter(runner.config, self.runner.router._gate)
+            runner.router.quota = self.runner.router.quota
+            runner.providers = {n: runner._create(p) for n, p in runner.config.providers.items()}
+            for provider in runner.providers.values():
+                if provider.config.type in ("workers_ai", "model_server"):
+                    provider.api = self.api
+        return runner
+
     def execute(self, job, runner, cancel):
         from .control_plane import fetch_node_secrets
         from .ui import artifacts
@@ -1618,6 +1719,8 @@ class Worker(NodeClient):
             )
         sha = runner.resolve_ref()
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
+        credentials.lease_id = job.get("lease_id")
+        credentials.isolated = job.get("owner_user_id", "owner") != "owner"
         if scope := job.get("checkpoint_scope"):
             previous = self.api("state/checkpoints/" + scope + "/latest")
             task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
@@ -1725,7 +1828,7 @@ class Worker(NodeClient):
                 if not job:
                     break
                 lid = claim["lease_id"]
-                runner = copy.copy(self.runner)
+                runner = self.job_runner(job)
                 runner.state = StateStore(runner.state.root / "leases" / lid)
                 cancel = threading.Event()
                 self.sessions[lid] = (job, runner)

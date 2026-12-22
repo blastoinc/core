@@ -5,6 +5,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -59,6 +60,9 @@ def credential_values(env):
 class TaskSecrets:
     """A single task's credentials, never part of its persisted task or provider config."""
 
+    lease_id = None
+    isolated = False
+
     def __init__(self, env, prompt_snippet="", known=()):
         self.env = dict(env)
         if token := self.env.get("GITHUB_TOKEN"):
@@ -102,9 +106,15 @@ class CodingProvider(ABC):
     def build_env(self) -> dict[str, str]:
         config = self.config
         explicit = {**config.env, **(self.secrets.env if self.secrets else {})}
-        env = {**os.environ, **explicit}
+        inherited = os.environ
+        if self.secrets and self.secrets.isolated:
+            from ..workspaces import sanitize_env
+
+            inherited = sanitize_env(os.environ)
+            explicit = self.secrets.env
+        env = {**inherited, **explicit}
         # CLIs disagree on proxy variable case, so export both. Explicit config wins.
-        sources = [explicit, os.environ] if config.proxy_passthrough else [explicit]
+        sources = [explicit, inherited] if config.proxy_passthrough else [explicit]
         for name in PROXY_VARS:
             keys = (name, name.lower())
             value = next((src[k] for src in sources for k in keys if k in src), None)
@@ -134,12 +144,21 @@ class CodingProvider(ABC):
         cancel: threading.Event | None = None,
         event_sink=None,
     ) -> ProviderResult:
+        env = self.build_env()
+        if self.secrets and self.secrets.isolated:
+            with tempfile.TemporaryDirectory() as home:
+                env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config",
+                           XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+                return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+        return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+
+    def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
         start = time.monotonic()
         try:
             proc = subprocess.Popen(
                 self.build_command(prompt),
                 cwd=cwd,
-                env={**self.build_env(), "PWD": str(cwd)},
+                env={**env, "PWD": str(cwd)},
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

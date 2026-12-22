@@ -47,7 +47,7 @@ def public_user(user):
 @dataclass
 class Caller:
     user: dict
-    kind: str  # service (an owner's API token), session (a signed-in owner) or token (a user's own API token)
+    kind: str  # service (installation bearer), session (browser or SSO) or token (personal bearer)
 
 
 def identify(s, auth, service, session):
@@ -123,7 +123,9 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
-    if (method, path) in (("GET", "/api/help/docs"), ("POST", "/api/help/ask")):
+    if (method, path) in (
+        ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
+    ):
         return
     project, needed = _needs(method, path, pid)
     if needed is None and caller.user["core_role"] != "owner":

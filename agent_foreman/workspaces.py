@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -63,6 +64,7 @@ class Workspace:
     ttl_seconds: int = 3600
     created_at: float = field(default_factory=time.time)
     last_used_at: float = field(default_factory=time.time)
+    owner_user_id: str = "owner"
 
 
 class WorkspaceManager:
@@ -99,7 +101,7 @@ class WorkspaceManager:
 
     def create(self, worker_id="local", project_id="default", workspace_id=None, path=None,
                repo_url="", branch="", toolchains=None, env_allowlist=None, backend="local",
-               sandbox=None, ttl_seconds=3600):
+               sandbox=None, ttl_seconds=3600, owner_user_id="owner"):
         key = uuid4().hex if workspace_id is None else workspace_id
         name = key if path is None else path
         for value in (key, name, worker_id, project_id):
@@ -128,7 +130,8 @@ class WorkspaceManager:
         spec = Sandbox(**options)
         directory = self.root / name
         w = Workspace(key, worker_id, project_id, str(directory), repo_url, branch,
-                      toolchains=tools, env_allowlist=allowed, backend=backend, sandbox=spec, ttl_seconds=ttl_seconds)
+                      toolchains=tools, env_allowlist=allowed, backend=backend, sandbox=spec, ttl_seconds=ttl_seconds,
+                      owner_user_id=owner_user_id)
         with self.lock:
             if key in self.items or directory.resolve() != directory or directory.exists() or directory.is_symlink():
                 raise ValueError("invalid or duplicate workspace")
@@ -137,12 +140,16 @@ class WorkspaceManager:
             self._save()
         return w
 
-    def get(self, key):
-        return self.items[key]
+    def get(self, key, owner_user_id="owner"):
+        workspace = self.items[key]
+        if workspace.owner_user_id != owner_user_id:
+            raise KeyError(key)
+        return workspace
 
-    def list(self, worker_id=None, project_id=None, status=None):
+    def list(self, worker_id=None, project_id=None, status=None, owner_user_id="owner"):
         with self.lock:
-            return [w for w in self.items.values() if (worker_id is None or w.worker_id == worker_id)
+            return [w for w in self.items.values() if w.owner_user_id == owner_user_id
+                    and (worker_id is None or w.worker_id == worker_id)
                     and (project_id is None or w.project_id == project_id) and (status is None or w.status == status)]
 
     def _directory(self, w):
@@ -151,13 +158,13 @@ class WorkspaceManager:
             raise ValueError("invalid workspace directory")
         return root
 
-    def exec(self, key, command, cwd=".", timeout=60, env=None, target=None):
+    def exec(self, key, command, cwd=".", timeout=60, env=None, target=None, owner_user_id="owner"):
         args = shlex.split(command) if isinstance(command, str) else command
         if (not isinstance(args, list) or not args or not all(isinstance(a, str) for a in args)
                 or type(timeout) not in (int, float) or not 0 < timeout <= 3600):
             raise ValueError("invalid command")
         with self.lock:
-            w = self.get(key)
+            w = self.get(key, owner_user_id)
             if w.status != "active":
                 raise ValueError("workspace unavailable")
             root = self._directory(w)
@@ -171,13 +178,15 @@ class WorkspaceManager:
                 confined(directory, path)
             w.status = "running"
         try:
-            values = sanitize_env(dict(os.environ, **(env or {})), w.env_allowlist)
+            base = os.environ if owner_user_id == "owner" else sanitize_env(os.environ)
+            values = sanitize_env(dict(base, **(env or {})), w.env_allowlist)
             if w.backend == "cloudflare_sandbox":
                 if not self.dispatch:
                     raise ValueError("sandbox dispatcher unavailable")
                 return self.dispatch(asdict(w), args, cwd, timeout, values)
             container = None
-            if w.backend == "container":
+            # Only the installation owner can execute directly on the host.
+            if w.backend == "container" or owner_user_id != "owner":
                 spec = w.sandbox
                 container = "foreman-" + uuid4().hex
                 flags = ["docker", "run", "--rm", "--name", container, "--network", spec.network_mode,
@@ -186,8 +195,21 @@ class WorkspaceManager:
                 if spec.mount_workspace:
                     flags.extend(["-v", f"{root}:/workspace"])
                 for name in w.env_allowlist:
-                    if name in values:
+                    if name in values and owner_user_id == "owner":
                         flags.extend(["-e", name])
+                if owner_user_id != "owner":
+                    # Keep tenant variables out of Docker's own process environment.
+                    values = sanitize_env(os.environ)
+                    supplied = {k: v for k, v in (env or {}).items() if k in w.env_allowlist}
+                    if supplied:
+                        if any(not isinstance(v, str) or "\n" in v or "\r" in v for v in supplied.values()):
+                            raise ValueError()
+                        with tempfile.NamedTemporaryFile("w") as variables:
+                            for name, value in supplied.items():
+                                variables.write(f"{name}={value}\n")
+                            variables.flush()
+                            flags.extend(["--env-file", variables.name])
+                            return run([*flags, spec.image, *args], directory, values, timeout, container)
                 args = [*flags, spec.image, *args]
             return run(args, directory, values, timeout, container)
         finally:
@@ -202,9 +224,9 @@ class WorkspaceManager:
             raise ValueError("invalid snapshot")
         return path
 
-    def snapshot(self, key, archive=False):
+    def snapshot(self, key, archive=False, owner_user_id="owner"):
         with self.lock:
-            w = self.get(key)
+            w = self.get(key, owner_user_id)
             if w.status != "active":
                 raise ValueError()
             root, dest = self._directory(w), self._snapshot(w)
@@ -217,9 +239,9 @@ class WorkspaceManager:
             self._save()
             return w
 
-    def reset(self, key):
+    def reset(self, key, owner_user_id="owner"):
         with self.lock:
-            w = self.get(key)
+            w = self.get(key, owner_user_id)
             if w.status == "running":
                 raise ValueError()
             root, source = self._directory(w), self._snapshot(w)
@@ -233,12 +255,12 @@ class WorkspaceManager:
             self._save()
             return w
 
-    def archive(self, key):
-        return self.snapshot(key, archive=True)
+    def archive(self, key, owner_user_id="owner"):
+        return self.snapshot(key, archive=True, owner_user_id=owner_user_id)
 
-    def destroy(self, key):
+    def destroy(self, key, owner_user_id="owner"):
         with self.lock:
-            w = self.get(key)
+            w = self.get(key, owner_user_id)
             if w.status == "running":
                 raise ValueError()
             root, snapshot = self._directory(w), self._snapshot(w)
@@ -254,7 +276,7 @@ class WorkspaceManager:
             expired = [k for k, w in self.items.items() if w.status != "running" and w.ttl_seconds
                        and now - w.last_used_at >= w.ttl_seconds]
             for key in expired:
-                self.destroy(key)
+                self.destroy(key, self.items[key].owner_user_id)
             return expired
 
 

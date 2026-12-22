@@ -1,6 +1,7 @@
 """Isolated browser sessions, each controlled by either the AI or a person. Keep in sync with browser.ts."""
 
 import contextlib
+import copy
 import hmac
 import json
 import math
@@ -159,6 +160,17 @@ class BrowserSessions:
         self.driver = driver or MockBrowserDriver()
         self._lock = threading.Lock()
 
+    owner_user_id = "owner"
+
+    def for_user(self, owner_user_id):
+        # Share the driver and lock across requests without mutating the active identity.
+        scoped = copy.copy(self)
+        scoped.owner_user_id = owner_user_id
+        return scoped
+
+    def _owns(self, session):
+        return session.get("owner_user_id", "owner") == self.owner_user_id
+
     def _read(self):
         # Replaced atomically, so no lock is needed to read.
         return json.loads(self.path.read_text()) if self.path.exists() else {"sessions": {}}
@@ -173,7 +185,7 @@ class BrowserSessions:
         os.replace(tmp.name, self.path)
 
     def _find(self, doc, key):
-        if key not in doc["sessions"]:
+        if key not in doc["sessions"] or not self._owns(doc["sessions"][key]):
             raise Refused(404, "unknown_session")
         return doc["sessions"][key]
 
@@ -193,11 +205,11 @@ class BrowserSessions:
 
     def loads(self):
         """Count active sessions per worker."""
-        return Counter(s["worker_id"] for s in self._read()["sessions"].values() if s["status"] == "active")
+        return Counter(s["worker_id"] for s in self._read()["sessions"].values() if self._owns(s) and s["status"] == "active")
 
     def list(self, **filters):
         return [_public(s) for s in self._read()["sessions"].values()
-                if all(s[k] == v for k, v in filters.items())]
+                if self._owns(s) and all(s[k] == v for k, v in filters.items())]
 
     def get(self, key):
         return _public(self._find(self._read(), key))
@@ -218,12 +230,12 @@ class BrowserSessions:
             sessions = doc["sessions"]
             active = [s for s in sessions.values() if s["status"] == "active"]
             home = next((s["worker_id"] for s in reversed(active)
-                         if s["workspace_id"] and s["workspace_id"] == owner["workspace_id"]), None)
+                         if self._owns(s) and s["workspace_id"] and s["workspace_id"] == owner["workspace_id"]), None)
             worker = place(Counter(s["worker_id"] for s in active), home)
             if not worker:
                 raise Refused(409, "no_capable_worker")
             key, stamp = secrets.token_hex(16), now()
-            session = dict(owner, id=key, worker_id=worker["node_id"], profile_id="session-" + key,
+            session = dict(owner, owner_user_id=self.owner_user_id, id=key, worker_id=worker["node_id"], profile_id="session-" + key,
                            status="active", controller="ai", url=url, title="", viewport=size,
                            actions=[], created_at=stamp, updated_at=stamp)
             self.driver.open(session)
@@ -240,7 +252,8 @@ class BrowserSessions:
                 self.driver.close(session)
                 session.pop("page", None)
                 session.update(status="closed", updated_at=now())
-                closed = [s["id"] for s in doc["sessions"].values() if s["status"] == "closed" and s is not session]
+                closed = [s["id"] for s in doc["sessions"].values()
+                          if self._owns(s) and s["status"] == "closed" and s is not session]
                 for old in closed[:-_MAX_CLOSED]:
                     del doc["sessions"][old]
                 self._save(doc)
@@ -285,6 +298,7 @@ class BrowserSessions:
         return hmac.digest(secret.encode(), f"{key}.{expires}".encode(), "sha256").hex()
 
     def view_token(self, key):
+        self._find(self._read(), key)
         expires = int(time.time()) + _VIEW_TTL_S
         return f"{expires}.{self._sign(key, expires)}"
 
@@ -293,6 +307,12 @@ class BrowserSessions:
         expires, _, signature = token.partition(".")
         return (expires.isascii() and expires.isdigit() and int(expires) > time.time()
                 and hmac.compare_digest(signature.encode(), self._sign(key, expires).encode()))
+
+    def viewer(self, key, token):
+        if token and self.may_view(key, token):
+            session = self._read()["sessions"].get(key)
+            if session:
+                return self.for_user(session.get("owner_user_id", "owner"))
 
     def frame(self, key, token=""):
         """Return the current frame. A viewer's own token is returned as is, so it cannot be extended."""

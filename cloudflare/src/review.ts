@@ -7,6 +7,7 @@ interface Review {
 }
 
 export interface ReviewJob {
+  owner_user_id?: string
   task_id: string
   status: string
   review?: Review
@@ -20,7 +21,7 @@ export function ensureReview(job: ReviewJob, version?: string) {
 }
 
 type Data = Record<string, any>
-export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body: Data) {
+export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body: Data, allowed: (job: ReviewJob) => boolean = () => true) {
   const { action, items } = body
   const reject = (status: number) => Response.json({ error: "Request rejected" }, { status })
   if (!Object.keys(body).every(k => ["project", "action", "items", "value"].includes(k)) ||
@@ -57,6 +58,7 @@ export function updateReviews(sql: SqlStorage, project: string, jobs: Data, body
       ensureReview(job, "sync/" + id)
       synced.set(id, job)
     }
+    if (!allowed(job)) return reject(409)
     const r = job.review
     if (!r || r.version !== version || r.trashed !== (action === "restore") ||
         (action === "approve" && r.cleared) || (action === "reopen" && !r.cleared)) return reject(409)

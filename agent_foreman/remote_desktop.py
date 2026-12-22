@@ -301,7 +301,7 @@ def accepts(path, method, data):
     )
 
 
-def handle(fleet, state, method, path, query, b, store):
+def handle(fleet, state, method, path, query, b, store, owner_user_id="owner"):
     path = path.removeprefix("/api/")
     if path in ("health", "status", "capabilities") and method == "GET":
         return dict(INFO, ok=True)
@@ -313,6 +313,8 @@ def handle(fleet, state, method, path, query, b, store):
         raise ValueError()
     owner = (state.get("owner") or {}).get("username", "")
     context = "remote:" + str(len(owner)) + ":" + owner + ":" + workspace
+    if owner_user_id != "owner":
+        context = f"user:{len(owner_user_id)}:{owner_user_id}:{context}"
     key = (
         os.getenv("BLASTO_MASTER_KEY")
         or os.getenv("FOREMAN_SECRET_KEY")
@@ -329,7 +331,7 @@ def handle(fleet, state, method, path, query, b, store):
             r = vault(data["items"], method, path, b, q, workspace, now)
             # Preserve the original environment-credential listing for unfiltered clients.
             if method == "GET" and path == "secrets" and not (q.keys() - {"project"}):
-                r["secrets"].extend(store.list())
+                r["secrets"].extend(store.list(owner_user_id))
         elif path.startswith("connectors"):
             op = path.split("/")[-1]
             if (method, op) not in (
@@ -339,6 +341,10 @@ def handle(fleet, state, method, path, query, b, store):
                 ("POST", "configure"),
                 ("DELETE", "1password"),
             ):
+                raise ValueError()
+            # A local op session belongs to the installation owner.
+            if (owner_user_id != "owner" and op == "configure" and b.get("mode") == "op"
+                    and not (b.get("service_account_token") or b.get("connect_url"))):
                 raise ValueError()
             r = Connector(b if op == "configure" else data["config"]).handle(
                 data, method, op, b, q, now

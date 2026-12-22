@@ -2,6 +2,7 @@ import { registry } from "./toolchains"
 
 type Data = Record<string, any>
 export interface Workspace {
+  owner_user_id?: string
   workspace_id: string
   worker_id: string
   project_id: string
@@ -38,7 +39,7 @@ function relative(path: string) {
 }
 
 export class WorkspaceManager {
-  constructor(private items: Record<string, Workspace> = {}) {}
+  constructor(private items: Record<string, Workspace> = {}, private current = "owner") {}
 
   create(data: Data) {
     const { workspace_id = crypto.randomUUID(), worker_id = "local", project_id = "default",
@@ -60,7 +61,7 @@ export class WorkspaceManager {
         !["none", "bridge"].includes(network_mode) || !Number.isFinite(cpu) || cpu <= 0 ||
         typeof memory !== "string" || !/^[1-9]\d*[kmg]?$/i.test(memory)) throw Error("Invalid sandbox")
     const now = Date.now() / 1000
-    const workspace: Workspace = { workspace_id, worker_id, project_id, repo_url, branch, path, toolchains,
+    const workspace: Workspace = { owner_user_id: this.current, workspace_id, worker_id, project_id, repo_url, branch, path, toolchains,
       env_allowlist, backend, ttl_seconds, sandbox: { image, mount_workspace, network_mode, cpu, memory },
       created_at: now, last_used_at: now, status: "active", commands: [] }
     this.items[workspace_id] = workspace
@@ -68,16 +69,17 @@ export class WorkspaceManager {
   }
 
   get(id: string) {
-    return name(id) ? this.items[id] : undefined
+    return name(id) && (this.items[id]?.owner_user_id ?? "owner") === this.current ? this.items[id] : undefined
   }
 
   list(filters = new URLSearchParams()) {
     const keys = ["worker_id", "project_id", "status"] as const
-    return Object.values(this.items).filter(w => keys.every(k => !filters.has(k) || filters.get(k) === w[k]))
+    return Object.values(this.items).filter(w => (w.owner_user_id ?? "owner") === this.current &&
+      keys.every(k => !filters.has(k) || filters.get(k) === w[k]))
   }
 
   destroy(id: string) {
-    delete this.items[id]
+    if (this.get(id)) delete this.items[id]
   }
 
   sweep(now = Date.now() / 1000) {

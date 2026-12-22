@@ -1,3 +1,4 @@
+import { userKey } from "./tenants"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 import { b64, seal, unseal } from "./vault"
@@ -368,16 +369,17 @@ export class Hub {
   constructor(
     private fleet: Fleet,
     private env: Env,
+    private current = "owner",
   ) {}
-  handle(url: URL, method: Method, body: Data, lang: Language = "en") {
+  handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current) {
     const task = this.queue
-      .then(() => this.run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang))
+      .then(() => new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang))
       .catch(() => json({ error: t("hub_failure", lang) }, 400))
     this.queue = task.then(() => {})
     return task
   }
   private async load() {
-    const saved = this.fleet.get("connectors")
+    const saved = this.fleet.get(userKey("connectors", this.current))
     const secret = this.env.BLASTO_CONNECTOR_KEY
     check(secret)
     this.db = saved ? await unseal(saved, secret) : { accounts: {}, custom: {}, pending: {} }
@@ -385,7 +387,7 @@ export class Hub {
   private async save() {
     const sealed = await seal(this.db, this.env.BLASTO_CONNECTOR_KEY)
     this.fleet.initialize()
-    this.fleet.put("connectors", sealed)
+    this.fleet.put(userKey("connectors", this.current), sealed)
   }
   private async run(url: URL, m: Method, d: Data, lang: Language): Promise<Response> {
     const path = url.pathname.split("/").slice(3).join("/")
@@ -466,6 +468,7 @@ export class Hub {
           start = await authorize(c, state)
         for (const k in pending) if (pending[k].exp < Date.now()) delete pending[k]
         pending[state] = {
+          owner_user_id: this.current,
           custom: customAccount?.id,
           exp: Date.now() + 600000,
           provider: id,
@@ -483,7 +486,7 @@ export class Hub {
       }
       if (action === "callback") {
         const flow = pending[d.state]
-        check(flow?.provider === id && flow.exp > Date.now() && d.code && flow.redirect === c.redirect_uri)
+        check((flow?.owner_user_id ?? "owner") === this.current && flow?.provider === id && flow.exp > Date.now() && d.code && flow.redirect === c.redirect_uri)
         delete pending[d.state]
         await this.save()
         const credentials = await exchangeGrant(c, d.code, flow.verifier)

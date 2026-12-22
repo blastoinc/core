@@ -20,6 +20,9 @@ Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applie
 Contracts: `core.tenants.v1`, `core.email.v1`, `core.onboarding.v1` in `spec/service.json`.
 
 - **Tenant isolation:** every user gets their own tenant in Blasto Bots and Blasto Vibe. Cross-user access needs an explicit project share or space membership, enforced server-side by RBAC.
+- **User identity** comes from authentication in both runtimes. Only service or installation API bearers can select a validated `X-Blasto-User-Id`. Ignore delegation on personal tokens and sessions. Legacy data belongs only to `owner`.
+- **Private user data** includes connector accounts, custom connections, Apple snapshots, OAuth state, PKCE verifiers and tokens, AI keys, provider configurations, model and voice defaults, Workers AI, Core secrets, 1Password, preferences, workspaces and sessions. Start from clean defaults. Share only platform OAuth app configuration (including oauth.blasto.dev) and public health and capability metadata.
+- **Job ownership** comes from the submitting identity. Apply RBAC and explicit project grants to job reads and actions. Never share credentials through a grant. Resolve worker secrets from the live lease owner. Browser view tokens permit streaming one session only.
 - **Bot scope:** `system_wide` is an explicit, revocable opt-in, never a default.
 - **Shared spaces:** humans and bots are clearly identified, each with scoped permissions.
 - **Email:** Cloudflare Email Sending (`send_email` binding) with a standalone fallback. Honor per-user preferences; verification and security/2FA email is always sent.

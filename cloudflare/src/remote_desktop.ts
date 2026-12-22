@@ -75,7 +75,7 @@ export class Remote {
     private env: Env,
     private storeId: string,
   ) {}
-  async handle(url: URL, method: string, b: Data) {
+  async handle(url: URL, method: string, b: Data, current = "owner") {
     const path = url.pathname.slice(5),
       q = Object.fromEntries(url.searchParams),
       now = Date.now()
@@ -84,7 +84,8 @@ export class Remote {
     const workspace = q.workspace || b.workspace || q.project || "default"
     check(typeof workspace === "string")
     const owner = this.fleet.get("owner")?.username ?? ""
-    const context = "remote:" + owner.length + ":" + owner + ":" + workspace,
+    const context = current === "owner" ? "remote:" + owner.length + ":" + owner + ":" + workspace :
+      "remote-user:" + encodeURIComponent(current) + ":" + workspace,
       key = this.env.BLASTO_MASTER_KEY || this.env.FOREMAN_SECRET_KEY || this.storeId
     const before = this.fleet.get(context)
     const state = before ? await unseal(key, before, context) : { sessions: {}, items: {}, config: {} }
@@ -92,7 +93,7 @@ export class Remote {
     if (path.startsWith("secrets")) {
       r = vault(state.items, method, path, b, q, workspace, now)
       if (method === "GET" && path === "secrets" && Object.keys(q).every((k) => k === "project"))
-        r = { secrets: [...(r.secrets ?? []), ...this.fleet.connections().list()] }
+        r = { secrets: [...(r.secrets ?? []), ...this.fleet.connections("", current).list()] }
     } else if (path.startsWith("connectors")) {
       const op = path.split("/").pop()!
       r = await new Connector(op === "configure" ? b : state.config, this.env.ONEPASSWORD_ADAPTER_URL).handle(

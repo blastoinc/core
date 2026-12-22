@@ -547,8 +547,16 @@ def normalize(result):
 
 
 class Hub:
-    def __init__(self, root, app=None, http=None):
+    def __init__(self, root, app=None, http=None, owner_user_id="owner"):
+        from .tenants import validate_user_id
+
+        self.owner_user_id = validate_user_id(owner_user_id)
         self.path = root / "connectors.enc"
+        if owner_user_id != "owner":
+            suffix = hashlib.sha256(owner_user_id.encode()).hexdigest()
+            self.path = root / f"hub.{suffix}.enc"
+        elif (root / "hub.enc").exists():
+            self.path = root / "hub.enc"
         self.http = http or request
         self.app = app
 
@@ -632,6 +640,7 @@ class Hub:
                 spec = CATALOG[p] if kind == "accounts" else {}
                 a = dict(
                     id=secrets.token_hex(16),
+                    owner_user_id=self.owner_user_id,
                     provider=p,
                     category=spec.get(
                         "group", spec.get("category", "Custom Connections")

@@ -17,6 +17,7 @@ export const versioned = (data: Data, status = 200): Data => ({ ok: status < 400
   ...(status >= 400 && { error: ERRORS[status] ?? "invalid_request" }), ...data })
 
 export interface Session {
+  owner_user_id?: string
   id: string
   bot_id: string | null
   workspace_id: string | null
@@ -167,10 +168,11 @@ export const reply = (data: Data, status = 200) =>
   Response.json(versioned(data, status), { status, headers: { "Cache-Control": "no-store" } })
 
 /** Count active sessions per worker. */
-export function sessionLoads(doc: Sessions | null) {
+export function sessionLoads(doc: Sessions | null, current?: string) {
   const loads = new Map<string, number>()
   for (const s of Object.values(doc?.sessions ?? {}))
-    if (s.status === "active") loads.set(s.worker_id, (loads.get(s.worker_id) ?? 0) + 1)
+    if (s.status === "active" && (!current || (s.owner_user_id ?? "owner") === current))
+      loads.set(s.worker_id, (loads.get(s.worker_id) ?? 0) + 1)
   return loads
 }
 
@@ -216,7 +218,7 @@ export class BrowserSessions {
         { controller: session.controller, session_id: session.id })
   }
 
-  private create(d: Data) {
+  private create(d: Data, current: string) {
     const { bot_id = null, workspace_id = null, worker_id = null, initial_url, viewport } = d
     valid([bot_id, workspace_id, worker_id].every((v) => v === null || name(v)))
     const url = checkUrl(initial_url || BLANK)
@@ -226,12 +228,12 @@ export class BrowserSessions {
       const doc = this.read()
       const { nodes, workspaces } = this.fleet.placement()
       const home = Object.values(doc.sessions).reverse()
-        .find((s) => s.status === "active" && workspace_id && s.workspace_id === workspace_id)?.worker_id
+        .find((s) => (s.owner_user_id ?? "owner") === current && s.status === "active" && workspace_id && s.workspace_id === workspace_id)?.worker_id
       const worker = selectWorker(nodes.filter((n) => !worker_id || n.node_id === worker_id),
         { needs_browser: true }, sessionLoads(doc), home ?? workspaces[workspace_id])
       if (!worker) throw new Refused(409, "no_capable_worker")
       const id = crypto.randomUUID(), now = new Date().toISOString()
-      const session: Session = { id, bot_id, workspace_id, worker_id: worker.node_id, profile_id: "session-" + id,
+      const session: Session = { owner_user_id: current, id, bot_id, workspace_id, worker_id: worker.node_id, profile_id: "session-" + id,
         status: "active", controller: "ai", url, title: "", viewport: { width, height }, actions: [],
         created_at: now, updated_at: now }
       await this.driver.open(session)
@@ -250,7 +252,8 @@ export class BrowserSessions {
         await this.driver.close(session)
         delete session.page
         Object.assign(session, { status: "closed", updated_at: new Date().toISOString() })
-        const closed = Object.values(doc.sessions).filter((s) => s.status === "closed" && s !== session)
+        const closed = Object.values(doc.sessions).filter((s) => s.status === "closed" && s !== session &&
+          (s.owner_user_id ?? "owner") === (session.owner_user_id ?? "owner"))
         for (const old of closed.slice(0, -MAX_CLOSED)) delete doc.sessions[old.id]
         this.fleet.put("browser", doc)
       }
@@ -313,7 +316,7 @@ export class BrowserSessions {
     const session = this.find(this.read(), id)
     const { url, title, viewport, controller, worker_id, status, updated_at } = session
     const frame = status === "active" ? await this.driver.frame(session) : null
-    return this.fleet.connections().redact({ session_id: id, frame, url, title, viewport, controller, worker_id,
+    return this.fleet.connections("", session.owner_user_id).redact({ session_id: id, frame, url, title, viewport, controller, worker_id,
       status, updated_at, view_token: token || await this.viewToken(id) })
   }
 
@@ -338,7 +341,7 @@ export class BrowserSessions {
   }
 
   /** Serve /api/browser/sessions*. Streams also accept a view token instead of an administrator. */
-  async handle(url: URL, method: string, d: Data, admin: boolean): Promise<Response> {
+  async handle(url: URL, method: string, d: Data, admin: boolean, current = "owner"): Promise<Response> {
     const match = url.pathname.match(/^\/api\/browser\/sessions(?:\/([\w-]+)(?:\/(control|action|stream))?)?$/)
     const id = match?.[1] ?? "", verb = match?.[2]
     const route = method + " " + (id && (verb ?? "session"))
@@ -348,15 +351,19 @@ export class BrowserSessions {
       token = ""
     }
     if (!match) return reply({}, 404)
-    const send = (data: Data) => reply(this.fleet.connections().redact(data))
+    const send = (data: Data) => reply(this.fleet.connections("", current).redact(data))
     try {
+      // Session IDs and owners are immutable. Only a verified stream token bypasses ownership.
+      if (id && !token && (this.find(this.read(), id).owner_user_id ?? "owner") !== current)
+        throw new Refused(404, "unknown_session")
       switch (route) {
         case "GET ": {
           const filters = (["bot_id", "worker_id", "status"] as const).filter((k) => url.searchParams.has(k))
           return send({ sessions: Object.values(this.read().sessions)
-            .filter((s) => filters.every((k) => s[k] === url.searchParams.get(k))).map(shown) })
+            .filter((s) => (s.owner_user_id ?? "owner") === current &&
+              filters.every((k) => s[k] === url.searchParams.get(k))).map(shown) })
         }
-        case "POST ": return send(await this.create(d))
+        case "POST ": return send(await this.create(d, current))
         case "GET session": return send(shown(this.find(this.read(), id)))
         case "DELETE session": return send(await this.close(id))
         case "POST control": return send(await this.control(id, d))

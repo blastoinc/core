@@ -8,6 +8,12 @@ Tenancy, bot scope, email and guided setup changes must keep the [product invari
 
 For both runtimes and the OAuth broker, follow the [connector rules](AGENTS.md#connectors) and [Blasto v5 connector contract](spec/connectors.blasto.json).
 
+## Tenant isolation
+
+Blasto Core binds private data to the authenticated user in both runtimes. Only service or installation API bearers may delegate with a validated `X-Blasto-User-Id`. Personal tokens and sessions retain their own identity. Legacy records belong only to `owner`.
+
+Keep connectors, custom connections, OAuth state and tokens, Apple snapshots, vaults, 1Password, Workers AI, provider keys and configurations, model and voice defaults, preferences, workspaces and sessions private. Only platform OAuth app configuration and public health and capability metadata are shared. Enforce explicit project grants and RBAC on jobs. Resolve credentials from the live job owner even for shared projects. Limit browser view tokens to their session stream.
+
 ## Blasto localization
 
 - Follow `spec/i18n.json` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.

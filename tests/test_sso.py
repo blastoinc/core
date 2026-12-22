@@ -149,8 +149,17 @@ class SSOTests(unittest.TestCase):
             exchange.assert_called_once()
         cookie = header.split(";")[0]
         personal = request("POST", "/api/users/sam/token", cookie=owner)["token"]
-        scope = fleet.handle("GET", "/api/help/docs", {}, "Bearer " + personal, base)["user_id"]
-        self.assertEqual(request("GET", "/api/help/docs", cookie=cookie)["user_id"], scope)
+        request("POST", "/api/preferences", {"preferred_language": "es"}, owner)
+        with patch("agent_foreman.fleet.SecretStore", side_effect=AssertionError("Help loaded fleet secrets")):
+            scope = fleet.handle("GET", "/api/help/docs", {}, "Bearer " + personal, base)["user_id"]
+            docs = fleet.handle("GET", "/api/help/docs", {}, "", base, cookie, user_id="owner")
+            self.assertEqual(docs["user_id"], scope)
+            self.assertEqual(docs["language"], "en")
+        self.assertEqual(fleet.authorize("", cookie, path="/api/tenants/me", user_id="owner"), "sam")
+        with patch("agent_foreman.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
+            _, link, _ = fleet.handle("POST", sso.PREFIX+"link/confirm", {}, "Bearer " + personal, base, owner)
+        state = parse_qs(urlsplit(link["url"]).query)["state"][0]
+        self.assertEqual(fleet.peek()["sso_flows"][state]["explicit"], "sam")
         with patch("agent_foreman.sso.fetch", side_effect=OSError()):
             self.assertEqual(request("GET", "/api/tenants/me", cookie=cookie)["user"]["id"], "sam")
             with self.assertRaises(Refused):

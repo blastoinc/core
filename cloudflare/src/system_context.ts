@@ -54,8 +54,8 @@ function compare(a: Entry, b: Entry) {
     || Number(b.active) - Number(a.active)
 }
 
-export function systemContext(store: Storage, method: string, url: URL, body: Data = {}) {
-  return applyContext(store, method, decodeURIComponent(url.pathname.slice(contextPath.length + 1)), body, url.searchParams)
+export function systemContext(store: Storage, method: string, url: URL, body: Data = {}, current = "owner") {
+  return applyContext(store, method, decodeURIComponent(url.pathname.slice(contextPath.length + 1)), body, url.searchParams, current)
 }
 
 export function autoLearnFromJob(store: Storage, job: Data) {
@@ -64,11 +64,11 @@ export function autoLearnFromJob(store: Storage, job: Data) {
   return applyContext(store, "POST", "learn", { entry: {
     category: "preference", content: "Use " + provider + " for " + (job.kind || "code") + " tasks",
     source_ref: job.task_id, confidence: 0.8,
-  } })
+  } }, undefined, job.owner_user_id)
 }
 
-function applyContext(store: Storage, method: string, action: string, body: Data, params = new URLSearchParams()) {
-  const key = "system_context"
+function applyContext(store: Storage, method: string, action: string, body: Data, params = new URLSearchParams(), current = "owner") {
+  const key = current === "owner" ? "system_context" : "system_context:" + encodeURIComponent(current)
   const state: State = structuredClone(store.get(key) ?? {
     revision: 0, entries: [], changes: {}, auto_learn: true, peers: { core_url: "", vibe_url: "", bots_url: "" },
   })

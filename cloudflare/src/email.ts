@@ -83,8 +83,15 @@ export async function issue(owner: MailState, kind: "password_reset" | "email_ve
 
 export const publicMail = ["/api/auth/forgot-password", "/api/auth/reset-password",
   "/api/auth/verify-email/request", "/api/auth/verify-email/confirm"]
+export function recipient(fleet: Fleet, owner: Owner | null, current: string): MailState {
+  const saved = fleet.get("user_email_preferences") ?? {}
+  const user = current === "owner" ? owner : { email: fleet.tenantEmail(current) }
+  return { ...user, preferences: Object.hasOwn(saved, current) ? saved[current] :
+    current === "owner" ? owner?.preferences : undefined }
+}
+
 export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null, method: string,
-                                path: string, data: Record<string, any>, notify: Notify) {
+                                path: string, data: Record<string, any>, notify: Notify, current = "owner") {
   const ok = () => Response.json({ ok: true })
   const fail = (status = 400) => new Response(null, { status })
   const before = JSON.stringify(owner)
@@ -123,17 +130,18 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
   if (method === "GET" && path === "/api/email/status")
     return Response.json({ ...features, configured: !!env.EMAIL, mode, email: owner?.email ?? null,
       verified: !!owner?.verified, tested: owner?.tested ?? null })
-  if (owner && method === "POST" && path === "/api/email/event") {
+  if (method === "POST" && path === "/api/email/event") {
+    let target = recipient(fleet, owner, current)
     const event = events.get(data.event)
     if (!event) return fail()
     const [category, message] = event
     if (category === "invite" && data.to) {
       const email = address(data.to)
       if (!email) return fail()
-      if (email !== owner.email) owner = { ...owner, email, preferences: {} }
+      if (email !== target.email) target = { email }
     }
-    if (category === "security") notify(owner, "security_alert", message)
-    else notify(owner, category === "invite" ? "invite" : "notification", message, category)
+    if (category === "security") notify(target, "security_alert", message)
+    else notify(target, category === "invite" ? "invite" : "notification", message, category)
     return ok()
   }
   if (method === "POST" && path === "/api/email/test") {
@@ -144,12 +152,16 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     owner.tested = !!env.EMAIL && sent
     return save() ? Response.json({ ok: sent, mode }) : fail(409)
   }
-  if (owner && path === "/api/notifications/email/preferences" && ["GET", "PUT"].includes(method)) {
+  if (path === "/api/notifications/email/preferences" && ["GET", "PUT"].includes(method)) {
+    const { preferences } = recipient(fleet, owner, current)
     const prefs = Object.fromEntries(categories.map(k => [k,
-      method === "PUT" && typeof data[k] === "boolean" ? data[k] : owner.preferences?.[k] ?? true]))
+      method === "PUT" && typeof data[k] === "boolean" ? data[k] : preferences?.[k] ?? true]))
     if (method === "PUT") {
-      owner.preferences = prefs
-      if (!save()) return fail(409)
+      if (current === "owner" && owner) {
+        owner.preferences = prefs
+        if (!save()) return fail(409)
+      }
+      fleet.put("user_email_preferences", { ...fleet.get("user_email_preferences"), [current]: prefs })
     }
     return Response.json(prefs)
   }
