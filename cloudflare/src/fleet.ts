@@ -1,4 +1,6 @@
 import { type Env, configured, allowed, cookie, session, setCookie } from "./index"
+import { taskTitle } from "./titles"
+import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
 export const equal = (a: string, b: string) => {
@@ -146,8 +148,40 @@ export class Fleet {
     private sql: SqlStorage,
     private env: Env,
   ) {
-    sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
-    sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+    try {
+      if (sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credentials'").toArray().length) return
+      sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+    } catch (e) {
+      console.error("fleet schema", String(e))
+    }
+  }
+
+  // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
+  private live = new Map<string, Data>()
+  private liveJobs = new Map<string, Data>()
+  private flushed = 0
+  private flushPending = false
+
+  private restore(s: Data) {
+    for (const [id, v] of this.live) if (s.nodes?.[id]) Object.assign(s.nodes[id], v)
+    if (!this.liveJobs.size) return
+    for (const queue of Object.values<Data>(s.queues ?? {}))
+      for (const j of Object.values<Data>(queue)) {
+        const v = j.lease_id && this.liveJobs.get(j.lease_id)
+        if (v && j.status === "running") Object.assign(j, v)
+      }
+  }
+
+  private flush(s: Data) {
+    this.restore(s)
+    this.flushed = Date.now() / 1000
+  }
+
+  private flushedOk() {
+    this.live.clear()
+    this.liveJobs.clear()
+    this.flushPending = false
   }
   private get(id: string) {
     return JSON.parse(
@@ -479,9 +513,35 @@ export class Fleet {
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
     const { before, s } = this.read()
+    this.restore(s)
+    const loaded = JSON.stringify(s)
+    const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
     const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    if (heartbeat && response?.ok) {
+      const now = Date.now() / 1000
+      const name = url.pathname.split("/")[3]
+      const n = s.nodes[name]
+      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      for (const queue of Object.values<Data>(s.queues ?? {}))
+        for (const j of Object.values<Data>(queue))
+          if (j.lease_id && j.node_id === name && j.status === "running")
+            this.liveJobs.set(j.lease_id, { lease_expires_at: j.lease_expires_at, events: j.events })
+      this.flushPending = true
+      if (now - this.flushed < 60) return response
+    }
+    const flushing = this.flushPending
+    if (flushing) this.flush(s)
     const after = JSON.stringify(s)
-    if (response?.ok && before !== after) this.write(after)
+    if (response?.ok && (before !== after || flushing)) {
+      try {
+        this.write(after)
+        if (flushing) this.flushedOk()
+      } catch (e) {
+        // Read-only requests still answer when the daily rows-written quota is exhausted.
+        if (method !== "GET" && !heartbeat) throw e
+        console.error("state write skipped", String(e))
+      }
+    } else if (flushing) this.flushedOk()
     return response
   }
 
@@ -544,9 +604,15 @@ export class Fleet {
     valid(safe(pid) && projects[pid])
     if (path === "/api/projects" && method === "GET")
       return json({ projects: Object.values(projects), active_project: pid })
-    const jobs = queues[pid], scoped = Object.values<Data>(jobs)
-    const all = Object.values<Data>(queues).flatMap(q => Object.values<Data>(q))
-    for (const j of all) if (j.lease_expires_at <= now) release(j)
+    const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs)
+    if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d)
+    const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
+    for (const j of all) {
+      j.title ||= taskTitle(j.prompt ?? "", j.task_id)
+      if (j.lease_expires_at <= now) release(j)
+      // Automatically published PRs are stored as pr_url; treat them as the linked PR.
+      if (j.pr_url && !j.pr) Object.assign(j, { pr: j.pr_url, merge_status: j.merge_status ?? "open" })
+    }
     const running = all.filter((j) => j.status === "running")
     if (path === "/api/config" && ["GET", "PUT"].includes(method)) {
       if (method === "PUT") {
@@ -570,27 +636,36 @@ export class Fleet {
           status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
           active_leases: running
             .filter((j) => j.node_id === n.node_id)
-            .map(({ task_id, lease_id, lease_expires_at, project = "default" }) =>
-              ({ task_id, lease_id, lease_expires_at, project })),
+            .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
+              ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project })),
         }
       })
       if (path === "/api/nodes") return json({ nodes: listing })
-      for (const j of scoped) legacy.counts[j.status] = (legacy.counts[j.status] ?? 0) + 1
+      const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
+      const synced = legacy.jobs.filter((j: ReviewJob) => !Object.hasOwn(jobs, j.task_id))
+      for (const j of synced) if (Object.hasOwn(counts, j.status)) counts[j.status]++
+      for (const j of scoped) {
+        ensureReview(j, "fleet/" + pid + "/" + j.task_id)
+        counts[j.status] = (counts[j.status] ?? 0) + 1
+      }
       return json({
-        ...legacy, project: pid,
+        ...legacy, project: pid, counts,
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...legacy.jobs, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
+        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(\/answer|\/append)?$/)
     if (match && Object.hasOwn(jobs, match[1])) {
       const j = jobs[match[1]]
-      if (method === "GET") return json(j)
+      if (method === "GET") {
+        ensureReview(j, "fleet/" + pid + "/" + j.task_id)
+        return json(j)
+      }
       if (method === "POST" && match[2] === "/append") {
         const text = d.text.trim()
         valid(text)
@@ -635,7 +710,7 @@ export class Fleet {
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
       const task_ids = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, kind: d.kind }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -647,6 +722,7 @@ export class Fleet {
         valid(
           safe(id) &&
             prompt.trim() &&
+            (raw.title == null || typeof raw.title === "string") &&
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
             strings(tags) &&
@@ -661,6 +737,7 @@ export class Fleet {
           id,
           task_id: id,
           prompt,
+          title: taskTitle(prompt, id, raw.title),
           kind,
           stream,
           tags,
@@ -793,6 +870,8 @@ export class Fleet {
     ))
       if (k in d) job[k] = d[k]
     job.result_provider = d.provider
+    if (job.pr_url && !job.pr) Object.assign(job, { pr: job.pr_url, merge_status: job.merge_status ?? "open" })
+    ensureReview(job)
     release(job)
     return json({ ok: true })
   }

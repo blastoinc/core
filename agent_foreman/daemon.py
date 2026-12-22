@@ -141,7 +141,7 @@ class Daemon:
             return False
         for task in queue:
             if self.runner.state.load(task.id) is None:  # let `status` show it
-                self.runner.state.save(JobRecord(task.id, task.stream, task.prompt, kind=task.kind))
+                self.runner.state.save(JobRecord.from_task(task))
         self._hold = not (synced and self._preflight())
         finished = self._drain(queue)
         if self.coordinator and not self._hold and not self._stopping():
