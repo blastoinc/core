@@ -14,6 +14,8 @@ def _entry(job, project, entries, local):
     # Include the file generation as well as the record in the result identity.
     task_id = job["task_id"]
     stamp = (local.job_dir(task_id) / "job.json").stat().st_mtime_ns if local else None
+    if job.get("resolved") is None:  # records from before this field existed keep their review
+        job = {k: v for k, v in job.items() if k != "resolved"}
     result = digest(json.dumps([project, stamp, job], sort_keys=True))
     saved = entries.get(task_id)
     if saved and saved["result"] == result:

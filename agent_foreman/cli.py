@@ -39,7 +39,7 @@ def _positive_float(value: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-foreman", description=DESCRIPTION)
+    parser = argparse.ArgumentParser(prog="blasto", description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create starter configuration and tasks")
     worker = commands.add_parser("worker")
@@ -134,7 +134,7 @@ def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
 def _load_tasks(runner: QueueRunner, source: str, *, save: bool) -> list[Task]:
     text, error = SourceCache(runner.state, save=save).read(source, parse_tasks_json)
     if error:
-        print(f"agent-foreman: warning: {error}; using the cached copy", file=sys.stderr)
+        print(f"Blasto: warning: {error}; using the cached copy", file=sys.stderr)
     return parse_tasks_json(text)
 
 
@@ -281,8 +281,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _run(args)
     except (OSError, ValueError, GitError, subprocess.SubprocessError) as exc:
-        print(f"agent-foreman: error: {exc}", file=sys.stderr)
+        print(f"Blasto: error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("agent-foreman: interrupted; unfinished tasks remain waiting", file=sys.stderr)
+        print("Blasto: interrupted; unfinished tasks remain waiting", file=sys.stderr)
         return 130

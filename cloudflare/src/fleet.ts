@@ -1,13 +1,22 @@
 import * as updates from "./worker_updates"
+import { metadata, failure } from "./contract"
+import { heartbeat, recoverOfflineWorkers } from "./health"
+import { scopeId } from "./state_sync"
+import * as vcs from "./vcs"
+import { advertisement, matches, registry } from "./toolchains"
+import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
-import { isPaid } from "./routing"
+import { sessionLoads, versioned } from "./browser"
+import { WORK_TYPES, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport } from "./routing"
 import { taskTitle } from "./titles"
+import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
+const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
   return new Response(null, { status: 302, headers: {
     Location: location, "Set-Cookie": header, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -71,7 +80,7 @@ export function transition(action: string, status: string) {
   valid(actions[action].from.includes(status))
   return actions[action].to
 }
-const fail = (status: number) => Response.json({ error: "Request rejected" }, { status })
+const fail = (status: number) => Response.json({ ok: false, error: "Request rejected" }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
 function validate(c: Data) {
   JSON.stringify(c, (k, v) => {
@@ -81,11 +90,12 @@ function validate(c: Data) {
   })
   valid(
     Object.keys(c).every((k) =>
-      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router"
+      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router voice_models"
         .split(" ")
         .includes(k),
     ),
   )
+  resolveVoice(c.voice_models)
   valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
   const router = c.router === undefined ? {} : c.router
   valid(router !== null && typeof router === "object" && !Array.isArray(router) &&
@@ -165,6 +175,15 @@ function validate(c: Data) {
     valid(co[key] === undefined || typeof co[key] === "boolean")
   for (const n of [c.planner_provider, co.reviewer_provider]) valid(!n || Object.hasOwn(c.providers, n))
 }
+const voiceSettings = (c: Data) => c.voice_models ? resolveVoice(c.voice_models) : null
+// The model, family and speed that ran or would run. Null for jobs whose provider is no longer configured.
+const resolved = (c: Data, j: Data) => {
+  try {
+    return resolveRoute(c, j, voiceSettings(c))
+  } catch {
+    return null
+  }
+}
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -213,11 +232,6 @@ export class Fleet {
         const v = j.lease_id && this.liveJobs.get(j.lease_id)
         if (v && j.status === "running") Object.assign(j, v)
       }
-  }
-
-  private flush(s: Data) {
-    this.restore(s)
-    this.flushed = Date.now() / 1000
   }
 
   private flushedOk() {
@@ -338,6 +352,46 @@ export class Fleet {
     this.put("gh_flow", { state, expires: Date.now() + 600000 })
     const params = new URLSearchParams({ client_id: id, state, redirect_uri: url.origin + "/auth/github/callback" })
     return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
+  }
+
+  async vcs(url: URL, method: string, body: Data, pid: string) {
+    const project = this.read().s.projects[pid]
+    valid(safe(pid) && project)
+    const path = url.pathname.slice(9)
+    const d: Data = { ...Object.fromEntries(url.searchParams), ...body }
+    const key = "vcs:" + pid
+    const bindings = this.get(key) ?? {}
+    if (path === "providers" && method === "GET")
+      return json({
+        providers: vcs.providers, products: vcs.products, api_version: "2026-12",
+        capabilities: {
+          vcs_providers: vcs.providers, actions: true, pulls: true, reviews: true,
+          merge_management: true, cross_product_bindings: true,
+        },
+      })
+    if (d.product !== undefined) valid(vcs.products.includes(d.product))
+    if (path === "bindings") {
+      if (method === "GET") return json(bindings)
+      valid(d.product && ["POST", "DELETE"].includes(method))
+      if (method === "DELETE") {
+        delete bindings[d.product]
+        this.put(key, bindings)
+        return json(bindings)
+      }
+    }
+    const target = d.repo === undefined ? bindings[d.product] : vcs.repository(d.repo, d.provider)
+    valid(target && (!project.repos.length || project.repos.includes(target.repo)))
+    if (path === "bindings") {
+      bindings[d.product] = target
+      this.put(key, bindings)
+      return json(bindings)
+    }
+    const vault = this.connections()
+    const account = vault.vcs(pid, target.provider, d.account_id)
+    if (!account) return fail(403)
+    const token = account.env[target.provider.toUpperCase() + "_TOKEN"]
+    return json(vault.redact(await vcs.execute(target.provider, target.repo, token, method, path, d,
+      this.env.ORIGIN_API_URL)))
   }
 
   async github(url: URL, request: Request, d: Data, admin: boolean) {
@@ -461,7 +515,48 @@ export class Fleet {
       s.queues = { default: s.jobs }
       delete s.jobs
     }
+    // Earlier workers stored affinity IDs under the same key as workspace records.
+    for (const [id, value] of Object.entries(s.workspaces ?? {})) {
+      if (typeof value === "string") {
+        s.workspaceHomes ??= {}
+        s.workspaceHomes[id] = value
+        delete s.workspaces[id]
+      }
+    }
     return { before, s }
+  }
+
+  snapshot() {
+    const { s } = this.read()
+    this.restore(s)
+    return { state: { projects: s.projects, queues: s.queues }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+  }
+
+  ownsCheckpoint(token: string, digest: string, scope: string, lease?: string) {
+    const { s } = this.read()
+    this.restore(s)
+    const entry = s.tokens[token.split(".")[0]]
+    if (!entry?.node_id || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return false
+    return Object.values<Data>(s.queues).some(queue => Object.values<Data>(queue).some(j =>
+      j.status === "running" && j.node_id === entry.node_id && j.lease_expires_at > Date.now() / 1000 &&
+      scopeId(j) === scope && (lease === undefined || j.lease_id === lease)))
+  }
+
+  private ttl() {
+    return Number(this.env.LEASE_TTL) || 120
+  }
+
+  // Online workers, and the worker that last ran each workspace.
+  placement() {
+    const { s } = this.read()
+    this.restore(s)
+    const now = Date.now() / 1000
+    const nodes = Object.values<Data>(s.nodes).filter((n) => nodeStatus(n, now, this.ttl()) === "online")
+    return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
+  }
+
+  projects(): Data {
+    return this.read().s.projects
   }
 
   ensureProject(id: string) {
@@ -476,7 +571,8 @@ export class Fleet {
     }
   }
 
-  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
+  run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
+    readable: (project: string) => boolean = () => true) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -486,13 +582,21 @@ export class Fleet {
       return JSON.stringify([s.worker_updates, n?.installed_versions, n?.worker_classes, n?.healthy, n?.update_result])
     }
     const previous = heartbeat && updateSnapshot()
-    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
+    const recovery = s.recoveries?.at(-1)
+    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy, readable)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
-    if (heartbeat && response?.ok) {
+    if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
       const now = Date.now() / 1000
       const n = s.nodes[name]
-      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      if (n) {
+        const { last_heartbeat, provider_metrics, capabilities, telemetry } = n
+        const { health, reported, drained, disk_free_pct, ram_pressure_pct, failure_streak } = n
+        this.live.set(name, {
+          ...advertisement(n), last_heartbeat, provider_metrics, capabilities, telemetry,
+          health, reported, drained, disk_free_pct, ram_pressure_pct, failure_streak,
+        })
+      }
       for (const queue of Object.values<Data>(s.queues ?? {}))
         for (const j of Object.values<Data>(queue))
           if (j.lease_id && j.node_id === name && j.status === "running")
@@ -501,7 +605,7 @@ export class Fleet {
       if (!changed && now - this.flushed < 60) return response
     }
     const flushing = this.flushPending
-    if (flushing) this.flush(s)
+    if (flushing) this.flushed = Date.now() / 1000
     const after = JSON.stringify(s)
     if (response?.ok && (before !== after || flushing)) {
       try {
@@ -511,8 +615,16 @@ export class Fleet {
         if (!heartbeat || changed) throw e
         console.error("state write skipped", String(e))
       }
-    } else if (flushing) this.flushedOk()
+    }
     return response
+  }
+
+  finishCommand(id: string, command: string, result: Data) {
+    const { s } = this.read()
+    const record = s.workspaces?.[id]?.commands.find((r: Data) => r.id === command)
+    if (!record) return
+    Object.assign(record, result)
+    this.write(JSON.stringify(s))
   }
 
   private write(after: string) {
@@ -531,10 +643,11 @@ export class Fleet {
     token: string,
     digest: string,
     legacy: Data,
+    readable: (project: string) => boolean,
   ) {
     const path = url.pathname,
       now = Date.now() / 1000,
-      ttl = Number(this.env.LEASE_TTL) || 120
+      ttl = this.ttl()
     const { nodes, tokens, config: c } = s
     const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
     const name = worker?.[1] ?? d.node_id
@@ -567,6 +680,8 @@ export class Fleet {
       )
         return fail(403)
     } else if (!admin) return fail(401)
+    if (admin && /^\/api\/workspaces(\/|$)/.test(path))
+      return new WorkspaceManager(s.workspaces ??= {}).handle(url, method, d)
     const { projects, queues } = s
     const vault = this.connections(worker || register ? token : "")
     if (worker || register) d = vault.redact(d, true)
@@ -591,14 +706,30 @@ export class Fleet {
     valid(safe(pid) && projects[pid])
     if (path === "/api/projects" && method === "GET")
       return visible({
-        projects: Object.values(projects),
+        projects: Object.values<Data>(projects).filter((p) => readable(p.id)),
         active_project: pid,
         providers: Object.fromEntries(Object.entries<Data>(c.providers).map(([n, p]) =>
           [n, { type: p.type ?? n, model: p.model ?? null }])),
       })
+    if (path === "/api/voice-models" && ["GET", "PUT"].includes(method)) {
+      if (method === "PUT") {
+        s.config = { ...c, voice_models: updateVoice(c.voice_models, d) }
+        s.config_version++
+      }
+      return visible(resolveVoice(s.config.voice_models))
+    }
     const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs)
     if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d)
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
+    const manual = method === "POST" && path.match(/^\/api\/workers\/([\w.-]+)\/recover$/)
+    if (manual && (!safe(manual[1]) || !nodes[manual[1]])) return failure(404)
+    if (worker?.[2] === "heartbeat") {
+      if (now - nodes[name].last_heartbeat >= ttl) recoverOfflineWorkers(s, all, now, ttl, release)
+      heartbeat(nodes[name], d, now)
+    }
+    if (worker?.[2] === "claim") nodes[name].last_heartbeat = now
+    const health = recoverOfflineWorkers(s, all, now, ttl, release, manual ? manual[1] : undefined)
+    if (manual || (method === "GET" && path === "/api/health/fleet")) return visible({ ...metadata, ...health })
     for (const j of all) {
       // Older completions stored the attempted model in the task's model field.
       if (j.model && !("result_model" in j) && ("result_provider" in j || !j.provider)) {
@@ -620,10 +751,14 @@ export class Fleet {
         s.config = d.config ?? d
         s.config_version++
       }
-      return visible({ config: s.config, config_version: s.config_version })
+      const { voice_models, ...rest } = s.config
+      // Only automatic routing uses voice models, and older workers reject settings they do not know.
+      const config = admin || s.config.router?.auto_model_selection ? s.config : rest
+      return visible({ config, config_version: s.config_version })
     }
-    if (method === "GET" && ["/api/state", "/api/nodes"].includes(path)) {
+    if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
+      const sessions = sessionLoads(this.get("browser"))
       const listing: Data[] = Object.values<Data>(nodes).map((n) => {
         const age = now - n.last_heartbeat
         for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
@@ -631,16 +766,30 @@ export class Fleet {
             ...m,
             cooldown_remaining_s: Math.max(0, (m.cooldown_remaining_s ?? 0) - age),
           }
+        const active_leases = running
+          .filter((j) => j.node_id === n.node_id && readable(j.project ?? "default"))
+          .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
+            ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
         return {
           ...n,
-          status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
-          active_leases: running
-            .filter((j) => j.node_id === n.node_id)
-            .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
-              ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project })),
+          status: nodeStatus(n, now, ttl),
+          active_leases,
+          capabilities: { toolchains: {}, features: [], ...n.capabilities,
+            max_concurrency: n.max_concurrency, active_jobs: active_leases.length },
+          telemetry: { ...n.telemetry, active_browser_sessions: sessions.get(n.node_id) ?? 0 },
         }
       })
+      if (path === "/api/toolchains") {
+        const required = (url.searchParams.get("required") ?? "").split(",").map(v => v.trim()).filter(Boolean)
+        const capable = listing.filter(n => matches(n, required))
+        return visible({ toolchains: [...registry.profiles.values()], workers: listing, matches: capable,
+          fallback_image: capable.length ? null : registry.fallbackImage(required) ?? null })
+      }
       if (path === "/api/nodes") return visible({ nodes: listing })
+      if (path === "/api/workers") {
+        const synced = legacy.workers.map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
+        return visible(versioned({ workers: [...listing.map((n) => ({ ...n, worker_id: n.node_id })), ...synced] }))
+      }
       const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
       const synced = legacy.jobs.filter((j: ReviewJob) => !Object.hasOwn(jobs, j.task_id))
       for (const j of synced) if (Object.hasOwn(counts, j.status)) counts[j.status]++
@@ -656,7 +805,8 @@ export class Fleet {
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
+        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) =>
+          ({ ...rest, resolved: resolved(c, rest) }))],
       })
     }
     const match = path.match(/^\/api\/jobs\/([\w.-]+)(?:\/(answer|append|pause|resume|stop|delete))?$/)
@@ -664,7 +814,7 @@ export class Fleet {
       const j = jobs[match[1]]
       if (method === "GET") {
         ensureReview(j, "fleet/" + pid + "/" + j.task_id)
-        return visible(j)
+        return visible({ ...j, resolved: resolved(c, j) })
       }
       if (method === "POST" && match[2] === "append") {
         const text = d.text.trim()
@@ -702,7 +852,7 @@ export class Fleet {
       const node = nodes[name] = { node_id: name, managed: true, kind: "container", max_concurrency,
         labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
       if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
-        hint: "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker." })
+        hint: "Enable the Cloudflare container binding to launch this Blasto worker." })
       tokens[d.tid] = { hash: d.hash, node_id: name }
       return json({ node, status: "starting" })
     }
@@ -716,7 +866,7 @@ export class Fleet {
       return json({
         token_id: d.tid,
         token: d.value,
-        join_command: "agent-foreman worker --control-plane '" + base + "' --token " + d.value + " --execute",
+        join_command: "blasto worker --control-plane '" + base + "' --token " + d.value + " --execute",
       })
     }
     if (path === "/api/tasks/submit") {
@@ -724,7 +874,8 @@ export class Fleet {
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       const task_ids: string[] = []
-      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty }]) {
+      for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty,
+        work_type: d.work_type }]) {
         const {
           id = crypto.randomUUID(),
           prompt,
@@ -733,6 +884,7 @@ export class Fleet {
           tags = [],
           role = null,
           difficulty = "auto",
+          work_type = "auto",
           depends_on: dependencies = [],
         } = raw
         valid(
@@ -742,6 +894,7 @@ export class Fleet {
             stream.trim() &&
             ["code", "research", "plan"].includes(kind) &&
             ["auto", "low", "medium", "high"].includes(difficulty) &&
+            ["auto", ...WORK_TYPES].includes(work_type) &&
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
@@ -764,16 +917,18 @@ export class Fleet {
           tags,
           role,
           difficulty,
+          work_type,
           status: "waiting",
           events: [],
           labels: d.labels ?? [],
           provider, model,
           repo, depends_on: [...depends_on], project: pid,
+          ...requirements(raw, d),
         }
         task_ids.push(id)
       }
       valid(task_ids.length)
-      return json({ task_ids })
+      return json({ task_ids, routes: task_ids.map((task_id) => ({ task_id, ...resolved(c, jobs[task_id]) })) })
     }
     const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
     if (revoke) {
@@ -788,6 +943,7 @@ export class Fleet {
       for (const [key, m] of Object.entries<Data>(d.provider_metrics ?? {}))
         valid(safe(key) && typeof m === "object" && typeof (m.cooldown_remaining_s ?? 0) === "number")
     }
+    const report = worker || register ? workerReport(d) : {}
     if (register) {
       if (nodes[name] && !entry.node_id && !nodes[name].revoked) return fail(409)
       const {
@@ -798,7 +954,7 @@ export class Fleet {
         providers,
         requires_model = [],
         requires_env = {},
-        max_concurrency = 1,
+        max_concurrency = d.capabilities?.max_concurrency ?? 1,
         provider_metrics = {},
       } = d
       valid(strings(providers) && strings(requires_model) && strings(labels) && positive(max_concurrency))
@@ -826,16 +982,22 @@ export class Fleet {
         requires_env,
         max_concurrency,
         provider_metrics,
+        ...report,
+        ...advertisement(d),
         last_heartbeat: now,
       }
+      heartbeat(nodes[name], d, now)
+      this.live.delete(name) // buffered heartbeats describe the previous registration
       return json({ ok: true, config_version: s.config_version })
     }
     if (!worker) return null
     const n = nodes[name]
     n.last_heartbeat = now
+    Object.assign(n, report)
     if (d.provider_metrics) n.provider_metrics = d.provider_metrics
     const own = running.filter((j) => j.node_id === name)
     if (worker[2] === "heartbeat") {
+      Object.assign(n, advertisement(d))
       for (const j of own)
         if ((d.lease_ids ?? [d.lease_id]).includes(j.lease_id)) {
           j.lease_expires_at = now + ttl
@@ -853,48 +1015,52 @@ export class Fleet {
     }
     if (worker[2] === "claim") {
       if (updates.blocked(s, name)) return json({ task: null })
+      const voice = voiceSettings(c)
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
-      if (!s.paused && own.length < n.max_concurrency)
+      const loads = new Map<string, number>()
+      for (const j of running) loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
+      const canRun = (n: Data, j: Data) => {
+        if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
+        if (j.repo && j.repo !== n.repo) return false
+        if (Object.keys(j.required_toolchains ?? {}).length &&
+            Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
+          return false
+        const { pool } = candidates(c, j)
+        return pool.some((name) => {
+          const p = c.providers[name]
+          if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
+          const needed = n.requires_env?.[name]
+          if (needed && !vault.selected(j.project ?? "default")!.some(a => Object.hasOwn(a.env, needed))) return false
+          const paid = isPaid(name, p, j, !!c.router?.auto_model_selection, voice)
+          return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
+            n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
+        })
+      }
+      if (n.health === "healthy" && !s.paused && own.length < n.max_concurrency)
         for (const j of all) {
-          if (full.has(j.project ?? "default")) continue
-          if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
-          const queue = queues[j.project ?? "default"]
-          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
-          if (j.repo && j.repo !== n.repo) continue
-          const rule = c.routes?.find(
-            (r: Data) =>
-              (!r.stream || r.stream === j.stream) &&
-              (!r.role || r.role === j.role) &&
-              (!r.tags?.length || r.tags.some((t: string) => j.tags.includes(t))),
-          )
-          const planner = j.kind === "plan" && c.planner_provider
-          const primary = j.provider || planner
-            ? [j.provider || planner]
-            : rule?.providers ?? c.default_providers ?? Object.keys(c.providers)
-          const pool = [...primary]
-          if (!j.provider) {
-            if (!planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
-            for (const name of primary) {
-              const order = c.providers[name].fallback_order
-              if (Array.isArray(order)) pool.push(...order)
-            }
-          }
           const project = j.project ?? "default"
-          if (!pool.some((name) => {
-            const p = c.providers[name]
-            if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
-            const needed = n.requires_env?.[name]
-            if (needed && !vault.selected(project)!.some(a => Object.hasOwn(a.env, needed))) return false
-            const paid = isPaid(name, p, j, !!c.router?.auto_model_selection)
-            return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
-              n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
-          }))
-            continue
+          if (full.has(project) || j.status !== "waiting") continue
+          const queue = queues[project]
+          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
+          if (!canRun(n, j)) continue
+          const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
+          if (isRouted(j)) {
+            // Leave the job to a better worker, but not for long in case it is not claiming.
+            const ready = Object.values<Data>(nodes).filter((other) =>
+              other === n || (nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
+            const best = selectWorker(ready, j, loads, homes[j.workspace_affinity])
+            if (best !== n && now - (j.deferred_at ??= now) < DEFER_S) continue
+          }
+          delete j.deferred_at
+          if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
           const { prompt_snippet } = vault.context(project, true)
-          return json({ ...lease, task: prompt_snippet ? { ...j, prompt_snippet } : j })
+          const task = { ...j }
+          if (prompt_snippet) task.prompt_snippet = prompt_snippet
+          if (this.get("checkpoint:" + scopeId(j))) task.checkpoint_scope = scopeId(j)
+          return json({ ...lease, task })
         }
       return json({ task: null })
     }
@@ -915,6 +1081,9 @@ export class Fleet {
     // What ran, kept apart from the job's own pick so that a retry still honors the pick.
     job.result_provider = d.provider
     job.result_model = d.model ?? null
+    job.resolved = d.resolved && typeof d.resolved === "object" ? Object.fromEntries(
+      ["provider", "model", "family", "speed", "work_type"].filter((k) => k in d.resolved)
+        .map((k) => [k, String(d.resolved[k]).slice(0, 200)])) : null
     ensureReview(job)
     release(job)
     return json({ ok: true })
