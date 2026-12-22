@@ -107,12 +107,12 @@ class AutoPRTests(RepoTestCase):
         self.assertNotIn(self.secret, str([c.args for c in run.call_args_list]))
         self.assertEqual(PR, job.get("pr_url"), job)
         self.assertEqual(PR, self.api("state")["jobs"][0]["pr_url"])
-        self.assertEqual("foreman/fix", job["branch"])
-        self.assertEqual("changed\n", self.git("show", "foreman/fix:tracked.txt", cwd=self.remote))
-        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "foreman/fix^", cwd=self.remote))
-        self.assertIn("Fix tests\n\nForeman-Task: fix", self.git("log", "-1", "--format=%B", "foreman/fix", cwd=self.remote))
+        self.assertEqual("blasto/fix", job["branch"])
+        self.assertEqual("changed\n", self.git("show", "blasto/fix:tracked.txt", cwd=self.remote))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "blasto/fix^", cwd=self.remote))
+        self.assertIn("Fix tests\n\nBlasto-Task: fix", self.git("log", "-1", "--format=%B", "blasto/fix", cwd=self.remote))
         self.assertIs(self.github.requests[0]["draft"], False)
-        self.assertEqual("foreman/fix", self.github.requests[0]["head"])
+        self.assertEqual("blasto/fix", self.github.requests[0]["head"])
         headers = self.github.headers_seen[0]
         self.assertEqual("Bearer " + self.secret, headers["Authorization"])
         self.assertEqual("agent-foreman/0.2.4", headers["User-Agent"])
@@ -124,10 +124,10 @@ class AutoPRTests(RepoTestCase):
 
     def test_flag_env_and_collision(self):
         os.environ["GH_TOKEN"] = self.secret
-        self.git("push", str(self.remote), "HEAD:refs/heads/foreman/fix")
+        self.git("push", str(self.remote), "HEAD:refs/heads/blasto/fix")
         job = self.submit(self.worker("--auto-pr", coordinator={"auto_pr": False}))
-        self.assertEqual("foreman/fix-2", job.get("branch"), job)
-        self.assertEqual("original\n", self.git("show", "foreman/fix:tracked.txt", cwd=self.remote))
+        self.assertEqual("blasto/fix-2", job.get("branch"), job)
+        self.assertEqual("original\n", self.git("show", "blasto/fix:tracked.txt", cwd=self.remote))
 
     def test_failure(self):
         os.environ["GITHUB_TOKEN"] = self.secret

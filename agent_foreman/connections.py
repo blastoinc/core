@@ -409,9 +409,12 @@ class SecretStore:
         return {k: v for item in items for k, v in item["env"].items()}
 
     def github(self, project, account_id=None):
+        return self.vcs(project, "github", account_id)
+
+    def vcs(self, project, provider, account_id=None):
         items = self._scoped(project, [account_id] if account_id else None)
         self.refresh(items)
-        return next((i for i in items if i["provider"] == "github"), None)
+        return next((i for i in items if i["provider"] == provider), None)
 
     def context(self, project="default", selected=False):
         result = dict(project=project, connections=[], custom_secrets=[], prompt_snippet="")

@@ -252,7 +252,9 @@ class ConnectionsTests(RepoTestCase):
             return {c["provider"]: c for c in self.api("connections/catalog")["catalog"]}
 
         initial = catalog()
-        self.assertEqual(len(initial), 36)
+        self.assertEqual(len(initial), 38)
+        for provider in ("bitbucket", "origin"):
+            self.assertEqual(initial[provider]["auth_modes"], ["api_key"])
         self.assertEqual({p for p, c in initial.items() if "oauth" in c["auth_modes"]},
                          {"github", "gitlab", "gcp", "digitalocean", "vercel", "netlify", "linear", "notion", "slack"})
         self.assertTrue(all("api_key" in c["auth_modes"] for c in initial.values()))

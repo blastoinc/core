@@ -29,8 +29,8 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
+#browserDialog{width:min(1000px,94vw)}#browserFrame{display:block;width:100%;border:1px solid var(--line)}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
-#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
 #vault h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
 #accounts>div{padding:14px 0;border-top:1px solid var(--line)}
 #accounts .identity{flex:1 1 320px;min-width:0}#accounts small{display:block;margin:4px 0 8px}
@@ -40,6 +40,10 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #connectionForm input[type=checkbox]{width:auto}#connectionForm .row:last-child{justify-content:flex-end}
 #credentials{display:grid;gap:10px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
 #repoSettings{margin-bottom:14px}#repoSettings label{min-width:0}
+.head h2{margin:0 auto 0 0}.rows{margin:12px 0}.rows>div{padding:14px 0;border-top:1px solid var(--line)}
+.rows .identity{flex:1 1 320px;min-width:0}.rows small{display:block;margin:4px 0}.rows button{min-height:36px;padding:6px 10px}
+.fields h2,.fields h3,.fields p{margin:0}.fields label{gap:4px}.fields .row{display:flex}.fields input[type=checkbox]{width:auto}
+.fields .row:last-child{justify-content:flex-end}#mfaPolicy{display:grid;gap:12px}
 
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
@@ -115,6 +119,7 @@ button:disabled{opacity:.55;cursor:default}
 <datalist id="taskIds"></datalist>
 <label><input type="checkbox" id="serial"> Run JSON tasks in order</label></div>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
+<select aria-label="Work type for routing" id="workType"><option value="auto">Detect work type</option><option value="ui_ux">UI / UX</option><option value="backend_code">Backend code</option><option value="quick_edit">Quick edit</option><option value="review_analysis">Review / analysis</option><option value="chat">Chat</option><option value="voice">Voice</option></select>
 <span class="row" id="workPick"></span><small id="target">Current checkout</small><button id="send" class="primary" disabled>Queue work</button>
 <span id="queueStatus" role="status"></span></div></article></section>
 <article id="inbox" hidden>
@@ -153,7 +158,36 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
-<p id="hint" role="status"></p><div id="nodes"></div></section>
+<article><div class="row"><h2>Worker Auto-Updates</h2>
+<button id="workerCheck">Check updates</button><button id="workerRollout" class="primary">Roll out now</button></div>
+<form class="row" id="workerPolicy">
+<label>Mode <select id="workerMode"><option>manual</option><option>auto</option><option>pinned</option></select></label>
+<label>Channel <select id="workerChannel"><option>stable</option><option>beta</option><option>pinned</option></select></label>
+<label>Batch size <input id="workerBatch" type="number" min="1" required></label>
+<label><input id="workerRollback" type="checkbox"> Auto-rollback</label>
+<button>Save policy</button></form><div id="workerVersions"></div></article>
+<p id="hint" role="status"></p><div id="nodes"></div><h2>Browser Sessions</h2><div id="browsers"></div>
+<h3>Workspaces</h3><div id="workspaces"></div>
+<article><h2>Storage &amp; recovery</h2><p id="storageStatus" role="status"></p>
+<details id="storageOptions"><summary>Configure storage</summary>
+<div class="row"><label>Database <select id="database"><option value="durable_object">Durable Object / standalone</option>
+<option value="d1">D1</option><option value="hyperdrive">Hyperdrive</option></select></label>
+<label>SQL dialect <select id="dialect"><option>postgres</option><option>mysql</option></select></label>
+<label>Objects <select id="objects"><option>local</option><option>r2</option><option>s3</option><option>azure_blob</option><option>gcs</option></select></label></div>
+<p>For S3 or standalone R2, configure credentials on the server and enter the matching endpoint.</p>
+<div class="row"><label>Endpoint <input id="endpoint"></label><label>Bucket <input id="bucket"></label>
+<label>Region <input id="region"></label><label>Prefix <input id="prefix"></label>
+</div><div class="row"><label>Azure account <input id="azureAccount"></label><label>Container <input id="containerName"></label>
+<label>GCS project <input id="project_id"></label></div>
+<details><summary>Azure / GCS credential variable names (never enter secrets)</summary><div class="row">
+<label>sas token env <input id="sas_token_env"></label>
+<label>shared key env <input id="shared_key_env"></label>
+<label>credential env <input id="credential_env"></label>
+<label>hmac access key env <input id="hmac_access_key_env"></label>
+<label>hmac secret env <input id="hmac_secret_env"></label>
+<label>service account env <input id="service_account_env"></label>
+</div></details><div class="row"><button id="testStorage">Test</button><button id="saveStorage">Save storage</button></div></details>
+<div id="storageRules"></div><h3>Recent recoveries</h3><div id="recoveries"></div></article></section>
 <section hidden id="settings">
 <article><h2>Cloudflare Email Sending</h2>
 <button id="guideOpen">Reopen Setup Walkthrough</button>
@@ -162,6 +196,16 @@ button:disabled{opacity:.55;cursor:default}
 <h3>Email notification preferences</h3><div id="mailPrefs"></div>
 <p>Security alerts and account recovery emails are always enabled.</p></article>
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
+<article id="license">
+<h2>License &amp; Trial</h2>
+<p id="licenseStatus" aria-live="polite"></p>
+<div class="row">
+<form id="activateLicense"><input type="password" aria-label="License key" placeholder="Blasto Core license key" autocomplete="off" required>
+<button>Activate License Key</button></form>
+<form id="redeemLicense"><input type="password" aria-label="Blasto Admin code" placeholder="Invite, trial or comp code" autocomplete="off" required>
+<button>Redeem Code</button></form>
+</div><small id="licenseNote" role="status"></small>
+</article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
 <button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
@@ -171,6 +215,16 @@ button:disabled{opacity:.55;cursor:default}
 <input id="connectionSearch" type="search" aria-label="Search connections and secrets" placeholder="Search connections and secrets"></div>
 <div id="accounts"></div><small id="vaultStatus" role="status"></small>
 </article>
+<article><h2>Source control</h2>
+<div class="row">
+<label>Product <select id="vProduct"><option>core</option><option>vibe</option><option>bots</option><option>blasto</option></select></label>
+<label>Provider <select id="vProvider"><option value="">Auto</option><option value="github">GitHub</option><option value="bitbucket">Bitbucket</option><option value="origin">Origin (Cursor/Grok)</option></select></label>
+<label>Repository <input id="vRepo" placeholder="URL or blastoinc/core"></label>
+<button id="vBind">Save binding</button><button id="vClear">Unbind</button></div>
+<small id="vBound">Leave repository blank to use the product binding.</small>
+<div class="row"><button id="vPrs">Pull requests</button><button id="vCreate">Open PR</button>
+<button id="vRuns">Actions &amp; pipelines</button><button id="vTrigger">Trigger run</button></div>
+<div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
 <article><h2>Project</h2>
 <div class="row" id="repoSettings"><label>GitHub account <select id="githubAccount"></select></label>
 <label>Repository <select id="repo"><option value="">Current checkout</option></select></label>
@@ -194,6 +248,23 @@ button:disabled{opacity:.55;cursor:default}
 <input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<article><div class="row head"><h2>Voice AI Models</h2><button class="primary" id="newVoice">Add Voice Model</button></div>
+<small>Connected apps read these settings. They use the default model unless they pick another.</small>
+<div id="voiceModels" class="rows"></div>
+<div class="row"><label><input type="checkbox" id="voiceEnabled"> Start in conversation mode</label>
+<label><input type="checkbox" id="voiceRealtime"> Realtime speech</label>
+<label><input type="checkbox" id="voiceBargeIn"> Let people interrupt</label>
+<label>Fallback voice <input id="voiceDefault" maxlength="100" placeholder="None"></label></div>
+<small id="voiceStatus" role="status"></small></article>
+<article><div class="row head"><h2>Users &amp; Access (RBAC)</h2><button class="primary" id="newUser">Add User</button></div>
+<small>Only the owner signs in here. Other users call the API with their own token, limited by their roles.</small>
+<div id="users" class="rows"></div><p id="userStatus" role="status"></p>
+<h3>Two-factor authentication (2FA)</h3>
+<form id="mfaPolicy"><label>Policy <select id="mfaMode"><option value="optional">Optional</option><option value="required">Required for everyone</option><option value="required_for_roles">Required for some roles</option></select></label>
+<div id="mfaRolesRow">Roles that need 2FA<div class="row" id="mfaRoles"></div></div>
+<div>Allowed methods<div class="row" id="mfaAllowed"></div></div>
+<div>Accept only these when 2FA is required (none selected accepts every allowed method)<div class="row" id="mfaRequired"></div></div>
+<div class="row"><button>Save policy</button><small id="policySaved" role="status"></small></div></form></article>
 <article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
 <div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
@@ -233,11 +304,56 @@ Run this once-only secret command in that checkout. Keep it private.<pre id="com
 <small>Save provider presets and add API keys in Settings under Connections &amp; Secrets first. Uses the project's primary public repository.</small>
 <label>Labels<input id="nodeLabels" placeholder="linux, cloud"></label>
 <div class="row"><button class="primary">Add worker</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form></dialog>
+<dialog id="browserDialog" aria-labelledby="browserTitle"><h2 id="browserTitle"></h2><p id="browserStatus" role="status"></p>
+<img id="browserFrame" alt="Live browser view">
+<div id="browserInput"><form id="browserForm"><label>Type into the page<input id="browserText" required autocomplete="off"></label>
+<div class="row"><button>Send text</button><button type="button" id="browserEnter">Press Enter</button></div></form></div>
+<div class="row"><button class="primary" id="takeover"></button><button type="button" onclick="this.closest('dialog').close()">Close</button></div></dialog>
 <dialog id="reviewDialog" aria-labelledby="actionTitle"><form id="reviewForm">
 <h2 id="actionTitle"></h2><p id="actionSummary"></p>
 <div id="choices"></div><label id="nameLabel"><span></span><input id="reviewName" required autocomplete="off"></label>
 <div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary" id="applyAction"></button></div>
 </form></dialog>
+<dialog id="voiceDialog" aria-labelledby="voiceTitle"><form id="voiceForm" class="fields" autocomplete="off">
+<h2 id="voiceTitle"></h2>
+<label>ID<input id="voiceId" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="my-voice-model"></label>
+<label>Name<input id="voiceLabel" maxlength="100" placeholder="Same as the ID"></label>
+<label>Provider<input id="voiceProvider" required list="voiceProviders" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"></label>
+<datalist id="voiceProviders"><option value="openai"></option><option value="gemini_api"></option><option value="xai"></option></datalist>
+<label>Model<input id="voiceModel" required maxlength="200" pattern="[^\s\-]\S*"></label>
+<label>Family<input id="voiceFamily" maxlength="100" placeholder="Detect from the model"></label>
+<label>Speed<select id="voiceSpeed"><option value="">Detect from the model</option><option value="fast">Fast</option><option value="standard">Standard</option><option value="deep">Deep</option></select></label>
+<label>Voice<input id="voiceName" maxlength="100" placeholder="Use the fallback voice"></label>
+<label class="row"><input type="checkbox" id="voiceModelRealtime"> Supports realtime speech</label>
+<p class="minus" role="alert"></p>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Save voice model</button></div>
+</form></dialog>
+<dialog id="userDialog" aria-labelledby="userTitle"><form id="userForm" class="fields" autocomplete="off">
+<h2 id="userTitle"></h2>
+<label>Email<input id="userEmail" type="email" maxlength="254"></label>
+<label>Username<input id="userName" maxlength="100"></label>
+<label>Display name<input id="userDisplay" maxlength="100"></label>
+<label>Core role<select id="userCore"></select></label>
+<label>Vibe role<select id="userVibe"></select></label>
+<div><h3>Project roles</h3><small>Core owners and admins can open every project.</small><div id="userProjects"></div></div>
+<label class="row"><input type="checkbox" id="userActive"> Active</label>
+<p class="minus" role="alert"></p>
+<div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Save user</button></div>
+</form></dialog>
+<dialog id="methods" aria-labelledby="methodsTitle"><h2 id="methodsTitle"></h2><small id="methodsHint"></small>
+<div id="methodList" class="rows"></div><p class="minus" role="alert"></p>
+<div class="row"><button id="addMethod" class="primary">Add method</button><button id="verifyMethod">Verify this session</button>
+<button onclick="this.closest('dialog').close()">Done</button></div></dialog>
+<dialog id="mfaDialog" aria-labelledby="mfaTitle"><form id="mfaForm" class="fields" autocomplete="off">
+<h2 id="mfaTitle"></h2><p id="mfaHint"></p>
+<div id="mfaNew"><label>Method<select id="mfaType"></select></label>
+<label>Name<input id="mfaName" maxlength="100" placeholder="My phone"></label></div>
+<div id="mfaSetup">Add this key to your authenticator app, then enter the code it shows.<code id="mfaSecret"></code>
+<a id="mfaUri">Open in an authenticator app on this device</a></div>
+<label id="mfaCodeLabel">6-digit code<input id="mfaCode" required inputmode="numeric" autocomplete="one-time-code" pattern="\s*(\d\s*){6}"></label>
+<p class="minus" role="alert" id="mfaError"></p>
+<div class="row"><button type="button" id="mfaCancel"></button><button type="button" id="mfaKey">Use security key or passkey</button>
+<button class="primary" id="mfaSubmit"></button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id), form=$('answerForm'), input=form.querySelector('input')
 const project=new URLSearchParams(location.search).get('project')||'default'
@@ -247,6 +363,8 @@ let selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked',paused:'Paused',stopped:'Stopped'}
 const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+const workTypes={ui_ux:'UI / UX',backend_code:'Backend code',quick_edit:'Quick edit',review_analysis:'Review / analysis',chat:'Chat',voice:'Voice'}
+const routeText=r=>r?.model?[r.model,r.family,r.speed,workTypes[r.work_type]].filter(Boolean).join(' · '):''
 function showJobTitle(el,j,...details){
   const title=j.title||j.task_id
   el.textContent=title
@@ -267,8 +385,17 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
+  if(r.status===403||r.status===409&&/^(users|mfa)/.test(path)||r.status===429){
+    const {error,mfa}=await r.json().catch(()=>({}))
+    if(mfa&&!/\/mfa\b/.test(path)){
+      await unlock(mfa)
+      return api(path,data,method)
+    }
+    if(error)throw Object.assign(Error(error),{status:r.status})
+  }
   if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
   if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
+  if(r.status===409&&path.startsWith('browser/'))throw Object.assign(Error('The session is closed, its worker is offline, or someone else has control.'),{status:r.status})
   if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
   $('error').textContent=''
@@ -327,7 +454,8 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
-  $('routing').textContent=j.routing_reason||''
+  const route=routeText(j.resolved)
+  $('routing').textContent=[route&&'Model · '+route,j.routing_reason].filter(Boolean).join(' — ')
   $('actions').replaceChildren()
   for(const action of [...taskActions[j.status]||[],'delete'])
     add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
@@ -786,6 +914,124 @@ $('updateStart').onclick=async()=>{
   await watchUpdate()
 }
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
+let editingPolicy=false
+$('workerPolicy').oninput=()=>{editingPolicy=true}
+$('workerPolicy').onsubmit=async e=>{
+  e.preventDefault()
+  await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
+    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked},'PUT')
+  editingPolicy=false
+  await refresh()
+}
+async function workerAction(path,data={}){
+  await api('updates/'+path,data)
+  await refresh()
+}
+$('workerCheck').onclick=()=>workerAction('check')
+$('workerRollout').onclick=()=>workerAction('rollout',{scope:'all'})
+function showWorkerUpdates({policy,workers}){
+  if(!editingPolicy){
+    $('workerMode').value=policy.mode
+    $('workerChannel').value=policy.channel
+    $('workerBatch').value=policy.max_concurrent_updates
+    $('workerRollback').checked=policy.rollback_on_failure
+  }
+  $('workerVersions').replaceChildren()
+  for(const w of workers){
+    const row=add($('workerVersions'),'div','')
+    row.className='row'
+    add(row,'strong',w.worker_id)
+    add(row,'span',w.worker_classes.join(' + ')).className='badge'
+    add(row,'span',w.state+(w.deferred?' · deferred':w.queued?' · queued':'')).className='badge'
+    const names=Object.keys({...w.installed_versions,...w.target_versions})
+    add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'—')+' → '+(w.target_versions[k]??'—')).join(' · ')||'No inventory')
+    if(w.failure)add(row,'small',w.failure.message)
+    const button=add(row,'button','Rollback')
+    button.disabled=!w.can_rollback||['draining','updating','verifying','rolling_back'].includes(w.state)
+    button.onclick=()=>workerAction('workers/'+encodeURIComponent(w.worker_id)+'/rollback')
+  }
+}
+const storageFields=['database','dialect','objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
+const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAccount':k)
+function storageVisibility(){
+  const type=$('objects').value
+  const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
+  const show={dialect:$('database').value==='hyperdrive',endpoint:type!=='local',prefix:type!=='local',
+    bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
+    shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
+  for(const [k,visible] of Object.entries(show)){
+    const field=storageField(k)
+    field.disabled=!visible
+    field.parentElement.hidden=!visible
+  }
+  storageField('credential_env').closest('details').hidden=!(azure||google)
+}
+$('objects').onchange=()=>{
+  $('endpoint').value=''
+  $('credential_env').value=''
+  storageVisibility()
+}
+$('database').onchange=storageVisibility
+async function storagePanel(action){
+  try{
+    const input=action&&Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))
+    const {config,policy:p}=await api(action==='test'?'storage/test':'storage/config',input,action==='save'?'PUT':undefined)
+    $('storageStatus').textContent=(action==='test'?'Test passed · ':'Configured · ')+config.database+' · '+config.objects
+    if(!action)for(const k of storageFields)storageField(k).value=config[k]||(k==='dialect'?'postgres':'')
+    storageVisibility()
+    const rules=$('storageRules')
+    rules.replaceChildren()
+    add(rules,'p','Ephemeral · '+p.ephemeral.join(', ')+' · '+p.ttl_seconds/3600+' h TTL')
+    add(rules,'p','Durable · '+p.durable.join(', ')+' and payloads over '+p.max_bytes+' bytes')
+    add(rules,'p','Warn below '+p.warn_pct+'% free disk. Block allocations and clean up below '+p.block_pct+'%.')
+  }catch(e){$('storageStatus').textContent=e.message}
+}
+$('testStorage').onclick=()=>storagePanel('test')
+$('saveStorage').onclick=()=>storagePanel('save')
+const gib=bytes=>(bytes/2**30).toFixed(1)+' GiB'
+function showTelemetry(a,{capabilities:c={},telemetry:t={}}){
+  if(t.disk_total_bytes){
+    const low=t.disk_free_pct<10
+    add(a,'p',(low?'⚠ Low disk: ':'Disk: ')+gib(t.disk_free_bytes)+' free of '+gib(t.disk_total_bytes)).className=low?'minus':''
+    meter(a,100-t.disk_free_pct,low?'var(--bad)':'var(--good)')
+  }
+  const free=t.mem_free_bytes==null?'':gib(t.mem_free_bytes)+' free of '
+  add(a,'p',[t.mem_total_bytes&&'RAM: '+free+gib(t.mem_total_bytes),t.cpu_count&&t.cpu_count+' CPUs',
+    t.load_avg&&'load '+t.load_avg.join(' ')].filter(Boolean).join(' · '))
+  if(!c.features)return
+  const tools=Object.entries(c.toolchains||{}).map(([name,version])=>(name+' '+version).trim())
+  add(a,'small',[c.os,c.arch,...tools,c.features.includes('browser')?'browser ready':'no browser',
+    ...c.features.filter(f=>f!=='browser'&&f!=='docker')].filter(Boolean).join(' · '))
+}
+let watched, frames
+const browserPost=(verb,data)=>api('browser/sessions/'+watched.session_id+'/'+verb,{...data,actor:'human'})
+function watchBrowser(id){
+  frames=new EventSource('/api/browser/sessions/'+id+'/stream?format=sse')
+  frames.onmessage=e=>{
+    watched=JSON.parse(e.data)
+    const human=watched.controller==='human'
+    $('browserTitle').textContent=watched.title||'Browser'
+    $('browserStatus').textContent=watched.url+' · '+(human?'You have control. Click the page or type below.':'AI has control')
+    if(watched.frame)$('browserFrame').src=watched.frame
+    $('browserInput').hidden=!human
+    $('takeover').textContent=human?'Hand back to AI':'Take control'
+    if(!$('browserDialog').open)$('browserDialog').showModal()
+    if(watched.status!=='active')$('browserDialog').close()
+  }
+}
+$('browserDialog').onclose=()=>{frames.close();$('browserText').value='';$('browserFrame').src=''}
+$('takeover').onclick=()=>browserPost('control',{controller:watched.controller==='human'?'ai':'human'})
+$('browserFrame').onclick=async e=>{
+  if(watched.controller!=='human')return
+  const {width,height}=watched.viewport, box=e.target
+  await browserPost('action',{action:'click',x:Math.round(e.offsetX*width/box.clientWidth),y:Math.round(e.offsetY*height/box.clientHeight)})
+}
+$('browserForm').onsubmit=async e=>{
+  e.preventDefault()
+  await browserPost('action',{action:'type',text:$('browserText').value})
+  $('browserText').value=''
+}
+$('browserEnter').onclick=()=>browserPost('action',{action:'key',key:'Enter'})
 async function refresh(){
   const request=++refreshId, s=await api('state')
   if(request!==refreshId||(page===2&&saving))return
@@ -797,16 +1043,56 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    const updates=await api('updates/status')
+    if(request!==refreshId)return
+    showWorkerUpdates(updates)
+    if(!$('storageStatus').textContent)storagePanel()
+    api('health/fleet').then(({events})=>{
+      const log=$('recoveries')
+      log.replaceChildren()
+      if(!events.length)add(log,'p','No recoveries recorded.')
+      for(const e of events.slice(-5).reverse())add(log,'p',new Date(e.at*1000).toLocaleString()+' · '+e.node_id+' · '+e.reason+' · '+e.scopes.length+' released')
+    }).catch(()=>{$('recoveries').textContent='Recovery history unavailable.'})
+    const {sessions}=await api('browser/sessions?status=active')
+    if(request!==refreshId)return
+    $('browsers').replaceChildren()
+    if(!sessions.length)add($('browsers'),'p','No active browser sessions')
+    for(const b of sessions){
+      const a=add($('browsers'),'article','')
+      add(a,'strong',b.title||b.url)
+      add(a,'p',[b.url,b.worker_id,b.bot_id,b.controller==='human'?'Human in control':'AI in control'].filter(Boolean).join(' · '))
+      add(a,'button','Watch').onclick=()=>watchBrowser(b.id)
+    }
+    const {workspaces}=await api('workspaces?project_id='+encodeURIComponent(project))
+    if(request!==refreshId)return
+    $('workspaces').replaceChildren()
+    if(!workspaces.length)add($('workspaces'),'p','No workspaces for this project.')
+    for(const w of workspaces){
+      const row=add($('workspaces'),'article','')
+      add(row,'strong',[w.workspace_id,w.worker_id,w.status].join(' · '))
+      add(row,'button','Clean up').onclick=async()=>{
+        if(confirm('Delete this workspace and its snapshot?')){
+          await api('workspaces/'+w.workspace_id,{},'DELETE')
+          refresh()
+        }
+      }
+    }
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
-      add(a,'strong',n.node_id+' · '+n.status)
+      add(a,'strong',[n.node_id,n.status,n.health!==n.status&&n.health].filter(Boolean).join(' · '))
+      if(n.disk_free_pct!=null)add(a,'p',Math.round(n.disk_free_pct)+'% disk free · '+Math.round(n.ram_pressure_pct)+'% RAM used · '+n.failure_streak+' failures')
+      if(!n.revoked)add(a,'button','Recover').onclick=async()=>{
+        if(confirm('Release active tasks for reassignment?')){await api('workers/'+n.node_id+'/recover',{});refresh()}
+      }
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
+      if(n.toolchains?.length)add(a,'p','Toolchains · '+n.toolchains.join(', '))
       const leases=n.active_leases.map(l=>{
         const path=(l.project||'default')+'/'+l.task_id
         return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
       })
       add(a,'p',[leases.length+'/'+n.max_concurrency+' active',...leases].join(' · '))
+      showTelemetry(a,n)
       if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{if(confirm('Release jobs and revoke this machine?')){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
     }
   }
@@ -840,7 +1126,7 @@ async function refresh(){
   if(!jobs.some(j=>j.task_id===selected))selected=jobs[0]?.task_id||''
   for(const j of jobs){
     const b=add($('jobs'),'button','')
-    showJobTitle(b,j,j.node_id||j.provider||j.stream)
+    showJobTitle(b,j,j.node_id||j.provider||j.stream,routeText(j.resolved))
     if(j.task_id===selected)b.className='selected'
     const badge=add(b,'span',statusText(j));badge.className='badge';badge.dataset.status=j.status
     if(j.id&&j.status==='waiting'){
@@ -872,7 +1158,7 @@ send.onclick=async()=>{
   const spec=draft.value.trim()
   if(send.disabled||!spec)return
   const pick=picked('workPick')
-  let body={spec,kind:$('kind').value,repo,...pick}
+  let body={spec,kind:$('kind').value,work_type:$('workType').value,repo,...pick}
   if(spec.startsWith('[')||spec.startsWith('{')){
     try{
       const v=JSON.parse(spec)
@@ -894,9 +1180,10 @@ send.onclick=async()=>{
   updateQueueButton()
   queueStatus.textContent=''
   try{
-    const {task_ids}=await api('tasks/submit',body)
+    const {task_ids,routes}=await api('tasks/submit',body)
     queueStatus.className='plus'
-    queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued')
+    queueStatus.textContent=['✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued'),
+      routes?.length===1&&routeText(routes[0])].filter(Boolean).join(' · ')
     draft.value=$('dependsOn').value=''
     $('serial').checked=false
   }catch(error){
@@ -1194,7 +1481,297 @@ for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]
   }
 }
 showGuide().catch(e=>$('error').textContent=e.message)
+async function licensePanel(action='status',data){
+  const note=$('licenseNote')
+  const buttons=$('license').querySelectorAll('button')
+  buttons.forEach(b=>b.disabled=true)
+  note.textContent='Checking license…'
+  try{
+    const s=await api('license/'+action,data)
+    if(action!=='status'&&!s.valid){
+      note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
+      return
+    }
+    $('licenseStatus').textContent='Blasto Core · Mode: '+s.mode+' · Plan: '+(s.plan||'—')+' · Status: '+s.status+
+      ' · Trial days remaining: '+(s.trial_days_remaining??'—')
+    note.textContent=action==='status'?'':'License activated'
+  }catch(e){note.textContent=e.message}
+  finally{buttons.forEach(b=>b.disabled=false)}
+}
+for(const [id,action,field] of [['activateLicense','activate','license_key'],['redeemLicense','redeem','code']]){
+  $(id).onsubmit=e=>{
+    e.preventDefault()
+    const input=$(id).querySelector('input')
+    licensePanel(action,{[field]:input.value.trim()})
+    input.value=''
+  }
+}
+let voice, voiceId=null
+function showVoice(settings){
+  voice=settings
+  const mode=voice.conversation_mode
+  $('voiceEnabled').checked=mode.enabled;$('voiceRealtime').checked=mode.realtime
+  $('voiceBargeIn').checked=mode.barge_in;$('voiceDefault').value=mode.default_voice||''
+  $('voiceModels').replaceChildren()
+  for(const m of voice.models){
+    const row=add($('voiceModels'),'div',''), info=add(row,'div',''), name=add(info,'div','')
+    row.className=name.className='row';info.className='identity'
+    add(name,'b',m.label)
+    if(m.id===voice.default_model)add(name,'span','Default').className='badge plus'
+    else add(row,'button','Set default').onclick=()=>saveVoice({default_model:m.id})
+    add(info,'small',[m.provider,m.model,m.family,m.speed,m.voice&&'Voice '+m.voice,m.realtime&&'Realtime'].filter(Boolean).join(' · '))
+    add(row,'button','Edit').onclick=()=>openVoice(m)
+    const remove=add(row,'button','Remove')
+    remove.disabled=voice.models.length===1
+    remove.onclick=()=>{
+      if(!confirm('Remove '+m.label+'?'))return
+      const models=voice.models.filter(x=>x!==m)
+      return saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
+    }
+  }
+}
+async function saveVoice(update){
+  showVoice(await api('voice-models',update,'PUT'))
+  // Save settings sends the whole config, so its copy must include this change.
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  const {resolved,...saved}=voice
+  cfg.voice_models=saved
+  $('json').value=JSON.stringify(cfg,null,2)
+  $('voiceStatus').textContent='Voice settings saved.'
+}
+function openVoice(m){
+  voiceId=m?.id??null
+  $('voiceTitle').textContent=m?'Edit Voice Model':'Add Voice Model'
+  $('voiceId').value=m?.id||'';$('voiceId').disabled=!!m
+  for(const [id,key] of [['voiceLabel','label'],['voiceProvider','provider'],['voiceModel','model'],['voiceFamily','family'],['voiceSpeed','speed'],['voiceName','voice']])
+    $(id).value=m?.[key]||''
+  $('voiceModelRealtime').checked=m?.realtime??true
+  $('voiceForm').querySelector('.minus').textContent=''
+  $('voiceDialog').showModal()
+}
+$('newVoice').onclick=()=>openVoice()
+$('voiceForm').onsubmit=async e=>{
+  e.preventDefault()
+  const entry={id:$('voiceId').value,label:$('voiceLabel').value.trim()||$('voiceId').value,provider:$('voiceProvider').value,
+    model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:$('voiceSpeed').value||null,
+    voice:$('voiceName').value.trim()||null,realtime:$('voiceModelRealtime').checked}
+  if(!voiceId&&voice.models.some(m=>m.id===entry.id))throw Error('That ID is taken.')
+  await saveVoice({models:voiceId?voice.models.map(m=>m.id===voiceId?entry:m):[...voice.models,entry]})
+  $('voiceDialog').close()
+}
+$('voiceEnabled').onchange=$('voiceRealtime').onchange=$('voiceBargeIn').onchange=$('voiceDefault').onchange=()=>
+  saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked,realtime:$('voiceRealtime').checked,
+    barge_in:$('voiceBargeIn').checked,default_voice:$('voiceDefault').value.trim()||null}})
+const mfaNames={totp:'Authenticator app',security_key:'Security key',passkey:'Passkey'}
+let projectList=[], users=[], roles, mfaPolicy, me='', editingUser=null
+const userTitle=u=>u.display_name||u.username||u.email
+function checkboxes(id,names,chosen){
+  $(id).replaceChildren()
+  for(const [value,text] of Object.entries(names)){
+    const label=add($(id),'label',''), box=add(label,'input','')
+    box.type='checkbox';box.value=value;box.checked=chosen.includes(value)
+    label.append(' '+text)
+  }
+}
+const chosen=id=>Array.from($(id).querySelectorAll(':checked'),box=>box.value)
+async function loadAccess(message=''){
+  roles??=await api('rbac/roles')
+  const {policy,status}=await api('mfa/policy')
+  mfaPolicy=policy;me=status.user_id
+  users=(await api('users')).users
+  $('mfaMode').value=policy.mode
+  $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
+  checkboxes('mfaRoles',Object.fromEntries(Object.keys(roles.core).map(r=>[r,r])),policy.required_roles)
+  checkboxes('mfaAllowed',mfaNames,policy.allowed_methods)
+  checkboxes('mfaRequired',mfaNames,policy.required_methods)
+  $('policySaved').textContent=''
+  $('userStatus').textContent=message
+  $('users').replaceChildren()
+  for(const u of users)userRow(u)
+}
+function userRow(u){
+  const row=add($('users'),'div',''), info=add(row,'div',''), name=add(info,'div','')
+  row.className=name.className='row';info.className='identity'
+  add(name,'b',userTitle(u))
+  add(name,'span',u.core_role).className='badge'
+  if(!u.active)add(name,'span','Inactive').className='badge minus'
+  const scope=['owner','admin'].includes(u.core_role)?'All projects':
+    Object.entries(u.projects).map(([id,role])=>id+' ('+role+')').join(', ')||'No projects'
+  add(info,'small',[u.email,'Vibe · '+u.vibe_role,scope].filter(Boolean).join(' · '))
+  const required=mfaPolicy.mode==='required'||mfaPolicy.mode==='required_for_roles'&&mfaPolicy.required_roles.includes(u.core_role)
+  add(info,'small',['2FA · '+(u.mfa_methods.map(m=>m.label).join(', ')||'No methods'),required&&'Required'].filter(Boolean).join(' · '))
+  add(row,'button','Edit').onclick=()=>openUser(u)
+  add(row,'button','2FA').onclick=()=>openMethods(u.id)
+  if(u.id==='owner')return
+  const path='users/'+u.id
+  add(row,'button',u.has_token?'Rotate token':'Issue token').onclick=async()=>{
+    if(u.has_token&&!confirm('Rotate the API token? The current one stops working immediately.'))return
+    const {token}=await api(path+'/token',{})
+    await loadAccess('Copy now. Shown only once. '+token)
+  }
+  if(u.has_token)add(row,'button','Revoke token').onclick=async()=>{
+    if(confirm('Revoke the API token of '+userTitle(u)+'?')){await api(path+'/token',{revoke:true});await loadAccess('Token revoked.')}
+  }
+  add(row,'button','Remove').onclick=async()=>{
+    if(confirm('Remove '+userTitle(u)+'?')){await api(path,undefined,'DELETE');await loadAccess('User removed.')}
+  }
+}
+function openUser(u=null){
+  editingUser=u
+  $('userTitle').textContent=u?'Edit User':'Add User'
+  $('userEmail').value=u?.email||'';$('userName').value=u?.username||'';$('userDisplay').value=u?.display_name||''
+  $('userCore').replaceChildren(...Object.keys(roles.core).map(r=>new Option(r,r)))
+  $('userVibe').replaceChildren(...Object.keys(roles.vibe).map(r=>new Option(r,r)))
+  $('userCore').value=u?.core_role||'member';$('userVibe').value=u?.vibe_role||'none'
+  $('userActive').checked=u?.active??true
+  // The sign-in owner always keeps full access. Its username is set under Auth & Security.
+  $('userName').disabled=$('userCore').disabled=$('userVibe').disabled=$('userActive').disabled=u?.id==='owner'
+  $('userProjects').replaceChildren()
+  for(const p of projectList){
+    const select=add(add($('userProjects'),'label',p.name),'select','')
+    select.dataset.project=p.id
+    select.append(new Option('No access',''),...Object.keys(roles.project).map(r=>new Option(r,r)))
+    select.value=u?.projects[p.id]||''
+  }
+  $('userForm').querySelector('.minus').textContent=''
+  $('userDialog').showModal()
+}
+$('newUser').onclick=()=>openUser()
+$('userForm').onsubmit=async e=>{
+  e.preventDefault()
+  const projects=Object.fromEntries(Array.from($('userProjects').querySelectorAll('select'),s=>[s.dataset.project,s.value]).filter(([,role])=>role))
+  const data={email:$('userEmail').value.trim()||null,display_name:$('userDisplay').value.trim()||null,projects}
+  if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
+    core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked})
+  if(data.username===null&&!data.email)throw Error('Enter an email or a username.')
+  await api(editingUser?'users/'+editingUser.id:'users',data,editingUser?'PUT':'POST')
+  $('userDialog').close()
+  await loadAccess('User saved.')
+}
+$('mfaMode').onchange=()=>$('mfaRolesRow').hidden=$('mfaMode').value!=='required_for_roles'
+$('mfaPolicy').onsubmit=async e=>{
+  e.preventDefault()
+  await api('mfa/policy',{mode:$('mfaMode').value,required_roles:chosen('mfaRoles'),
+    allowed_methods:chosen('mfaAllowed'),required_methods:chosen('mfaRequired')},'PUT')
+  await loadAccess()
+  $('policySaved').textContent='Saved'
+}
+async function openMethods(id){
+  const path='users/'+id+'/mfa', {methods,status}=await api(path)
+  const reload=async()=>{await loadAccess();await openMethods(id)}
+  $('methodsTitle').textContent='2FA methods · '+userTitle(users.find(u=>u.id===id))
+  $('methodsHint').textContent=[status.required?'Required by the policy':'Optional',status.verified&&'This session is verified'].filter(Boolean).join(' · ')
+  $('methods').querySelector('.minus').textContent=''
+  $('methodList').replaceChildren()
+  for(const m of methods){
+    const row=add($('methodList'),'div',''), info=add(row,'div','')
+    row.className='row';info.className='identity'
+    add(info,'b',m.label)
+    add(info,'small',mfaNames[m.type]+' · '+(m.last_used_at?'Last used '+new Date(m.last_used_at).toLocaleString():'Not used yet'))
+    add(row,'button','Rename').onclick=async()=>{
+      const label=prompt('Name',m.label)?.trim()
+      if(label){await api(path+'/'+m.id,{label},'PATCH');await reload()}
+    }
+    add(row,'button','Remove').onclick=async()=>{
+      if(!confirm('Remove '+m.label+'?'))return
+      try{await api(path+'/'+m.id,undefined,'DELETE')}
+      catch(error){
+        if(error.status!==409)throw error
+        if(!confirm(error.message+'. Remove it anyway?'))return
+        await api(path+'/'+m.id,{override:true},'DELETE')
+      }
+      await reload()
+    }
+  }
+  if(!methods.length)add($('methodList'),'p','No methods yet.')
+  $('addMethod').onclick=async()=>{await openMfa({user:id,methods,enroll:mfaPolicy.allowed_methods});await reload()}
+  $('verifyMethod').hidden=id!==me||!methods.length||status.verified
+  $('verifyMethod').onclick=async()=>{await openMfa({user:id,methods});await reload()}
+  if(!$('methods').open)$('methods').showModal()
+}
+// The MFA dialog adds a method when task.enroll lists the types to offer, and otherwise verifies one.
+let mfaTask=null, unlocking=null
+function openMfa(task){
+  mfaTask=task
+  $('mfaForm').reset()
+  $('mfaError').textContent=''
+  $('mfaTitle').textContent=task.enroll?'Add a 2FA method':'Verify it is you'
+  $('mfaHint').textContent=task.locked?'Two-factor authentication is required to continue.':''
+  $('mfaNew').hidden=!task.enroll
+  $('mfaType').replaceChildren(...(task.enroll||[]).map(type=>new Option(mfaNames[type],type)))
+  $('mfaKey').hidden=!!task.enroll||task.methods.every(m=>m.type==='totp')
+  $('mfaCancel').textContent=task.locked?'Sign out':'Cancel'
+  $('mfaDialog').showModal()
+  showSetup(null)
+  return new Promise(done=>task.done=done)
+}
+function showSetup(setup){
+  mfaTask.setup=setup
+  const code=!!setup||!mfaTask.enroll&&mfaTask.methods.some(m=>m.type==='totp')
+  $('mfaSetup').hidden=!setup
+  $('mfaSecret').textContent=setup?.secret||''
+  $('mfaUri').href=setup?.otpauth_uri||''
+  $('mfaCode').value=''
+  $('mfaCodeLabel').hidden=$('mfaCode').disabled=!code
+  $('mfaSubmit').hidden=!code&&!mfaTask.enroll
+  $('mfaSubmit').textContent=code?'Verify':'Continue'
+  if(code)$('mfaCode').focus()
+}
+$('mfaType').onchange=()=>showSetup(null)
+const fromBase64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))
+const toBase64=data=>btoa(String.fromCharCode(...new Uint8Array(data))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+async function useKey(options,create){
+  if(!navigator.credentials)throw Error('Security keys and passkeys need HTTPS or localhost.')
+  const known=create?'excludeCredentials':'allowCredentials'
+  const publicKey={...options,challenge:fromBase64(options.challenge),[known]:options[known].map(c=>({...c,id:fromBase64(c.id)}))}
+  if(create)publicKey.user={...options.user,id:fromBase64(options.user.id)}
+  let credential
+  try{credential=await navigator.credentials[create?'create':'get']({publicKey})}
+  catch(error){throw Error('The browser did not use a security key or passkey ('+error.name+').')}
+  const {response}=credential, data={}
+  for(const key of ['clientDataJSON','attestationObject','authenticatorData','signature'])if(response[key])data[key]=toBase64(response[key])
+  if(create)data.transports=response.getTransports?.()||[]
+  return {id:credential.id,response:data}
+}
+async function submitMfa(key){
+  const task=mfaTask, enroll=!!task.enroll, path='users/'+task.user+'/mfa'
+  $('mfaError').textContent=''
+  $('mfaSubmit').disabled=$('mfaKey').disabled=true
+  try{
+    let proof={challenge_id:task.setup?.challenge_id,code:$('mfaCode').value}
+    if(key||enroll&&!task.setup){
+      const challenge=await api(path+'/challenge',enroll?{purpose:'enroll',type:$('mfaType').value}:{purpose:'verify'})
+      if(challenge.secret)return showSetup(challenge)
+      proof={challenge_id:challenge.challenge_id,credential:await useKey(challenge.options,enroll)}
+    }
+    if(enroll)proof.label=$('mfaName').value.trim()
+    await api(enroll?path:path+'/verify',proof)
+    mfaTask=null
+    $('mfaDialog').close()
+    task.done()
+  }catch(error){$('mfaError').textContent=error.message}
+  finally{$('mfaSubmit').disabled=$('mfaKey').disabled=false}
+}
+$('mfaForm').onsubmit=e=>{e.preventDefault();return submitMfa(false)}
+$('mfaKey').onclick=()=>submitMfa(true)
+$('mfaCancel').onclick=()=>mfaTask.locked?$('logout').onclick():$('mfaDialog').close()
+$('mfaDialog').onclose=()=>{
+  $('mfaSecret').textContent=$('mfaCode').value=''
+  if(mfaTask?.locked)$('mfaDialog').showModal()
+}
+// Requests refused for lack of MFA share one prompt, then try again.
+function unlock({user_id}){
+  return unlocking??=(async()=>{
+    try{
+      const {methods,status}=await api('users/'+user_id+'/mfa')
+      // Someone who has only methods the policy no longer accepts verifies with one before adding another.
+      const enroll=status.enrollment_required&&(status.verified||!methods.length)&&status.accepted_methods
+      if(!status.permitted)await openMfa({user:user_id,methods,enroll,locked:true})
+    }finally{unlocking=null}
+  })()
+}
 async function settings(){
+  licensePanel()
   mailSettings().catch(e=>$('mailResult').textContent=e.message)
   updatePanel()
   const {projects}=await api('projects')
@@ -1213,6 +1790,9 @@ async function settings(){
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
+  projectList=projects
+  showVoice(await api('voice-models'))
+  await loadAccess()
   catalog=(await api('connections/catalog')).catalog
   const categories=[...new Set(catalog.map(s=>s.category))]
   $('category').replaceChildren(new Option('All categories',''),...categories.map(c=>new Option(c,c)))
@@ -1234,6 +1814,124 @@ $('save').onclick=async()=>{
   }
   await api('config',cfg,'PUT');await loadPicks();settings()
 }
+function sourceControl(){
+  const results=$('vResults'), detail=$('vDetail')
+  let saved={}
+  const product=()=>$('vProduct').value
+  const target=()=>{
+    const repo=$('vRepo').value.trim(), provider=$('vProvider').value
+    if(repo)return {repo,provider}
+    const binding=saved[product()]
+    if(!binding||provider&&provider!==binding.provider)throw Error('Enter a repository or select a matching binding.')
+    return binding
+  }
+  const read=(path,t)=>api('vcs/'+path+'?'+new URLSearchParams(t))
+  const write=(path,t)=>api('vcs/'+path,t)
+  function action(button,fn){
+    button.onclick=async()=>{
+      button.disabled=true
+      detail.textContent='Loading…'
+      try{
+        const result=await fn()
+        detail.textContent=result===undefined?'':JSON.stringify(result,null,2)
+      }catch(e){detail.textContent=e.message}
+      finally{button.disabled=false}
+    }
+  }
+  function reset(){
+    results.replaceChildren()
+    detail.textContent=''
+  }
+  function bound(bindings){
+    saved=bindings
+    const b=bindings[product()]
+    $('vBound').textContent=b?'Saved for '+product()+' · '+b.provider+' / '+b.repo+' (clear the repository field to use it)':'No binding saved for '+product()
+  }
+  $('vProduct').onchange=()=>{
+    $('vRepo').value=$('vProvider').value=''
+    reset()
+    bound(saved)
+  }
+  $('vRepo').oninput=$('vProvider').onchange=reset
+  action($('vBind'),async()=>{
+    if(!$('vRepo').value.trim())throw Error('Enter a repository first.')
+    reset()
+    bound(await write('bindings',{...target(),product:product()}))
+  })
+  action($('vClear'),async()=>{
+    reset()
+    bound(await api('vcs/bindings',{product:product()},'DELETE'))
+  })
+  action($('vCreate'),()=>{
+    const t=target(), title=prompt('PR title')
+    if(!title)return
+    const head=prompt('Source branch')
+    if(!head)return
+    const base=prompt('Target branch','main')
+    if(base)return write('prs',{...t,title,head,base})
+  })
+  action($('vTrigger'),()=>{
+    const t=target(), workflow=prompt('Workflow file or custom pipeline (blank for default Bitbucket pipeline)')
+    if(workflow===null)return
+    const ref=prompt('Branch','main')
+    if(ref)return write('actions/trigger',{...t,workflow,ref})
+  })
+  async function list(pr){
+    reset()
+    const t=target(), path=pr?'prs':'actions', items=await read(path,t)
+    if(JSON.stringify(t)!==JSON.stringify(target()))return
+    if(!items.length)add(results,'p','No results')
+    for(const item of items){
+      const id=pr?(item.number??item.pullNumber??item.id):(item.uuid??item.id)
+      const route=path+'/'+encodeURIComponent(id)
+      const row=add(results,'div','')
+      row.className='row'
+      const button=(name,fn)=>action(add(row,'button',name),fn)
+      add(row,'strong','#'+id+' '+(item.title||item.name||item.target?.ref_name||'')+' '+(item.status||item.state?.name||item.state||''))
+      if(!pr){
+        const steps=add(row,'div','')
+        button('Steps',async()=>{
+          steps.replaceChildren()
+          const list=await read(route+'/steps',t)
+          for(const step of list){
+            if(!step.uuid||step.state?.name!=='PENDING')continue
+            const start=add(steps,'button','Resume '+(step.name||step.uuid))
+            action(start,()=>confirm('Resume this pipeline step?')?
+              write(route+'/steps/'+encodeURIComponent(step.uuid)+'/trigger',t):undefined)
+          }
+          return list
+        })
+        button('Cancel run',()=>confirm('Cancel run '+id+'?')?write(route+'/cancel',t):undefined)
+        continue
+      }
+      button('Details',()=>read(route,t))
+      button('Reviews',()=>read(route+'/reviews',t))
+      button('Comments',()=>read(route+'/comments',t))
+      button('Comment',()=>{
+        const body=prompt('Comment')
+        if(body)return write(route+'/comments',{...t,body})
+      })
+      for(const event of ['APPROVE','REQUEST_CHANGES']){
+        button(event==='APPROVE'?'Approve':'Request changes',()=>{
+          const body=prompt('Review message (Bitbucket records the decision only)')
+          if(body!==null)return write(route+'/reviews',{...t,event,body})
+        })
+      }
+      button('Merge status',()=>read(route+'/merge-status',t))
+      const select=add(row,'select','')
+      select.setAttribute('aria-label','Merge method')
+      for(const method of ['merge','squash','rebase'])add(select,'option',method)
+      button('Merge…',()=>{
+        if(confirm('Apply '+select.value+' to #'+id+' in '+(t.repo||t.product)+'? Origin may merge parent PRs in the stack.'))
+          return write(route+'/merge',{...t,method:select.value,sha:item.head?.sha||item.version?.headSha})
+      })
+    }
+  }
+  action($('vPrs'),()=>list(true))
+  action($('vRuns'),()=>list(false))
+  api('vcs/bindings').then(bound).catch(e=>detail.textContent=e.message)
+}
+sourceControl()
 const accountKey='githubAccount:'+project
 const githubSelection=()=>localStorage[accountKey]?{account_id:localStorage[accountKey]}:{}
 let repoRequest=0
@@ -1321,7 +2019,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label hidden id="signupAddress">Recovery email (optional)<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="old">Current password<input type="password" id="current" autocomplete="current-password"></label>
 <label><span id="passwordLabel">Password</span><input id="password" type="password" required autocomplete="new-password"></label>
-<label hidden id="upgrade">Existing admin API token<input type="password" id="setupToken" autocomplete="off"></label>
+<label hidden id="upgrade">Existing Blasto API token<input type="password" id="setupToken" autocomplete="off"></label>
 <div id="options" hidden>
 <section><label><input type="checkbox" id="gh"> Enable GitHub sign-in</label>
 <div id="github" hidden>GitHub OAuth app callback URL<code id="callback"></code>
@@ -1375,6 +2073,7 @@ function options(){
 async function request(path,data){
   $('message').textContent=''
   const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  if(res.status===403&&(await res.json().catch(()=>({}))).mfa)throw Error('Verify with two-factor authentication on the dashboard, then come back.')
   if(!res.ok)throw Error(({401:'Check your credentials or sign in again.',403:'Check the current password and site origin.',409:'Settings changed. Reload the page.'})[res.status]||'Check the fields and try again.')
   return res.json()
 }
