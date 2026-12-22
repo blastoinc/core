@@ -47,7 +47,9 @@ class CodingProvider(ABC):
 
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
-        if self.option_names is not None and (unknown := config.options.keys() - self.option_names):
+        if self.option_names is not None and (
+            unknown := config.options.keys() - self.option_names - {"tier_models"}  # read by the router
+        ):
             raise ValueError(
                 f"provider {config.name}: unknown options: {', '.join(sorted(unknown))}"
             )

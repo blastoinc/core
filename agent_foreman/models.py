@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from .presets import TIERS
 from .sources import read_text
 
 POLICIES = ("round_robin", "weighted", "least_busy")
@@ -164,6 +165,7 @@ class Task:
     repo: str | None = None
     depends_on: list[str] = field(default_factory=list)
     title: str | None = field(default=None, compare=False)  # display only, never trigger queue rollover
+    difficulty: str = "auto"  # auto, low, medium or high; used by router.auto_model_selection
     provider: str | None = None  # overrides the routes
     model: str | None = None  # overrides the provider's configured model
 
@@ -180,6 +182,8 @@ class Task:
             raise ValueError(f"task {self.id} cannot depend on itself")
         if self.kind not in ("code", "research", "plan"):
             raise ValueError("invalid task kind")
+        if self.difficulty not in ("auto", *TIERS):
+            raise ValueError("invalid task difficulty")
         if not isinstance(self.stream, str) or not self.stream.strip():
             raise ValueError("invalid stream")
         _check_name("task id", self.id)
@@ -237,6 +241,11 @@ class ProviderConfig:
     def __post_init__(self) -> None:
         _check_name("provider name", self.name)
         self.type = self.type or self.name
+        tiers = self.options.get("tier_models", {})
+        if not isinstance(tiers, dict) or tiers.keys() - set(TIERS) or not all(
+            isinstance(m, str) and m.strip() for m in tiers.values()
+        ):
+            raise ValueError("tier_models must map low, medium or high to model names")
         if self.included_only is None:
             self.included_only = self.cost != "paid" and self.type not in (
                 "openrouter", "openai_compatible", "ollama"
@@ -246,7 +255,8 @@ class ProviderConfig:
             if self.type == "ollama":
                 self.cost = "free"
             elif self.type == "openrouter":
-                self.cost = "free" if (self.model or "").endswith(":free") else "paid"
+                models = (self.model or "", *tiers.values())
+                self.cost = "free" if all(m.endswith(":free") for m in models) else "paid"
             elif self.type == "openai_compatible":
                 self.cost = "paid"
         if self.cost not in ("included", "free", "paid") or type(self.priority) is not int:
@@ -332,6 +342,18 @@ class CoordinatorConfig:
 
 
 @dataclass(slots=True)
+class RouterConfig:
+    auto_model_selection: bool = False  # pick provider and model by difficulty and usage
+    quota_reserve_pct: float = 10  # avoid providers at or below this remaining quota
+
+    def __post_init__(self) -> None:
+        if type(self.auto_model_selection) is not bool:
+            raise ValueError("auto_model_selection must be a boolean")
+        if type(self.quota_reserve_pct) not in (int, float) or not 0 <= self.quota_reserve_pct <= 100:
+            raise ValueError("quota_reserve_pct must be between 0 and 100")
+
+
+@dataclass(slots=True)
 class QueueConfig:
     providers: dict[str, ProviderConfig]
     routes: list[RouteRule] = field(default_factory=list)
@@ -357,6 +379,7 @@ class QueueConfig:
     preflight_command: str | list[str] | None = None  # exit 0 allows launching
     poll_interval_s: float = 30
     allow_paid_fallback: bool = False
+    router: RouterConfig = field(default_factory=RouterConfig)
 
     def __post_init__(self) -> None:
         if type(self.allow_paid_fallback) is not bool:
@@ -374,6 +397,10 @@ class QueueConfig:
             self.coordinator = _build(CoordinatorConfig, self.coordinator, "coordinator")
         if not isinstance(self.coordinator, CoordinatorConfig):
             raise ValueError("invalid coordinator")
+        if isinstance(self.router, dict):
+            self.router = _build(RouterConfig, self.router, "router")
+        if not isinstance(self.router, RouterConfig):
+            raise ValueError("invalid router")
         for name in (self.planner_provider, self.coordinator.reviewer_provider):
             if name is not None and name not in self.providers:
                 raise ValueError(f"unknown provider {name}")
@@ -409,7 +436,9 @@ class QueueConfig:
         return provider
 
     def permits(self, name: str, task: Task | None = None) -> bool:
-        provider = self.resolve(name, task)
+        return self.affords(self.resolve(name, task))
+
+    def affords(self, provider: ProviderConfig) -> bool:
         return provider.cost != "paid" or (self.allow_paid_fallback and not provider.included_only)
 
     @property
@@ -464,6 +493,8 @@ class JobRecord:
     pick: str | None = None  # the task's own provider/model choice, if any
     additions: list[dict[str, Any]] = field(default_factory=list)  # appended while queued
     title: str | None = None
+    difficulty: str | None = None  # set by automatic model selection
+    routing_reason: str | None = None
     depends_on: list[str] = field(default_factory=list)
     generation: int = 0  # incremented when a running attempt is interrupted
 

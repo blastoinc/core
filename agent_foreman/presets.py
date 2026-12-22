@@ -1,0 +1,157 @@
+"""Popular provider presets. Holds environment variable names and URLs, never credentials.
+
+Both dashboards embed ui_json(). After editing the catalog, paste its output over the
+`const presets=` value in cloudflare/src/ui.ts. The tests fail while the copies differ.
+"""
+
+import json
+from urllib.parse import urlsplit
+
+CATEGORIES = {
+    "subscription_cli": "Subscription CLI",
+    "cloud_api": "Cloud API",
+    "self_hosted": "Self-hosted",
+}
+TIERS = ("low", "medium", "high")
+
+
+def _preset(id, label, category, type, models, *, auth, cost, model=None, **extra):
+    models = dict(zip(TIERS, models))
+    return {
+        "id": id,
+        "label": label,
+        "category": category,
+        "type": type,
+        "models": models,
+        "model": model or models["medium"],
+        "auth": auth,
+        "cost": cost,
+        "api_key_env": None,
+        "base_url": None,
+        "command": None,  # set for local-only presets, global config forbids commands
+        **extra,
+    }
+
+
+def _cli(id, label, models, type=None, **extra):
+    kwargs = {"auth": "subscription_cli", "cost": "included", **extra}
+    return _preset(id, label, "subscription_cli", type or id, models, **kwargs)
+
+
+def _api(id, label, env, url, models, type="openai_compatible", **extra):
+    kwargs = {"auth": "api_key", "cost": "paid", **extra}
+    return _preset(id, label, "cloud_api", type, models, api_key_env=env, base_url=url, **kwargs)
+
+
+def _local(id, label, url, models, type="openai_compatible", **extra):
+    return _preset(id, label, "self_hosted", type, models, auth="local_server", cost="free", base_url=url, **extra)
+
+
+_GPT = ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra")
+_QWEN = "Qwen/Qwen3-Coder-30B-A3B-Instruct"
+
+PRESETS = [
+    _cli("claude", "Claude Code CLI", ("haiku", "sonnet", "opus")),
+    # Astra is not offered on every plan, so hard tasks raise the reasoning effort instead.
+    _cli("codex", "Codex CLI", ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol")),
+    _cli("gemini_cli", "Gemini CLI", ("flash-lite", "flash", "pro")),
+    _cli("aider", "Aider", ("haiku", "sonnet", "opus"), type="command", auth="api_key", cost="paid",
+         api_key_env="ANTHROPIC_API_KEY",
+         command=["aider", "--model", "{model}", "--yes", "--message", "{prompt}"]),
+    _cli("opencode", "OpenCode",
+         ("anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6"),
+         type="command", cost="paid", command=["opencode", "run", "--model", "{model}", "{prompt}"]),
+    _api("anthropic", "Anthropic API", "ANTHROPIC_API_KEY", "https://api.anthropic.com/v1",
+         ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")),
+    _api("openai", "OpenAI API", "OPENAI_API_KEY", "https://api.openai.com/v1", _GPT),
+    _api("xai", "xAI Grok API", "XAI_API_KEY", "https://api.x.ai/v1",
+         ("grok-4.20-0309-non-reasoning", "grok-4.3", "grok-4.7")),
+    _api("gemini_api", "Google Gemini API", "GEMINI_API_KEY",
+         "https://generativelanguage.googleapis.com/v1beta/openai",
+         ("gemini-3.5-flash-lite", "gemini-4-neon", "gemini-4-carbon")),
+    _api("workers_ai", "Cloudflare Workers AI", "CLOUDFLARE_API_TOKEN",
+         "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1",
+         ("@cf/zai-org/glm-4.7-flash", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"),
+         auth="cloudflare_ai"),
+    _api("openrouter_free", "OpenRouter Free", "OPENROUTER_API_KEY", None,
+         ("google/gemma-4-31b-it:free", "google/gemma-4-31b-it:free",
+          "nvidia/nemotron-3-ultra-550b-a55b:free"), type="openrouter", cost="free"),
+    _api("openrouter_paid", "OpenRouter Paid", "OPENROUTER_API_KEY", None,
+         ("deepseek/deepseek-v4.1-flash", "anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6"),
+         type="openrouter"),
+    _api("deepseek", "DeepSeek API", "DEEPSEEK_API_KEY", "https://api.deepseek.com",
+         ("deepseek-flash", "deepseek-flash", "deepseek-v4-pro")),
+    _api("groq", "Groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1",
+         ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "openai/gpt-oss-120b")),
+    _api("fireworks", "Fireworks AI", "FIREWORKS_API_KEY", "https://api.fireworks.ai/inference/v1",
+         ("accounts/fireworks/models/glm-5p3-flash", "accounts/fireworks/models/glm-5p3",
+          "accounts/fireworks/models/kimi-k3p1-pro")),
+    _api("together", "Together AI", "TOGETHER_API_KEY", "https://api.together.ai/v1",
+         ("zai-org/GLM-5.3-Flash", "zai-org/GLM-5.3", "moonshotai/Kimi-K3.1-Pro")),
+    # Codestral and Devstral are deprecated in favor of the general models.
+    _api("mistral", "Mistral (Codestral / Devstral)", "MISTRAL_API_KEY", "https://api.mistral.ai/v1",
+         ("mistral-small-latest", "mistral-medium-latest", "mistral-large-latest")),
+    _api("bedrock", "Amazon Bedrock", "AWS_BEARER_TOKEN_BEDROCK",
+         "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+         tuple("us.openai." + m for m in _GPT)),
+    # Azure expects deployment names, which default to the model name.
+    _api("azure_openai", "Azure OpenAI", "AZURE_OPENAI_API_KEY",
+         "https://YOUR-RESOURCE.openai.azure.com/openai/v1", _GPT),
+    _local("ollama", "Ollama Local", "http://127.0.0.1:11434",
+           ("qwen2.5-coder:7b", "gpt-oss:20b", "qwen3-coder:30b"), type="ollama", model="qwen2.5-coder:7b"),
+    _local("vllm", "vLLM", "http://127.0.0.1:8000/v1", (_QWEN,) * 3),
+    _local("llama_cpp", "llama.cpp", "http://127.0.0.1:8080/v1", ("default",) * 3),
+    _local("lm_studio", "LM Studio", "http://127.0.0.1:1234/v1", ("qwen/qwen3-coder-30b",) * 3),
+    _local("openai_compatible", "Generic OpenAI-Compatible Server", "http://127.0.0.1:8000/v1",
+           ("your-model",) * 3),
+]
+_BY_ID = {p["id"]: p for p in PRESETS}
+_BY_HOST = {urlsplit(p["base_url"]).hostname: p for p in PRESETS
+            if p["base_url"] and p["category"] == "cloud_api"}
+
+
+def provider_config(preset):
+    """Build the entry a preset adds to config.providers."""
+    config = {}
+    if preset["type"] != preset["id"]:
+        config["type"] = preset["type"]
+    if preset["auth"] != "subscription_cli" or preset["command"]:
+        config.update(model=preset["model"], cost=preset["cost"])
+    if preset["command"]:
+        config["command"] = preset["command"]
+    options = {}
+    if preset["id"] in ("claude", "codex"):
+        options["stream_json"] = True
+    if preset["type"] in ("openai_compatible", "openrouter", "ollama"):
+        options.update({k: preset[k] for k in ("base_url", "api_key_env") if preset[k]})
+    # Local servers only have the models their owner installed. Native CLIs use default_models().
+    if preset["category"] == "cloud_api" or preset["command"]:
+        options["tier_models"] = preset["models"]
+    if options:
+        config["options"] = options
+    return config
+
+
+def default_models(spec):
+    """Return known models per tier for a provider without its own tier_models, or {}."""
+    if spec.type in ("claude", "codex", "gemini_cli"):
+        preset = _BY_ID[spec.type]
+    elif spec.type == "grok" and not spec.command:
+        preset = _BY_ID["xai"]
+    elif spec.type == "openrouter" and spec.cost == "paid":  # never move a free model to a paid one
+        preset = _BY_ID["openrouter_paid"]
+    elif spec.type == "openai_compatible":
+        preset = _BY_HOST.get(urlsplit(spec.options.get("base_url", "")).hostname)
+    else:
+        preset = None
+    return preset["models"] if preset else {}
+
+
+def ui_json():
+    """Return the catalog as the JSON array embedded in both dashboards, one preset per line."""
+    rows = [
+        {**{k: p[k] for k in ("id", "label", "category", "auth", "cost", "models")},
+         "env": p["api_key_env"], "local": bool(p["command"]), "config": provider_config(p)}
+        for p in PRESETS
+    ]
+    return "[\n" + ",\n".join(json.dumps(row, separators=(",", ":")) for row in rows) + "\n]"

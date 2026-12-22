@@ -5,6 +5,7 @@ import { DurableObject } from "cloudflare:workers"
 import type { Env } from "./index"
 import { Fleet, transition } from "./fleet"
 import { taskTitle } from "./titles"
+import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 
 interface Job extends ReviewJob {
@@ -40,6 +41,7 @@ interface Heartbeat {
 
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
+  private updater: Updater
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
@@ -47,6 +49,7 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env)
+    this.updater = new Updater(env, this.fleet)
     // Schema writes count against the rows-written quota; skip once the tables exist.
     try {
     if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length)
@@ -236,6 +239,8 @@ export class ForemanState extends DurableObject<Env> {
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/"))
         return await this.fleet.github(url, request, body, admin)
       if (path.startsWith("/api/openrouter/")) return await this.fleet.openrouter(url, request, admin)
+      if (path === "/api/update" || path.startsWith("/api/update/"))
+        return await this.updater.handle(url, request.method, admin)
       if (admin && post && path === "/api/sync/heartbeat") return this.sync(body)
 
       if (admin && post && ["/api/nodes/tokens", "/api/nodes/container"].includes(path)) {

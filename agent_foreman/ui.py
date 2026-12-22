@@ -9,9 +9,10 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human, reviews
+from . import __version__, auth, human, presets, reviews
 from .events import recent
 from .fleet import Conflict, Denied, Fleet, LocalJob
+from .updater import SelfUpdater
 
 
 def format_quota_reset(iso_str, now=None):
@@ -101,6 +102,12 @@ def artifacts(directory, limit=-1):
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
     fleet = Fleet(runner.state.root, lease_ttl)
 
+    def stop_for_restart():
+        httpd.restarting = True
+        httpd.shutdown()
+
+    updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass  # the live inspector polls frequently
@@ -119,6 +126,22 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             self.end_headers()
             self.wfile.write(data)
 
+        def update(self, path, cookies):
+            """Handled outside the fleet lock because GitHub may be slow to answer."""
+            fleet.authorize(self.headers.get("Authorization", ""), cookies,
+                            self.headers.get("Cf-Access-Jwt-Assertion", ""))
+            match self.command, path:
+                case "GET", "/api/update/check":
+                    self.send(updates.check("refresh" in self.path.partition("?")[2]))
+                case "GET", "/api/update/status":
+                    self.send(updates.status())
+                case "POST", "/api/update":
+                    if not updates.start():
+                        raise Conflict()
+                    self.send(updates.status())
+                case _:
+                    self.send({}, code=404)
+
         def route(self, data=None):
             path = self.path.split("?")[0]
             cookies = self.headers.get("Cookie", "")
@@ -133,6 +156,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             else:
                 base = "http://" + self.headers.get("Host", "")
             try:
+                if path == "/api/update" or path.startswith("/api/update/"):
+                    self.update(path, cookies)
+                    return True
                 result = fleet.handle(
                     self.command,
                     self.path,
@@ -235,7 +261,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
 
         do_PUT = do_POST
 
-    return ThreadingHTTPServer((host, port), Handler)
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.restarting = False
+    return httpd
 
 
 LOGIN = r"""<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
@@ -384,7 +412,8 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
-#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+.preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
+#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
 #submit .row+.row{margin-top:10px}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
@@ -433,7 +462,7 @@ button:disabled{opacity:.55;cursor:default}
 </style>
 <header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
 <select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
-<button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
+<button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
@@ -469,6 +498,7 @@ button:disabled{opacity:.55;cursor:default}
 <div id="jobs"></div><small id="shortcuts" hidden>J / K to navigate · X to select</small></aside>
 <article><div class="row"><h2 id="title">Select a job</h2><span class="badge" id="reviewStatus" hidden></span></div>
 <small id="reviewMeta" hidden></small>
+<small id="routing"></small>
 <div class="row" id="actions"></div>
 <div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <div id="single" hidden><div class="row" id="reviewActions">
@@ -506,10 +536,17 @@ button:disabled{opacity:.55;cursor:default}
 <label>Prefer <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> Subscription CLI only</label>
 <label><input type="checkbox" id="paid"> Allow paid fallback</label>
+<label><input type="checkbox" id="autoPick"> Auto-pick model &amp; family by difficulty and usage</label>
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
-<p>Add provider preset</p><div class="row" id="presets"></div>
+<p><small>Auto-pick ranks the providers a task may use and sets the model per job. Routes and Prefer still limit the choice. Update every worker before turning it on.</small></p>
+<details id="catalog"><summary>Popular Provider Presets</summary><div class="row">
+<select id="presetGroup" aria-label="Preset category"><option value="">All</option><option value="subscription_cli">Subscription CLI</option><option value="cloud_api">Cloud API</option><option value="self_hosted">Self-hosted</option></select>
+<input id="presetSearch" type="search" aria-label="Search presets" placeholder="Search presets"></div><div id="presets"></div></details>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
+<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
+<div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
+<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
 </div></div>
 <dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
@@ -563,6 +600,7 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
+  if(r.status===409&&path==='update')throw Object.assign(Error('Already up to date, or an update is running.'),{status:r.status})
   if(r.status===409 && path==='review')throw Object.assign(Error('Work changed. Nothing was updated. Check your selection and try again.'),{status:r.status})
   if(r.status===409)throw Object.assign(Error('Not saved. The task already started, or that name or ID is taken.'),{status:r.status})
   if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
@@ -622,6 +660,7 @@ async function inspect(id){
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
+  $('routing').textContent=j.routing_reason||''
   $('actions').replaceChildren()
   for(const action of [...taskActions[j.status]||[],'delete'])
     add($('actions'),'button',action[0].toUpperCase()+action.slice(1)+' task').onclick=()=>control(id,action,j.status)
@@ -1034,7 +1073,54 @@ async function start(){
   if(!draft.value)draft.value=current.tasks_url||''
   updateQueueButton()
   if(location.hash==='#settings')$('nav').lastElementChild.click()
+  else checkUpdate().catch(()=>{})
 }
+let release, updating=false
+async function checkUpdate(refresh){
+  release=await api('update/check'+(refresh?'?refresh=1':''))
+  const r=release, found=r.update_available
+  $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
+    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
+  $('updateHint').textContent='Update '+r.latest_version
+  $('updateHint').hidden=$('updateBadge').hidden=!found
+  $('releaseLink').hidden=!r.release_url
+  if(r.release_url)$('releaseLink').href=r.release_url
+  $('updateStart').disabled=updating||!found||!r.method
+}
+function showUpdate(s){
+  const box=$('updateStatus')
+  box.textContent=s.message+' '
+  if(s.run_url){const a=add(box,'a','View deployment');a.href=s.run_url;a.target='_blank';a.rel='noopener noreferrer'}
+  return ['running','restarting'].includes(s.state)
+}
+async function watchUpdate(){
+  if(updating)return
+  updating=$('updateStart').disabled=true
+  while(true){
+    let s
+    try{s=await api('update/status')}
+    catch{$('updateStatus').textContent='Waiting for the control plane to come back...'}
+    if(s&&!showUpdate(s)){
+      if(s.state==='succeeded')add($('updateStatus'),'button','Reload dashboard').onclick=()=>location.reload()
+      break
+    }
+    await new Promise(done=>setTimeout(done,3000))
+  }
+  updating=false
+  await checkUpdate(true)
+}
+async function updatePanel(){
+  await checkUpdate()
+  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+}
+$('updateHint').onclick=e=>{e.preventDefault();$('nav').lastElementChild.click()}
+$('updateCheck').onclick=()=>checkUpdate(true)
+$('updateStart').onclick=async()=>{
+  if(!confirm('Update the control plane to '+release.latest_version+'? It will restart.'))return
+  showUpdate(await api('update',{}))
+  await watchUpdate()
+}
+setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 async function refresh(){
   const request=++refreshId, s=await api('state')
   if(request!==refreshId||(page===2&&saving))return
@@ -1167,27 +1253,45 @@ $('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{
 $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
 $('close').onclick=()=>$('modal').close()
 $('modal').onclose=()=>$('command').textContent=''
-const presets=[
-  ['Codex CLI','codex',{options:{stream_json:true}}],
-  ['Claude Code CLI','claude',{options:{stream_json:true}}],
-  ['Gemini CLI','gemini_cli',{}],
-  ['OpenRouter Free','openrouter_free',{type:'openrouter',model:'qwen/qwen3-coder:free',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['OpenRouter Paid','openrouter_paid',{type:'openrouter',model:'openai/gpt-4o-mini',options:{api_key_env:'OPENROUTER_API_KEY'}}],
-  ['Ollama Local','ollama',{model:'qwen2.5-coder:7b'}],
-  ['OpenAI-Compatible','openai_compatible',{model:'gpt-4o-mini',options:{base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}}]
-]
-for(const [label,name,spec] of presets){
-  add($('presets'),'button',label).onclick=()=>{
-    if($('advanced').open)cfg=JSON.parse($('json').value)
-    if(!cfg.providers[name]){
-      cfg.providers[name]=structuredClone(spec)
-      $('preferred').add(new Option(name,name))
-      if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(name)
-    }
-    $('json').value=JSON.stringify(cfg,null,2)
-    $('saved').textContent=name+' configured · Save settings to apply'
+const presets=__PRESETS__
+const presetGroups={subscription_cli:'Subscription CLI',cloud_api:'Cloud API',self_hosted:'Self-hosted'}
+function showPresets(){
+  const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
+  $('presets').replaceChildren()
+  for(const p of presets){
+    const models=[...new Set(Object.values(p.models))].join(' → ')
+    const details=[presetGroups[p.category],p.cost,p.env,models].filter(Boolean).join(' · ')
+    if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
+    const row=add($('presets'),'div','');row.className='row preset'
+    const text=add(row,'span',p.label);add(text,'small',details)
+    const button=add(row,'button',p.local?'Local config':cfg?.providers[p.id]?'Added':'Add')
+    button.setAttribute('aria-label',button.textContent+' '+p.label)
+    button.disabled=!p.local&&!!cfg?.providers[p.id]
+    button.onclick=()=>p.local?showLocalPreset(row,p):addPreset(p)
   }
+  if(!$('presets').childElementCount)add($('presets'),'p','No matching presets')
 }
+function showLocalPreset(row,p){
+  const shown=row.querySelector('pre')
+  if(shown)return shown.remove()
+  add(row,'pre','Runs a command, so it cannot be saved here. Add it to the config file of a standalone or local queue. Fleet jobs cannot pick it, and a machine that has it only in --local-config is not sent jobs because of it.\n'+JSON.stringify({providers:{[p.id]:p.config}},null,2))
+}
+function addPreset(p){
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  if(!cfg.providers[p.id]){
+    cfg.providers[p.id]=structuredClone(p.config)
+    $('preferred').add(new Option(p.id,p.id))
+    if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
+  }
+  $('json').value=JSON.stringify(cfg,null,2)
+  const notes=[p.id+' configured']
+  if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push('Replace the placeholders in Advanced JSON')
+  if(p.env)notes.push('Set '+p.env+' on the worker')
+  if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push('Needs Allow paid fallback')
+  $('saved').textContent=[...notes,'Save settings to apply'].join(' · ')
+  showPresets()
+}
+$('presetGroup').onchange=$('presetSearch').oninput=showPresets
 function cliProviders(){
   return Object.entries(cfg.providers).filter(([n,p])=>['codex','claude','gemini_cli','grok'].includes(p.type||n)).map(([,p])=>p)
 }
@@ -1196,12 +1300,18 @@ $('paid').onchange=()=>{
   cfg.allow_paid_fallback=$('paid').checked
   $('json').value=JSON.stringify(cfg,null,2)
 }
+$('autoPick').onchange=()=>{
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  cfg.router={...cfg.router,auto_model_selection:$('autoPick').checked}
+  $('json').value=JSON.stringify(cfg,null,2)
+}
 $('saveProject').onclick=async()=>{
   await api('projects/'+project,{...picked('projectPick'),max_active_tasks:optionalNumber($('projectCap'))},'PUT')
   await loadPicks()
   $('projectSaved').textContent='Saved'
 }
 async function settings(){
+  updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
   $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''
@@ -1214,6 +1324,8 @@ async function settings(){
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
+  $('autoPick').checked=!!cfg.router?.auto_model_selection
+  showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
   const status=await api('openrouter/status')
   $('orStatus').textContent=status.connected?'Connected · '+status.key_masked:''
@@ -1275,4 +1387,4 @@ async function live(){
 setInterval(()=>{if(Date.now()-lastRefresh>5000)refresh()},5000)
 start().finally(live)
 </script></html>
-"""
+""".replace("__PRESETS__", presets.ui_json())
