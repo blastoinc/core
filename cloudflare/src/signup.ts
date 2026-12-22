@@ -21,8 +21,9 @@ export function failure(status: number, error: string, locale: Language, key: Pa
 async function admin(env: SignupEnv, path: string, payload: object, lang: Language, headers = {}) {
   const origin = env.ADMIN_API_URL || env.BLASTO_ADMIN_URL || "https://admin.blasto.dev"
   try {
+    // Some Workers reject redirect mode "error". Never follow redirects with signup data.
     const response = await fetch(origin.replace(/\/+$/, "") + "/api/v1/" + path, {
-      method: "POST", redirect: "error", headers: { "Content-Type": "application/json", "Accept-Language": lang },
+      method: "POST", redirect: "manual", headers: { "Content-Type": "application/json", "Accept-Language": lang },
       body: JSON.stringify(payload), signal: AbortSignal.timeout(15000),
     })
     const body = await response.json<Record<string, any>>()
