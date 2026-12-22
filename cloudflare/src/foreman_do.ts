@@ -250,7 +250,7 @@ export class ForemanState extends DurableObject<Env> {
       const pid = url.searchParams.get("project") || body.project || "default"
       const prefix = pid === "default" ? "" : pid + "/"
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
-        if (path.startsWith("/api/github/")) await this.fleet.refreshOAuth(url.origin)
+        if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin)
         return await this.fleet.github(url, request, body, admin)
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
