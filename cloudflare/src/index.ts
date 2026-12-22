@@ -15,6 +15,10 @@ export interface Env {
   OPENAI_API_KEY?: string
   OPENROUTER_API_KEY?: string
   LEASE_TTL?: string
+  FOREMAN_UPDATE_REPO?: string
+  FOREMAN_UPDATE_WORKFLOW?: string
+  FOREMAN_UPDATE_REF?: string
+  FOREMAN_DEPLOY_HOOK_URL?: string
 }
 
 export class ContainerWorker extends DurableObject<Env> {

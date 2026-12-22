@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__, human
 from .events import recent
 from .fleet import Conflict, Denied, Fleet
+from .updater import SelfUpdater
 
 
 def format_quota_reset(iso_str, now=None):
@@ -99,6 +100,12 @@ def artifacts(directory, limit=-1):
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
     fleet = Fleet(runner.state.root, lease_ttl)
 
+    def stop_for_restart():
+        httpd.restarting = True
+        httpd.shutdown()
+
+    updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass  # the live inspector polls frequently
@@ -117,6 +124,21 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
             self.end_headers()
             self.wfile.write(data)
 
+        def update(self, path, cookies):
+            """Handled outside the fleet lock because GitHub may be slow to answer."""
+            fleet.authorize(self.headers.get("Authorization", ""), cookies, self.command == "GET")
+            match self.command, path:
+                case "GET", "/api/update/check":
+                    self.send(updates.check("refresh" in self.path.partition("?")[2]))
+                case "GET", "/api/update/status":
+                    self.send(updates.status())
+                case "POST", "/api/update":
+                    if not updates.start():
+                        raise Conflict()
+                    self.send(updates.status())
+                case _:
+                    self.send({}, code=404)
+
         def route(self, data=None):
             path = self.path.split("?")[0]
             cookies = self.headers.get("Cookie", "")
@@ -130,6 +152,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
                 self.send(LOGIN.replace("__MODE__", mode) if mode and not by_token else HTML, "text/html")
                 return True
             try:
+                if path == "/api/update" or path.startswith("/api/update/"):
+                    self.update(path, cookies)
+                    return True
                 result = fleet.handle(
                     self.command,
                     self.path,
@@ -218,7 +243,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120):
 
         do_PUT = do_POST
 
-    return ThreadingHTTPServer((host, port), Handler)
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.restarting = False
+    return httpd
 
 
 LOGIN = """<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
@@ -312,7 +339,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
-#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
+#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
 @media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
 @media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
@@ -320,7 +347,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 </style>
 <header><button id="menu" aria-label="Menu">☰</button><strong>Agent Foreman</strong>
 <select id="projects" aria-label="Project Switcher"><option disabled>Project Switcher</option></select><span hidden id="github" class="row"></span>
-<button id="create">+ New Project</button><small id="version"></small><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
+<button id="create">+ New Project</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="theme">Light / Dark</button><button class="primary" id="toggle">Start</button></header>
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">Workers</button><button>Needs Your Input <span class="badge" id="badge">0</span></button>
@@ -363,7 +390,10 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
 <p>Add provider preset</p><div class="row" id="presets"></div>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
+<p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article>
+<article><h2>Control Plane <span hidden class="badge" id="updateBadge">Update available</span></h2><p id="updateInfo">Checking for updates...</p>
+<div class="row"><button id="updateCheck">Check for updates</button><button class="primary" id="updateStart" disabled>Update Control Plane</button>
+<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">Release notes</a></div><p id="updateStatus" role="status"></p></article></section>
 </div></div>
 <dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
 Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
@@ -414,6 +444,7 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
+  if(r.status===409&&path==='update')throw Error('Already up to date, or an update is running.')
   if(r.status===409)throw Error('Not saved. The task already started, or that name or ID is taken.')
   if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
   $('error').textContent=''
@@ -550,7 +581,54 @@ async function start(){
   showRepo()
   $('spec').value=current.tasks_url||''
   if(location.hash==='#settings')$('nav').lastElementChild.click()
+  else checkUpdate().catch(()=>{})
 }
+let release, updating=false
+async function checkUpdate(refresh){
+  release=await api('update/check'+(refresh?'?refresh=1':''))
+  const r=release, found=r.update_available
+  $('updateInfo').textContent='Running '+r.current_version+' · '+(r.error||r.message||(found?r.latest_version+' is available':'Latest release is '+r.latest_version))+
+    (found&&!r.method?' · Set FOREMAN_UPDATE_REPO or FOREMAN_DEPLOY_HOOK_URL on the Worker to update from here':'')
+  $('updateHint').textContent='Update '+r.latest_version
+  $('updateHint').hidden=$('updateBadge').hidden=!found
+  $('releaseLink').hidden=!r.release_url
+  if(r.release_url)$('releaseLink').href=r.release_url
+  $('updateStart').disabled=updating||!found||!r.method
+}
+function showUpdate(s){
+  const box=$('updateStatus')
+  box.textContent=s.message+' '
+  if(s.run_url){const a=add(box,'a','View deployment');a.href=s.run_url;a.target='_blank';a.rel='noopener noreferrer'}
+  return ['running','restarting'].includes(s.state)
+}
+async function watchUpdate(){
+  if(updating)return
+  updating=$('updateStart').disabled=true
+  while(true){
+    let s
+    try{s=await api('update/status')}
+    catch{$('updateStatus').textContent='Waiting for the control plane to come back...'}
+    if(s&&!showUpdate(s)){
+      if(s.state==='succeeded')add($('updateStatus'),'button','Reload dashboard').onclick=()=>location.reload()
+      break
+    }
+    await new Promise(done=>setTimeout(done,3000))
+  }
+  updating=false
+  await checkUpdate(true)
+}
+async function updatePanel(){
+  await checkUpdate()
+  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+}
+$('updateHint').onclick=e=>{e.preventDefault();$('nav').lastElementChild.click()}
+$('updateCheck').onclick=()=>checkUpdate(true)
+$('updateStart').onclick=async()=>{
+  if(!confirm('Update the control plane to '+release.latest_version+'? It will restart.'))return
+  showUpdate(await api('update',{}))
+  await watchUpdate()
+}
+setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 async function refresh(){
   const s=await api('state')
   lastRefresh=Date.now()
@@ -662,6 +740,7 @@ $('saveProject').onclick=async()=>{
   $('projectSaved').textContent='Saved'
 }
 async function settings(){
+  updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)
   $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''

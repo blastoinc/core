@@ -174,7 +174,10 @@ def _run(args: argparse.Namespace) -> int:
 
     if getattr(args, "execute", False) or args.command in ("ui", "answer", "append"):
         with syncing(runner):
-            return _dispatch(args, runner)
+            code = _dispatch(args, runner)
+        if code == updater.RESTART:  # the port is closed and the last sync is done
+            updater.restart()
+        return code
     return _dispatch(args, runner)
 
 
@@ -189,7 +192,7 @@ def _dispatch(args, runner):
     if args.command == "ui":
         with ui.server(runner, args.host, args.port) as server:
             server.serve_forever()
-        return 0
+        return updater.RESTART if server.restarting else 0
     if args.command == "plan-specs":
         spec = planner.load_specs(args.spec_source)
         task = Task("plan-" + digest(spec)[:16], spec, kind="plan")
