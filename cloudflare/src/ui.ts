@@ -9,6 +9,11 @@ header,nav,article,aside,dialog{background:var(--card);color:inherit;border:1px 
 header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{border-radius:0;padding:12px 3vw}strong{font-size:19px;margin-right:auto}
 button,input,select,textarea{background:var(--card);color:inherit;border:1px solid var(--line);padding:9px 13px;border-radius:9px;font:inherit;max-width:100%}
 button,summary{cursor:pointer}button:hover,.selected{color:var(--accent);border-color:var(--accent)}.primary{background:#ac4628;color:white;border-color:transparent}.primary:hover{color:white;filter:brightness(1.13)}
+#send{min-width:132px}#send:disabled{cursor:default;filter:none;background:var(--line);color:var(--muted)}
+#send[aria-busy=true]{cursor:progress;background:#ac4628;color:white}
+#send[aria-busy=true]::before{content:"";display:inline-block;width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;margin-right:7px;vertical-align:-.12em}
+@media(prefers-reduced-motion:no-preference){#send[aria-busy=true]::before{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}}
+#queueStatus{font-weight:600}
 textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--muted)}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 .layout{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 3vw}
 nav{align-self:start;padding:10px;position:sticky;top:12px}nav button,aside button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
@@ -45,7 +50,8 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <section id="submit"><article><h2>New work</h2>
 <textarea id="spec" placeholder="Paste Markdown, a spec URL or a JSON array of tasks"></textarea>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
-<small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
+<small id="target">Current checkout</small><button id="send" class="primary" disabled>Queue work</button>
+<span id="queueStatus" role="status"></span></div></article></section>
 <section id="work"><main><aside><h2 id="listTitle">Workers</h2><div id="jobs"></div></aside>
 <article><h2 id="title">Select a job</h2><div id="thinking" hidden>● Thinking...</div><pre id="promptText"></pre>
 <form hidden><p id="question"></p><div id="options"></div><input required placeholder="Your answer"><button>Answer</button></form>
@@ -114,7 +120,7 @@ async function api(path,data,method=data?'POST':'GET'){
     sessionStorage.foreman=token
     if(token)return api(path,data,method)
   }
-  if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
+  if(!r.ok)throw Object.assign(Error('Request failed ('+r.status+'). Check your settings and credentials.'),{status:r.status})
   $('error').textContent=''
   return path==='events'?r.body:r.json()
 }
@@ -227,7 +233,8 @@ async function start(){
   current=projects.find(p=>p.id===active_project)
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
   $('target').textContent=repo||'Current checkout'
-  $('spec').value=current.tasks_url||''
+  if(!draft.value)draft.value=current.tasks_url||''
+  updateQueueButton()
   if(location.hash==='#settings')$('nav').lastElementChild.click()
 }
 async function refresh(){
@@ -283,13 +290,42 @@ async function refresh(){
 }
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
-$('send').onclick=async()=>{
-  const spec=$('spec').value.trim()
+const draft=$('spec'), send=$('send'), queueStatus=$('queueStatus')
+function updateQueueButton(){
+  send.disabled=draft.readOnly||!draft.value.trim()
+  send.setAttribute('aria-busy',draft.readOnly)
+  send.textContent=draft.readOnly?'Queueing…':'Queue work'
+}
+draft.oninput=()=>{queueStatus.textContent='';updateQueueButton()}
+send.onclick=async()=>{
+  const spec=draft.value.trim()
+  if(send.disabled||!spec)return
   let body={spec,kind:$('kind').value,repo}
   if(spec.startsWith('[')||spec.startsWith('{')){
     try{const v=JSON.parse(spec);body={tasks:Array.isArray(v)?v:v.tasks||[v],repo}}catch{}
   }
-  await api('tasks/submit',body);$('spec').value='';refresh()
+  draft.readOnly=$('kind').disabled=true
+  updateQueueButton()
+  queueStatus.textContent=''
+  try{
+    const {task_ids}=await api('tasks/submit',body)
+    queueStatus.className='plus'
+    queueStatus.textContent='✓ '+task_ids.length+(task_ids.length===1?' task queued':' tasks queued')
+    draft.value=''
+  }catch(error){
+    queueStatus.className='minus'
+    const messages={
+      400:'Could not queue work. Check the task details and repository.',
+      401:'Could not queue work. Check your admin token.',
+      409:'Duplicate task ID. Check Workers or choose a different ID.'
+    }
+    queueStatus.textContent=messages[error.status]||'Could not confirm submission. Check Workers before retrying.'
+    return
+  }finally{
+    draft.readOnly=$('kind').disabled=false
+    updateQueueButton()
+  }
+  refresh()
 }
 $('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{})).join_command;$('modal').showModal()}
 $('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
