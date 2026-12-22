@@ -3,11 +3,11 @@
 import re
 from urllib.parse import unquote
 
+from .contract import metadata
 from .human import now
 
-VERSION = "2026-12-22"
-CAPABILITIES = dict(multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,
-                    shared_spaces=True, vibe_bot_activity=True)
+VERSION = metadata()["api_version"]
+CAPABILITIES = metadata()["capabilities"]
 
 
 def field(value):
@@ -35,7 +35,7 @@ def identity(user):
 def route(state, method, path, data, current):
     users = state.get("tenant_users", {})
     grants = state.get("project_shares", {})
-    projects = state["projects"]
+    projects = state.get("projects", {})
 
     def profile(uid):
         owner = state.get("owner") or {}

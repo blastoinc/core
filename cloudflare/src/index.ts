@@ -1,12 +1,25 @@
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./foreman_do"
-import { api_version, capabilities } from "./tenants"
+import { metadata } from "./contract"
 export { ForemanState }
 
 export interface Env {
+  DB?: D1Database
+  HYPERDRIVE?: Hyperdrive
+  STORAGE_BUCKET?: R2Bucket
+  R2_BUCKET?: R2Bucket
+  GCS_ENDPOINT?: string
+  AZURE_BLOB_ENDPOINT?: string
+  S3_ENDPOINT?: string
+  S3_ACCESS_KEY_ID?: string
+  S3_SECRET_ACCESS_KEY?: string
+  S3_SESSION_TOKEN?: string
+  querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
+  FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
   FOREMAN_API_TOKEN?: string
+  ORIGIN_API_URL?: string
   GITHUB_CLIENT_ID?: string
   GITHUB_CLIENT_SECRET?: string
   FOREMAN_PUBLIC_URL?: string
@@ -28,7 +41,7 @@ export class ContainerWorker extends DurableObject<Env> {
 export default {
   async fetch(request: Request, env: Env) {
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities")
-      return Response.json({ api_version, capabilities })
+      return Response.json(metadata)
     return env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default")).fetch(request)
   },
 } satisfies ExportedHandler<Env>

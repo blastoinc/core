@@ -18,8 +18,9 @@ class TenantTests(unittest.TestCase):
     def test_discovery_and_owner(self):
         info = self.api("capabilities", auth="")
         self.assertEqual(info["api_version"], "2026-12-22")
-        self.assertEqual(info["capabilities"], dict(multi_tenant_workspaces=True, project_sharing=True,
-                         system_wide_bots=True, shared_spaces=True, vibe_bot_activity=True))
+        for key in ("multi_tenant_workspaces", "project_sharing", "system_wide_bots", "shared_spaces",
+                    "vibe_bot_activity"):
+            self.assertIs(info["capabilities"][key], True)
         with self.assertRaises(Denied):
             self.api("tenants/me", user="alice", auth="")
         with patch.dict(os.environ, FOREMAN_API_TOKEN="", GITHUB_CLIENT_ID=""):

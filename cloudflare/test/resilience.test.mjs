@@ -1,0 +1,167 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { buildSync } from "esbuild"
+
+const bundle = buildSync({ stdin: { resolveDir: process.cwd(), contents:
+  ["storage", "storage_policy", "state_sync", "health", "contract", "foreman_do"]
+    .map(name => 'export * from "./src/' + name + '"').join("\n") },
+  alias: { "cloudflare:workers": "./test/fixtures/durable.mjs" }, bundle: true, write: false, format: "esm" })
+const { Storage, validateConfig, metadata, heartbeat, evaluateFleetHealth, recoverOfflineWorkers, saveCheckpoint,
+  latestCheckpoint, checkWorkerStoragePolicy, classifyStorageTarget, WORKER_STORAGE_RULES, ForemanState } =
+  await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))
+
+const azure = { objects: "azure_blob", account: "example", container: "backup" }
+const gcs = { objects: "gcs", bucket: "backup", project_id: "example" }
+const s3 = { objects: "s3", bucket: "backup", region: "auto", endpoint: "https://store.example" }
+
+function local() {
+  const values = new Map()
+  return { get: k => values.get(k), put: (k, v) => values.set(k, v), delete: k => values.delete(k),
+    list: ({ prefix }) => new Map([...values].filter(([k]) => k.startsWith(prefix))) }
+}
+
+test("configuration validation and discovery", () => {
+  assert.deepEqual(metadata.capabilities.object_backends, ["local", "r2", "s3", "azure_blob", "gcs"])
+  assert.deepEqual(metadata.capabilities.db_backends, ["durable_object", "d1", "hyperdrive"])
+  assert.equal(validateConfig(azure).endpoint, "https://example.blob.core.windows.net")
+  assert.equal(validateConfig(gcs).endpoint, "https://storage.googleapis.com")
+  for (const input of [{ database: "other" }, { objects: "other" }, { ...azure, container: "a--b" },
+    { ...gcs, project_id: "" }, { ...gcs, hmac_secret_env: "KEY" }, { ...s3, endpoint: "http://bad" },
+    { ...azure, credential_env: "a=b" }, { ...s3, prefix: "../" }, { secret: "inline" }])
+    assert.throws(() => validateConfig(input))
+})
+
+test("signed HTTP adapters probe, read and clean up", async t => {
+  const env = { S3_ENDPOINT: s3.endpoint, S3_ACCESS_KEY_ID: "id", S3_SECRET_ACCESS_KEY: "secret",
+    SAS: "?sig=abc", KEY: btoa("secret"), TOKEN: "abc" }
+  const calls = []
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, ...options })
+    return new Response("ok")
+  })
+  for (const [cfg, auth] of [[s3, "AWS4-HMAC-SHA256"], [{ ...azure, sas_token_env: "SAS" }, null],
+    [{ ...azure, shared_key_env: "KEY" }, "SharedKey example:"], [{ ...gcs, credential_env: "TOKEN" }, "Bearer abc"],
+    [{ ...gcs, hmac_secret_env: "KEY", hmac_access_key_env: "TOKEN" }, "AWS4-HMAC-SHA256"]]) {
+    calls.length = 0
+    await new Storage(env, local(), { ...cfg, prefix: "test/" }).test()
+    assert.deepEqual(calls.map(c => c.method), ["PUT", "HEAD", "GET", "DELETE"])
+    for (const c of calls) {
+      assert.match(c.url.pathname, /^\/backup\/test\/probe-/)
+      if (auth) assert.ok(c.headers.Authorization.startsWith(auth))
+      else assert.equal(c.url.search, "?sig=abc")
+    }
+  }
+  await assert.rejects(new Storage(env, local(), { ...gcs, endpoint: "https://other.example" }).test())
+})
+
+test("R2 binding aliases and multipart local deletion", async () => {
+  for (const binding of ["STORAGE_BUCKET", "R2_BUCKET"]) {
+    const map = new Map()
+    const bucket = { get: k => ({ text: () => map.get(k) }), head: k => map.has(k),
+      put: (k, v) => map.set(k, v), delete: k => map.delete(k) }
+    await new Storage({ [binding]: bucket }, local(), { objects: "r2" }).test()
+    assert.equal(map.size, 0)
+  }
+  const store = new Storage({}, local(), {})
+  await store.object("test", "PUT", "x".repeat(100000))
+  await store.object("test", "DELETE")
+  assert.equal(await store.object("test", "HEAD"), false)
+  assert.equal(await store.object("test", "GET"), "")
+})
+
+test("checkpoint hydration across DB settings and object threshold", async () => {
+  for (const database of ["durable_object", "d1", "hyperdrive"]) {
+    const values = new Map(), disk = local()
+    const query = (sql, params) => {
+      if (sql.startsWith("INSERT")) values.set(...params)
+      if (sql.startsWith("SELECT")) return [{ data: values.get(params[0]) }]
+      return []
+    }
+    const env = { HYPERDRIVE: {}, querySQL: (_, dialect, sql, params) => query(sql, params),
+      DB: { prepare: sql => ({ all: () => ({ results: [] }),
+        bind: (...params) => ({ all: () => ({ results: query(sql, params) }) }) }) } }
+    const store = new Storage(env, disk, { database })
+    await store.test()
+    for (const data of [{ session: { id: 1 } }, { diff: "+line" }, { context_summary: "a".repeat(70000) }]) {
+      const pointer = await saveCheckpoint(store, { scope_id: "default:t", ...data })
+      const result = await latestCheckpoint(env, disk, pointer)
+      assert.equal(!!result.object_key, !data.session)
+      assert.deepEqual({ ...result, ...data }, result)
+    }
+    assert.equal(values.size, database === "durable_object" ? 0 : 3)
+  }
+})
+
+test("health transitions and idempotent drain", () => {
+  const nodes = { a: {}, b: {}, c: {}, d: {}, e: {} }
+  for (const [id, report] of Object.entries({ a: {}, b: { disk_free_pct: 14 }, c: { ram_pressure_pct: 96 },
+    d: { status: "recovering" }, e: { failure_streak: 3 } })) heartbeat(nodes[id], { health: report }, 1)
+  assert.deepEqual(evaluateFleetHealth(nodes, 2), { a: "healthy", b: "degraded", c: "unhealthy", d: "recovering", e: "unhealthy" })
+  const state = { nodes }, job = { status: "running", node_id: "a", task_id: "t" }
+  for (let i = 0; i < 2; i++) recoverOfflineWorkers(state, [job], 121, 120, j => j.status = "waiting")
+  assert.equal(job.status, "waiting")
+  assert.equal(state.recoveries.length, 5)
+  assert.deepEqual(state.recoveries[0].scopes, ["default:t"])
+})
+
+test("disk and TTL boundaries", () => {
+  for (const kind of WORKER_STORAGE_RULES.durable) assert.equal(checkWorkerStoragePolicy(kind).allowed, false)
+  for (const kind of WORKER_STORAGE_RULES.ephemeral) {
+    assert.equal(classifyStorageTarget(kind, 65537), "durable")
+    assert.equal(checkWorkerStoragePolicy(kind, 65536, 8).allowed, true)
+    assert.equal(checkWorkerStoragePolicy(kind, 0, 7).cleanup, true)
+    assert.equal(checkWorkerStoragePolicy(kind, 0, 14).warn, true)
+    assert.equal(checkWorkerStoragePolicy(kind, 0, 15).warn, false)
+    assert.equal(checkWorkerStoragePolicy(kind, 0, 100, 86400).evict, true)
+  }
+})
+
+test("Worker endpoint envelopes and authorization", async () => {
+  const rows = new Map(), parts = []
+  const sql = { exec(query, id, data) {
+    if (query.startsWith("INSERT OR REPLACE INTO credentials")) rows.set(id, data)
+    if (query.startsWith("DELETE FROM fleet")) parts.length = 0
+    if (query.startsWith("INSERT INTO fleet")) parts[id] = { data }
+    if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
+    return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
+  } }
+  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { FOREMAN_API_TOKEN: "admin-token" })
+  async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token") {
+    const res = await handler.fetch(new Request("https://example.test/api/" + path, { method,
+      body: JSON.stringify(body), headers: { Authorization: "Bearer " + token } }))
+    assert.equal(res.status, status, path)
+    const result = await res.json()
+    if (/^(nodes|tasks)\//.test(path)) return result
+    assert.equal(result.ok, status === 200)
+    assert.equal(result.api_version, metadata.api_version)
+    assert.deepEqual(result.capabilities, metadata.capabilities)
+    return result
+  }
+  assert.equal((await api("capabilities", undefined, 200, "GET", "")).service, "core")
+  await api("storage/config", undefined, 401, "GET", "wrong")
+  await api("storage/config", { objects: "invalid" }, 400, "PUT")
+  await api("storage/config", { prefix: "test" }, 200, "PUT")
+  assert.equal((await api("storage/config")).config.prefix, "test")
+  await api("storage/test", {})
+  await api("storage/policy")
+  await api("health/fleet")
+  async function register(node_id, labels) {
+    const { token } = await api("nodes/tokens", {})
+    const post = (path, data = {}) => api(path, data, 200, "POST", token)
+    await post("nodes/register", { node_id, labels, providers: ["codex"] })
+    return post
+  }
+  const a = await register("a", ["gpu"]), b = await register("b", []), c = await register("c", ["gpu"])
+  await api("tasks/submit", { id: "test", prompt: "work", labels: ["gpu"] })
+  const { lease_id } = await a("nodes/a/claim")
+  const data = { scope_id: "default:test", lease_id, session: { id: 7 } }
+  await a("state/checkpoints", data)
+  const result = await api("workers/a/recover", {})
+  assert.deepEqual(result.events[0].scopes, ["default:test"])
+  assert.equal((await b("nodes/b/claim")).task, null)
+  assert.equal((await c("nodes/c/claim")).task.checkpoint_scope, "default:test")
+  assert.equal((await api("state/checkpoints/default:test/latest")).session.id, 7)
+  await api("state/checkpoints/t/latest", undefined, 404)
+  await api("state/checkpoints", { scope_id: "t", diff: "edit" })
+  assert.equal((await api("state/checkpoints/t/latest")).diff, "edit")
+})

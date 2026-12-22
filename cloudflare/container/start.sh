@@ -3,7 +3,7 @@ if [ -n "${FOREMAN_REPO:-}" ]; then
     git clone --depth=1 "https://github.com/$FOREMAN_REPO.git" checkout
 else
     git init checkout
-    git -C checkout -c user.name=Foreman -c user.email=worker@example.invalid commit --allow-empty -m Initialize
+    git -C checkout -c user.name=Blasto -c user.email=worker@example.invalid commit --allow-empty -m Initialize
 fi
 cd checkout
 printf '{"max_jobs":%s}\n' "${FOREMAN_MAX_JOBS:-1}" > /tmp/worker.json

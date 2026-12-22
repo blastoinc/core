@@ -1,9 +1,7 @@
 // Blasto Core identities and project grants live in the existing fleet transaction.
-export const api_version = "2026-12-22"
-export const capabilities = {
-  multi_tenant_workspaces: true, project_sharing: true, system_wide_bots: true,
-  shared_spaces: true, vibe_bot_activity: true,
-}
+import { metadata } from "./contract"
+
+export const { api_version, capabilities } = metadata
 
 type Data = Record<string, any>
 const json = (data: Data) => Response.json({ api_version, ...data }, { headers: { "Cache-Control": "no-store" } })

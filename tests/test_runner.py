@@ -409,7 +409,7 @@ class CliTests(RepoTestCase):
         self.config_path.write_text("{")
         code, output = self.cli("plan")
         self.assertEqual(code, 2)
-        self.assertIn("agent-foreman: error:", output)
+        self.assertIn("Blasto: error:", output)
 
 
 if __name__ == "__main__":

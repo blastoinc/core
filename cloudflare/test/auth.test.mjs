@@ -4,7 +4,7 @@ import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "miniflare"
 
-const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, external: ["cloudflare:workers"],
+const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, external: ["cloudflare:workers"],
   format: "esm", write: false }).outputFiles[0].text
 const origin = "https://dashboard.test"
 const credentials = { username: "owner", password: randomUUID() }
@@ -24,7 +24,7 @@ function server(t, bindings = {}, outboundService) {
 }
 
 test("setup chains six Worker-compatible PBKDF2 rounds", async () => {
-  const source = buildSync({ entryPoints: ["src/auth.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const source = buildSync({ entryPoints: [import.meta.dirname + "/../src/auth.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
   const { account } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
   const store = new Map([["owner", null]])
   await account({ get: key => store.get(key), put: (key, value) => store.set(key, value) },

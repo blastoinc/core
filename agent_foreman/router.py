@@ -87,7 +87,11 @@ class TaskRouter:
         spec = self.config.resolve(name, task)
         if not self.config.router.auto_model_selection:
             return spec
-        return auto.select(spec, task, difficulty or auto.classify(task))
+        return auto.select(spec, task, difficulty or auto.classify(task), self.config.voice_models)
+
+    def resolve(self, name: str, task: Task) -> dict[str, str]:
+        """Return the provider, model, family, speed and work type of a route, automatic or not."""
+        return auto.describe(self.effective(name, task), task)
 
     def permits(self, name: str, task: Task) -> bool:
         return self.config.affords(self.effective(name, task))
@@ -120,19 +124,20 @@ class TaskRouter:
         # A picked provider goes first, whatever its fallbacks would score.
         if not self.config.router.auto_model_selection or task.provider:
             return tiers
-        difficulty = auto.classify(task)
+        difficulty, work = auto.classify(task), auto.detect_work(task)
         groups: dict[tuple[bool, bool], list[str]] = {}
         for name in (n for tier in tiers for n in tier):
             left = auto.read_quota(self.quota.get(name)).remaining
             low = left is not None and left <= self.config.router.quota_reserve_pct
             paid = self.effective(name, task, difficulty).cost == "paid"
             groups.setdefault((low, paid), []).append(name)
-        return [sorted(groups[k], key=lambda n: self._rank(n, difficulty)) for k in sorted(groups)]
+        return [sorted(groups[k], key=lambda n: self._rank(n, difficulty, work)) for k in sorted(groups)]
 
-    def _rank(self, name: str, difficulty: str) -> tuple:
+    def _rank(self, name: str, difficulty: str, work: str | None) -> tuple:
         """Sort key for automatic selection, best first."""
         spec, state = self.config.providers[name], self.states[name]
-        score = auto.score(spec, difficulty, auto.read_quota(self.quota.get(name)), state.active)
+        bonus = auto.affinity(spec, work, difficulty, self.config.voice_models)
+        score = auto.score(spec, difficulty, auto.read_quota(self.quota.get(name)), state.active, bonus)
         return -round(score, 3), spec.priority, state.assigned / spec.weight
 
     def route(self, task: Task, name: str) -> auto.Route | None:
@@ -141,7 +146,8 @@ class TaskRouter:
             return None
         with self._cond:
             active = self.states[name].active
-        return auto.route(self.config.resolve(name, task), task, auto.read_quota(self.quota.get(name)), active)
+        quota = auto.read_quota(self.quota.get(name))
+        return auto.route(self.config.resolve(name, task), task, quota, active, self.config.voice_models)
 
     def preview(self, task: Task) -> list[str]:
         """Return the expected provider order, ignoring caps, cooldowns and the gate."""
