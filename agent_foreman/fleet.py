@@ -469,7 +469,7 @@ class Fleet:
             finally:
                 _held.depth = 0
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None):
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
@@ -484,7 +484,7 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id)
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id, lang)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -515,7 +515,7 @@ class Fleet:
         deliver(messages)
         return result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -588,10 +588,12 @@ class Fleet:
                 return 403, {}, ""
         if path.startswith("/api/connectors/") or path == "/api/connections/providers":
             from .connectors import Hub, META
+
+            lang = s.get("preferred_language") or lang
             if not privileged:
-                return 401, META | {"error": "Authentication required"}, ""
+                return 401, META | {"error": t("hub_auth", lang)}, ""
             params = {k: v[0] for k, v in parse_qs(query).items()}
-            return Hub(self.root, store.app).handle(method, path.split("/", 3)[3], params | data)
+            return Hub(self.root, store.app).handle(method, path.split("/", 3)[3], params | data, lang)
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()

@@ -1,4 +1,4 @@
-import {seal, unseal} from "./vault"
+import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
 import { info } from "./remote_desktop"

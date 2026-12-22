@@ -2,12 +2,6 @@
 
 Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applies to Claude Code, Codex and all coding agents.
 
-## Connectors
-
-Use [the Blasto v5 connector contract](spec/connectors.blasto.json) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.
-
-Encrypt credentials, redact errors and responses, validate destinations at configuration and dispatch, and require literal boolean send confirmation. Keep OAuth verifier and token exchange in Core. Run Python discovery and both Cloudflare packages' checks and tests before delivery.
-
 ## Rules
 
 1. **Read `spec/service.json` before any change.**
@@ -53,3 +47,9 @@ node "$BLASTO/spec/contracts.mjs" check spec/service.json ../vibe/spec/service.j
 - Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Keep Python and Worker templates synchronized.
 - Use `agent_foreman.i18n` or the Worker date/time helpers and locale-aware Intl formatting. Never display raw ISO timestamps or hardcode English month names, clocks or locales in UI code.
 - Run `python -m unittest discover -s tests` and `cd cloudflare && npm run check:i18n`. Both must pass.
+
+## Connectors
+
+Use [the Blasto v5 connector contract](spec/connectors.blasto.json) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.
+
+Encrypt credentials, redact errors and responses, validate destinations at configuration and dispatch, and require literal boolean send confirmation. Keep OAuth verifier and token exchange in Core. Run Python discovery and both Cloudflare packages' checks and tests before delivery.

@@ -1,3 +1,5 @@
+import { t } from "../../src/i18n"
+import { resolveLanguage } from "../../src/languages"
 import catalog from "../../../agent_foreman/catalog.json"
 
 const providers = catalog.filter((p) => p.oauth)
@@ -116,7 +118,8 @@ export default {
       u.searchParams.set("code", q.get("code")!)
       return redirect(u)
     } catch {
-      return Response.json({ ...meta, error: "Invalid authorization request" }, { status: 400 })
+      const lang = resolveLanguage(null, req.headers.get("Accept-Language"))
+      return Response.json({ ...meta, error: t("hub_authorization", lang) }, { status: 400 })
     }
   },
 }

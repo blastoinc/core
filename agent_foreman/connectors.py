@@ -18,6 +18,7 @@ from cryptography.fernet import Fernet
 
 from .connections import CATALOG, broker_url, oauth_client
 from .auth import challenge, exchange
+from .i18n import t
 
 TYPES = ["mcp", "rest", "mail_dav", "webhook"]
 META = dict(
@@ -582,16 +583,13 @@ class Hub:
             keys=False,
         )
 
-    def handle(self, method, path, data):
+    def handle(self, method, path, data, lang="en"):
         if path == "providers" and method == "GET":
             return META | providers(self.app)
         if path == "mail/send" and data.get("confirm_send") is not True:
             return (
                 400,
-                META
-                | dict(
-                    error="Draft-by-default safety requires confirm_send: true to send email."
-                ),
+                META | dict(error=t("hub_confirm", lang)),
                 "",
             )
         try:
@@ -603,7 +601,7 @@ class Hub:
         except Exception:
             return (
                 400,
-                META | dict(error="Invalid connector request or provider failure"),
+                META | dict(error=t("hub_failure", lang)),
                 "",
             )
 

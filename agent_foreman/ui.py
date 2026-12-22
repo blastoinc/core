@@ -247,6 +247,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     base, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""), self.headers.get("Origin"),
                     self.headers.get("X-Foreman-MFA", ""),
                     self.headers.get("X-Blasto-User-Id", ""),
+                    lang=self.language() if path.startswith("/api/connectors/") or path == "/api/connections/providers" else None,
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
@@ -717,6 +718,24 @@ button:disabled{opacity:.55;cursor:default}
 </div></details><div class="row"><button id="testStorage">[[test]]</button><button id="saveStorage">[[save_storage]]</button></div></details>
 <div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></section>
 <section hidden id="settings">
+<article id="blastoHub">
+<div class="row"><h2>[[hub_title]]</h2>
+<button id="hubNew">[[hub_new]]</button></div>
+<small>[[hub_brand]]</small>
+<div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
+<input id="hubFilter" type="search" aria-label="[[hub_search]]" placeholder="[[hub_search]]">
+<div id="hubProviders"></div>
+<dialog id="hubDialog"><form id="hubForm" autocomplete="off">
+<h3 id="hubTitle"></h3>
+<p><input required id="hubName" aria-label="[[hub_label]]" placeholder="[[hub_label]]"></p>
+<p><select id="hubType" aria-label="[[hub_type]]"><option value="mcp">[[hub_mcp]]</option><option value="rest">[[hub_rest]]</option><option value="mail_dav">[[hub_mail_dav]]</option><option value="webhook">[[hub_webhook]]</option></select></p>
+<p><input id="hubUrl" placeholder="[[hub_url]]" aria-label="[[endpoint]]"></p>
+<p><input id="hubEmail" type="email" placeholder="[[email]]" aria-label="[[email]]"></p>
+<p><select id="hubPreset" aria-label="[[hub_preset]]"></select></p>
+<p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="[[hub_password]]" aria-label="[[hub_password]]"></p>
+<p><button class="primary" id="hubSave">[[hub_connect]]</button> <button type="button" id="hubCancel">[[cancel]]</button></p>
+</form></dialog>
+</article>
 <article>
 <h2>[[blasto_remote]]</h2>
 <p>[[start_a_session_then_connect_the]]</p>
@@ -791,24 +810,6 @@ button:disabled{opacity:.55;cursor:default}
 <form id="redeemLicense"><input type="password" aria-label="[[blasto_admin_code]]" placeholder="[[invite_trial_or_comp_code]]" autocomplete="off" required>
 <button>[[redeem_code]]</button></form>
 </div><small id="licenseNote" role="status"></small>
-</article>
-<article id="blastoHub">
-<div class="row"><h2 data-i18n="connectors">[[hub_title]]</h2>
-<button id="hubNew" data-i18n="custom">[[hub_new]]</button></div>
-<small>Blasto Core · blasto.dev</small>
-<div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
-<input id="hubFilter" type="search" aria-label="[[hub_search]]" placeholder="[[hub_search]]">
-<div id="hubProviders"></div>
-<dialog id="hubDialog"><form id="hubForm" autocomplete="off">
-<h3 id="hubTitle"></h3>
-<p><input required id="hubName" aria-label="[[account_label]]" placeholder="[[account_label]]"></p>
-<p><select id="hubType" aria-label="[[hub_type]]"><option value="mcp">MCP</option><option value="rest">REST / OpenAPI</option><option value="mail_dav">IMAP / SMTP / DAV</option><option value="webhook">Webhook</option></select></p>
-<p><input id="hubUrl" placeholder="https://example.com" aria-label="[[endpoint]]"></p>
-<p><input id="hubEmail" type="email" placeholder="[[email]]" aria-label="[[email]]"></p>
-<p><select id="hubPreset" aria-label="[[hub_preset]]"></select></p>
-<p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="[[hub_password]]" aria-label="[[hub_password_label]]"></p>
-<p><button class="primary" id="hubSave">[[hub_connect]]</button> <button type="button" id="hubCancel">[[cancel]]</button></p>
-</form></dialog>
 </article>
 <article id="vault">
 <div class="row"><h2>[[connections_secrets]]</h2>
@@ -2049,6 +2050,21 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+const categoryNames={
+  'Email & Productivity':t('hub_productivity'),
+  'Project & Docs':t('hub_docs'),
+  'Dev & Ops':t('hub_ops'),
+  'CRM/Support/Finance':t('hub_crm'),
+  'Communication':t('hub_communication'),
+  'Files & Scheduling':t('hub_files'),
+  'Custom Connections':t('hub_custom_group'),
+  'Cloud & Infra':t('category_cloud'),
+  'Development & CI':t('category_development'),
+  'Observability':t('category_observability'),
+  'Payments & Messaging':t('category_payments'),
+  'AI & Voice':t('category_ai'),
+  'Custom':t('category_custom')
+}
 async function loadHub(){
  const status=$('hubStatus')
  const run=fn=>async e=>{e.preventDefault();try{await fn()}catch(err){status.textContent=err.message}}
@@ -2065,7 +2081,7 @@ async function loadHub(){
   $('hubEmail').hidden=!!p&&!mail
   $('hubPassword').required=!!p
   $('hubPreset').hidden=!p?.presets
-  $('hubPreset').replaceChildren(...Object.keys(p?.presets||{}).map(k=>new Option(k,k)))
+  $('hubPreset').replaceChildren(...Object.keys(p?.presets||{}).map(k=>new Option(t('hub_'+k),k)))
   const change=()=>{$('hubUrl').hidden=!!p&&$('hubPreset').value!=='custom';$('hubUrl').required=!$('hubUrl').hidden}
   $('hubPreset').onchange=change;change()
   $('hubCancel').onclick=()=>dialog.close()
@@ -2089,30 +2105,32 @@ async function loadHub(){
   for(const kind of ['accounts','custom']){
    for(const a of (await request(kind))[kind]){
     const row=add(parent,'div','');row.className='row'
-    add(row,'b',a.account_label);add(row,'small',a.provider+' · '+a.health)
+    const provider=a.type?t('hub_'+a.type):providers.find(p=>p.provider===a.provider)?.display_name||a.provider
+    add(row,'b',a.account_label);add(row,'small',provider+' · '+t('hub_'+a.health))
     const path=kind+'/'+a.id
-    button(row,t('hub_test_connection'),async()=>{await request(path+'/test',{});status.textContent=t('hub_connected');await accounts()})
+    button(row,t('hub_test'),async()=>{await request(path+'/test',{});status.textContent=t('hub_success');await accounts()})
     button(row,t('disconnect'),async()=>{await request(path,undefined,'DELETE');await accounts()})
    }
   }
  }
  function render(){
-  const parent=$('hubProviders'),term=$('hubFilter').value.toLowerCase()
+  const parent=$('hubProviders'),term=$('hubFilter').value.toLocaleLowerCase(locale)
   parent.replaceChildren()
   for(const group of categories){
-   const matches=providers.filter(p=>p.category===group&&p.provider!=='custom'&&(p.display_name+' '+p.provider+' '+group).toLowerCase().includes(term))
+   const label=categoryNames[group]||group
+   const matches=providers.filter(p=>p.category===group&&p.provider!=='custom'&&(p.display_name+' '+p.provider+' '+label).toLocaleLowerCase(locale).includes(term))
    if(!matches.length)continue
    const section=add(parent,'details','');section.open=!!term||group==='Email & Productivity'
-   add(section,'summary',group+' · '+matches.length)
+   add(section,'summary',label+' · '+matches.length.toLocaleString(locale))
    for(const p of matches){
     const row=add(section,'div','');row.className='row';row.style.marginBlock='10px'
     add(row,'b',p.display_name).style.marginRight='auto'
     if(p.auth_modes.includes('oauth')){
-     add(row,'small',p.oauth_mode)
-     const b=button(row,t('hub_connect_with_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)})
+     add(row,'small',t('hub_'+p.oauth_mode))
+     const b=button(row,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)})
      b.className='primary';b.disabled=!p.oauth_available
     }
-    button(row,t('hub_manual_token_app_password'),()=>manual(p))
+    button(row,t('hub_manual'),()=>manual(p))
    }
   }
  }
@@ -2732,14 +2750,6 @@ async function settings(){
   projectList=projects
   showVoice(await api('voice-models'))
   await loadAccess()
-  const categoryNames={
-    'Cloud & Infra':t('category_cloud'),
-    'Development & CI':t('category_development'),
-    'Observability':t('category_observability'),
-    'Payments & Messaging':t('category_payments'),
-    'AI & Voice':t('category_ai'),
-    'Custom':t('category_custom')
-  }
   catalog=(await api('connections/catalog')).catalog.map(service=>({
     ...service, category:categoryNames[service.category]||service.category,
     display_name:service.provider==='custom'?t('custom_secret'):service.display_name,

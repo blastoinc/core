@@ -1,3 +1,5 @@
+import { t } from "./i18n"
+import type { Language } from "./languages"
 import { b64, seal, unseal } from "./vault"
 import catalog from "../../agent_foreman/catalog.json"
 import { oauthClient } from "./connections"
@@ -367,10 +369,10 @@ export class Hub {
     private fleet: Fleet,
     private env: Env,
   ) {}
-  handle(url: URL, method: Method, body: Data) {
+  handle(url: URL, method: Method, body: Data, lang: Language = "en") {
     const task = this.queue
-      .then(() => this.run(url, method, { ...Object.fromEntries(url.searchParams), ...body }))
-      .catch(() => json({ error: "Invalid connector request or provider failure" }, 400))
+      .then(() => this.run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang))
+      .catch(() => json({ error: t("hub_failure", lang) }, 400))
     this.queue = task.then(() => {})
     return task
   }
@@ -385,7 +387,7 @@ export class Hub {
     this.fleet.initialize()
     this.fleet.put("connectors", sealed)
   }
-  private async run(url: URL, m: Method, d: Data): Promise<Response> {
+  private async run(url: URL, m: Method, d: Data, lang: Language): Promise<Response> {
     const path = url.pathname.split("/").slice(3).join("/")
     const parts = path.split("/"),
       [kind, id, action] = parts
@@ -414,7 +416,7 @@ export class Hub {
       })
     }
     if (path === "mail/send" && d.confirm_send !== true)
-      return json({ error: "Draft-by-default safety requires confirm_send: true to send email." }, 400)
+      return json({ error: t("hub_confirm", lang) }, 400)
     if (path === "apple/device-bridge" && m === "GET") return json({ collections, mode: "snapshot" })
     await this.load()
     const accounts = this.db.accounts

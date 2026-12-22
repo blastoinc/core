@@ -75,7 +75,7 @@ export class ForemanState extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.fleet = new Fleet(this.sql, env, ctx)
-    ctx.blockConcurrencyWhile(() => this.fleet.loadConnections())
+    ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
     this.licensing = new Licensing(env, ctx.storage)
     this.browser = new BrowserSessions(this.fleet)
@@ -314,10 +314,11 @@ export class ForemanState extends DurableObject<Env> {
           signed ? lang : browser ?? lang),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
       }
-      const connector = path.startsWith("/api/connectors/") || path === "/api/connections/providers"
-      if (connector && !admin) return Response.json({...meta,error:"Authentication required"},{status:401})
+      const connector = path === "/api/connections/providers" ||
+        (path.startsWith("/api/connectors/") && !/^\/api\/connectors\/1password(\/|$)/.test(path))
+      if (connector && !admin) return Response.json({ ...meta, error: t("hub_auth", lang) }, { status: 401 })
       if (connector && !get && signed && request.headers.get("Origin") !== url.origin)
-        return Response.json({...meta,error:"Invalid origin"},{status:403})
+        return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
       if (!get && (signed || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin)
         return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
@@ -367,7 +368,7 @@ export class ForemanState extends DurableObject<Env> {
         if (path !== "/api/secrets" || !get) return refuse(403)
       }
       if (connector)
-        return await this.hub.handle(url, request.method as "GET"|"POST"|"PATCH"|"DELETE", body)
+        return await this.hub.handle(url, request.method as "GET" | "POST" | "PATCH" | "DELETE", body, lang)
       const prefix = pid === "default" ? "" : pid + "/"
       if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
       if (path === "/api/storage/config" || path === "/api/storage/test") {
