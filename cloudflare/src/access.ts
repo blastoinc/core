@@ -1,6 +1,7 @@
 // Who is calling, what they may do, and their second factor. Keep in sync with agent_foreman/access.py.
 import { hash, setCookie, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
+import { tenantRoute } from "./tenants"
 import * as mfa from "./mfa"
 import {
   CORE_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, VIBE_ROLES, check, deleteUser, hasPermission, permissions,
@@ -55,6 +56,8 @@ function needs(method: string, path: string, pid: string): [string, string[] | n
   if (route === "connections/context" && read) return [pid, tasks]
   if (["connections", "secrets"].includes(area)) return [pid, ["settings:write"]]
   if (["config", "voice-models", "update"].includes(area)) return [pid, [read ? "settings:read" : "settings:write"]]
+  if (read && (route === "tenants/me" || route === "projects/shared")) return [pid, []]
+  if (area === "projects" && key && action === "shares") return [key, ["project:manage"]]
   if (route === "projects") return [pid, [read ? "tasks:read" : "settings:write"]]
   if (area === "projects" && key && action === undefined) return [key, ["project:manage"]]
   if (route === "nodes" && read) return [pid, ["tasks:read"]]
@@ -150,6 +153,8 @@ export class Access {
     }
     if (!manage && !(own && (method === "GET" || rest[0] === "mfa")))
       throw new Refused("Missing permission users:manage", 403, { permission: "users:manage" })
+    if (method === "GET" && rest.length === 1 && rest[0] === "workspaces")
+      return tenantRoute({}, method, "/api/users/" + id + "/workspaces", d, caller.user.id)!
     if (method !== "GET" && caller.user.core_role !== "owner" &&
         (d.core_role === "owner" || target?.core_role === "owner"))
       throw new Refused("Only an owner can change an owner")

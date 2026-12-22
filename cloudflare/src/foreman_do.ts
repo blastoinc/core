@@ -9,6 +9,7 @@ import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
+import { tenantRoute } from "./tenants"
 import { BrowserSessions, reply } from "./browser"
 import { Fleet, transition } from "./fleet"
 import { workerReport } from "./routing"
@@ -277,6 +278,9 @@ export class ForemanState extends DurableObject<Env> {
         return refuse(403)
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
+      const current = bearer ? request.headers.get("X-Blasto-User-Id") || "owner" : caller?.user.id ?? "owner"
+      if (!caller && get && path === "/api/tenants/me" && !owner && !this.env.FOREMAN_API_TOKEN && !legacyGithub(this.env))
+        return tenantRoute({}, request.method, path, {}, current)!
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
@@ -369,6 +373,7 @@ export class ForemanState extends DurableObject<Env> {
           path === "/api/state" ? this.snapshot(prefix) :
             path === "/api/workers" ? { workers: [...this.synced.values()] } : {},
           caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
+          current, owner?.username,
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)

@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, voice, worker_updates
+from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, tenants, voice, worker_updates
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, tier_models
@@ -465,7 +465,7 @@ class Fleet:
             finally:
                 _held.depth = 0
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
@@ -480,7 +480,7 @@ class Fleet:
             store = SecretStore(self.root)
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
-            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa)
+            result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin, mfa, user_id)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
                     return result  # already projected to public metadata
@@ -508,7 +508,7 @@ class Fleet:
                     (self.root / ".gitignore").write_text("*\n")
             return result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -539,6 +539,9 @@ class Fleet:
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
         privileged = bool(caller)
+        if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
+                and not admin and not browser_auth.legacy_github()):
+            return tenants.route({}, method, path, data, "owner")
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
         if oauth:
@@ -596,6 +599,11 @@ class Fleet:
         if "projects" not in s:
             s["projects"] = {"default": asdict(Project("default", "Default", []))}
             s["queues"] = {"default": s.pop("jobs")}
+        if caller:
+            current = (user_id or "owner") if bearer else caller.user["id"]
+            result = tenants.route(s, method, path, data, current)
+            if result is not None:
+                return result
         projects, queues = s["projects"], s["queues"]
         if path.startswith("/api/storage/"):
             from .control_plane import storage_request

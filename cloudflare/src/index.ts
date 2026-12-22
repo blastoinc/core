@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./foreman_do"
+import { metadata } from "./contract"
 export { ForemanState }
 
 export interface Env {
@@ -39,6 +40,8 @@ export class ContainerWorker extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env) {
+    if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities")
+      return Response.json(metadata)
     return env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default")).fetch(request)
   },
 } satisfies ExportedHandler<Env>

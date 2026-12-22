@@ -46,6 +46,11 @@ class Capabilities(TypedDict):
     browser_control: bool
     human_takeover: bool
     browser_stream: bool
+    multi_tenant_workspaces: bool
+    project_sharing: bool
+    system_wide_bots: bool
+    shared_spaces: bool
+    vibe_bot_activity: bool
 
 
 class Metadata(TypedDict):
@@ -61,4 +66,6 @@ def metadata() -> Metadata:
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
         health_recovery=True, state_sync=True, storage_policy=True,
         worker_telemetry=True, capability_routing=True, browser_control=True,
-        human_takeover=True, browser_stream=True))
+        human_takeover=True, browser_stream=True,
+        multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,
+        shared_spaces=True, vibe_bot_activity=True))

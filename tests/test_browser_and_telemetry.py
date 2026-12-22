@@ -233,7 +233,9 @@ class ContractTests(ServerTests):
                 "object_backends": ["local", "r2", "s3", "azure_blob", "gcs"],
                 "health_recovery": True, "state_sync": True, "storage_policy": True,
                 "worker_telemetry": True, "capability_routing": True, "browser_control": True,
-                "human_takeover": True, "browser_stream": True}})
+                "human_takeover": True, "browser_stream": True,
+                "multi_tenant_workspaces": True, "project_sharing": True, "system_wide_bots": True,
+                "shared_spaces": True, "vibe_bot_activity": True}})
 
     def test_responses_are_versioned(self):
         for path in ("workers", "browser/sessions"):

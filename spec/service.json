@@ -189,8 +189,8 @@
         {
           "method": "GET",
           "path": "/api/capabilities",
-          "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "auth": "none",
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features."
         },
         {
           "method": "GET",
@@ -743,7 +743,12 @@
         "per_user_tenant_isolation",
         "project_sharing_rbac",
         "opt_in_system_wide_bot_scope",
-        "shared_human_bot_spaces"
+        "shared_human_bot_spaces",
+        "multi_tenant_workspaces",
+        "project_sharing",
+        "system_wide_bots",
+        "shared_spaces",
+        "vibe_bot_activity"
       ],
       "envelope": {
         "success_fields": [
@@ -768,19 +773,19 @@
           "method": "GET",
           "path": "/api/tenants/me",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's own tenant. Every user gets an isolated tenant (system) in Blasto Bots and Blasto Vibe by default."
+          "notes": "Implemented. Returns user, isolated Blasto Bots and Blasto Vibe workspaces, claims and capabilities. Before authentication is configured, returns the default owner identity. Service tokens may select a user via X-Blasto-User-Id."
         },
         {
           "method": "GET",
           "path": "/api/projects/{id}/shares",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181. Lists the users a project is shared with and their RBAC roles."
+          "notes": "Implemented. Lists project shares and roles. Requires project:manage."
         },
         {
           "method": "POST",
           "path": "/api/projects/{id}/shares",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181. Explicitly shares a project with another user under an RBAC role; requires permission to manage that project's shares. Bots are limited to their tenant and granted scopes; a system_wide view is an explicit opt-in grant, never a default."
+          "notes": "Implemented. Grants or updates a project role by user ID or email. Requires project:manage. Bot system_wide access remains opt-in."
         },
         {
           "method": "GET",
@@ -793,6 +798,30 @@
           "path": "/api/spaces",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181. Creates a shared space for humans and bots; every member has scoped permissions and membership grants no access beyond them."
+        },
+        {
+          "method": "POST",
+          "path": "/api/tenants/provision",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owners can provision or update a tenant user and bind pending email invitations."
+        },
+        {
+          "method": "GET",
+          "path": "/api/users/{id}/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns workspace IDs for the caller or a user they can manage."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects/shared",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists projects explicitly shared with the current user and their roles."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/projects/{id}/shares/{target}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes a project share or pending email invitation. Requires project:manage."
         }
       ]
     },

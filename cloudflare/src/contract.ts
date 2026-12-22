@@ -6,6 +6,8 @@ export const metadata = {
     health_recovery: true, state_sync: true, storage_policy: true,
     worker_telemetry: true, capability_routing: true, browser_control: true,
     human_takeover: true, browser_stream: true,
+    multi_tenant_workspaces: true, project_sharing: true, system_wide_bots: true,
+    shared_spaces: true, vibe_bot_activity: true,
   },
 } as const
 

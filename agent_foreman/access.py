@@ -6,7 +6,7 @@ import re
 import secrets
 from dataclasses import dataclass
 
-from . import mfa
+from . import mfa, tenants
 from .auth import cookie, read_cookie
 from .human import now as timestamp
 from .rbac import (OWNER_ID, PERMISSIONS, Refused, delete_user, has_permission, permissions, require_permission, roles,
@@ -86,6 +86,10 @@ def _needs(method, path, pid):
             return pid, ("settings:write",)
         case ["config" | "voice-models" | "update", *_]:
             return pid, ("settings:read" if read else "settings:write",)
+        case ["tenants", "me"] | ["projects", "shared"] if read:
+            return pid, ()
+        case ["projects", key, "shares", *_]:
+            return key, ("project:manage",)
         case ["projects"]:
             return pid, ("tasks:read" if read else "settings:write",)
         case ["projects", key]:
@@ -166,6 +170,8 @@ def _users(s, users, caller, method, parts, data, base, token, now):
     own, target = key == caller.user["id"], users.get(key)
     if not manage and not (own and (method == "GET" or rest[:1] == ["mfa"])):
         raise Refused("Missing permission users:manage", permission="users:manage")
+    if method == "GET" and rest == ["workspaces"]:
+        return tenants.route(s, method, f"/api/users/{key}/workspaces", data, caller.user["id"])
     if method != "GET" and not owner and (
             data.get("core_role") == "owner" or target and target["core_role"] == "owner"):
         raise Refused("Only an owner can change an owner")

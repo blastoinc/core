@@ -1,3 +1,4 @@
+import { tenantRoute } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
 import { heartbeat, recoverOfflineWorkers } from "./health"
@@ -572,7 +573,7 @@ export class Fleet {
   }
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
-    readable: (project: string) => boolean = () => true) {
+    readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -583,7 +584,8 @@ export class Fleet {
     }
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
-    const response = this.dispatch(s, url, method, d, admin, token, digest, legacy, readable)
+    const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
