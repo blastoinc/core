@@ -148,6 +148,16 @@ button:disabled{opacity:.55;cursor:default}
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
+<article id="license">
+<h2>License &amp; Trial</h2>
+<p id="licenseStatus" aria-live="polite"></p>
+<div class="row">
+<form id="activateLicense"><input type="password" aria-label="License key" placeholder="Blasto Core license key" autocomplete="off" required>
+<button>Activate License Key</button></form>
+<form id="redeemLicense"><input type="password" aria-label="Blasto Admin code" placeholder="Invite, trial or comp code" autocomplete="off" required>
+<button>Redeem Code</button></form>
+</div><small id="licenseNote" role="status"></small>
+</article>
 <article id="vault">
 <div class="row"><h2>Connections &amp; Secrets</h2>
 <button id="newSecret" disabled>Custom Secret</button><button class="primary" id="newConnection" disabled>Add Connection</button></div>
@@ -1133,7 +1143,33 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function licensePanel(action='status',data){
+  const note=$('licenseNote')
+  const buttons=$('license').querySelectorAll('button')
+  buttons.forEach(b=>b.disabled=true)
+  note.textContent='Checking license…'
+  try{
+    const s=await api('license/'+action,data)
+    if(action!=='status'&&!s.valid){
+      note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
+      return
+    }
+    $('licenseStatus').textContent='Blasto Core · Mode: '+s.mode+' · Plan: '+(s.plan||'—')+' · Status: '+s.status+
+      ' · Trial days remaining: '+(s.trial_days_remaining??'—')
+    note.textContent=action==='status'?'':'License activated'
+  }catch(e){note.textContent=e.message}
+  finally{buttons.forEach(b=>b.disabled=false)}
+}
+for(const [id,action,field] of [['activateLicense','activate','license_key'],['redeemLicense','redeem','code']]){
+  $(id).onsubmit=e=>{
+    e.preventDefault()
+    const input=$(id).querySelector('input')
+    licensePanel(action,{[field]:input.value.trim()})
+    input.value=''
+  }
+}
 async function settings(){
+  licensePanel()
   updatePanel()
   const {projects}=await api('projects')
   current=projects.find(p=>p.id===project)

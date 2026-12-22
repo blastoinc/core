@@ -1,3 +1,4 @@
+import { Licensing } from "./licensing"
 import { account, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -42,12 +43,14 @@ interface Heartbeat {
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
   private updater: Updater
+  private licensing: Licensing
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    this.licensing = new Licensing(env, ctx.storage)
     this.fleet = new Fleet(this.sql, env)
     this.updater = new Updater(env, this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
@@ -243,6 +246,7 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
+      if (admin && path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
       if (!get) this.initialize()
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
