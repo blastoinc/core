@@ -1,28 +1,30 @@
-# Agent Foreman
+# Blasto Core
 
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
-**[Website & Live Demo](https://foreman.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://foreman.blasto.dev/agent-foreman-demo.mp4)**
+**[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
+**[Website & Live Demo](https://core.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://core.blasto.dev/agent-foreman-demo.mp4)**
 
-## Why Agent Foreman?
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blastoinc/core/tree/main/cloudflare)
+
+## Why Blasto Core?
 
 Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own — but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.
 
-**Agent Foreman is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
+**Blasto Core is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
 
-- **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Agent Foreman breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
+- **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Blasto Core breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
 - **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
-- **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
+- **Works with or without Cloudflare.** Run 100% standalone on a single machine using Python 3.11+, or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
 
 ## Demo
 
-[![Watch the 38-second Agent Foreman demo](docs/demo-poster.jpg)](https://foreman.blasto.dev/agent-foreman-demo.mp4)
+[![Watch the 38-second Blasto Core demo](docs/demo-poster.jpg)](https://core.blasto.dev/agent-foreman-demo.mp4)
 
-Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
+Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ## Screenshots
 
@@ -42,11 +44,11 @@ Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Set a strong `FOREMAN_API_TOKEN` secret in the Worker settings, then open the deployment URL, enter it once and choose **Sign in with GitHub**. After that you sign in with GitHub alone.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, agent-foreman (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+1. Deploy with the button above. Protect first setup with a strong `FOREMAN_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
-   agent-foreman worker --control-plane https://foreman.example.org --token <node-token> --execute
+   agent-foreman worker --control-plane https://blasto.example.org --token <node-token> --execute
    ```
 
 3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
@@ -79,7 +81,16 @@ Each machine makes outbound HTTPS requests only. No inbound port, VPN or public 
 
 Claims are atomic within a project. Heartbeats renew specific leases. Expired jobs return to the queue on the next claim, heartbeat or state read. The default TTL is 120 seconds (Worker variable `LEASE_TTL`, local `server(..., lease_ttl=120)`). Retries can repeat external side effects. Completed artifacts and human replies survive reassignment. Use separate IDs for fleet and legacy sync jobs.
 
-For the local dashboard set `FOREMAN_API_TOKEN` and `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
+For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
+
+### Worker auto-updates
+
+Use **Machines → Worker Auto-Updates** to set the policy. The default is manual, one machine at a time. Supply versions with an authenticated `PUT /api/updates/policy`, for example `{"manifest":{"stable":{"core_agent":"1.2.0","codex_cli":"2.0.0"}}}`. Preview a rollout with `POST /api/updates/rollout` and `{"scope":"all","dry_run":true}`. In auto mode, heartbeats and `GET /api/updates/status` start eligible updates during the configured UTC window. Pinned targets require a manual rollout.
+
+To participate, run the worker with `--update-adapter /absolute/path/to/executable`. Supply a trusted local installer that supports two commands.
+
+- `inventory` prints JSON such as `{"installed_versions":{"core_agent":"1.1.0","codex_cli":"1.9.0"},"worker_classes":["regular","ai"],"healthy":true}`. Use `ai:<name>` for custom AI runtime adapters.
+- `apply` reads a JSON directive on stdin after running jobs finish. Handle both `update` and `rollback`, validate components and release metadata locally, and apply components in order. A null rollback target means the component was previously absent. Make retries with the same directive ID safe. Exit zero on success and nonzero on failure. The worker reports the result and checks the installation through subsequent inventory calls.
 
 ### Global settings and local overrides
 
@@ -94,11 +105,27 @@ For the local dashboard set `FOREMAN_API_TOKEN` and `FOREMAN_PUBLIC_URL` (the ex
 }
 ```
 
-Keep CLI paths, proxy environment and credentials local. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
+Keep CLI paths and proxy settings local. Use Connections & Secrets for shared credentials. Global config rejects credential fields. Optional local `provider_metrics` maps provider names to `quota_remaining_pct` and `quota_reset_at` readings. These are operator-supplied snapshots, refreshed on configuration reload.
+
+### Voice AI models
+
+**Settings → Voice AI Models** sets the voice models and conversation defaults that downstream apps read from `GET /api/voice-models`. OpenAI Realtime, Gemini Live and Grok Voice are built in. The response lists every model with its provider, model, family and speed, and `resolved` holds the one to use. Blasto stores these settings but does not carry audio.
+
+`PUT /api/voice-models` changes the keys you send and keeps the others. `models` replaces the whole list. An entry with a built-in ID needs only the fields it changes.
+
+```json
+{
+  "default_model": "grok-voice",
+  "conversation_mode": {"enabled": true, "default_voice": null, "realtime": true, "barge_in": true},
+  "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "custom", "provider": "openai", "model": "<model>"}]
+}
+```
+
+The settings are saved as `voice_models` in the global configuration. Provider names that match a configured provider also let [automatic routing](#automatic-model-and-family-selection) send `voice` tasks there. Workers run tasks through the provider's normal API, so a realtime-only model may not work for tasks.
 
 ### Multi-repo projects
 
-Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings, credentials and usage are shared. Projects organize trusted administrators' work and do not provide separate access controls.
+Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings and usage are shared. Each credential has a project scope. [Project roles](#users-roles-and-2fa) decide who can see and change each project. Agents on a shared machine are not isolated from each other.
 
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
@@ -134,17 +161,72 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-**Sign in with GitHub** is the default. On the first visit, enter `FOREMAN_API_TOKEN` once. GitHub asks you to create a small GitHub App for this deployment. It requests no repository permissions and only identifies you. Foreman stores its credentials server-side and links your account, so no client ID or secret needs configuring. On the Python dashboard set `FOREMAN_PUBLIC_URL` to your HTTPS origin first.
+Open `/` on either dashboard and create the single owner with a username and password. **Without FOREMAN_API_TOKEN the first visitor can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `FOREMAN_PUBLIC_URL` to the external HTTPS origin.
 
-To add a teammate, have them open **Use the API token → Link a GitHub account** and enter the token once. Linked accounts are administrators. **Continue with API token** signs in without GitHub for the current tab. **Reset GitHub sign-in** unlinks everyone and starts again, for example after changing the deployment's address or deleting the app on GitHub. Keep `FOREMAN_API_TOKEN` set: it signs browser sessions (unless `SESSION_SECRET` is set) and is your way back in. This sign-in does not grant repository access. Connect a token in Settings to list repositories and review PRs.
+During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
-#### Use your own OAuth app
+Change credentials with the current password to invalidate existing sessions. Generate, rotate or revoke a bearer token here for CLI clients and Blasto Bots. Copy it immediately. Only its hash is retained. The environment bearer and individual worker tokens remain independent. Administrative API requests require authentication even before setup.
 
-To let sign-in also connect repositories, register an OAuth app with callback `https://foreman.example.org/auth/github/callback` using your HTTPS origin. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ALLOWED_GITHUB_USERS` (comma-separated, case-insensitive). Set a strong `SESSION_SECRET` or use the `FOREMAN_API_TOKEN` fallback. On the Python dashboard set `FOREMAN_PUBLIC_URL` to that same origin. Keep secrets in deployment secrets or environment variables.
+### Users, roles and 2FA
 
-These variables take precedence over the automatic setup. Allowed users are administrators. Sign-in with your own OAuth app connects the shared GitHub account with public and private repository access. A later login replaces that connection. The signed, Secure, HttpOnly, SameSite=Lax cookie lasts one day. `GET /api/auth/me` reports the session and `POST /auth/logout` clears the browser cookie. Disconnect clears the shared repository credential separately. API clients can continue using bearer authentication and workers keep their individual tokens.
+**Settings → Users & Access (RBAC)** manages users. Only the owner created at setup signs in to the dashboard. Other users call the API with their own token, which is shown once when you create it.
 
-In **Settings → Sign in with OpenRouter**, approve the redirect back to `/api/openrouter/oauth/callback`. Foreman exchanges the authorization code using PKCE S256. Status shows only a masked key. Disconnect clears the stored key. New managed containers receive the key at launch. Persistent workers continue to read their own local environment. Use the official CLIs for subscription sign-in with `codex login`, `claude login` or `gemini`.
+| Scope | Roles |
+| --- | --- |
+| Core | `owner`, `admin` (everything except the 2FA policy and changing owners), `member` (tasks), `viewer` (read tasks) |
+| Vibe | `admin`, `developer`, `viewer`, `none` |
+| Project | `owner`, `maintainer` (approve and merge), `contributor` (submit), `viewer` |
+
+Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. Vibe roles are stored for downstream apps to check. The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
+
+- `GET/POST /api/users` and `GET/PUT/PATCH/DELETE /api/users/<id>` manage users. `POST /api/users/<id>/token` creates or replaces a user's token, or revokes it with `{"revoke": true}`.
+- `GET /api/rbac/roles` lists roles and permissions. `POST /api/rbac/check` with `permission`, and optionally `project` and `user_id`, answers whether a user is allowed.
+
+```json
+{"username": "sam", "email": "sam@example.com", "core_role": "member", "vibe_role": "developer", "projects": {"store": "contributor"}}
+```
+
+**Two-factor authentication** supports authenticator apps (`totp`), security keys (`security_key`) and passkeys (`passkey`). Users can add several methods. The policy at `GET/PUT /api/mfa/policy` is `optional` by default and then never blocks a request, even for users who have added a method.
+
+```json
+{"mode": "required_for_roles", "required_roles": ["owner", "admin"], "allowed_methods": ["totp", "security_key", "passkey"], "required_methods": []}
+```
+
+Modes are `optional`, `required` and `required_for_roles`. If `required_methods` is set, a user needs any one of those methods. A blocked request returns 403 with an `mfa` object that says whether to enroll or verify.
+
+- `POST /api/users/<id>/mfa/challenge` with `{"purpose": "enroll", "type": "totp"}` starts setup. Finish with `POST /api/users/<id>/mfa` and `challenge_id` plus `code` or `credential`.
+- `POST /api/users/<id>/mfa/verify` accepts a `code`, or a `credential` for a `{"purpose": "verify"}` challenge. It returns an `mfa_token` valid for 12 hours. Send it as `X-Foreman-MFA`. The dashboard uses a cookie. Five failures in a row lock the user's 2FA for five minutes.
+- `GET /api/users/<id>/mfa` lists methods. `PATCH` and `DELETE /api/users/<id>/mfa/<method_id>` rename and remove them.
+
+Security keys and passkeys need HTTPS or `localhost`, not an IP address, and belong to the hostname where they were added. `FOREMAN_API_TOKEN` and the owner's API token are exempt from 2FA so that automation keeps working and a locked-out owner can recover, for example by setting the policy back to `optional`. Protect them accordingly.
+
+### Connections & Secrets
+
+Open **Settings → Connections & Secrets** as an administrator. **Add Connection** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Custom Secret** for any other environment variable. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
+
+**Upgrading** — Upgrade the control plane and workers together. Reconnect previous GitHub and OpenRouter credentials here and explicitly choose their scope. The old shared tokens are unused and removed on the first successful vault change. Existing browser sign-in stays linked.
+
+The UI starts with the current project. You can list several project IDs or enter `*` to include every current and future project. Workers select the default account for each provider if it is in scope, otherwise the first eligible account. Custom secrets are selected by variable name. Changing a default or deleting a credential affects future fetches. Already-running agents may still have their original credentials.
+
+**Local storage** — Set `FOREMAN_API_TOKEN` to enable local administration. Blasto Core writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
+
+**OAuth** — API Key / Token works without a callback. For providers that support OAuth, set `FOREMAN_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `FOREMAN_OAUTH_<PROVIDER>_CLIENT_ID` and `FOREMAN_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
+
+**API** — Authenticate with an administrator bearer token or session. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
+
+```json
+{"provider":"github","account_label":"Work","env":{"GITHUB_TOKEN":"<token>"},"projects":["store"],"is_default":true}
+```
+
+```json
+{"provider":"custom","name":"DB_URL","value":"<value>","account_label":"Staging","projects":["store"]}
+```
+
+Use `PATCH /api/connections/<id>` to change a label, scope or individual fields, or send `{"is_default":true}` to choose a default. Omitted values are retained. Use `DELETE` at the same URL to remove the entry. OAuth starts with `POST /api/connections/oauth/<provider>/start` and the label, scope and default fields. Follow the returned URL in the same browser.
+
+**Worker access** — For `Blasto Bots` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
+
+Only run trusted tasks and nodes. Agents can use the credentials in their environment. Blasto Core redacts known values of six or more characters from captured output and events, but encoded or transformed values may still be visible. Keep credentials out of prompts, source files and artifacts.
 
 ### Cloudflare Container workers
 
@@ -156,17 +238,43 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 **AI Usage & Load** shows remaining quota in green at 40% or more, amber from 15% to below 40%, and red below 15%. Report an ISO timestamp with a timezone in `quota_reset_at` for a live countdown in days and hours, or hours and minutes inside one day. Other text is displayed as supplied. The separate active bar shows occupied concurrency slots.
 
+### Source control across products
+
+In **Settings → Connections & Secrets**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, paste a repository URL or select a provider and enter `blastoinc/core`. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
+
+Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
+
+Use the following routes under `/api/vcs/`. Pass `project` and either `repo` with optional `provider`, or a bound `product`. GET takes query parameters and writes take JSON. Lists return the provider's first page as an array of native records.
+
+| Route | Operations |
+| --- | --- |
+| `providers` | GET supported providers and products |
+| `bindings` | GET bindings, POST a product and repository, or DELETE by product |
+| `prs` | GET pull requests or POST with `title`, `head`, `base` and optional `body` |
+| `prs/{number}` | GET details |
+| `prs/{number}/reviews` | GET reviews or POST an `event` of `APPROVE`, `REQUEST_CHANGES` or `COMMENT`. Bitbucket exposes participant decisions. Send review text separately as a comment. |
+| `prs/{number}/comments` | GET comments or POST a `body` |
+| `prs/{number}/merge-status` | GET a read-only verdict and provider details. A null verdict means unknown. |
+| `prs/{number}/merge` | POST explicitly with `method` of `merge`, `squash` or `rebase`. GitHub and Origin accept an optional head `sha`. Bitbucket maps rebase to fast-forward. |
+| `actions` | GET runs |
+| `actions/trigger` | POST `ref` and `workflow`. Omit workflow for the default Bitbucket pipeline. |
+| `actions/{id}/steps` | GET pipeline steps or workflow jobs |
+| `actions/{id}/steps/{step}` | GET a Bitbucket step or POST to its `/trigger` subpath to resume it |
+| `actions/{id}/cancel` | POST to cancel the entire run |
+
+Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cursor.com/v1`. The adapter appends `/origin/repos/{owner}/{repo}` and assumes GitHub-style Actions routes under that path. Confirm Actions support and allowed merge methods on your Origin deployment. Origin may merge parent PRs in a stack. The dashboard requests confirmation before merging and never enables automatic merging.
+
 ### GitHub and the dashboard
 
-In **Settings**, connect a personal access token with repository access. For Cloudflare repository-only OAuth without browser login, set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and register `https://foreman.example.org/api/github/oauth/callback` with your deployment hostname. The control plane verifies the login and stores the credential. Disconnect to clear it. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and local credentials for private spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. In **Settings → Project** choose the account used to browse repositories, list PRs and confirm merges. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
 
 ### Automatic pull requests for fleet workers
 
 In **Settings**, select **Auto-open GitHub PRs (auto_pr)** and save, or set `"coordinator": {"auto_pr": true}` in the global configuration or a worker's `--local-config` file. The local value overrides the global setting. Pass `worker --auto-pr` to force it on. Both `auto_pr` and `auto_merge` default to false. Fleet workers never merge.
 
-For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `foreman/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Select **View PR** in **Ready for Review**. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
+For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `blasto/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Select **View PR** in **Ready for Review**. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
 
-The worker uses `GH_TOKEN`, then `GITHUB_TOKEN`, then requests the connected GitHub PAT or OAuth token through `GET /api/nodes/github-token`. Grant permission to push branches and open PRs. No GitHub CLI is required. The endpoint requires a registered, active, non-revoked node's bearer token and returns 404 if GitHub is disconnected. **Every active node can retrieve this shared credential**, even when automatic PRs are disabled. Register only trusted machines. Revoking a node stops future requests. Rotate the GitHub credential if a machine was compromised.
+For automatic PRs the worker uses its leased GitHub credential, falling back to a machine-local `GH_TOKEN` or `GITHUB_TOKEN`. Grant permission to push branches and open PRs. No GitHub CLI is required. Revoking a node stops future requests. Rotate any credentials a compromised machine may have received.
 
 Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
 
@@ -178,7 +286,7 @@ The task shows the PR link and its last known state, **Open**, **Merged** or **C
 
 Administrators can link or refresh with `POST /api/github/pulls/link?project=demo` and a JSON body such as `{"task_id":"checkout","repo":"team/web","number":42}`. Send `{"task_id":"checkout","number":null}` to unlink. The job detail and state APIs include `pr`, `pr_head`, `merge_status` and `merge_commit` when available.
 
-# agent-foreman
+## Blasto Core CLI
 
 Plan, research and run coding tasks through several agent CLIs (Claude Code, Codex, Grok, or
 your own) and collect reviewable patches, reports and follow-up tasks.
@@ -189,14 +297,14 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 - Uses subscription logins by default: API keys are stripped from the agent's environment.
 - Can run continuously: `watch` keeps every slot busy and picks up new tasks as they land.
 - Reads configs and task lists from files or URLs, including private GitHub repositories.
-- Dry run by default. Python 3.11+ standard library only. Linux and macOS.
+- Dry run by default. Python 3.11+ with `cryptography` for Cloudflare Access verification. Linux and macOS.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
 Run `agent-foreman init` inside a Git repository with at least one commit. Review
 `tasks.json`, then try `agent-foreman plan` and `agent-foreman run --execute`.
 The CLI looks for `queue.json` first for compatibility, then `agent-foreman.json`.
-Use `-c` to select a file explicitly. Local queues need no deployment or Foreman token.
+Use `-c` to select a file explicitly. Local queues need no deployment or Blasto Core token.
 
 | Command | Standalone | With the control plane |
 | --- | --- | --- |
@@ -205,9 +313,10 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 | `plan` | Previews local routing | Same local preview |
 | `plan-specs --execute` | Writes a validated task list locally | Also syncs planning job status and events |
 | `run --execute` | Runs local worktrees and saves artifacts | Also syncs progress and artifact previews |
-| `watch --execute` | Polls tasks locally | Also receives answers, pause/resume and concurrency changes |
+| `watch --execute` | Polls tasks locally | Also receives answers, queue and task controls, and concurrency changes |
 | `coordinate --execute` | Runs tasks, reviews and tests locally | Also syncs job results |
 | `answer` | Saves an answer for the next pass | Also syncs job state |
+| `pause`, `resume`, `stop`, `delete` | Controls one local task | Also syncs job state |
 | `append` | Adds instructions to a queued task | Also syncs job state |
 | `ui` | Serves the local dashboard on loopback | Also syncs local jobs while open |
 | `status` | Reads local job records | Same local records |
@@ -216,7 +325,7 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Foreman
 Every config-taking command accepts `--control-plane URL` to override
 `control_plane.url`. Without a configured section the project is `default` and
 the token comes from `AGENT_FOREMAN_TOKEN`. For example, run
-`agent-foreman watch --execute --control-plane https://foreman.example.org`.
+`agent-foreman watch --execute --control-plane https://blasto.example.org`.
 Dry runs and read-only inspections stay local. Heartbeat failures log a warning and
 back off while local execution continues. Use `worker` for queues owned by the
 control plane. Standalone mode still needs access to any remote providers, sources,
@@ -297,6 +406,36 @@ Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
 
+### Pause, stop or delete one task
+
+Select a task in either dashboard and use its buttons, or use the command line for local
+queues. The commands work while `watch` or `run` is active in another terminal.
+
+```sh
+agent-foreman pause BLASTO-001
+agent-foreman resume BLASTO-001
+agent-foreman stop BLASTO-001
+agent-foreman delete BLASTO-001
+```
+
+| Action | Applies to | Effect |
+| --- | --- | --- |
+| Pause | waiting, running | Holds the task until you resume it. Also holds a `watch` rollover |
+| Resume | paused, stopped | Returns the task to `waiting` |
+| Stop | waiting, running, paused, needs_human | Cancels the task and keeps its record. Does not hold a rollover |
+| Delete | any | Cancels the task and removes its record, logs, patch and report |
+
+- Pausing or stopping a running task kills its agent and discards that attempt. Resuming
+  starts again in a fresh worktree. A request to an HTTP provider finishes in the
+  background first and its result is discarded.
+- Tasks that depend on a paused, stopped or deleted task stay `waiting`.
+- A deleted local task leaves a small `job.json` marker so that a task list which still
+  contains it does not run it again. Edit the prompt or remove the job directory to run it.
+  Tasks already produced by a deleted plan keep running. Deleting does not close a PR.
+- A local task can be controlled once it has a job record, as listed by `agent-foreman status`.
+- With legacy watch sync, actions reach the worker on its next heartbeat. Update the
+  worker first: older versions ignore them.
+
 ### Add instructions to a queued task
 
 While a task is `waiting`, select it in either dashboard and use **Append to task**, or run
@@ -325,7 +464,7 @@ Add this section to a config with a configured `claude` provider.
   "reviewer_provider": "claude",
   "test_command": ["python", "-m", "unittest", "discover", "-s", "tests"],
   "base_branch": "main",
-  "branch_prefix": "foreman/",
+  "branch_prefix": "blasto/",
   "auto_pr": false,
   "auto_merge": false,
   "merge_method": "squash",
@@ -362,7 +501,7 @@ agent-foreman ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
 Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
-terminal using the same state directory. Without `FOREMAN_API_TOKEN` or browser login, legacy dashboard routes are unauthenticated and fleet administration is disabled. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
+terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
 
@@ -370,6 +509,80 @@ The runner writes timestamped JSON lines to each job's `events.jsonl`. Set
 `"options": {"stream_json": true}` for Codex or Claude to capture structured events,
 including reasoning summaries when the CLI emits them. Command and Grok providers
 stream plain stdout and stderr. The UI uses server-sent events for live refreshes.
+
+### Storage and worker recovery
+
+Open **Machines → Storage & recovery → Configure storage**. Select a database and
+object store independently. Test writes, checks, reads and deletes a unique
+probe. Save repeats the test before activating the configuration. Use the
+control plane's environment or Worker secrets for credentials. Enter only
+variable names in fields ending in `_env`.
+
+The default `durable_object` stores state in the Worker’s Durable Object or the
+standalone fleet file. The `local` object fallback uses Durable Object storage
+or the standalone control plane’s objects directory. For external adapters on
+standalone, install `pip install '.[storage]'`.
+
+Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
+Uncomment the bindings you use and substitute your resource IDs.
+
+```jsonc
+// "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
+// "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
+// "compatibility_flags": ["nodejs_compat"],
+// "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
+```
+
+* **D1** — From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
+  Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
+* **Hyperdrive** — Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
+  and run `npm install --prefix hyperdrive` from `cloudflare/`. Select
+  `postgres` or `mysql` to match the binding. Standalone reads `HYPERDRIVE_URL`
+  with a SQLAlchemy URL using `postgresql+psycopg://` or `mysql+pymysql://`.
+  Test creates missing tables. External databases hold checkpoint records and
+  fleet and health snapshots. The control plane retains lease coordination,
+  settings and latest pointers. Keep it and previous backends available when
+  changing configuration so existing checkpoints remain readable.
+
+All remote object stores accept an optional slash-separated `prefix`.
+
+| Objects | Setup |
+| --- | --- |
+| `r2` | Bind `STORAGE_BUCKET` or `R2_BUCKET`. On standalone use the S3 settings below with the R2 endpoint and region `auto`. |
+| `s3` | Set `bucket`, `region` and an HTTPS `endpoint` matching `S3_ENDPOINT`. Set `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and optionally `S3_SESSION_TOKEN` for path-style SigV4. |
+| `azure_blob` | Set `account` and `container`. Use `shared_key_env` for a base64 account key or `sas_token_env` / `credential_env` for SAS (default `AZURE_STORAGE_SAS_TOKEN`). The endpoint defaults to `https://<account>.blob.core.windows.net`. Set `AZURE_BLOB_ENDPOINT` to allow a custom endpoint. |
+| `gcs` | Set `bucket` and `project_id`. Use both `hmac_access_key_env` and `hmac_secret_env`, or `service_account_env` for JSON, or `credential_env` for a bearer token (default `GCS_ACCESS_TOKEN`). The endpoint defaults to `https://storage.googleapis.com`. Set `GCS_ENDPOINT` to allow a custom endpoint. |
+
+#### API for core clients
+
+Public `GET /api/capabilities` reports `service: "core"`, `api_version` and
+`capabilities`. Clients can check `db_backends`, `object_backends`,
+`health_recovery`, `storage_policy` and `state_sync` before using these routes.
+Use owner authentication for administration. Success responses retain their
+top-level fields and include `ok: true`. Check HTTP status and `error` on failure.
+
+* `GET /api/storage/config` returns `config` and `policy`. Send a complete
+  configuration such as `{"database":"d1","objects":"r2","prefix":"core"}`
+  to `POST /api/storage/test` or `PUT /api/storage/config`.
+* `GET /api/health/fleet` returns workers and recent recovery events. Heartbeats
+  report disk free, RAM pressure and consecutive failures. Half a lease without
+  contact, RAM at 85%, or a failure degrades health. A missed lease, RAM at
+  95%, three failures or critical disk pressure drains the worker. Fleet reads
+  show current health. Mutations such as heartbeats and claims persist recovery.
+  `POST /api/workers/:id/recover` releases leases manually. A healthy worker
+  matching the task requirements picks up released work on its next claim.
+* `POST /api/state/checkpoints` accepts `scope_id` plus one or more of
+  `task_state`, `context_summary`, `workspace`, `session` and `diff`. A worker
+  must own the active `project:task` scope and supply its `lease_id` on writes.
+  Diffs and payloads over 65,536 bytes go to object storage. The replacement
+  worker uses `checkpoint_scope` to fetch `GET /api/state/checkpoints/:scope_id/latest`
+  and includes the context summary and diff in its prompt.
+* `GET /api/storage/policy` lists the rules. Only git checkouts, SDK and build
+  caches, browser runtimes and temporary scratch data belong on worker disks.
+  Evict expired inactive lease data after 24 hours. Warn below 15% free and
+  block new allocations below 8% while checking for expired data. Store bot
+  attachments and icons, conversation snapshots, context checkpoints, build
+  artifacts, audit logs, workspace backups and oversized payloads durably.
 
 ### Legacy watch sync with the remote control plane
 
@@ -385,15 +598,12 @@ and the most recent 2,000 legacy events.
 1. Use the deploy button or run `npm install`, `npm run check` and `npm run deploy`
    in `cloudflare/`. Use `npm run dev` for local development. The optional manual
    GitHub workflow uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
-2. **Before connecting any worker**, set `FOREMAN_API_TOKEN` with
-   `npx wrangler secret put FOREMAN_API_TOKEN` or the Cloudflare dashboard. In bearer-only mode, the dashboard prompts on HTTP 401 and stores the bearer
-   token in sessionStorage. For legacy watch sync only, set the same value in the execution worker's environment
-   as `AGENT_FOREMAN_TOKEN`. Keep secrets out of configs and logs.
+2. For legacy watch sync, set `AGENT_FOREMAN_TOKEN` on the execution worker to the generated API token or the control plane's `FOREMAN_API_TOKEN`. Keep secrets out of configs and logs.
 3. Add this section to the execution worker's config and run `watch --execute`.
 
 ```json
 "control_plane": {
-  "url": "https://foreman.example.org",
+  "url": "https://blasto.example.org",
   "project": "demo",
   "worker": "build-1",
   "token_env": "AGENT_FOREMAN_TOKEN"
@@ -411,15 +621,53 @@ Both servers expose GET `/api/state`, `/api/jobs/:id`, `/api/events` and JSON PO
 `{"text":"Also cover Excel files."}` or `/api/control` with
 `{"action":"pause"}` or `{"action":"resume"}`. The remote endpoint also accepts
 `{"action":"max_jobs","max_jobs":2}` to adjust the live scheduling cap.
+For one task, POST `{}` to `/api/jobs/:id/pause`, `/resume`, `/stop` or `/delete`. An action
+that does not apply to the task's current status returns 400.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
 on their next sync.
 
+## Blasto Core licenses and trials
+
+Blasto Core defaults to self-hosted mode with all features enabled. License
+checks report status only and leave scheduling unchanged. Open **Settings →
+License & Trial** to activate a key or redeem an invite, trial or comp code.
+The dashboard and Worker accept the same optional environment settings.
+
+- `BLASTO_ADMIN_URL` is the trusted Blasto Admin base URL. Use HTTPS.
+- `BLASTO_LICENSE_KEY` supplies a license at startup.
+- `BLASTO_LICENSE_SIGNING_SECRET` enables local verification of signed keys.
+  Install it only on trusted servers, since anyone with this secret can issue keys.
+- `BLASTO_LICENSE_GRACE_HOURS` limits offline use of a successful online
+  verification to 168 hours by default. Set it to 0 to disable grace.
+  An earlier Admin deadline or license expiry takes precedence.
+
+The admin API exposes `GET /api/license/status`, `POST /api/license/activate`
+with `{"license_key":"…"}` and `POST /api/license/redeem` with `{"code":"…"}`.
+Check the returned `valid` and `status` fields. Activated keys override the
+startup key for the same Admin URL and startup key configuration. Protect
+the state directory and its backups. Activated keys and verification state
+are stored in `license.json` (mode 0600) or in Durable Object storage.
+
+Blasto Admin receives the same JSON fields at `/api/licenses/verify` and
+`/api/licenses/redeem`, respectively. Redemption should return `license_key`.
+Verification should return `valid` and license fields such as `plan`, `status`,
+`is_trial`, `expires_at`, `entitlements` and optionally `grace_until`. Use UTC
+ISO 8601 timestamps or Unix seconds. Only connectivity failures and server
+errors allow cached grace. An explicit rejection clears it on refresh.
+
+For offline verification use `BLASTO-<payload>.<signature>`. The payload is
+base64url-encoded UTF-8 JSON containing license fields. Sign the encoded
+payload alone using HMAC-SHA256 with the UTF-8 signing secret. Encode the
+digest as unpadded base64url or hex.
+
 ## Updates
+
+See [Blasto component updates and recovery](docs/component-updates.md) for coordinated rollouts, migration checks and backup adapters.
 
 ```sh
 agent-foreman update --check
 agent-foreman update --dry-run
-agent-foreman update --repo blasto333/agent-foreman --ref main
+agent-foreman update --repo blastoinc/core --ref main
 ```
 
 The updater compares the installed version to the GitHub ref's package version and
@@ -427,6 +675,37 @@ prints its commit. Check and dry-run skip installation. A live update uses the
 current Python interpreter's pip to upgrade from Git. Use a trusted ref and restart
 running processes afterward. GitHub API requests support `GITHUB_TOKEN` or `GH_TOKEN`.
 Configure Git credentials separately for private clones.
+
+### Update the control plane from the dashboard
+
+The header shows a badge when a newer [GitHub Release](https://github.com/blastoinc/core/releases)
+exists. **Settings → Control Plane** shows the running and latest versions, and
+**Update Control Plane** installs the release and follows its progress. Only administrators can
+start an update. Releases need plain version tags such as `v1.2.3`. Workers on other machines
+are not updated.
+
+**Python.** A Git checkout runs `git pull --ff-only` on its current branch. Other installations
+use pip to install the release tag. The dashboard restarts with the same arguments and process ID
+once the new version loads. If anything fails, the running version stays up and details go to the
+server log. Set `FOREMAN_API_TOKEN` or browser login to enable the button.
+
+**Cloudflare.** Choose one method and store its values with `npx wrangler secret put NAME`, so
+that deployments keep them:
+
+| Name | Value |
+| --- | --- |
+| `FOREMAN_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
+| `FOREMAN_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
+| `FOREMAN_UPDATE_REF` | Branch to deploy (default `main`) |
+| `FOREMAN_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `FOREMAN_UPDATE_REPO` is not set |
+
+The workflow method uses the GitHub token connected in Settings, which needs write access to
+Actions in that repository. A deploy hook reports success once the new version is running, and
+fails after 20 minutes otherwise. Both deploy **your** repository. If it is a fork or copy, sync it
+with the release first.
+
+`GET /api/update/check` returns the version comparison (cached for an hour, `?refresh=1` to skip
+the cache), `POST /api/update` starts an update and `GET /api/update/status` reports it.
 
 ## Tasks
 
@@ -441,9 +720,9 @@ A task file mixes `[stream, prompt]` pairs and full objects:
 ```
 
 The CLI and both dashboards show a title alongside each task ID, including for jobs
-already in progress. Foreman uses the opening heading or sentence of the prompt,
+already in progress. Blasto Core uses the opening heading or sentence of the prompt,
 or the host and filename for a spec URL. This requires no extra provider call.
-To choose the wording, include an optional `title` in the task object. Foreman
+To choose the wording, include an optional `title` in the task object. Blasto Core
 collapses whitespace and limits titles to 72 characters. The full prompt stays
 in the job details.
 
@@ -454,6 +733,10 @@ shows up with a different prompt, the run stops instead of overwriting it.
 A task can pick its own provider and model, overriding the routes and the config:
 `{"id": "hard", "provider": "claude", "model": "opus", "prompt": "..."}`. For a default across the
 whole queue, set `default_providers` and that provider's `model` in the config.
+
+Set `work_type` to `ui_ux`, `backend_code`, `quick_edit`, `review_analysis`, `chat` or `voice` to
+tell [automatic routing](#automatic-model-and-family-selection) what kind of work a task is. The
+default, `auto`, detects it from the prompt.
 
 ### Running tasks in order
 
@@ -472,7 +755,7 @@ array alone and check **Run JSON tasks in order**.
 }
 ```
 
-Foreman adds the preceding task's ID to each task after the first, including when
+Blasto Core adds the preceding task's ID to each task after the first, including when
 IDs are generated. Here, `export` waits for `audit`, then `docs` waits for `export`.
 Unrelated tasks can still run in parallel.
 
@@ -489,7 +772,51 @@ to every task. These combine with each task's own dependencies and any serial or
   also satisfy prerequisites. Failed jobs, pending questions, missing IDs and cycles
   leave dependent tasks waiting.
 - Dependencies control scheduling only. Each agent starts in an isolated worktree.
-  Foreman does not pass along reports, apply earlier patches or wait for a PR merge.
+  Blasto Core does not pass along reports, apply earlier patches or wait for a PR merge.
+
+### Choosing a worker
+
+Fleet workers report their OS, architecture, tools, features, disk, memory and load. See them under
+**Machines** or with `GET /api/workers`. A submitted task can say what it needs from a worker:
+
+```json
+{
+  "id": "checkout-flow",
+  "prompt": "Check the checkout flow in a browser.",
+  "required_capabilities": ["linux"],
+  "required_toolchains": {"node": "20"},
+  "needs_browser": true,
+  "workspace_affinity": "store-web",
+  "min_disk_free_bytes": 5000000000
+}
+```
+
+- `required_capabilities` matches the OS, architecture, features, tools or labels. `required_features`
+  matches `browser`, `docker` and `gpu` only.
+- `required_toolchains` is a list of names, or names with minimum versions.
+- `preferred_worker_id` and `workspace_affinity` (the worker that last ran that workspace) choose among
+  capable workers with a free slot. Otherwise the least busy one is chosen.
+- A task with any of these waits up to 30 seconds for the best worker, then goes to the next capable one that asks.
+
+`GET /api/capabilities` returns the `api_version` and supported features. Worker and browser session
+responses also include `ok` and `api_version`, plus `error` when a request fails.
+
+### Browser sessions
+
+A session is an isolated browser profile on a worker with the `browser` feature. Either the AI or a
+person controls it. Watch sessions and take control under **Machines**.
+
+- `POST /api/browser/sessions` opens one. Optional fields are `bot_id`, `workspace_id`, `worker_id`,
+  `initial_url` and `viewport`. `GET` lists sessions. `GET` and `DELETE /api/browser/sessions/<id>` read and close one.
+- `POST /api/browser/sessions/<id>/action` takes an `action`: `navigate`, `click`, `type`, `key`, `scroll`,
+  `screenshot`, `dom_snapshot`, `back`, `forward` or `reload`. Send `"actor": "human"` for a person's input.
+- `POST /api/browser/sessions/<id>/control` with `{"controller": "human"}` pauses the AI, whose actions
+  then return 409 `paused_for_human` until control returns to `ai`.
+- `GET /api/browser/sessions/<id>/stream` returns the current frame, or a live stream with `?format=sse`.
+  Its `view_token` lets someone watch that session for five minutes without signing in.
+
+The built-in driver only simulates pages. To control a real browser, implement `BrowserDriver` in
+`agent_foreman/browser.py` and pass it to `server(browser_driver=...)`, or in `cloudflare/src/browser.ts`.
 
 ## Tasks and configs from URLs
 
@@ -558,9 +885,9 @@ retried with exponential backoff, up to 5 minutes. A hook's stdout is discarded.
 stays `waiting` and is tried again after the poll interval, or sooner if a cooldown ends.
 
 **Rollover.** The task list's SHA-256 is recorded in `daemon.json`. Once it changes and the current queue
-has no waiting or running jobs, unanswered questions or tracked open PRs, the state directory is renamed to
-`<state_dir>-archive-<UTC timestamp>` and the new list starts right away. Until then the old list
-is finished first, even across restarts.
+has no waiting, running or paused jobs, unanswered questions or tracked open PRs, Blasto Core moves the jobs,
+cooldowns and queue metadata to `<state_dir>-archive-<UTC timestamp>` and starts the new list.
+The secret store and fleet state stay in place. Until rollover, the old list finishes first, even across restarts.
 
 - The new queue runs **every** task in the new list, including ones already done in the archived
   queue. Publish only the new tasks for each wave instead of appending to the old list.
@@ -587,6 +914,7 @@ tasks.json -> QueueRunner -> TaskRouter -> CodingProvider -> git worktree -> cha
 | `providers/` | CLI adapters and registry |
 | `runner.py` | Worktrees, patches, state, concurrency |
 | `daemon.py` | Continuous mode |
+| `connections.py`, `catalog.json` | Secret storage, project scope, provider definitions and prompt context |
 | `sources.py` | Files and URLs, GitHub authentication, URL cache |
 | `cli.py` | Command line |
 
@@ -601,6 +929,8 @@ resolved against the target repository.
 | `review` | An agent succeeded; read the patch (or the log if nothing changed) | Skips it |
 | `needs_human` | Waiting for an answer | Skips it |
 | `blocked` | No provider succeeded and at least one failed with a real error | Skips it |
+| `paused` | Held by you | Skips it until resumed |
+| `stopped` | Cancelled by you | Skips it until resumed or its prompt is edited |
 
 To retry a blocked task, edit its prompt, change its `provider` or `model`, or delete its job directory. Do not run two queues
 against the same state directory at once.
@@ -642,6 +972,53 @@ the end of the failed CLI's output, so the match is a heuristic.
 busy provider is waited for, not skipped, and the waiting task keeps its job slot.
 `stream_concurrency` optionally limits streams the same way, for example
 `{"BLASTO": 4, "SPEC": 4}`; streams that are not listed have no limit of their own.
+
+### Automatic model and family selection
+
+Turn on **Settings → Auto-pick model & family by difficulty and usage**, or set:
+
+```json
+{"router": {"auto_model_selection": true, "quota_reserve_pct": 10}}
+```
+
+It is off by default, and routing then works exactly as described above. When on:
+
+- Each task is rated `low` (typos, docs, formatting), `medium` or `high` (architecture,
+  security, concurrency, migrations, long specs) by a keyword heuristic, without a model
+  call. Set `"difficulty": "low" | "medium" | "high"` on a task to choose it yourself.
+- The work type is detected the same way, or set with `work_type`. Claude models are favored for
+  `ui_ux` and `review_analysis`, and Codex / OpenAI models for `backend_code`. `quick_edit`, `chat`
+  and `voice` use the `low` tier unless `difficulty` is set. `voice` prefers providers in
+  [Voice AI models](#voice-ai-models). A strength never outweighs a whole capability tier or the
+  cost rules, and low quota can outweigh it.
+- The providers in the matching route's pool and fallback list, or the default ones, are
+  scored on capability, remaining quota and free slots. This replaces `policy`. Routes,
+  **Prefer**, pinned providers, cooldowns and the quota gate still limit the choice.
+- Quota comes from a worker's `provider_metrics`. Without a reading it counts as neutral.
+  Low quota matters less when `quota_reset_at` is under a day away. A provider at or below
+  `quota_reserve_pct` is used only when no other provider is eligible.
+- Paid providers still need `allow_paid_fallback`. They come after healthy included and free
+  providers, but before any provider that is at its reserve.
+- For OpenRouter the selected model decides the cost, whatever the provider's `cost` says: a
+  tier model without the `:free` suffix is paid. When tiers mix free and paid models, the
+  Cloudflare control plane does not rely on its own reading of the prompt: it treats a task
+  without an explicit `difficulty` or a `quick_edit`, `chat` or `voice` work type as paid.
+- The run uses the provider's model for that tier **instead of its configured `model`**.
+  Override the built-in choices with `"options": {"tier_models": {"low": "…", "high": "…"}}`.
+  Providers with no known tiers, such as local servers, keep their `model`. Codex also gets
+  a matching `reasoning_effort` and Claude a high `effort` for hard tasks, unless you set one.
+- A [picked](#picking-a-model) provider still goes first, followed only by its own
+  `fallback_order` list. A picked model is used as it is, never replaced by a tier model.
+  With only a provider picked, the tier model applies.
+
+Job details and each attempt record the reason, for example
+`auto: high difficulty -> claude/opus (78% quota remaining, 1/4 slots)`. Older workers reject
+the `router` and `tier_models` settings, so update every machine first.
+
+With or without automatic selection, jobs show the provider, model, family, speed (`fast`,
+`standard` or `deep`) and work type as `resolved`, and submissions return them as `routes`. Before
+a job runs this is a prediction that does not know quota or load. Afterwards it is what ran. The
+model `default` means that the CLI chooses.
 
 **Quota gate.** `quota_gate` is a shell string or argument list run before each attempt, for
 example to hold back a usage reserve. Exit code 0 allows the provider; anything else skips it
@@ -706,7 +1083,16 @@ and a valid `Retry-After` overrides the delay.
   `fallback_order` may list additional names after route fallbacks, for example
   `"fallback_order": ["gemini_cli", "ollama"]`. An integer instead gives a
   secondary sort rank within the same priority, lowest first.
-- In either dashboard, open **Settings**, pick a preset and **Save settings**.
+- In either dashboard, open **Settings → Popular Provider Presets**, filter or search, **Add**
+  one and **Save settings**. The catalog covers subscription CLIs, cloud APIs (Anthropic,
+  OpenAI, xAI, Gemini, Workers AI, OpenRouter, DeepSeek, Groq, Fireworks, Together, Mistral,
+  Bedrock, Azure) and self-hosted servers (Ollama, vLLM, llama.cpp, LM Studio). It holds only
+  environment variable names and URLs. Export the keys on each worker and replace
+  placeholders such as `YOUR_ACCOUNT_ID`. Model names are editable defaults that providers
+  may retire. Aider and OpenCode run commands, which global config forbids, so their presets
+  show a snippet for the config file of a standalone or local queue instead. The fleet cannot
+  route to them: jobs are leased by the providers in the global config, so a provider that is
+  only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
   default pool they join its fallback list. **Advanced JSON** exposes the model,
   routes and options. **AI Usage & Load** shows each provider's cost. Local CLI
@@ -715,7 +1101,7 @@ and a valid `Retry-After` overrides the delay.
 | Type | Setup |
 | --- | --- |
 | `gemini_cli` | Sign in with the Gemini CLI. Runs `gemini -p` with optional `-m` and `--yolo`. Included mode removes `GEMINI_API_KEY` and `GOOGLE_API_KEY`. |
-| `openrouter` | Set `OPENROUTER_API_KEY` in the worker environment. Pick a model such as `qwen/qwen3-coder:free`. Defaults to `https://openrouter.ai/api/v1`. Override `HTTP-Referer` and `X-Title` in `options.headers`. |
+| `openrouter` | Add an OpenRouter connection or set `OPENROUTER_API_KEY` locally. Pick a model such as `qwen/qwen3-coder:free`. Defaults to `https://openrouter.ai/api/v1`. Override `HTTP-Referer` and `X-Title` in `options.headers`. |
 | `ollama` | Start Ollama and specify an installed model. Uses loopback port 11434 and `/v1/chat/completions` without a key. |
 | `openai_compatible` | Set `model` and `options.base_url` including any version prefix. Optionally set `options.api_key_env` to an environment variable name. |
 

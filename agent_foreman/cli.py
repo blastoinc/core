@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import locale
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -11,11 +12,19 @@ from . import human, planner, ui, updater
 from .control_plane import syncing
 from .coordinator import Coordinator
 from .daemon import Daemon
+from .fleet import Fleet
+from .i18n import resolve_language, t
 from .models import Task, load_config, parse_tasks_json
 from .runner import GitError, QueueRunner
 from .sources import SourceCache, digest
 
 DESCRIPTION = "Route coding tasks across agent CLIs and collect reviewable patches."
+TASK_ACTIONS = {
+    "pause": "hold one task, interrupting it if it is running",
+    "resume": "queue a paused or stopped task again",
+    "stop": "cancel one task and keep its record",
+    "delete": "cancel one task and remove its record and output",
+}
 
 
 def _positive_int(value: str) -> int:
@@ -33,7 +42,7 @@ def _positive_float(value: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-foreman", description=DESCRIPTION)
+    parser = argparse.ArgumentParser(prog="blasto", description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create starter configuration and tasks")
     worker = commands.add_parser("worker")
@@ -42,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--node-id")
     worker.add_argument("--labels", default="")
     worker.add_argument("--local-config")
+    worker.add_argument("--update-adapter", help="local executable for inventory and worker update directives")
     worker.add_argument("--poll-interval", type=_positive_float, default=5)
     worker.add_argument("--execute", action="store_true")
     worker.add_argument("--auto-pr", action="store_true")
@@ -90,6 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
     reply = commands.add_parser("answer", parents=[common])
     reply.add_argument("task_id")
     reply.add_argument("reply")
+    for action, text in TASK_ACTIONS.items():
+        commands.add_parser(action, parents=[common], help=text).add_argument("task_id")
     append = commands.add_parser("append", parents=[common], help="add instructions to a queued task")
     append.add_argument("task_id")
     append.add_argument("text")
@@ -125,7 +137,7 @@ def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
 def _load_tasks(runner: QueueRunner, source: str, *, save: bool) -> list[Task]:
     text, error = SourceCache(runner.state, save=save).read(source, parse_tasks_json)
     if error:
-        print(f"agent-foreman: warning: {error}; using the cached copy", file=sys.stderr)
+        print(f"Blasto: warning: {error}; using the cached copy", file=sys.stderr)
     return parse_tasks_json(text)
 
 
@@ -178,9 +190,12 @@ def _run(args: argparse.Namespace) -> int:
         config.timeout_s = args.timeout or config.timeout_s
     runner = QueueRunner(config)
 
-    if getattr(args, "execute", False) or args.command in ("ui", "answer", "append"):
+    if getattr(args, "execute", False) or args.command in ("ui", "answer", "append", *TASK_ACTIONS):
         with syncing(runner):
-            return _dispatch(args, runner)
+            code = _dispatch(args, runner)
+        if code == updater.RESTART:  # the port is closed and the last sync is done
+            updater.restart()
+        return code
     return _dispatch(args, runner)
 
 
@@ -189,13 +204,16 @@ def _dispatch(args, runner):
     if args.command == "answer":
         human.answer(runner.state, args.task_id, args.reply)
         return 0
+    if args.command in TASK_ACTIONS:
+        print(args.task_id, runner.state.control(args.task_id, args.command).status)
+        return 0
     if args.command == "append":
         human.append(runner.state, args.task_id, args.text)
         return 0
     if args.command == "ui":
         with ui.server(runner, args.host, args.port) as server:
             server.serve_forever()
-        return 0
+        return updater.RESTART if server.restarting else 0
     if args.command == "plan-specs":
         spec = planner.load_specs(args.spec_source)
         task = Task("plan-" + digest(spec)[:16], spec, kind="plan")
@@ -213,9 +231,10 @@ def _dispatch(args, runner):
         print(args.out)
         return 0
     if args.command == "providers":
+        secrets = runner.local_secrets()
         rows = [
             (n, p.config.type, p.config.model or "default", p.config.max_concurrency,
-             "yes" if p.check_available() else "no")
+             "yes" if p.with_secrets(secrets).check_available() else "no")
             for n, p in runner.providers.items()
         ]
         _table(("PROVIDER", "TYPE", "MODEL", "CAP", "AVAILABLE"), rows)
@@ -258,8 +277,11 @@ def _dispatch(args, runner):
     ]
     header = ("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR")
     if any(r.pr for r in records):
-        header += ("MERGE", "PULL REQUEST")
-        rows = [(*row, r.merge_status or "-", r.pr or "-") for row, r in zip(rows, records)]
+        device = (locale.getlocale()[0] or "").replace("_", "-")
+        lang = resolve_language(Fleet(runner.state.root).peek().get("preferred_language"), device)
+        header += (t("pr_cli_merge", lang), t("pr_cli_pull", lang))
+        states = {key: t("pr_" + key, lang).lower() for key in ("open", "merged", "closed")}
+        rows = [(*row, states.get(r.merge_status, "-"), r.pr or "-") for row, r in zip(rows, records)]
     _table(header, rows)
     return int(args.command == "run" and any(r.status != "review" for r in records))
 
@@ -269,8 +291,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _run(args)
     except (OSError, ValueError, GitError, subprocess.SubprocessError) as exc:
-        print(f"agent-foreman: error: {exc}", file=sys.stderr)
+        print(f"Blasto: error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("agent-foreman: interrupted; unfinished tasks remain waiting", file=sys.stderr)
+        print("Blasto: interrupted; unfinished tasks remain waiting", file=sys.stderr)
         return 130

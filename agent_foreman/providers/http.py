@@ -116,7 +116,7 @@ class OpenAICompatibleProvider(CodingProvider):
         raise NotImplementedError("HTTP provider")
 
     def has_credentials(self):
-        return not self.key_env or bool(os.getenv(self.key_env))
+        return not self.key_env or bool(self.build_env().get(self.key_env))
 
     def check_available(self):
         return bool(self.config.model and self.has_credentials())
@@ -157,7 +157,7 @@ class OpenAICompatibleProvider(CodingProvider):
                     {"role": "user", "content": prompt + "\nWorktree:\n" + context}]
         data = json.dumps(dict(model=self.config.model, messages=messages)).encode()
         req = urllib.request.Request(self.url, data, {**self.headers, "Content-Type": "application/json"})
-        key = os.getenv(self.key_env) if self.key_env else None
+        key = self.build_env().get(self.key_env) if self.key_env else None
         if key:
             req.add_unredirected_header("Authorization", "Bearer " + key)
         with urllib.request.urlopen(req, timeout=min(timeout or self.timeout, self.timeout)) as response:
@@ -186,7 +186,7 @@ class OpenAICompatibleProvider(CodingProvider):
 class OpenRouterProvider(OpenAICompatibleProvider):
     base_url = "https://openrouter.ai/api/v1"
     key_env = "OPENROUTER_API_KEY"
-    headers = {"HTTP-Referer": "https://pypi.org/project/agent-foreman/", "X-Title": "Agent Foreman"}
+    headers = {"HTTP-Referer": "https://blasto.dev/", "X-Title": "Blasto Core"}
 
 
 class OllamaProvider(OpenAICompatibleProvider):

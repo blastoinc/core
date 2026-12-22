@@ -9,6 +9,7 @@ from test_ui import serve
 
 from agent_foreman import ProviderConfig, ProviderRegistry, Task, load_config
 from agent_foreman.fleet import validate
+from agent_foreman.i18n import render
 from agent_foreman.ui import HTML
 
 
@@ -160,7 +161,7 @@ class FallbackTests(RepoTestCase):
         data = json.loads(path.read_text())
         data["providers"]["openrouter"]["options"] = {"api_key_env": "OPENROUTER_API_KEY"}
         validate(data)
-        for html in (HTML, (EXAMPLES.parent / "cloudflare/src/ui.ts").read_text()):
+        for html in (HTML, render((EXAMPLES.parent / "cloudflare/src/ui.ts").read_text())):
             for label in ("Codex CLI", "Claude Code CLI", "Gemini CLI", "OpenRouter Free",
                           "OpenRouter Paid", "Ollama Local", "OpenAI-Compatible", "Allow paid fallback"):
                 self.assertIn(label, html)

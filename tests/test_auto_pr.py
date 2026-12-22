@@ -63,8 +63,8 @@ class AutoPRTests(RepoTestCase):
         return request_json(self.base + path, token, data, method)
 
     def connect(self):
-        with patch("agent_foreman.fleet.request_json", return_value={"login": "tester"}):
-            self.api("github/connect", {"token": self.secret})
+        self.api("connections", {"provider": "github", "account_label": "tester",
+                                 "env": {"GITHUB_TOKEN": self.secret}})
 
     def worker(self, *flags, **local):
         config = self.tmp / "local.json"
@@ -107,26 +107,27 @@ class AutoPRTests(RepoTestCase):
         self.assertNotIn(self.secret, str([c.args for c in run.call_args_list]))
         self.assertEqual(PR, job.get("pr_url"), job)
         self.assertEqual(PR, self.api("state")["jobs"][0]["pr_url"])
-        self.assertEqual("foreman/fix", job["branch"])
-        self.assertEqual("changed\n", self.git("show", "foreman/fix:tracked.txt", cwd=self.remote))
-        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "foreman/fix^", cwd=self.remote))
-        self.assertIn("Fix tests\n\nForeman-Task: fix", self.git("log", "-1", "--format=%B", "foreman/fix", cwd=self.remote))
+        self.assertEqual("blasto/fix", job["branch"])
+        self.assertEqual("changed\n", self.git("show", "blasto/fix:tracked.txt", cwd=self.remote))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "blasto/fix^", cwd=self.remote))
+        self.assertIn("Fix tests\n\nBlasto-Task: fix", self.git("log", "-1", "--format=%B", "blasto/fix", cwd=self.remote))
         self.assertIs(self.github.requests[0]["draft"], False)
-        self.assertEqual("foreman/fix", self.github.requests[0]["head"])
+        self.assertEqual("blasto/fix", self.github.requests[0]["head"])
         headers = self.github.headers_seen[0]
         self.assertEqual("Bearer " + self.secret, headers["Authorization"])
-        self.assertEqual("agent-foreman/0.2.3", headers["User-Agent"])
-        retry = worker.execute(job, worker.runner, threading.Event())
+        self.assertEqual("agent-foreman/0.2.4", headers["User-Agent"])
+        self.api("jobs/fix/delete", {})
+        retry = self.submit(worker)
         self.assertEqual(PR, retry.get("pr_url"), retry)
         self.assertEqual(1, len(self.github.requests))
         self.assert_repo_untouched()
 
     def test_flag_env_and_collision(self):
         os.environ["GH_TOKEN"] = self.secret
-        self.git("push", str(self.remote), "HEAD:refs/heads/foreman/fix")
+        self.git("push", str(self.remote), "HEAD:refs/heads/blasto/fix")
         job = self.submit(self.worker("--auto-pr", coordinator={"auto_pr": False}))
-        self.assertEqual("foreman/fix-2", job.get("branch"), job)
-        self.assertEqual("original\n", self.git("show", "foreman/fix:tracked.txt", cwd=self.remote))
+        self.assertEqual("blasto/fix-2", job.get("branch"), job)
+        self.assertEqual("original\n", self.git("show", "blasto/fix:tracked.txt", cwd=self.remote))
 
     def test_failure(self):
         os.environ["GITHUB_TOKEN"] = self.secret
@@ -149,29 +150,37 @@ class AutoPRTests(RepoTestCase):
         worker = self.worker("--auto-pr")
         record = JobRecord("test", "default", "test", status="review")
         with (patch.object(worker.runner, "run_task", return_value=record),
-              patch("agent_foreman.fleet.open_pr") as publish, patch.object(worker, "api") as api):
+              patch("agent_foreman.fleet.open_pr") as publish,
+              patch.object(worker, "api", return_value={"env": {}}) as api):
             for kind in ("research", "plan", "code"):
                 with patch("agent_foreman.ui.artifacts", return_value={"patch": "" if kind == "code" else "patch"}):
-                    worker.execute({"id": kind, "kind": kind, "prompt": "test"}, worker.runner, threading.Event())
-            api.assert_not_called()
+                    job = {"id": kind, "kind": kind, "prompt": "test", "lease_id": "lease"}
+                    worker.execute(job, worker.runner, threading.Event())
+                    api.assert_called_with("nodes/secrets", {"lease_id": "lease", "task_id": kind})
             publish.assert_not_called()
 
     def test_credentials(self):
-        path = "nodes/github-token"
+        path = "nodes/secrets"
+        data = {"task_id": "fix"}
         for token in ("", "invalid", "admin", self.token):
             with self.assertRaises(HTTPError) as error:
-                self.api(path, token=token)
-            self.assertEqual(401, error.exception.code)
+                self.api(path, data, token)
+            self.assertIn(error.exception.code, (401, 403))
         self.worker()
-        with self.assertRaises(HTTPError) as error:
-            self.api(path, token=self.token)
-        self.assertEqual(404, error.exception.code)
         self.connect()
-        self.assertEqual(self.secret, self.api(path, token=self.token)["token"])
-        self.assertNotIn(self.secret, json.dumps(self.api("github/status")))
+        with self.assertRaises(HTTPError) as error:
+            self.api(path, data, self.token)
+        self.assertIn(error.exception.code, (401, 403))
+        self.api("tasks/submit", {"id": "fix", "spec": "Fix tests"})
+        lease = self.api("nodes/node/claim", {}, self.token)
+        data["lease_id"] = lease["lease_id"]
+        self.assertEqual(self.secret, self.api(path, data, self.token)["env"]["GITHUB_TOKEN"])
+        self.assertNotIn(self.secret, json.dumps(self.api("connections")))
+        with self.assertRaises(HTTPError):
+            self.api("nodes/github-token", token=self.token)
         self.api("nodes/node/revoke", {})
         with self.assertRaises(HTTPError) as error:
-            self.api(path, token=self.token)
+            self.api(path, data, self.token)
         self.assertEqual(401, error.exception.code)
 
     def test_reject_unsafe_links(self):

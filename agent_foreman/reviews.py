@@ -17,14 +17,19 @@ def _entry(job, project, entries, local):
     # Include the file generation as well as the record in the result identity.
     task_id = job["task_id"]
     stamp = (local.job_dir(task_id) / "job.json").stat().st_mtime_ns if local else None
+    original = job
+    if job.get("resolved") is None:  # records from before this field existed keep their review
+        job = {k: v for k, v in job.items() if k != "resolved"}
     # Linking, refreshing or merging a PR changes PR fields only; that is not a new result.
     stable = {k: v for k, v in job.items() if k not in PR_FIELDS}
     result = digest(json.dumps([project, stamp, stable], sort_keys=True))
     saved = entries.get(task_id)
-    if saved and saved["result"] != result and PR_FIELDS & job.keys():
+    if saved and saved["result"] != result:
         # Entries saved before PR fields were excluded fingerprinted the entire job.
-        legacy = digest(json.dumps([project, stamp, job], sort_keys=True))
-        if saved["result"] == legacy:
+        # Local JobRecord also gained two optional fields after those entries were saved.
+        previous = {k: v for k, v in job.items() if k not in ("merge_status", "merge_commit")}
+        if any(saved["result"] == digest(json.dumps([project, stamp, candidate], sort_keys=True))
+               for candidate in (original, job, previous)):
             saved = saved | {"result": result}
             entries[task_id] = saved
     if saved and saved["result"] == result:

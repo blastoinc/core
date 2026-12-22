@@ -3,18 +3,119 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import asdict
 from socket import gethostname
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 from . import USER_AGENT
+from .browser import Refused
+from .connections import SecretStore, make_redactor, redact
 from .events import event_sink
+from .fleet import collect_worker_telemetry, detect_worker_capabilities, select_worker
 from .human import answer, append, now
+from .remote_desktop import INFO
 from .sources import digest
+from .component_updates import Busy, READ, WRITE
+from .system_context import BASE, SystemContextStore, failure
 from .ui import artifacts, control, snapshot
+
+
+def component_request(updates, fleet, method, path, body, headers, base):
+    from .fleet import Conflict
+    auth = headers.get("Authorization", "")
+    fleet.authorize(auth, headers.get("Cookie", ""), headers.get("Cf-Access-Jwt-Assertion", ""),
+                    method, path, headers.get("X-Foreman-MFA", ""))
+    if method != "GET" and not auth.startswith("Bearer ") and headers.get("Origin") != base.rstrip("/"):
+        return 403, {}
+    endpoint = path.removeprefix("/api/")
+    if endpoint not in (READ if method == "GET" else WRITE if method == "POST" else ()):
+        return 404, {}
+    try:
+        result = updates.handle(method, endpoint, body)
+        if endpoint in ("health", "status"):
+            result["capabilities"] = INFO["capabilities"] + result["capabilities"]
+        return 200, result
+    except Busy as exc:
+        raise Conflict() from exc
+
+
+def system_context_route(root, method, path, query, data):
+    action = unquote(path[len(BASE):].removeprefix("/"))
+    try:
+        return SystemContextStore(root).request(method, action, data, dict(parse_qsl(query)))
+    except KeyError:
+        return 400, failure("invalid_request", "Missing context field"), ""
+    except LookupError:
+        return 404, failure("not_found", "Context entry or endpoint not found"), ""
+    except (TypeError, ValueError):
+        return 400, failure("invalid_request", "Invalid system context request"), ""
+    except OSError:
+        return 500, failure("storage_error", "Cannot access system context"), ""
+
+
+def fetch_node_secrets(api, job):
+    """Resolve credentials against the claim, never a worker-supplied project."""
+    lease = {"task_id": job["id"], "lease_id": job["lease_id"]}
+    return api("nodes/secrets", lease)["env"]
+
+
+def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
+    """Serve /api/browser/sessions* without holding the fleet lock, because browsers can be slow.
+
+    Return a status and a JSON object, or an iterator of frames for a server-sent event stream.
+    """
+    path, _, query = url.partition("?")
+    params = dict(parse_qsl(query))
+    match = re.fullmatch(r"/api/browser/sessions(?:/([\w-]+)(?:/(control|action|stream))?)?", path)
+    key, verb = match.groups() if match else (None, None)
+    token = params.get("view_token", "") if method == "GET" and verb == "stream" else ""
+    if not token or not sessions.may_view(key, token):
+        token = ""
+        fleet.authorize(auth, cookies, assertion, method, path, mfa)
+        if method != "GET" and not auth.startswith("Bearer ") and origin != base.rstrip("/"):
+            return 403, {}
+    if not match:
+        return 404, {}
+
+    def place(loads, home):
+        state, online = fleet.online()
+        if wanted := data.get("worker_id"):
+            online = {name: node for name, node in online.items() if name == wanted}
+        home = home or state.get("workspaces", {}).get(data.get("workspace_id"))
+        return select_worker(online.values(), {"needs_browser": True}, loads, home)
+
+    clean = make_redactor(SecretStore(fleet.root).values(), keys=False)
+    try:
+        match method, key and (verb or "session"):
+            case "GET", None:
+                filters = {k: params[k] for k in ("bot_id", "worker_id", "status") if k in params}
+                result = {"sessions": sessions.list(**filters)}
+            case "POST", None:
+                result = sessions.create(data, place)
+            case "GET", "session":
+                result = sessions.get(key)
+            case "DELETE", "session":
+                result = sessions.close(key)
+            case "POST", "control":
+                result = sessions.control(key, data)
+            case "POST", "action":
+                if sessions.get(key)["worker_id"] not in fleet.online()[1]:
+                    raise Refused(409, "worker_unavailable")
+                result = sessions.act(key, data)
+            case "GET", "stream":
+                result = sessions.frame(key, token)
+                if params.get("format") == "sse":
+                    return 200, map(clean, sessions.watch(key, token))
+            case _:
+                return 404, {}
+    except Refused as exc:
+        return exc.status, exc.body
+    return 200, clean(result)
 
 
 class ControlPlane:
@@ -50,8 +151,13 @@ class ControlPlane:
                     while len(events) < 100 and (line := log.readline()).endswith(b"\n"):
                         events.append(json.loads(line))
                         offsets[key] = log.tell()
+        secrets = self.runner.local_secrets()
+        running = state["counts"]["running"]
         return dict(project=self.project, worker=self.worker, heartbeat=now(),
-                    state=state, events=events, ack=self.ack), offsets
+                    # Kept out of state, which the control plane stores whenever it changes.
+                    capabilities=detect_worker_capabilities(state["max_jobs"], running),
+                    telemetry=collect_worker_telemetry(self.runner.repo, active_workspaces=running),
+                    state=secrets.clean(state), events=redact(events, secrets.values), ack=self.ack), offsets
 
     def sync(self):
         if time.monotonic() < self.retry_at:
@@ -80,7 +186,7 @@ class ControlPlane:
                 except ValueError as exc:  # it started before the text arrived; show that
                     directory = self.runner.state.job_dir(task_id)
                     if directory.is_dir():
-                        event_sink(directory, task_id, None)(
+                        event_sink(directory, task_id, None, self.runner.local_secrets().values)(
                             "error", f"Instructions not added, {exc}: {item['text']}"
                         )
                 self.ack.append(item["id"])
@@ -88,6 +194,13 @@ class ControlPlane:
                 control(self.runner, command["action"], command.get("max_jobs"))
                 if "id" in command:
                     self.ack.append(command["id"])
+            for item in result.get("tasks", []):
+                try:
+                    self.runner.state.control(item["task_id"], item["action"])
+                except ValueError as exc:  # e.g. it finished first, or this is a redelivery
+                    logging.warning("Ignored task command: %s", exc)
+                if "id" in item:
+                    self.ack.append(item["id"])
             self.offsets.update(offsets)
             self.failures = 0
             return True
@@ -120,3 +233,151 @@ def syncing(runner):
         thread.join(timeout=6)
         if not thread.is_alive():
             client.sync()
+
+
+def storage_request(state, root, method, path, data):
+    from .storage import Storage
+    from .contract import metadata
+    from .storage_policy import WORKER_STORAGE_RULES
+
+    if method == "GET" and path == "/api/storage/policy":
+        return dict(metadata(), policy=WORKER_STORAGE_RULES)
+
+    config = state.get("storage", {})
+    if method == "GET" and path == "/api/storage/config":
+        return Storage(root, config).status()
+    if (method, path) in (("PUT", "/api/storage/config"), ("POST", "/api/storage/test")):
+        storage = Storage(root, data.get("config", data or config))
+        storage.test()
+        if method == "PUT":
+            state["storage"] = storage.config
+        return storage.status()
+    return 404, {}, ""
+
+
+def vcs_request(state, store, project, method, path, data):
+    """Resolve project-owned product bindings before selecting a credential."""
+    from . import vcs
+
+    bindings = state.setdefault("vcs_bindings", {}).setdefault(project["id"], {})
+    if path == "providers" and method == "GET":
+        return dict(
+            providers=vcs.PROVIDERS, products=vcs.PRODUCTS, api_version="2026-12",
+            capabilities=dict(
+                vcs_providers=vcs.PROVIDERS, actions=True, pulls=True, reviews=True,
+                merge_management=True, cross_product_bindings=True,
+            ),
+        )
+    product = data.get("product")
+    if product is not None and product not in vcs.PRODUCTS:
+        raise ValueError("Invalid product")
+    if path == "bindings":
+        if method == "GET":
+            return bindings
+        if not product or method not in ("POST", "DELETE"):
+            raise ValueError("Invalid binding")
+        if method == "DELETE":
+            bindings.pop(product, None)
+            return bindings
+    target = (vcs.repository(data["repo"], data.get("provider"))
+              if "repo" in data else bindings[product])
+    if project["repos"] and target["repo"] not in project["repos"]:
+        raise ValueError("Outside project")
+    if path == "bindings":
+        bindings[product] = target
+        return bindings
+    provider = target["provider"]
+    account = store.vcs(project["id"], provider, data.get("account_id"))
+    if not account:
+        raise ValueError("Missing connection")
+    token = account["env"][provider.upper() + "_TOKEN"]
+    result = vcs.execute(provider, target["repo"], token, method, path, data)
+    return redact(result, store.values(), keys=False)
+
+
+def workspace_request(manager, method, url, data):
+    parts = urlsplit(url)
+    path = parts.path.split("/")[3:]
+    manager.sweep()
+    if not path:
+        if method == "GET":
+            query = parse_qs(parts.query)
+            filters = {k: query[k][0] for k in ("worker_id", "project_id", "status") if k in query}
+            return 200, {"workspaces": [asdict(w) for w in manager.list(**filters)]}
+        if method == "POST":
+            return 200, asdict(manager.create(**data))
+    try:
+        match method, path:
+            case "GET", [key]:
+                return 200, asdict(manager.get(key))
+            case "DELETE", [key]:
+                manager.destroy(key)
+                return 200, {"ok": True}
+            case "POST", [key, "exec"]:
+                return 200, manager.exec(key, **data)
+            case "POST", [key, "reset"]:
+                operation = manager.snapshot if data.get("snapshot") else manager.reset
+                return 200, asdict(operation(key))
+    except KeyError:
+        pass
+    return 404, {}
+
+
+def remote_worker():
+    """Explicit, foreground control of a single operator-selected session."""
+    import argparse
+    from urllib.parse import urlencode
+    from .fleet import request_json
+    from .remote_worker import Display
+    from .secrets_vault import unseal
+
+    parser = argparse.ArgumentParser(description="Blasto remote display")
+    parser.add_argument("url")
+    parser.add_argument("session")
+    parser.add_argument("--worker", default="default")
+    parser.add_argument("--workspace", default="default")
+    parser.add_argument("--desktop", action="store_true", help="Allow control of the local desktop")
+    args = parser.parse_args()
+    parts = urlsplit(args.url)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")):
+        parser.error("HTTPS required")
+    if not args.session.replace("-", "").isalnum():
+        parser.error("Invalid session")
+    base = args.url.rstrip("/") + "/api/remote-sessions/" + args.session
+    token = os.environ["FOREMAN_API_TOKEN"]
+
+    def call(route="", body=None):
+        url = base + route + "?" + urlencode({"workspace": args.workspace})
+        return request_json(url, token, body, "GET" if body is None else "POST")
+
+    display = Display(args.desktop)
+    try:
+        while True:
+            start = time.monotonic()
+            session = call()["session"]
+            if session["worker"] != args.worker:
+                parser.error("Session assigned to a different worker")
+            display.select(session)
+            if session.get("display_pending"):
+                for command in call("/pending", {"worker": args.worker, "display_only": True})["commands"]:
+                    if command["type"] == "fill":
+                        if command["expires_at"] > time.time() * 1000:
+                            values = unseal(os.environ["BLASTO_WORKER_KEY"], command["sealed"], args.session)
+                            display.fill(command, values)
+                    elif command["type"] != "webauthn":
+                        display.input(command)
+            if windows := display.changed_windows():
+                call("/windows", windows)
+            call("/frame", display.frame(session))
+            time.sleep(max(0, 1 / session["fps"] - (time.monotonic() - start)))
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        if getattr(exc, "code", None) != 404:
+            raise SystemExit("Remote display stopped. Check permissions, session and worker configuration.") from None
+    finally:
+        display.close()
+
+
+if __name__ == "__main__":
+    remote_worker()

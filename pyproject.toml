@@ -4,20 +4,29 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-foreman"
-version = "0.2.3"
+version = "0.2.4"
 description = "Route coding tasks across agent CLIs and collect reviewable patches"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Chris Muench" }]
-dependencies = []
+dependencies = ["cryptography>=41"]
+
+[project.optional-dependencies]
+storage = ["boto3", "sqlalchemy>=2", "psycopg[binary]", "pymysql", "azure-storage-blob", "google-auth[requests]"]
+remote = ["playwright", "Pillow", "PyAutoGUI", "PyWinCtl"]
 
 [project.scripts]
+blasto-display = "agent_foreman.control_plane:remote_worker"
+blasto = "agent_foreman.cli:main"
 agent-foreman = "agent_foreman.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["agent_foreman*"]
 
 [project.urls]
-Repository = "https://github.com/blasto333/agent-foreman"
+Repository = "https://github.com/blastoinc/core"
+
+[tool.setuptools.package-data]
+agent_foreman = ["catalog.json", "toolchains.json", "locales/*.json"]

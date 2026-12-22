@@ -1,14 +1,16 @@
 """Queue execution in isolated git worktrees with persistent JSON state."""
 
+import copy
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -17,9 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from . import events, human, planner
-from .models import JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, with_additions
+from .connections import SecretStore
+from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, transition, with_additions
 from .providers import CodingProvider, ProviderRegistry
+from .providers.base import TaskSecrets, credential_values, execution_env
 from .router import QuotaGate, TaskRouter
+from .system_context import record_job
 
 
 class GitError(RuntimeError):
@@ -27,7 +32,7 @@ class GitError(RuntimeError):
 
 
 def _git(cwd: Path, *args: str) -> bytes:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    result = subprocess.run(["git", *args], cwd=cwd, env=execution_env(os.environ), capture_output=True)
     if result.returncode:
         detail = result.stderr.decode(errors="replace").strip()
         raise GitError(f"git {args[0]} failed: {detail}")
@@ -50,17 +55,73 @@ class StateStore:
             return None
         return JobRecord(**json.loads(path.read_text(encoding="utf-8")))
 
-    def save(self, record: JobRecord) -> None:
+    def save(self, record: JobRecord, *, attempt: bool = False) -> None:
+        """Save a record, unless a person paused, stopped or deleted the task meanwhile.
+
+        Their decision wins: record.status is changed to it, and results are not kept
+        for a deleted task.
+        """
+        with self.lock():
+            disk = self.load(record.task_id)
+            if disk and (disk.prompt, disk.kind) == (record.prompt, record.kind):
+                if disk.status in HELD or disk.generation != record.generation:
+                    record.status, record.error = disk.status, None
+                    if disk.status == "deleted":
+                        self._purge(record.task_id)
+                    return
+                if attempt:  # include instructions appended before the task started
+                    record.additions = disk.additions
+            self._write(record)
+            if record.status in ("review", "completed") and (not disk or disk.status != record.status):
+                record_job(self.root, record)
+
+    def held(self, record: JobRecord) -> bool:
+        disk = self.load(record.task_id)
+        return bool(disk and (disk.prompt, disk.kind) == (record.prompt, record.kind)
+                    and (disk.status in HELD or disk.generation != record.generation))
+
+    def control(self, task_id: str, action: str) -> JobRecord:
+        """Pause, resume, stop or delete one task, even while another process runs it."""
+        missing = f"no recorded job for task {task_id}"
+        if self.load(task_id) is None:
+            raise ValueError(missing)
+        with self.lock():
+            record = self.load(task_id)
+            if record is None or record.status == "deleted":
+                raise ValueError(missing)
+            status = transition(action, record.status)
+            if record.status == "running":
+                record.generation += 1  # resume must not revive an in-flight request
+            if status == "deleted":
+                record = JobRecord(task_id, record.stream, record.prompt, kind=record.kind)
+            record.status, record.error = status, None
+            self._write(record)
+            if status == "deleted":
+                self._purge(task_id)
+        return record
+
+    def _write(self, record: JobRecord) -> None:
         record.updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.write_json(self.job_dir(record.task_id) / "job.json", asdict(record))
 
+    def _purge(self, task_id: str) -> None:
+        """Remove a deleted task's output, except a plan's tasks, which are jobs of their own."""
+        for path in self.job_dir(task_id).iterdir():
+            if path.name in ("job.json", "tasks.json"):
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
     @contextmanager
     def lock(self) -> Iterator[None]:
-        """Exclude other threads and processes from a load-modify-save of a record."""
+        """Serialize record updates between threads and processes. Not reentrant."""
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / "state.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
+
     def enqueue(self, tasks: list[Task]) -> None:
         """Make newly runnable jobs visible without overwriting prior attempts or answers."""
         for task in tasks:
@@ -79,7 +140,40 @@ class StateStore:
 
     def all(self) -> list[JobRecord]:
         paths = sorted((self.root / "jobs").glob("*/job.json"))
-        return [record for path in paths if (record := self.load(path.parent.name))]
+        records = [record for path in paths if (record := self.load(path.parent.name))]
+        return [record for record in records if record.status != "deleted"]
+
+
+class _TaskCancel(threading.Event):
+    """Set when the whole run is cancelled or when a person holds this one task."""
+
+    _POLL_S = 0.2
+
+    def __init__(self, parent: threading.Event, held: Callable[[], object]) -> None:
+        super().__init__()
+        self._parent = parent
+        self._held = held
+
+    def is_set(self) -> bool:
+        if not super().is_set():
+            if self._parent.is_set():
+                self.set()
+            else:
+                try:
+                    if self._held():
+                        self.set()
+                except (OSError, ValueError):
+                    pass  # unreadable state is reported when the record is saved
+        return super().is_set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            left = self._POLL_S if deadline is None else deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(left, self._POLL_S))
+        return True
 
 
 class TaskSchedule:
@@ -105,7 +199,7 @@ class TaskSchedule:
         for task in tasks:
             record = records.get(task.id)
             changed = record is not None and (record.prompt, record.kind) != (task.prompt, task.kind)
-            if changed and record.status != "blocked":
+            if changed and record.status not in ("blocked", "stopped", "deleted"):
                 raise ValueError(
                     f"task {task.id} already has a result for a different prompt; "
                     "give the new task its own id or use another state_dir"
@@ -165,6 +259,22 @@ class QueueRunner:
         config = self.config.resolve(name, task)
         return self.providers[name] if config is self.config.providers[name] else self._create(config)
 
+    def task_secrets(self, env, prompt_snippet, known) -> TaskSecrets:
+        values = set(known)
+        for provider in self.config.providers.values():
+            values.update(credential_values(provider.env))
+        token_name = (self.config.control_plane or {}).get("token_env")
+        if token_name and token_name in os.environ:
+            values.add(os.environ[token_name])
+        return TaskSecrets(env, prompt_snippet, values)
+
+    def local_secrets(self) -> TaskSecrets:
+        """A local or heartbeat-only queue has no fleet lease and uses its own vault."""
+        project = (self.config.control_plane or {}).get("project", "default")
+        store = SecretStore(self.state.root)
+        snippet = store.context(project, selected=True)["prompt_snippet"]
+        return self.task_secrets(store.resolve(project), snippet, store.values())
+
     def check(self, tasks: list[Task]) -> None:
         """Reject tasks that pick a provider missing from the config."""
         for task in tasks:
@@ -200,15 +310,7 @@ class QueueRunner:
     ) -> list[JobRecord]:
         """Run pending tasks. Without execute=True, only return the planned records."""
         if not execute:
-            return [
-                JobRecord.from_task(
-                    task,
-                    provider=chain[0] if chain else None,
-                    model=self.config.resolve(chain[0], task).model if chain else None,
-                    pick=task.pick,
-                )
-                for task, chain in self.plan(tasks, limit)
-            ]
+            return [self._planned(task, chain) for task, chain in self.plan(tasks, limit)]
 
         self.check(tasks)
         stop = self.state.root / "STOP"
@@ -245,22 +347,37 @@ class QueueRunner:
                 cancel.set()
                 raise
 
+    def _planned(self, task: Task, chain: list[str]) -> JobRecord:
+        if not chain:
+            return JobRecord.from_task(task, pick=task.pick)
+        model = self.config.resolve(chain[0], task).model
+        record = JobRecord.from_task(task, provider=chain[0], model=model, pick=task.pick)
+        if route := self.router.route(task, chain[0]):
+            record.model, record.difficulty = route.config.model, route.difficulty
+            record.routing_reason = route.reason
+        record.resolved = self.router.resolve(chain[0], task)
+        return record
+
     def run_task(
-        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None
+        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None,
+        *, secrets: TaskSecrets | None = None,
     ) -> JobRecord:
         """Run one task to completion, starting with a provider slot from reserve() if given."""
         record = JobRecord.from_task(task, base_sha=sha, pick=task.pick)
         previous = self.state.load(task.id)
         if previous and previous.prompt == task.prompt:
+            record.generation = previous.generation
             record.human_question = previous.human_question
             record.human_answer = previous.human_answer
+        cancel = _TaskCancel(cancel, lambda: self.state.held(record))
         tried: list[str] = []
         try:
             while name := self.router.acquire(task, tried, cancel, reserved):
                 reserved = None
                 tried.append(name)
                 try:
-                    result = self._attempt(task, name, sha, record, cancel)
+                    secrets = secrets or self.local_secrets()
+                    result = self._attempt(task, name, sha, record, cancel, secrets)
                 finally:
                     self.router.release(name, task.stream)
                 if record.status == "needs_human":
@@ -275,22 +392,19 @@ class QueueRunner:
                 self._finish_failed(record, cancel.is_set())
         except Exception as exc:  # git or filesystem failure: isolate it to this task
             record.status = "waiting" if cancel.is_set() else "blocked"
-            record.error = f"{type(exc).__name__}: {exc}"
-        self._save(record)
+            record.error = (secrets or TaskSecrets({})).clean(f"{type(exc).__name__}: {exc}")
+        self.state.save(record, attempt=True)
+        if record.status == "deleted":
+            return record
         if record.provider:
-            emit =events.event_sink(self.state.job_dir(task.id), task.id, record.provider)
+            emit = events.event_sink(self.state.job_dir(task.id), task.id, record.provider, secrets.values)
             emit("error" if record.error else "result", record.error or record.status)
         if record.status == "needs_human":
-            human.notify(self.config.human_notify_command, record)
+            human.notify(self.config.human_notify_command, record, self.state.root)
+        if record.status in ("needs_human", "review", "blocked"):
+            from .email_service import local_update
+            local_update(self.state.root, record)
         return record
-
-    def _save(self, record: JobRecord) -> None:
-        """Save the record with any instructions appended to the task while it was queued."""
-        with self.state.lock():
-            saved = self.state.load(record.task_id)
-            if saved and saved.prompt == record.prompt:
-                record.additions = saved.additions
-            self.state.save(record)
 
     @staticmethod
     def _finish_failed(record: JobRecord, cancelled: bool) -> None:
@@ -302,17 +416,53 @@ class QueueRunner:
         elif not record.attempts:
             record.error = "no eligible provider (cooldown or quota gate)"
 
+    def run_provider(self, provider, kind, prompt, worktree, emit, secrets, cancel=None):
+        """Apply the same execution and output controls to workers and reviewers."""
+        provider = provider.with_secrets(secrets)
+        available = secrets.env.keys() & provider.build_env().keys()
+        if available:
+            # A subscription-only CLI can intentionally strip its own paid API key.
+            snippet = secrets.prompt_snippet if available == secrets.env.keys() else ""
+            prompt += "\n\n" + (snippet or "Available environment variables (never print values): "
+                               + ", ".join(sorted(available)))
+        token = events.current_sink.set(emit)
+        try:
+            result = provider.run_task(kind, prompt, worktree, timeout=self.config.timeout_s, cancel=cancel)
+        except Exception as exc:  # a faulty custom provider should still fall back
+            result = ProviderResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+        finally:
+            events.current_sink.reset(token)
+        result.stdout = secrets.clean(result.stdout)
+        result.stderr = secrets.clean(result.stderr)
+        result.error = secrets.clean(result.error)
+        return result
+
     def _attempt(
-        self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event
+        self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event, secrets: TaskSecrets
     ) -> ProviderResult:
         """Run one provider in a fresh worktree and add the outcome to the record."""
+        route = self.router.route(task, name)
+        if route and not self.config.affords(route.config):  # the choice changed since the slot was taken
+            return ProviderResult(ok=False, error="selected model needs allow_paid_fallback")
         provider = self._provider(name, task)
         job_dir = self.state.job_dir(task.id)
         record.provider = name
+        record.resolved = self.router.resolve(name, task)
+        if route:
+            provider = copy.copy(provider)  # concurrent jobs share the original
+            provider.config = route.config
+            record.model, record.difficulty = route.config.model, route.difficulty
+            record.routing_reason = route.reason
         record.status = "running"
-        self._save(record)  # from here on, append() is refused
-        emit = events.event_sink(job_dir, task.id, name)
+        self.state.save(record, attempt=True)
+        if record.status != "running":  # held just before it started
+            record.status = "waiting"
+            cancel.set()
+            return ProviderResult(ok=False, error="cancelled")
+        emit = events.event_sink(job_dir, task.id, name, secrets.values)
         emit("status", "running")
+        if route:
+            emit("status", route.reason)
         prompt = with_additions(task.prompt, record.additions)
         if task.kind == "plan":
             prompt = planner.planning_prompt(prompt)
@@ -321,22 +471,14 @@ class QueueRunner:
         if record.human_answer:
             prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
         with self._worktree(sha) as worktree:
-            token = events.current_sink.set(emit)
-            try:
-                result = provider.run_task(
-                    task.kind, prompt, worktree, timeout=self.config.timeout_s, cancel=cancel
-                )
-            except Exception as exc:  # a faulty custom provider should still fall back
-                result = ProviderResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-            finally:
-                events.current_sink.reset(token)
+            result = self.run_provider(provider, task.kind, prompt, worktree, emit, secrets, cancel)
             record.status = "waiting"
-            if not cancel.is_set():
-                self.router.report(name, result)
-                if result.rate_limited or result.quota_exceeded:
-                    until = time.time() + self.router.states[name].unavailable_until - time.monotonic()
-                    self.state.write_json(self.state.root / "cooldowns" / f"{name}.json", {"until": until})
-
+            if cancel.is_set():
+                return ProviderResult(ok=False, error="cancelled")
+            self.router.report(name, result)
+            if result.rate_limited or result.quota_exceeded:
+                until = time.time() + self.router.states[name].unavailable_until - time.monotonic()
+                self.state.write_json(self.state.root / "cooldowns" / f"{name}.json", {"until": until})
             record.model = provider.config.model
             record.error = result.error
             record.duration_s = round(record.duration_s + result.duration_s, 3)
@@ -344,10 +486,13 @@ class QueueRunner:
                 {
                     "provider": name,
                     "model": provider.config.model,
+                    "family": record.resolved["family"],
+                    "speed": record.resolved["speed"],
                     "outcome": result.outcome,
                     "exit_code": result.exit_code,
                     "duration_s": result.duration_s,
                     "error": result.error,
+                    **({"difficulty": route.difficulty, "routing_reason": route.reason} if route else {}),
                 }
             )
             log = f"{result.stdout}\n--- stderr ---\n{result.stderr}"
@@ -355,23 +500,23 @@ class QueueRunner:
             log_path.write_text(log, encoding="utf-8")
             output = result.stdout
             if provider.config.options.get("stream_json"):
-                output = events.final_text(output)
+                output = secrets.clean(events.final_text(output))
             if not cancel.is_set() and (question := human.question(worktree, output)):
                 record.status = "needs_human"
-                record.human_question = question
+                record.human_question = secrets.clean(question)
                 record.human_answer = record.error = None
             elif result.ok:
                 if task.kind == "research":
                     src, dst = worktree / "report.md", job_dir / "report.md"
                     if src.is_file() and not src.is_symlink():
-                        dst.write_bytes(src.read_bytes())
+                        dst.write_text(secrets.clean(src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
                     else:
                         dst.write_text(output, encoding="utf-8")
                     record.report_path = str(dst)
                 elif task.kind == "plan":
                     self.check(planner.write_tasks(output, job_dir / "tasks.json"))
                 else:
-                    self._capture(worktree, sha, job_dir / "change.patch", record)
+                    self._capture(worktree, sha, job_dir / "change.patch", record, secrets)
                     if record.patch_path:
                         emit("diff", "change.patch", {"files": record.changed_files})
             else:
@@ -387,23 +532,30 @@ class QueueRunner:
             try:
                 with self._git_lock:
                     _git(self.repo, "worktree", "add", "--detach", str(path), sha)
+                self.active_tree = path
                 yield path
             finally:
+                self.active_tree = None
                 with self._git_lock:
                     subprocess.run(
                         ["git", "worktree", "remove", "--force", str(path)],
                         cwd=self.repo,
+                        env=execution_env(os.environ),
                         capture_output=True,
                     )
 
     @staticmethod
-    def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord) -> None:
+    def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord, secrets: TaskSecrets) -> None:
         """Save everything that differs from sha, including commits the agent made."""
         _git(worktree, "add", "--all")
         # Plumbing, so user settings such as diff.noprefix cannot alter the patch.
         diff = ("diff-index", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames")
         names = _git(worktree, *diff, "--name-only", "-z", sha)
-        record.changed_files = [os.fsdecode(n) for n in names.split(b"\0") if n]
-        if record.changed_files:
-            patch_path.write_bytes(_git(worktree, *diff, "--patch", "--binary", sha))
+        if names:
+            patch = _git(worktree, *diff, "--patch", "--binary", sha)
+            # Never silently change a patch, especially one destined for a PR.
+            if any(v.encode() in patch or v.encode() in names for v in secrets.values if len(v) >= 6):
+                raise ValueError("patch contains a known secret")
+            record.changed_files = [os.fsdecode(n) for n in names.split(b"\0") if n]
+            patch_path.write_bytes(patch)
             record.patch_path = str(patch_path)

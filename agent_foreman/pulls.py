@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from .models import check_repo
+from .providers.base import execution_env
 from .runner import _git
 
 API = "https://api.github.com"
@@ -41,7 +42,8 @@ esac
 """)
     askpass.chmod(0o700)
     # Ignore URL rewrites, credential helpers, hooks and tracing from the host.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env = {k: v for k, v in execution_env(os.environ).items()
+           if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
                GIT_ASKPASS=str(askpass), LC_ALL="C")
     tree = root / "tree"
@@ -56,12 +58,12 @@ esac
 
     git("clone", "--no-checkout", "--no-hardlinks", str(checkout), str(tree))
     git("remote", "set-url", "origin", f"{ORIGIN}/{repo}.git")
-    stem = "foreman/" + re.sub(r"[^a-zA-Z0-9_-]", "-", task_id[:24])
+    stem = "blasto/" + re.sub(r"[^a-zA-Z0-9_-]", "-", task_id[:24])
     git("checkout", "-B", stem, sha)
     git("apply", "--index", "-", data=patch)
-    marker = f"Foreman-Task: {task_id}"
-    git("config", "user.name", "Agent Foreman")
-    git("config", "user.email", "agent-foreman@users.noreply.github.com")
+    marker = f"Blasto-Task: {task_id}"
+    git("config", "user.name", "Blasto")
+    git("config", "user.email", "blastoinc@users.noreply.github.com")
     git("commit", "-m", title, "-m", marker)
     env["FOREMAN_GIT_TOKEN"] = token
     for n in range(1, 101):
@@ -78,7 +80,7 @@ esac
             git("branch", "-m", branch)
         git("push", f"--force-with-lease={ref}:", "origin", f"{ref}:{ref}")
         return branch
-    raise PublishError("No available Foreman branch")
+    raise PublishError("No available Blasto branch")
 
 
 def open_pr(runner, task, sha, patch, token, request_json):
@@ -94,7 +96,7 @@ def open_pr(runner, task, sha, patch, token, request_json):
         pr = pulls[0]
     else:
         pr = request_json(url, token, {
-            "title": title, "body": f"Agent Foreman task {task.id}", "head": branch,
+            "title": title, "body": f"Blasto task {task.id}", "head": branch,
             "base": runner.config.coordinator.base_branch, "draft": False,
         })
     return {"branch": branch, "pr_url": check_pr_url(pr["html_url"])}
