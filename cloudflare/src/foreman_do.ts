@@ -147,6 +147,7 @@ export class ForemanState extends DurableObject<Env> {
         providers[String(row.id).slice(0, 8) + "/" + key] = value
       }
     }
+    const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
     const jobs = this.sql
       .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
       .toArray()
@@ -162,6 +163,7 @@ export class ForemanState extends DurableObject<Env> {
       providers,
       max_jobs,
       paused,
+      counts,
       jobs,
       workers: workers.map(({ id, seen }) => ({ id, seen })),
     }
