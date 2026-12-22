@@ -15,6 +15,7 @@ from ..events import current_sink, parse_line
 from ..models import ProviderConfig, ProviderResult
 
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
+_PRIVATE_ENV = ("FOREMAN_API_TOKEN", "FOREMAN_NODE_TOKEN", "GITHUB_CLIENT_SECRET", "CLOUDFLARE_API_TOKEN")
 
 _QUOTA = re.compile(
     r"insufficient[_ ]quota|quota[ _](?:has been )?(?:exceeded|exhausted|reached)"
@@ -59,9 +60,8 @@ class CodingProvider(ABC):
     def build_env(self) -> dict[str, str]:
         config = self.config
         env = {**os.environ, **config.env}
-        env.pop(self.control_token_env, None)
-        env.pop("FOREMAN_API_TOKEN", None)
-        env.pop("GITHUB_CLIENT_SECRET", None)
+        for key in (self.control_token_env, *_PRIVATE_ENV):
+            env.pop(key, None)
 
         # CLIs disagree on proxy variable case, so export both. Explicit config wins.
         sources = [config.env, os.environ] if config.proxy_passthrough else [config.env]
@@ -114,7 +114,7 @@ class CodingProvider(ABC):
         output = {"stdout": [], "stderr": []}
 
         secrets = [v for k, v in os.environ.items() if v and (
-            k.endswith("_API_KEY") or k in self.api_key_vars
+            k.endswith("_API_KEY") or k in self.api_key_vars or k in _PRIVATE_ENV
         )]
 
         def drain(channel):

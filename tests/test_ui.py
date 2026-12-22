@@ -1,7 +1,9 @@
 import json
 import os
 import threading
+import unittest
 import urllib.request
+from html.parser import HTMLParser
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -21,6 +23,27 @@ def serve(case, httpd):
     case.addCleanup(httpd.server_close)
     case.addCleanup(httpd.shutdown)
     return f"http://127.0.0.1:{httpd.server_port}"
+
+
+class ModelControlsTests(unittest.TestCase):
+    def test_model_pickers_and_private_credentials(self):
+        controls = {}
+
+        class Controls(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if "id" in fields:
+                    controls[fields["id"]] = tag, fields
+
+        Controls().feed(HTML)
+        for field in ("taskModel", "providerModel"):
+            tag, attrs = controls[field]
+            self.assertEqual(tag, "input")  # custom IDs as well as the suggested models
+            self.assertEqual(controls[attrs["list"]][0], "datalist")
+        self.assertEqual(controls["aiToken"][1]["type"], "password")
+        self.assertEqual(controls["aiToken"][1]["autocomplete"], "off")
+        for field in ("addServer", "copyToken", "copyPreset", "aiDisconnect"):
+            self.assertEqual(controls[field][0], "button")
 
 
 class DashboardTests(RepoTestCase):

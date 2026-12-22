@@ -195,15 +195,15 @@ class ProviderConfig:
         self.type = self.type or self.name
         if self.included_only is None:
             self.included_only = self.cost != "paid" and self.type not in (
-                "openrouter", "openai_compatible", "ollama"
+                "openrouter", "openai_compatible", "ollama", "workers_ai", "model_server"
             )
         if self.cost is None:
             self.cost = "included"
-            if self.type == "ollama":
+            if self.type in ("ollama", "model_server"):
                 self.cost = "free"
             elif self.type == "openrouter":
                 self.cost = "free" if (self.model or "").endswith(":free") else "paid"
-            elif self.type == "openai_compatible":
+            elif self.type in ("openai_compatible", "workers_ai"):
                 self.cost = "paid"
         if self.cost not in ("included", "free", "paid") or type(self.priority) is not int:
             raise ValueError("invalid provider cost or priority")

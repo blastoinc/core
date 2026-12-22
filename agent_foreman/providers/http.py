@@ -6,6 +6,8 @@ import re
 import subprocess
 import time
 import urllib.request
+from abc import abstractmethod
+from contextlib import suppress
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
@@ -13,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from ..events import current_sink
+from ..model_servers import endpoint_url
 from ..models import ProviderResult
 from .base import CodingProvider
 
@@ -27,7 +30,7 @@ def snapshot(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "node_modules")
         for name in sorted(names):
             path = Path(directory) / name
-            if name.startswith((".git", ".env")) or name.endswith((".pem", ".key")):
+            if name.startswith((".git", ".env", ".dev.vars")) or name.endswith((".pem", ".key")):
                 continue
             if path.is_symlink() or not path.is_file() or path.stat().st_size > min(16000, remaining):
                 continue
@@ -83,7 +86,105 @@ def failure(code, body, retry=None):
                           rate_limited=rate, retry_after_s=retry_delay(retry))
 
 
-class OpenAICompatibleProvider(CodingProvider):
+_CHAT_ERRORS = (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError)
+
+
+def workers_ai_url(account_id):
+    if not isinstance(account_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", account_id):
+        raise ValueError("invalid Cloudflare account ID")
+    return f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
+
+
+def _message(obj, key=None):
+    if "error" in obj:
+        error = obj["error"]
+        code = error.get("code") if isinstance(error, dict) else None
+        return failure(int(code) if str(code).isdigit() else 0, str(error))
+    msg = obj["choices"][0]["message"]
+    reply = msg["content"]
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning")
+    if not isinstance(reply, str) or (key and (key in reply or key in str(reasoning))):
+        raise ValueError("invalid chat response")
+    return reply, reasoning
+
+
+def _post(url, payload, timeout, key=None, headers=None):
+    req = urllib.request.Request(url, json.dumps(payload).encode(),
+                                 {**(headers or {}), "Content-Type": "application/json"})
+    if key:
+        req.add_unredirected_header("Authorization", "Bearer " + key)
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return _message(json.loads(response.read(4_000_000)), key)
+
+
+class ChatProvider(CodingProvider):
+    option_names = frozenset({"timeout"})
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.timeout = float(config.options.get("timeout", 120))
+        if self.timeout <= 0:
+            raise ValueError("expected positive timeout")
+
+    def build_command(self, prompt):
+        raise NotImplementedError("HTTP provider")
+
+    @abstractmethod
+    def _request(self, payload, timeout, cancel):
+        """Return (content, reasoning) or a failed ProviderResult."""
+
+    def run_task(self, kind, prompt, cwd, **kwargs):
+        return self.run(prompt, cwd, kind=kind, **kwargs)
+
+    def run(self, prompt, cwd, timeout=None, cancel=None, event_sink=None, *, kind="code"):
+        start = time.monotonic()
+        emit = event_sink or current_sink.get() or (lambda *args: None)
+        emit("status", "Requesting chat completion")
+        try:
+            if not self.check_available():
+                raise ValueError("missing model or API key")
+            if cancel and cancel.is_set():
+                raise ValueError("cancelled")
+            result = self._complete(kind, prompt, Path(cwd), timeout, cancel, emit)
+        except HTTPError as exc:
+            with exc:
+                result = failure(exc.code, exc.read(8192).decode(errors="replace"), exc.headers.get("Retry-After"))
+        except (*_CHAT_ERRORS, subprocess.SubprocessError):
+            result = ProviderResult(False, error="Chat request failed or invalid response/edit")
+        result.duration_s = round(time.monotonic() - start, 3)
+        emit("result" if result.ok else "error", result.error or "Chat completion received")
+        return result
+
+    def _complete(self, kind, prompt, root, timeout, cancel, emit):
+        instruction = {"code": _EDIT, "research": "Return the Markdown report directly.",
+                       "plan": "Return the requested JSON task array."}.get(kind, "Review the diff.")
+        if kind == "review":
+            diff = subprocess.check_output(["git", "diff", "--cached"], cwd=root)
+            if len(diff) > 64000:
+                raise ValueError("diff exceeds review limit")
+            context = diff.decode(errors="replace")
+        else:
+            context = json.dumps(snapshot(root), ensure_ascii=False)
+        messages = [{"role": "system", "content": instruction},
+                    {"role": "user", "content": prompt + "\nWorktree:\n" + context}]
+        payload = {"model": self.config.model, "messages": messages}
+        response = self._request(payload, min(timeout or self.timeout, self.timeout), cancel)
+        if isinstance(response, ProviderResult):
+            return response
+        reply, reasoning = response
+        if cancel and cancel.is_set():
+            raise ValueError("cancelled")
+        if reasoning:
+            emit("thinking", str(reasoning))
+        if kind == "code":
+            block = re.fullmatch(r"```(?:json)?\s*(.*?)```", reply.strip(), re.S)
+            apply_files(root, json.loads(block[1] if block else reply)["files"], emit)
+        elif kind == "research":
+            apply_files(root, {"report.md": reply}, emit)
+        return ProviderResult(True, stdout=reply)
+
+
+class OpenAICompatibleProvider(ChatProvider):
     option_names = frozenset({"base_url", "api_key_env", "headers", "timeout"})
     base_url = ""
     key_env = None
@@ -108,76 +209,13 @@ class OpenAICompatibleProvider(CodingProvider):
         self.headers = {**self.headers, **headers}
         if any(re.search("authorization|api[-_]?key|cookie|token", k, re.I) for k in self.headers):
             raise ValueError("use api_key_env for credentials")
-        self.timeout = float(opts.get("timeout", 120))
-        if self.timeout <= 0:
-            raise ValueError("expected positive timeout")
-
-    def build_command(self, prompt):
-        raise NotImplementedError("HTTP provider")
 
     def check_available(self):
         return bool(self.config.model and (not self.key_env or os.getenv(self.key_env)))
 
-    def run_task(self, kind, prompt, cwd, **kwargs):
-        return self.run(prompt, cwd, kind=kind, **kwargs)
-
-    def run(self, prompt, cwd, timeout=None, cancel=None, event_sink=None, *, kind="code"):
-        start = time.monotonic()
-        emit = event_sink or current_sink.get() or (lambda *args: None)
-        emit("status", "Requesting chat completion")
-        try:
-            if not self.check_available():
-                raise ValueError("missing model or API key")
-            if cancel and cancel.is_set():
-                raise ValueError("cancelled")
-            result = self._complete(kind, prompt, Path(cwd), timeout, cancel, emit)
-        except HTTPError as exc:
-            with exc:
-                result = failure(exc.code, exc.read(8192).decode(errors="replace"), exc.headers.get("Retry-After"))
-        except (OSError, subprocess.SubprocessError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError):
-            result = ProviderResult(False, error="Chat request failed or invalid response/edit")
-        result.duration_s = round(time.monotonic() - start, 3)
-        emit("result" if result.ok else "error", result.error or "Chat completion received")
-        return result
-
-    def _complete(self, kind, prompt, root, timeout, cancel, emit):
-        instruction = {"code": _EDIT, "research": "Return the Markdown report directly.",
-                       "plan": "Return the requested JSON task array."}.get(kind, "Review the diff.")
-        if kind == "review":
-            diff = subprocess.check_output(["git", "diff", "--cached"], cwd=root)
-            if len(diff) > 64000:
-                raise ValueError("diff exceeds review limit")
-            context = diff.decode(errors="replace")
-        else:
-            context = json.dumps(snapshot(root), ensure_ascii=False)
-        messages = [{"role": "system", "content": instruction},
-                    {"role": "user", "content": prompt + "\nWorktree:\n" + context}]
-        data = json.dumps(dict(model=self.config.model, messages=messages)).encode()
-        req = urllib.request.Request(self.url, data, {**self.headers, "Content-Type": "application/json"})
+    def _request(self, payload, timeout, cancel):
         key = os.getenv(self.key_env) if self.key_env else None
-        if key:
-            req.add_unredirected_header("Authorization", "Bearer " + key)
-        with urllib.request.urlopen(req, timeout=min(timeout or self.timeout, self.timeout)) as response:
-            obj = json.loads(response.read(4_000_000))
-        if "error" in obj:
-            error = obj["error"]
-            code = error.get("code") if isinstance(error, dict) else None
-            return failure(int(code) if str(code).isdigit() else 0, str(error))
-        msg = obj["choices"][0]["message"]
-        reply = msg["content"]
-        reasoning = msg.get("reasoning_content") or msg.get("reasoning")
-        if not isinstance(reply, str) or (key and (key in reply or key in str(reasoning))):
-            raise ValueError("credential in response")
-        if cancel and cancel.is_set():
-            raise ValueError("cancelled")
-        if reasoning:
-            emit("thinking", str(reasoning))
-        if kind == "code":
-            block = re.fullmatch(r"```(?:json)?\s*(.*?)```", reply.strip(), re.S)
-            apply_files(root, json.loads(block[1] if block else reply)["files"], emit)
-        elif kind == "research":
-            apply_files(root, {"report.md": reply}, emit)
-        return ProviderResult(True, stdout=reply)
+        return _post(self.url, payload, timeout, key, self.headers)
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
@@ -188,3 +226,53 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
 class OllamaProvider(OpenAICompatibleProvider):
     base_url = "http://127.0.0.1:11434"
+
+
+class WorkersAIProvider(ChatProvider):
+    api = None
+
+    def check_available(self):
+        configured = os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
+        return bool(self.config.model and (self.api or configured))
+
+    def _request(self, payload, timeout, cancel):
+        if self.api:
+            return _message(self.api("nodes/workers-ai", payload, timeout=timeout))
+        url = workers_ai_url(os.environ["CLOUDFLARE_ACCOUNT_ID"])
+        return _post(url, payload, timeout, os.environ["CLOUDFLARE_API_TOKEN"])
+
+
+class ModelServerProvider(ChatProvider):
+    api = None
+
+    def check_available(self):
+        return bool(self.config.model and self.api)
+
+    def _request(self, payload, timeout, cancel):
+        # Reserve only for the HTTP request. File edits are never retried here.
+        tried = []
+        while not (cancel and cancel.is_set()):
+            route = self.api("nodes/model-route", {"model": payload["model"], "exclude": tried.copy()})
+            server = route["server"]
+            if not server:
+                return ProviderResult(False, error="No model server available", rate_limited=True, retry_after_s=5)
+            failed = False
+            try:
+                if not server.get("node_id") or server["node_id"] in tried or (cancel and cancel.is_set()):
+                    break
+                tried.append(server["node_id"])
+                failed = True
+                base = endpoint_url(server["endpoint_url"]).removesuffix("/v1")
+                response = _post(base + "/v1/chat/completions", payload, timeout)
+                if not isinstance(response, ProviderResult):
+                    failed = False
+                    return response
+            except HTTPError as exc:
+                exc.close()
+            except _CHAT_ERRORS:
+                pass
+            finally:
+                # A lost release expires on the control plane.
+                with suppress(*_CHAT_ERRORS):
+                    self.api("nodes/model-release", {"reservation_id": route["reservation_id"], "failed": failed})
+        raise ValueError("model server request aborted")

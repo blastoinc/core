@@ -234,6 +234,7 @@ export class ForemanState extends DurableObject<Env> {
       // GET runs outside a transaction so a failed housekeeping write cannot roll back the read.
       const res = get ? execute() : this.ctx.storage.transactionSync(execute)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
+      if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.fleet.launch(node, url, body.value)

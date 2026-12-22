@@ -14,6 +14,8 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string
   OPENAI_API_KEY?: string
   OPENROUTER_API_KEY?: string
+  CLOUDFLARE_ACCOUNT_ID?: string
+  CLOUDFLARE_API_TOKEN?: string
   LEASE_TTL?: string
 }
 

@@ -54,6 +54,19 @@ const valid = (condition: unknown) => {
 }
 const fail = (status: number) => Response.json({ error: "Request rejected" }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+const apiProviders = ["openrouter", "openai_compatible", "workers_ai", "model_server"]
+const modelId = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9@_][a-zA-Z0-9@_+./:-]{0,255}$/.test(v) && !v.includes("..")
+const accountId = (v: unknown) => typeof v === "string" && /^[\w-]{1,128}$/.test(v)
+function permitted(c: Data, name: string, model?: string) {
+  const p = c.providers[name]
+  if (!p) return false
+  const type = p.type ?? name
+  const paid = p.cost ? p.cost === "paid" : ["openai_compatible", "workers_ai"].includes(type) ||
+    (type === "openrouter" && !p.model?.endsWith(":free"))
+  const paidOverride = type === "openrouter" && model && model !== p.model && !model.endsWith(":free")
+  return (!paid && !paidOverride) || (c.allow_paid_fallback && !p.included_only)
+}
+
 function validate(c: Data) {
   JSON.stringify(c, (k, v) => {
     if (k === "api_key_env" && typeof v === "string" && /^[A-Za-z_]\w*$/.test(v)) return v
@@ -77,7 +90,7 @@ function validate(c: Data) {
   for (const [name, p] of Object.entries<Data>(c.providers)) {
     valid(
       safe(name) &&
-        ["codex", "claude", "grok", "gemini_cli", "openrouter", "ollama", "openai_compatible"].includes(p.type ?? name) &&
+        ["codex", "claude", "grok", "gemini_cli", "ollama", ...apiProviders].includes(p.type ?? name) &&
         ["included", "free", "paid"].includes(p.cost ?? "included") &&
         Number.isInteger(p.priority ?? 0) &&
         (Number.isInteger(p.fallback_order) || (strings(p.fallback_order ?? []) &&
@@ -87,6 +100,10 @@ function validate(c: Data) {
     )
     valid(typeof (p.included_only ?? true) === "boolean")
     if ((p.type ?? name) === "openai_compatible") valid(!!p.options?.base_url)
+    if (["workers_ai", "model_server"].includes(p.type ?? name)) {
+      valid(modelId(p.model))
+      if (p.options?.timeout !== undefined) valid(Number.isFinite(p.options.timeout) && p.options.timeout > 0)
+    }
     if (p.options?.base_url !== undefined) {
       const url = new URL(p.options.base_url)
       valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash)
@@ -96,6 +113,7 @@ function validate(c: Data) {
     const chat = ["base_url", "api_key_env", "headers", "timeout"]
     const options: Data = {
       gemini_cli: [], ollama: chat, openrouter: chat, openai_compatible: chat,
+      workers_ai: ["timeout"], model_server: ["timeout"],
       codex: ["stream_json", "reasoning_effort", "service_tier", "sandbox"],
       claude: ["stream_json", "effort", "permission_mode"],
       grok: [],
@@ -143,6 +161,81 @@ function release(j: Data) {
   delete j.node_id
   if (j.status === "running") j.status = "waiting"
 }
+
+function modelState({ models, active_requests = 0 }: Data) {
+  valid(Array.isArray(models) && models.every(modelId))
+  valid(Number.isSafeInteger(active_requests) && active_requests >= 0)
+  return { models, active_requests }
+}
+
+function modelServer(d: Data, now: number, external: boolean) {
+  const { node_id, endpoint_url, backend, labels = [], max_concurrency = 1 } = d
+  valid(safe(node_id) && strings(labels) && positive(max_concurrency))
+  valid(["ollama", "vllm", "llamacpp", "openai_compatible"].includes(backend))
+  valid(typeof endpoint_url === "string" && /^https?:\/\/[^/]/i.test(endpoint_url) && !/[\\@?#\s\x00-\x1f\x7f]/.test(endpoint_url))
+  const url = new URL(endpoint_url)
+  valid(url.hostname && url.port !== "0" && !url.username && !url.password)
+  const state = modelState(d)
+  valid(!external || state.models.length)
+  return { node_id, role: "model_server", endpoint_url: endpoint_url.replace(/\/+$/, ""), backend, labels, max_concurrency, ...state,
+    providers: [], last_heartbeat: now, external }
+}
+
+function status(n: Data, now: number, ttl: number) {
+  if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
+  const age = n.external ? 0 : now - n.last_heartbeat
+  return age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online"
+}
+
+// Reserve before a worker contacts the server. The heartbeat may already count these requests.
+function modelPool(s: Data, now: number, ttl: number) {
+  const counts = new Map<string, number>()
+  const sinceHeartbeat = new Map<string, number>()
+  for (const [id, r] of Object.entries<Data>(s.reservations ?? {})) {
+    if (r.expires <= now) delete s.reservations[id]
+    else {
+      counts.set(r.server, (counts.get(r.server) ?? 0) + 1)
+      if (r.started >= s.nodes[r.server].last_heartbeat)
+        sinceHeartbeat.set(r.server, (sinceHeartbeat.get(r.server) ?? 0) + 1)
+    }
+  }
+  const active = (n: Data) => Math.max(n.active_requests + (sinceHeartbeat.get(n.node_id) ?? 0), counts.get(n.node_id) ?? 0)
+  const load = (n: Data) => active(n) / n.max_concurrency
+  const available = Object.values<Data>(s.nodes)
+    .filter(n => n.role === "model_server" && status(n, now, ttl) === "online" && load(n) < 1)
+    .sort((a, b) => load(a) - load(b) || (a.node_id < b.node_id ? -1 : 1))
+  return { active, select: (model: string, exclude: string[] = []) =>
+    available.find(n => n.models.includes(model) && !exclude.includes(n.node_id)) }
+}
+
+function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number) {
+  const { nodes, config: c } = s
+  if (path === "/api/nodes/model-release") {
+    const r = s.reservations?.[d.reservation_id]
+    if (!r || r.worker !== node.node_id) return fail(403)
+    if (d.failed) nodes[r.server].retry_at = now + 30
+    delete s.reservations[d.reservation_id]
+    return json({ ok: true })
+  }
+  const chat = path === "/api/nodes/workers-ai"
+  const type = chat ? "workers_ai" : "model_server"
+  if (!node.providers.some((p: string) => Object.hasOwn(c.providers, p) &&
+    (c.providers[p].type ?? p) === type && permitted(c, p))) return fail(403)
+  valid(modelId(d.model))
+  if (chat) {
+    valid(Array.isArray(d.messages) && d.messages.length)
+    return json({ ok: true })
+  }
+  valid(strings(d.exclude ?? []))
+  const n = modelPool(s, now, ttl).select(d.model, d.exclude ?? [])
+  if (!n) return json({ server: null })
+  const reservation_id = crypto.randomUUID()
+  s.reservations ??= {}
+  s.reservations[reservation_id] = { server: n.node_id, worker: node.node_id, started: now, expires: now + 180 }
+  const { node_id, endpoint_url, backend } = n
+  return json({ server: { node_id, endpoint_url, backend }, reservation_id })
+}
+
 export class Fleet {
   constructor(
     private sql: SqlStorage,
@@ -173,12 +266,8 @@ export class Fleet {
       }
   }
 
-  private flush(s: Data) {
-    this.restore(s)
-    this.flushed = Date.now() / 1000
-  }
-
   private flushedOk() {
+    this.flushed = Date.now() / 1000
     this.live.clear()
     this.liveJobs.clear()
     this.flushPending = false
@@ -191,6 +280,52 @@ export class Fleet {
   private put(id: string, value: unknown) {
     this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
   }
+  private aiCredentials() {
+    const { account_id, token } = this.get("workers_ai") ?? {
+      account_id: this.env.CLOUDFLARE_ACCOUNT_ID, token: this.env.CLOUDFLARE_API_TOKEN,
+    }
+    return accountId(account_id) && token ? { account_id, token } : null
+  }
+
+  private workersAISettings(s: Data, path: string, method: string, d: Data) {
+    if (method === "GET" && path === "/api/workers-ai/status") {
+      const ai = this.aiCredentials()
+      return json({ connected: !!ai, account_id: ai?.account_id ?? "", token_masked: ai ? "****" : null })
+    }
+    valid(method === "POST")
+    if (path === "/api/workers-ai/connect") {
+      const account_id = d.account_id.trim(), token = d.token.trim()
+      valid(accountId(account_id) && token && !/\p{C}/u.test(token))
+      this.put("workers_ai", { account_id, token })
+    } else {
+      valid(path === "/api/workers-ai/disconnect")
+      this.put("workers_ai", null)
+    }
+    s.config_version++
+    return json({ ok: true })
+  }
+
+  // Called after worker authorization, outside the fleet storage transaction.
+  async workersAI({ model, messages }: Data) {
+    const ai = this.aiCredentials()
+    if (!ai) return fail(503)
+    const url = "https://api.cloudflare.com/client/v4/accounts/" + ai.account_id + "/ai/v1/chat/completions"
+    try {
+      const response = await fetch(url, {
+        method: "POST", redirect: "error",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + ai.token },
+        body: JSON.stringify({ model, messages }),
+      })
+      if (!response.ok) return fail(response.status)
+      const result = await response.json<Data>()
+      const message = result.choices?.[0]?.message
+      if (typeof message?.content !== "string" || JSON.stringify(message).includes(ai.token)) return fail(502)
+      return json({ choices: [{ message }] })
+    } catch {
+      return fail(502)
+    }
+  }
+
   async openrouter(url: URL, request: Request, admin: boolean) {
     const action = url.pathname.slice("/api/openrouter/".length)
     const get = request.method === "GET"
@@ -466,14 +601,14 @@ export class Fleet {
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data) {
     const { before, s } = this.read()
     this.restore(s)
-    const loaded = JSON.stringify(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
     const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
     if (heartbeat && response?.ok) {
       const now = Date.now() / 1000
       const name = url.pathname.split("/")[3]
       const n = s.nodes[name]
-      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics,
+        models: n.models, active_requests: n.active_requests })
       for (const queue of Object.values<Data>(s.queues ?? {}))
         for (const j of Object.values<Data>(queue))
           if (j.lease_id && j.node_id === name && j.status === "running")
@@ -482,7 +617,7 @@ export class Fleet {
       if (now - this.flushed < 60) return response
     }
     const flushing = this.flushPending
-    if (flushing) this.flush(s)
+    // Liveness was restored before dispatch. Applying it again would undo a re-registration.
     const after = JSON.stringify(s)
     if (response?.ok && (before !== after || flushing)) {
       try {
@@ -493,7 +628,7 @@ export class Fleet {
         if (method !== "GET" && !heartbeat) throw e
         console.error("state write skipped", String(e))
       }
-    } else if (flushing) this.flushedOk()
+    }
     return response
   }
 
@@ -523,11 +658,17 @@ export class Fleet {
     const entry = tokens[token.split(".")[0]]
     const register = path === "/api/nodes/register"
     const githubToken = path === "/api/nodes/github-token" && method === "GET"
-    if (githubToken || worker || register || (!admin && path === "/api/config" && method === "GET")) {
+    const modelRequest = method === "POST" &&
+      ["/api/nodes/model-route", "/api/nodes/model-release", "/api/nodes/workers-ai"].includes(path)
+    const config = !admin && path === "/api/config" && method === "GET"
+    if (githubToken || modelRequest || worker || register || config) {
       if (!entry?.hash || !equal(digest, entry.hash)) return fail(401)
-      if (githubToken) {
-        const node = nodes[entry.node_id]
-        if (!entry.node_id || !node || node.revoked || now - node.last_heartbeat >= ttl) return fail(403)
+      const node = nodes[entry.node_id]
+      if (config && (entry.role === "model_server" || node?.role === "model_server")) return fail(403)
+      if (githubToken || modelRequest) {
+        if (!entry.node_id || !node || node.role === "model_server" || node.revoked || now - node.last_heartbeat >= ttl)
+          return fail(403)
+        if (modelRequest) return serveModel(s, node, path, d, now, ttl)
         const token = this.get("github")?.token
         return token ? json({ token }) : Response.json({ error: "GitHub is not connected" }, { status: 404 })
       }
@@ -537,6 +678,7 @@ export class Fleet {
       )
         return fail(403)
     } else if (!admin) return fail(401)
+    if (path.startsWith("/api/workers-ai/")) return this.workersAISettings(s, path, method, d)
     const { projects, queues } = s
     const pid = url.searchParams.get("project") || d.project || "default"
     if (path === "/api/projects" && method === "POST") {
@@ -570,10 +712,11 @@ export class Fleet {
         s.config = d.config ?? d
         s.config_version++
       }
-      return json({ config: s.config, config_version: s.config_version })
+      return json({ config: s.config, config_version: s.config_version, workers_ai_connected: !!this.aiCredentials() })
     }
     if (method === "GET" && ["/api/state", "/api/nodes"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
+      const models = modelPool(s, now, ttl)
       const listing: Data[] = Object.values<Data>(nodes).map((n) => {
         const age = now - n.last_heartbeat
         for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
@@ -583,7 +726,9 @@ export class Fleet {
           }
         return {
           ...n,
-          status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
+          role: n.role ?? "worker",
+          status: status(n, now, ttl),
+          active_requests: n.role === "model_server" ? models.active(n) : undefined,
           active_leases: running
             .filter((j) => j.node_id === n.node_id)
             .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
@@ -605,7 +750,7 @@ export class Fleet {
         provider_metrics,
         max_jobs:
           legacy.max_jobs +
-          listing.reduce((a, n) => a + (n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
+          listing.reduce((a, n) => a + (n.role === "worker" && n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
         jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) => rest)],
       })
     }
@@ -632,12 +777,18 @@ export class Fleet {
       if (["pause", "resume"].includes(d.action)) s.paused = d.action === "pause"
       return json({ ok: true })
     }
+    if (path === "/api/nodes/model-server") {
+      const n = modelServer(d, now, true)
+      if (nodes[n.node_id] && !nodes[n.node_id].revoked) return fail(409)
+      nodes[n.node_id] = n
+      return json({ ok: true })
+    }
     if (path === "/api/nodes/container") {
       const { name, max_concurrency = 1, labels = [], providers = ["openrouter"] } = d
       valid(safe(name) && positive(max_concurrency) && strings(labels) && strings(providers) && providers.length)
-      valid(providers.every((p: string) => safe(p) && ["openrouter", "openai_compatible"].includes(c.providers[p]?.type ?? p)))
+      valid(providers.every((p: string) => safe(p) && apiProviders.includes(c.providers[p]?.type ?? p)))
       if (nodes[name]) return fail(409)
-      const node = nodes[name] = { node_id: name, managed: true, kind: "container", max_concurrency,
+      const node = nodes[name] = { node_id: name, role: "worker", managed: true, kind: "container", max_concurrency,
         labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
       if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
         hint: "Enable the FOREMAN_CONTAINER binding in Cloudflare to launch this worker." })
@@ -645,7 +796,8 @@ export class Fleet {
       return json({ node, status: "starting" })
     }
     if (path === "/api/nodes/tokens") {
-      tokens[d.tid] = { hash: d.hash }
+      valid(d.role === undefined || ["worker", "model_server"].includes(d.role))
+      tokens[d.tid] = { hash: d.hash, role: d.role }
       const base =
         url.origin +
         (url.searchParams.has("project")
@@ -654,13 +806,16 @@ export class Fleet {
       return json({
         token_id: d.tid,
         token: d.value,
-        join_command: "agent-foreman worker --control-plane '" + base + "' --token " + d.value + " --execute",
+        control_plane: base,
+        join_command: d.role === "model_server" ? undefined :
+          "agent-foreman worker --control-plane '" + base + "' --token " + d.value + " --execute",
       })
     }
     if (path === "/api/tasks/submit") {
       valid(strings(d.labels ?? []) && (!d.provider || Object.hasOwn(c.providers, d.provider)))
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
+      if (d.model != null) valid(d.provider && modelId(d.model) && permitted(c, d.provider, d.model))
       const task_ids: string[] = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind }]) {
         const {
@@ -701,6 +856,7 @@ export class Fleet {
           events: [],
           labels: d.labels ?? [],
           provider: d.provider,
+          requested_model: d.model,
           repo, depends_on: [...depends_on], project: pid,
         }
         task_ids.push(id)
@@ -713,6 +869,8 @@ export class Fleet {
       const id = revoke[1]
       valid(Object.hasOwn(nodes, id))
       nodes[id].revoked = true
+      for (const [k, r] of Object.entries<Data>(s.reservations ?? {}))
+        if (r.worker === id || r.server === id) delete s.reservations[k]
       for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
       for (const j of running) if (j.node_id === id) release(j)
       return json({ ok: true })
@@ -723,6 +881,16 @@ export class Fleet {
     }
     if (register) {
       if (nodes[name] && !entry.node_id && !nodes[name].revoked) return fail(409)
+      const { role = "worker" } = d
+      valid(["worker", "model_server"].includes(role))
+      if ((entry.role && entry.role !== role) || (entry.node_id && (nodes[name].role ?? "worker") !== role))
+        return fail(403)
+      entry.node_id = name
+      entry.role = role
+      if (role === "model_server") {
+        nodes[name] = modelServer(d, now, false)
+        return json({ ok: true, config_version: s.config_version })
+      }
       const {
         hostname,
         version,
@@ -733,9 +901,9 @@ export class Fleet {
         provider_metrics = {},
       } = d
       valid(strings(providers) && strings(labels) && positive(max_concurrency))
-      entry.node_id = name
       nodes[name] = {
         node_id: name,
+        role,
         managed: nodes[name]?.managed, kind: nodes[name]?.kind,
         hostname,
         version,
@@ -750,6 +918,12 @@ export class Fleet {
     }
     if (!worker) return null
     const n = nodes[name]
+    if (n.role === "model_server") {
+      if (worker[2] === "claim") return json({ task: null })
+      if (worker[2] !== "heartbeat") return fail(403)
+      Object.assign(n, modelState({ ...n, ...d }), { last_heartbeat: now })
+      return json({ ok: true, config_version: s.config_version, paused: s.paused, revoked: false, ttl, lease_ids: [] })
+    }
     n.last_heartbeat = now
     if (d.provider_metrics) n.provider_metrics = d.provider_metrics
     const own = running.filter((j) => j.node_id === name)
@@ -769,6 +943,7 @@ export class Fleet {
       })
     }
     if (worker[2] === "claim") {
+      const models = modelPool(s, now, ttl)
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       if (!s.paused && own.length < n.max_concurrency)
@@ -797,11 +972,10 @@ export class Fleet {
             }
           }
           if (!pool.some((name) => {
-            const p = c.providers[name], type = p.type ?? name
-            const paid = p.cost ? p.cost === "paid" : type === "openai_compatible" ||
-              (type === "openrouter" && !p.model?.endsWith(":free"))
-            return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
-              n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
+            const p = c.providers[name]
+            return permitted(c, name, j.requested_model) && n.providers.includes(name) &&
+              !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0) &&
+              ((p.type ?? name) !== "model_server" || models.select(j.requested_model ?? p.model))
           }))
             continue
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }

@@ -24,6 +24,7 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
 #metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
+#taskModel,#providerModel,#workersAi input{flex:1;min-width:min(260px,100%)}
 .caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 #projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}
 #submit .row+.row{margin-top:10px}
@@ -90,7 +91,10 @@ button:disabled{opacity:.55;cursor:default}
 <datalist id="taskIds"></datalist>
 <label><input type="checkbox" id="serial"> Run JSON tasks in order</label></div>
 <div class="row"><select aria-label="Type of work" id="kind"><option value="code">Code change</option><option value="research">Research memo</option><option value="plan">Plan</option></select>
-<small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div></article></section>
+<select id="taskProvider" aria-label="Task provider"><option value="">Automatic routing</option></select>
+<input hidden id="taskModel" aria-label="Task model" list="taskModels" placeholder="Model ID"><datalist id="taskModels"></datalist>
+<small id="target">Current checkout</small><button id="send" class="primary">Queue work</button></div>
+<small hidden id="paidHint">Enable Allow paid fallback in Settings and choose a provider that permits paid usage.</small></article></section>
 <article id="inbox" hidden>
 <div class="row"><div class="row" id="reviewTabs" role="group" aria-label="Review status">
 <button data-view="ready" data-icon="inbox" aria-pressed="true">Ready <span class="badge" id="readyCount"></span></button>
@@ -124,12 +128,19 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="review"><article><button id="pulls">Inspect pull requests</button><div id="prs"></div></article></section>
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
+<button id="addServer">Add Model Server</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
 <article><h2>Provider sign-in</h2><div class="row"><button id="orLogin">Sign in with OpenRouter</button>
 <span id="orStatus"></span><button hidden id="orDisconnect">Disconnect</button></div>
 <p>Use the official CLIs on persistent machines · <code>codex login</code> · <code>claude login</code> · <code>gemini</code></p></article>
+<article><h2>Cloudflare Workers AI</h2>
+<form class="row" id="workersAi">
+<input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}" aria-label="Cloudflare Account ID" placeholder="Cloudflare Account ID">
+<input required id="aiToken" type="password" autocomplete="off" aria-label="Workers AI API token" placeholder="API token">
+<button>Connect</button><span role="status" id="aiStatus"></span><button type="button" hidden id="aiDisconnect">Disconnect</button></form>
+<small>Serverless inference. Add the Workers AI preset below, choose a model and enable Allow paid fallback to use it.</small></article>
 <article><h2>GitHub</h2><p id="connection"></p><div class="row"><button id="oauth" hidden>Sign in with GitHub</button><button id="logout">Sign out</button>
 <input id="pat" type="password" autocomplete="off" placeholder="Personal access token"><button id="connect">Connect</button><button id="disconnect">Disconnect</button>
 <select id="repo"><option value="">Current checkout</option></select></div></article>
@@ -144,11 +155,31 @@ button:disabled{opacity:.55;cursor:default}
 <label><input type="checkbox" id="paid"> Allow paid fallback</label>
 <label><input type="checkbox" id="autoPr"> Auto-open GitHub PRs (auto_pr)</label></div>
 <p>Add provider preset</p><div class="row" id="presets"></div>
+<h3>Default model by provider</h3>
+<div class="row"><select id="modelProvider" aria-label="Provider to configure"></select>
+<input id="providerModel" aria-label="Default model" list="providerModels" placeholder="CLI default or custom model ID"><datalist id="providerModels"></datalist></div>
+<small>Pick a model or type a custom ID. The Model Server Nodes preset routes to an available server offering that model.</small>
 <details id="advanced"><summary>Advanced JSON</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">Save settings</button> <small id="saved"></small></p></article></section>
 </div></div>
 <dialog id="modal"><h2>Add Machine</h2>Install agent-foreman, open your repository and sign in with <pre>codex login</pre>or<pre>claude auth login</pre>
-Run this once-only secret command in that checkout. Keep it private.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
+Use Copy command to include the private token. Run the command once in that checkout.<pre id="command"></pre><button id="copy">Copy command</button> <button id="close">Done</button></dialog>
+<dialog id="serverDialog"><h2>Add Model Server</h2>
+<form id="serverForm">
+<label>Setup<select id="serverMode"><option>CLI</option><option>Docker</option><option value="external">External URL</option></select></label>
+<small id="serverNote"></small>
+<label>Node ID<input required id="serverId" placeholder="gpu-1" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
+<label>Backend<select id="backend"><option value="ollama">Ollama</option><option value="vllm">vLLM</option>
+<option value="llamacpp">llama.cpp</option><option value="openai_compatible">OpenAI-compatible</option></select></label>
+<label>Endpoint URL reachable by workers<input required type="url" id="endpoint" placeholder="http://gpu.example.org:11434"></label>
+<label id="externalModels">Models<input id="models" required placeholder="qwen2.5-coder:7b, llama3"></label>
+<label>Max concurrency<input required id="serverCapacity" min="1" type="number" value="1"></label>
+<label>Labels<input id="serverLabels" placeholder="gpu, local"></label>
+<div class="row"><button class="primary" id="serverAction"></button><button type="button" onclick="this.closest('dialog').close()">Cancel</button></div></form>
+<div hidden id="serverPreset"><p>Run this command in Bash. Copy the private node token separately and paste it at the hidden prompt.</p>
+<pre id="serverCommand"></pre>
+<div class="row"><button id="copyPreset">Copy command</button><button id="copyToken">Copy node token</button>
+<button onclick="this.closest('dialog').close()">Done</button></div></div></dialog>
 <dialog id="newProject"><h2>New Project</h2><form id="projectForm">
 <label>Name<input id="projectName" required></label><label>Project ID<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
 <label>Repositories · primary first<input id="repos" required placeholder="owner/api, owner/web"></label>
@@ -247,7 +278,7 @@ async function inspect(id){
     $('reviewStatus').hidden=false
     $('reviewStatus').dataset.status=view
     $('reviewStatus').textContent=view==='trash'?'From '+(j.review.cleared?'Cleared':'Ready'):statusText(j)
-    $('reviewMeta').textContent=[j.node_id||j.stream,j.result_provider||j.provider,j.model].filter(Boolean).join(' · ')
+    $('reviewMeta').textContent=[j.node_id||j.stream,j.result_provider||j.provider,j.model||j.requested_model].filter(Boolean).join(' · ')
     $('reviewMeta').hidden=!$('reviewMeta').textContent
     selectionChanged()
   }
@@ -589,7 +620,7 @@ $('projectForm').onsubmit=async e=>{
 }
 $('container').onclick=async()=>{
   const {config}=await api('config')
-  const names=Object.keys(config.providers).filter(n=>['openrouter','openai_compatible'].includes(config.providers[n].type||n))
+  const names=Object.keys(config.providers).filter(n=>['openrouter','openai_compatible','workers_ai','model_server'].includes(config.providers[n].type||n))
   $('apiProviders').replaceChildren(...names.map(n=>new Option(n,n)))
   $('cloudProviders').value=names[0]||'openrouter'
   $('cloud').showModal()
@@ -602,6 +633,73 @@ $('cloudForm').onsubmit=async e=>{
   $('hint').textContent=result.hint||'Starting '+result.node.node_id
   refresh()
 }
+function copyButton(id,text){
+  const button=$(id), label=button.textContent
+  button.onclick=async()=>{
+    await navigator.clipboard.writeText(text)
+    button.textContent='Copied'
+    setTimeout(()=>button.textContent=label,1500)
+  }
+}
+$('addServer').onclick=()=>{
+  $('serverForm').reset()
+  $('serverMode').onchange()
+  $('serverDialog').showModal()
+}
+$('serverMode').onchange=()=>{
+  const mode=$('serverMode').value, external=mode==='external'
+  $('externalModels').hidden=$('models').disabled=!external
+  $('serverAction').textContent=external?'Register external URL':'Create '+mode+' preset'
+  $('serverNote').textContent=external?'List the models served at this URL, separated by commas. Workers connect directly.':
+    'Start the backend first. The reporting agent discovers its models and sends heartbeats. Workers connect directly.'
+}
+const quote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'"
+$('serverForm').onsubmit=async e=>{
+  e.preventDefault()
+  $('serverDialog').querySelector('.minus')?.remove()
+  const endpoint=new URL($('endpoint').value), mode=$('serverMode').value
+  if(!['http:','https:'].includes(endpoint.protocol)||/[@?#]/.test(endpoint.href)||endpoint.port==='0')
+    throw Error('Use an HTTP or HTTPS URL without credentials, query or fragment.')
+  const node={node_id:$('serverId').value,backend:$('backend').value,endpoint_url:endpoint.href,
+    max_concurrency:Number($('serverCapacity').value),labels:list($('serverLabels').value)}
+  if(mode==='external'){
+    await api('nodes/model-server',{...node,models:list($('models').value)})
+    $('serverDialog').close()
+    return refresh()
+  }
+  const {control_plane,token}=await api('nodes/tokens',{role:'model_server'})
+  if(!$('serverDialog').open)return
+  const command=mode==='CLI'?'agent-foreman model-server':
+    'docker run --rm -e FOREMAN_NODE_TOKEN python:3.12-slim sh -c '+
+    quote('pip install -q https://github.com/blasto333/agent-foreman/archive/refs/heads/main.zip && exec agent-foreman model-server "$@"')+' sh'
+  $('serverCommand').textContent="(read -rsp 'Node token: ' FOREMAN_NODE_TOKEN && export FOREMAN_NODE_TOKEN && "+
+    command+' --control-plane '+quote(control_plane)+' --node-id '+quote(node.node_id)+' --backend '+node.backend+
+    ' --endpoint-url '+quote(node.endpoint_url)+' --max-concurrency '+node.max_concurrency+' --labels='+quote(node.labels.join(','))+')'
+  copyButton('copyPreset',$('serverCommand').textContent)
+  copyButton('copyToken',token)
+  $('serverForm').hidden=true
+  $('serverPreset').hidden=false
+}
+$('serverDialog').onclose=()=>{
+  $('serverForm').hidden=false
+  $('serverPreset').hidden=true
+  $('copyToken').onclick=null
+  $('serverDialog').querySelector('.minus')?.remove()
+}
+async function aiStatus(){
+  const status=await api('workers-ai/status')
+  $('accountId').value=status.account_id||''
+  $('aiStatus').textContent=status.connected?'Connected · ****':'Disconnected'
+  $('aiDisconnect').hidden=!status.connected
+}
+$('workersAi').onsubmit=async e=>{
+  e.preventDefault()
+  const token=$('aiToken').value
+  $('aiToken').value=''
+  await api('workers-ai/connect',{account_id:$('accountId').value.trim(),token})
+  await aiStatus()
+}
+$('aiDisconnect').onclick=async()=>{await api('workers-ai/disconnect',{});await aiStatus()}
 $('orLogin').onclick=async()=>location.assign((await api('openrouter/oauth/start?json')).url)
 $('orDisconnect').onclick=async()=>{await api('openrouter/disconnect',{});settings()}
 $('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST'});sessionStorage.removeItem('foreman');location.reload()}
@@ -626,6 +724,7 @@ async function start(){
   if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
   showRepo()
   $('spec').value=current.tasks_url||''
+  if(token||(await api('auth/me')).authenticated)taskProviders((await api('config')).config)
   if(location.hash==='#settings')$('nav').lastElementChild.click()
 }
 async function refresh(){
@@ -638,18 +737,37 @@ async function refresh(){
   reviewJobs=s.jobs.filter(j=>j.review)
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
+  const models=[...new Set(s.nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models))]
+  if(JSON.stringify(serverModels)!==JSON.stringify(models)){
+    serverModels=models
+    if(taskConfig)modelChoices('taskModels',$('taskProvider').value,taskConfig)
+    if(cfg)modelChoices('providerModels',$('modelProvider').value,cfg)
+  }
   if(page===4){
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')
-      add(a,'strong',n.node_id+' · '+n.status)
-      add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
-      const leases=n.active_leases.map(l=>{
-        const path=(l.project||'default')+'/'+l.task_id
-        return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
-      })
-      add(a,'p',[leases.length+'/'+n.max_concurrency+' active',...leases].join(' · '))
-      if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{if(confirm('Release jobs and revoke this machine?')){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
+      const head=add(a,'div',''), server=n.role==='model_server'
+      head.className='row'
+      add(head,'strong',n.node_id+' · '+n.status+(n.revoked?' · revoked':''))
+      add(head,'span',server?'Model Server':'Worker').className='badge'
+      if(server){
+        add(a,'p',[n.backend,n.external&&'External URL',...n.labels].filter(Boolean).join(' · '))
+        add(a,'p',n.models.join(', ')||'No models advertised')
+        add(a,'p',n.active_requests+'/'+n.max_concurrency+' active requests')
+      }else{
+        add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
+        const leases=n.active_leases.map(l=>{
+          const path=(l.project||'default')+'/'+l.task_id
+          return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
+        })
+        add(a,'p',[leases.length+'/'+n.max_concurrency+' active',...leases].join(' · '))
+      }
+      if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{
+        if(confirm(server?'Stop routing requests to this server?':'Release jobs and revoke this machine?')){
+          await api('nodes/'+n.node_id+'/revoke',{});refresh()
+        }
+      }
     }
   }
   if(page===3){
@@ -719,6 +837,10 @@ $('send').onclick=async()=>{
     if(body.depends_on!==undefined&&!Array.isArray(body.depends_on))throw Error('Expected an array of task IDs in depends_on.')
     body.depends_on=[...new Set([...(body.depends_on||[]),...ids])]
   }
+  if($('taskProvider').value){
+    body.provider=$('taskProvider').value
+    if($('taskModel').value.trim())body.model=$('taskModel').value.trim()
+  }
   if($('serial').checked){
     if(!body.tasks)throw Error('Paste a JSON task array to run tasks in order.')
     body.serial=true
@@ -728,27 +850,91 @@ $('send').onclick=async()=>{
   $('serial').checked=false
   refresh()
 }
-$('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{})).join_command;$('modal').showModal()}
-$('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
+$('join').onclick=async()=>{
+  const {join_command,token}=await api('nodes/tokens',{role:'worker'})
+  $('command').textContent=join_command.replace(token,'****')
+  copyButton('copy',join_command)
+  $('modal').showModal()
+}
 $('close').onclick=()=>$('modal').close()
-$('modal').onclose=()=>$('command').textContent=''
+$('modal').onclose=()=>{$('command').textContent='';$('copy').onclick=null}
+const workersModels=['@cf/qwen/qwen2.5-coder-32b-instruct','@cf/meta/llama-3.3-70b-instruct-fp8-fast']
 const presets=[
   ['Codex CLI','codex',{options:{stream_json:true}}],
   ['Claude Code CLI','claude',{options:{stream_json:true}}],
   ['Gemini CLI','gemini_cli',{}],
+  ['Grok CLI','grok',{}],
+  ['Cloudflare Workers AI','workers_ai',{model:workersModels[0]}],
+  ['Model Server Nodes','model_server',{model:'qwen2.5-coder:7b'}],
   ['OpenRouter Free','openrouter_free',{type:'openrouter',model:'qwen/qwen3-coder:free',options:{api_key_env:'OPENROUTER_API_KEY'}}],
   ['OpenRouter Paid','openrouter_paid',{type:'openrouter',model:'openai/gpt-4o-mini',options:{api_key_env:'OPENROUTER_API_KEY'}}],
   ['Ollama Local','ollama',{model:'qwen2.5-coder:7b'}],
   ['OpenAI-Compatible','openai_compatible',{model:'gpt-4o-mini',options:{base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}}]
 ]
+let taskConfig, serverModels=[]
+function providerOptions(config){
+  return Object.keys(config.providers).map(name=>{
+    const label=presets.find(([,id])=>id===name)?.[0]||name
+    return new Option(label,name)
+  })
+}
+function modelChoices(id,name,config){
+  const p=config.providers[name]
+  if(!p)return
+  const type=p.type||name
+  const choices=type==='workers_ai'?workersModels:type==='model_server'?serverModels:
+    presets.filter(([,key,s])=>(s.type||key)===type).map(([,,s])=>s.model)
+  const models=new Set([p.model,...choices].filter(Boolean))
+  $(id).replaceChildren(...Array.from(models,m=>new Option(m,m)))
+}
+function taskProviders(config){
+  taskConfig=config
+  const select=$('taskProvider'), name=select.value
+  select.replaceChildren(new Option('Automatic routing',''),...providerOptions(config))
+  if(Object.hasOwn(config.providers,name))select.value=name
+  select.onchange()
+}
+$('taskProvider').onchange=()=>{
+  const name=$('taskProvider').value, input=$('taskModel')
+  input.hidden=!name
+  input.value=''
+  input.placeholder=taskConfig.providers[name]?.model||'Default or custom model ID'
+  modelChoices('taskModels',name,taskConfig)
+  input.oninput()
+}
+$('taskModel').oninput=()=>{
+  const name=$('taskProvider').value, p=taskConfig.providers[name], type=p?.type||name
+  const model=$('taskModel').value.trim()
+  const paid=p?.cost?p.cost==='paid':['workers_ai','openai_compatible'].includes(type)||
+    (type==='openrouter'&&!p.model?.endsWith(':free'))
+  const override=type==='openrouter'&&model&&model!==p.model&&!model.endsWith(':free')
+  $('send').disabled=(paid||override)&&(!taskConfig.allow_paid_fallback||p.included_only)
+  $('paidHint').hidden=!$('send').disabled
+}
+$('modelProvider').onchange=()=>{
+  const name=$('modelProvider').value
+  $('providerModel').value=cfg.providers[name].model||''
+  modelChoices('providerModels',name,cfg)
+}
+$('providerModel').oninput=()=>{
+  if($('advanced').open)cfg=JSON.parse($('json').value)
+  const p=cfg.providers[$('modelProvider').value], value=$('providerModel').value.trim()
+  if(value)p.model=value
+  else delete p.model
+  $('json').value=JSON.stringify(cfg,null,2)
+}
 for(const [label,name,spec] of presets){
   add($('presets'),'button',label).onclick=()=>{
     if($('advanced').open)cfg=JSON.parse($('json').value)
     if(!cfg.providers[name]){
       cfg.providers[name]=structuredClone(spec)
+      if(name==='model_server'&&serverModels.length)cfg.providers[name].model=serverModels[0]
       $('preferred').add(new Option(name,name))
       if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(name)
     }
+    $('modelProvider').replaceChildren(...providerOptions(cfg))
+    $('modelProvider').value=name
+    $('modelProvider').onchange()
     $('json').value=JSON.stringify(cfg,null,2)
     $('saved').textContent=name+' configured · Save settings to apply'
   }
@@ -776,6 +962,10 @@ async function settings(){
   $('preferred').replaceChildren(new Option('All providers',''))
   for(const name in cfg.providers)$('preferred').add(new Option(name,name))
   $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
+  const selectedProvider=$('modelProvider').value||$('preferred').value
+  $('modelProvider').replaceChildren(...providerOptions(cfg))
+  if(Object.hasOwn(cfg.providers,selectedProvider))$('modelProvider').value=selectedProvider
+  $('modelProvider').onchange()
   $('autoPr').checked=!!cfg.coordinator?.auto_pr
   $('paid').checked=!!cfg.allow_paid_fallback
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
@@ -783,6 +973,7 @@ async function settings(){
   $('orStatus').textContent=status.connected?'Connected · '+status.key_masked:''
   $('orLogin').hidden=status.connected
   $('orDisconnect').hidden=!status.connected
+  await aiStatus()
   const g=await api('github/status')
   $('connection').textContent=g.connected?g.login+' · '+g.token_masked:'Disconnected'
   $('oauth').hidden=!g.oauth_configured
@@ -801,7 +992,8 @@ $('save').onclick=async()=>{
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   }
-  await api('config',cfg,'PUT');settings()
+  taskProviders((await api('config',cfg,'PUT')).config)
+  settings()
 }
 $('connect').onclick=async()=>{const token=$('pat').value;$('pat').value='';await api('github/connect',{token});settings()}
 $('disconnect').onclick=async()=>{await api('github/disconnect',{});repo=localStorage[repoKey]=current?.primary_repo||'';showRepo();settings()}
