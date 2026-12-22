@@ -11,6 +11,7 @@ import re
 import secrets
 import shlex
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -22,7 +23,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, auth as browser_auth, events, reviews
+from . import USER_AGENT, __version__, auth as browser_auth, events, reviews, worker_updates
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import tier_models
 from .human import now as timestamp
@@ -280,7 +281,7 @@ class Fleet:
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
-            ("/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
+            ("/api/updates/status", "/auth/github/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
@@ -422,6 +423,10 @@ class Fleet:
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
         running = [j for j in all_jobs if j["status"] == "running"]
+        if path.startswith("/api/updates/"):
+            if method == "GET" and path == "/api/updates/policy" and "worker_id" in parse_qs(query):
+                data = {"worker_id": parse_qs(query)["worker_id"][0]}
+            return worker_updates.api(s, running, now, method, path, data)
         paused = (self.root / "STOP").exists()
         if path == "/api/config" and method in ("GET", "PUT"):
             if method == "PUT":
@@ -634,6 +639,13 @@ class Fleet:
             }
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
+            if nodes.get(node_id, {}).get("revoked"):
+                updates = s.get("worker_updates", {})
+                updates.get("workers", {}).pop(node_id, None)
+                updates.get("overrides", {}).pop(node_id, None)
+            for key in ("installed_versions", "worker_classes", "healthy", "update_result"):
+                if key in nodes.get(node_id, {}) and not nodes[node_id].get("revoked"):
+                    node[key] = nodes[node_id][key]
             nodes[node_id] = dict(node, node_id=node_id, last_heartbeat=now)
             return {"ok": True, "config_version": s["config_version"]}
         if not worker:
@@ -655,8 +667,11 @@ class Fleet:
                 "revoked": False,
                 "lease_ids": [j["lease_id"] for j in own],
                 "ttl": self.ttl,
+                **worker_updates.run(s, running, now, "heartbeat", data, node_id),
             }
         if worker[2] == "claim":
+            if worker_updates.blocked(s, node_id):
+                return {"task": None}
             if not paused and len(own) < node.get("max_concurrency", 1):
                 router = TaskRouter(QueueConfig.from_dict(s["config"]))
                 active = Counter(j.get("project", "default") for j in running)
@@ -765,8 +780,31 @@ def task_from(j):
     return Task(**fields)
 
 
+class UpdateAdapter:
+    """Local executable protocol. Inventory returns heartbeat JSON. Apply is idempotent by directive ID."""
+
+    def __init__(self, path):
+        self.path = str(Path(path).resolve())
+
+    def inventory(self):
+        output = subprocess.check_output([self.path, "inventory"], timeout=5)
+        data = json.loads(output)
+        worker_updates.versions(data["installed_versions"])
+        if "worker_classes" in data:
+            worker_updates.classes(data["worker_classes"])
+        return {k: data[k] for k in ("installed_versions", "worker_classes", "healthy") if k in data}
+
+    def apply(self, directive):
+        subprocess.run([self.path, "apply"], input=json.dumps(directive).encode(), check=True)
+
+
 class Worker:
-    def __init__(self, args):
+    def __init__(self, args, updater=None):
+        # Local adapters provide inventory() heartbeat fields and apply(directive).
+        # Never run installation commands supplied by a remote manifest.
+        path = getattr(args, "update_adapter", None)
+        self.updater = updater or (UpdateAdapter(path) if path else None)
+        self.update_result = None
         self.args = args
         url = urlsplit(args.control_plane)
         if url.scheme != "https" or not url.hostname or url.username or url.fragment:
@@ -900,10 +938,16 @@ class Worker:
             self.reload()
         metrics = merge_config(self.runner.router.metrics(), self.quota)
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
-        hb = self.api(
-            self.prefix + "heartbeat",
-            {"lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics},
-        )
+        payload = {"lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics}
+        if self.updater:
+            try:
+                payload.update(self.updater.inventory())
+            except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+                payload["healthy"] = False
+        if self.update_result:
+            payload["update_result"] = self.update_result
+        hb = self.api(self.prefix + "heartbeat", payload)
+        self.update_result = None
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:
                 cancel.set()
@@ -917,6 +961,15 @@ class Worker:
             else:
                 continue
             del self.active[lid]
+        if hb.get("draining"):
+            directive = hb.get("pending_update")
+            if directive and not self.active and self.updater:
+                try:
+                    self.updater.apply(directive)
+                    self.update_result = dict(id=directive["id"], status="applied")
+                except Exception:
+                    self.update_result = dict(id=directive["id"], status="failed", error="Installation failed")
+            return hb["ttl"]
         if hb["config_version"] != self.version:
             if self.active:
                 return hb["ttl"]

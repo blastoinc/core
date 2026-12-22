@@ -243,7 +243,10 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin && !oauthCallback && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return new Response(null, { status: 401 })
       const body = get ? {} : JSON.parse((await request.text()) || "{}")
-      if (!get) this.initialize()
+      if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
+        throw new TypeError()
+      const readOnly = get && path !== "/api/updates/status"
+      if (!readOnly) this.initialize()
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env))
@@ -276,8 +279,8 @@ export class ForemanState extends DurableObject<Env> {
           digest,
           path === "/api/state" ? this.snapshot(prefix) : {},
         )
-      // No schema, housekeeping or state writes on GET, including a cold start.
-      const res = get ? execute() : this.ctx.storage.transactionSync(execute)
+      // Worker status reads advance timers and may schedule the next batch.
+      const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
@@ -289,6 +292,9 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin) return new Response(null, { status: 401 })
       return this.legacy(prefix, path, get, post, body)
     } catch {
+      if (path.startsWith("/api/updates/"))
+        return Response.json({ ok: false, api_version: "1", error: {
+          code: "invalid_request", message: "Invalid request body" } }, { status: 400 })
       return Response.json({ error: "Invalid request or upstream failure" }, { status: 400 })
     }
   }

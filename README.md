@@ -81,6 +81,15 @@ Claims are atomic within a project. Heartbeats renew specific leases. Expired jo
 
 For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
 
+### Worker auto-updates
+
+Use **Machines → Worker Auto-Updates** to set the policy. The default is manual, one machine at a time. Supply versions with an authenticated `PUT /api/updates/policy`, for example `{"manifest":{"stable":{"core_agent":"1.2.0","codex_cli":"2.0.0"}}}`. Preview a rollout with `POST /api/updates/rollout` and `{"scope":"all","dry_run":true}`. In auto mode, heartbeats and `GET /api/updates/status` start eligible updates during the configured UTC window. Pinned targets require a manual rollout.
+
+To participate, run the worker with `--update-adapter /absolute/path/to/executable`. Supply a trusted local installer that supports two commands.
+
+- `inventory` prints JSON such as `{"installed_versions":{"core_agent":"1.1.0","codex_cli":"1.9.0"},"worker_classes":["regular","ai"],"healthy":true}`. Use `ai:<name>` for custom AI runtime adapters.
+- `apply` reads a JSON directive on stdin after running jobs finish. Handle both `update` and `rollback`, validate components and release metadata locally, and apply components in order. A null rollback target means the component was previously absent. Make retries with the same directive ID safe. Exit zero on success and nonzero on failure. The worker reports the result and checks the installation through subsequent inventory calls.
+
 ### Global settings and local overrides
 
 **Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use Advanced JSON for provider models, Codex `options.reasoning_effort`, Claude `options.effort`, routes, fallback, stream limits and coordinator settings. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:

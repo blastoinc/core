@@ -145,6 +145,14 @@ button:disabled{opacity:.55;cursor:default}
 <section hidden id="usage"><h2>AI Usage &amp; Load</h2><div id="metrics"></div></section>
 <section hidden id="machines"><article class="row"><strong>Worker Fleet</strong><button class="primary" id="join">Add Machine</button>
 <button id="container">Add Cloudflare Container Worker</button></article>
+<article><div class="row"><h2>Worker Auto-Updates</h2>
+<button id="workerCheck">Check updates</button><button id="workerRollout" class="primary">Roll out now</button></div>
+<form class="row" id="workerPolicy">
+<label>Mode <select id="workerMode"><option>manual</option><option>auto</option><option>pinned</option></select></label>
+<label>Channel <select id="workerChannel"><option>stable</option><option>beta</option><option>pinned</option></select></label>
+<label>Batch size <input id="workerBatch" type="number" min="1" required></label>
+<label><input id="workerRollback" type="checkbox"> Auto-rollback</label>
+<button>Save policy</button></form><div id="workerVersions"></div></article>
 <p id="hint" role="status"></p><div id="nodes"></div></section>
 <section hidden id="settings">
 <article class="row"><a href="/security">Auth &amp; Security</a><button id="logout">Sign out</button></article>
@@ -772,6 +780,43 @@ $('updateStart').onclick=async()=>{
   await watchUpdate()
 }
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
+let editingPolicy=false
+$('workerPolicy').oninput=()=>{editingPolicy=true}
+$('workerPolicy').onsubmit=async e=>{
+  e.preventDefault()
+  await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
+    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked},'PUT')
+  editingPolicy=false
+  await refresh()
+}
+async function workerAction(path,data={}){
+  await api('updates/'+path,data)
+  await refresh()
+}
+$('workerCheck').onclick=()=>workerAction('check')
+$('workerRollout').onclick=()=>workerAction('rollout',{scope:'all'})
+function showWorkerUpdates({policy,workers}){
+  if(!editingPolicy){
+    $('workerMode').value=policy.mode
+    $('workerChannel').value=policy.channel
+    $('workerBatch').value=policy.max_concurrent_updates
+    $('workerRollback').checked=policy.rollback_on_failure
+  }
+  $('workerVersions').replaceChildren()
+  for(const w of workers){
+    const row=add($('workerVersions'),'div','')
+    row.className='row'
+    add(row,'strong',w.worker_id)
+    add(row,'span',w.worker_classes.join(' + ')).className='badge'
+    add(row,'span',w.state+(w.deferred?' · deferred':w.queued?' · queued':'')).className='badge'
+    const names=Object.keys({...w.installed_versions,...w.target_versions})
+    add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'—')+' → '+(w.target_versions[k]??'—')).join(' · ')||'No inventory')
+    if(w.failure)add(row,'small',w.failure.message)
+    const button=add(row,'button','Rollback')
+    button.disabled=!w.can_rollback||['draining','updating','verifying','rolling_back'].includes(w.state)
+    button.onclick=()=>workerAction('workers/'+encodeURIComponent(w.worker_id)+'/rollback')
+  }
+}
 async function refresh(){
   const request=++refreshId, s=await api('state')
   if(request!==refreshId||(page===2&&saving))return
@@ -783,6 +828,9 @@ async function refresh(){
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?'Start':'Pause'
   if(page===4){
+    const updates=await api('updates/status')
+    if(request!==refreshId)return
+    showWorkerUpdates(updates)
     $('nodes').replaceChildren()
     for(const n of s.nodes){
       const a=add($('nodes'),'article','')

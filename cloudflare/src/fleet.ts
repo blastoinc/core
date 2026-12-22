@@ -1,3 +1,4 @@
+import * as updates from "./worker_updates"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
@@ -479,11 +480,17 @@ export class Fleet {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
+    const name = url.pathname.split("/")[3]
+    const updateSnapshot = () => {
+      const n = s.nodes[name]
+      return JSON.stringify([s.worker_updates, n?.installed_versions, n?.worker_classes, n?.healthy, n?.update_result])
+    }
+    const previous = heartbeat && updateSnapshot()
     const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
-    if (method === "GET" || url.pathname === "/api/nodes/secrets") return response
+    if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
+    const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok) {
       const now = Date.now() / 1000
-      const name = url.pathname.split("/")[3]
       const n = s.nodes[name]
       if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
       for (const queue of Object.values<Data>(s.queues ?? {}))
@@ -491,7 +498,7 @@ export class Fleet {
           if (j.lease_id && j.node_id === name && j.status === "running")
             this.liveJobs.set(j.lease_id, { lease_expires_at: j.lease_expires_at, events: j.events })
       this.flushPending = true
-      if (now - this.flushed < 60) return response
+      if (!changed && now - this.flushed < 60) return response
     }
     const flushing = this.flushPending
     if (flushing) this.flush(s)
@@ -501,7 +508,7 @@ export class Fleet {
         this.write(after)
         if (flushing) this.flushedOk()
       } catch (e) {
-        if (!heartbeat) throw e
+        if (!heartbeat || changed) throw e
         console.error("state write skipped", String(e))
       }
     } else if (flushing) this.flushedOk()
@@ -602,6 +609,11 @@ export class Fleet {
       if (j.lease_expires_at <= now) release(j)
     }
     const running = all.filter((j) => j.status === "running")
+    if (path.startsWith("/api/updates/")) {
+      if (method === "GET" && path === "/api/updates/policy" && url.searchParams.get("worker_id"))
+        d = { worker_id: url.searchParams.get("worker_id") }
+      return updates.api(s, running, now, method, path, d)
+    }
     if (path === "/api/config" && ["GET", "PUT"].includes(method)) {
       if (method === "PUT") {
         validate(d.config ?? d)
@@ -793,8 +805,17 @@ export class Fleet {
       valid(typeof requires_env === "object" && !Array.isArray(requires_env) &&
         Object.entries(requires_env).every(([p, key]) => safe(p) && typeof key === "string" && /^[A-Za-z_]\w*$/.test(key)))
       entry.node_id = name
+      if (nodes[name]?.revoked) {
+        delete s.worker_updates?.workers[name]
+        delete s.worker_updates?.overrides[name]
+        delete nodes[name]
+      }
       nodes[name] = {
         node_id: name,
+        installed_versions: nodes[name]?.installed_versions,
+        worker_classes: nodes[name]?.worker_classes,
+        healthy: nodes[name]?.healthy,
+        update_result: nodes[name]?.update_result,
         managed: nodes[name]?.managed, kind: nodes[name]?.kind,
         hostname,
         version,
@@ -826,10 +847,12 @@ export class Fleet {
         paused: s.paused,
         revoked: false,
         ttl,
+        ...updates.run(s, running, now, "heartbeat", d, name),
         lease_ids: own.map((j) => j.lease_id),
       })
     }
     if (worker[2] === "claim") {
+      if (updates.blocked(s, name)) return json({ task: null })
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
       if (!s.paused && own.length < n.max_concurrency)
