@@ -207,15 +207,81 @@ export class Fleet {
     })
   }
 
+  signIn(): { ready: boolean; users: string[] } {
+    return { ready: !!this.get("gh_app"), users: Object.values<string>(this.get("gh_users") ?? {}) }
+  }
+
+  private beginLogin(url: URL, id: string, link: boolean) {
+    const state = crypto.randomUUID()
+    this.put("gh_flow", { state, link, expires: Date.now() + 600000 })
+    const params = new URLSearchParams({ client_id: id, state, redirect_uri: url.origin + "/auth/github/callback" })
+    if (configured(this.env)) params.set("scope", "repo")
+    return { target: "https://github.com/login/oauth/authorize?" + params, header: setCookie("gh_flow", state, 600) }
+  }
+
+  // Registers a sign-in only GitHub App, links accounts to it, or removes it.
+  private async setup(url: URL, request: Request) {
+    const action = url.pathname.slice("/auth/github/".length)
+    if (action === "app") {
+      const pending = this.get("gh_setup"), code = url.searchParams.get("code")
+      if (configured(this.env) || request.method !== "GET" || !pending || !code || pending.expires <= Date.now() ||
+        pending.state !== cookie(request, "gh_setup") || pending.state !== url.searchParams.get("state")) return fail(403)
+      this.put("gh_setup", null)
+      const result = await fetch("https://api.github.com/app-manifests/" + encodeURIComponent(code) + "/conversions", {
+        method: "POST", redirect: "manual", headers: { Accept: "application/json", "User-Agent": "agent-foreman" },
+      })
+      valid(result.ok)
+      const { client_id, client_secret } = await result.json<Data>()
+      valid(client_id && client_secret)
+      this.put("gh_app", { id: client_id, secret: client_secret })
+      const { target, header } = this.beginLogin(url, client_id, true)
+      return redirect(target, header)
+    }
+    // A browser session cannot add or remove administrators.
+    const key = this.env.FOREMAN_API_TOKEN
+    if (!key || !equal(request.headers.get("Authorization") ?? "", "Bearer " + key)) return fail(401)
+    valid(request.method === "POST" && !configured(this.env))
+    if (action === "reset") {
+      for (const id of ["gh_app", "gh_users", "gh_setup", "gh_flow"]) this.put(id, null)
+      return json({ ok: true })
+    }
+    const reply = (data: Data, header: string) =>
+      Response.json(data, { headers: { "Set-Cookie": header, "Cache-Control": "no-store" } })
+    const app = this.get("gh_app")
+    if (app) {
+      const { target, header } = this.beginLogin(url, app.id, true)
+      return reply({ url: target }, header)
+    }
+    const state = crypto.randomUUID()
+    this.put("gh_setup", { state, expires: Date.now() + 600000 })
+    return reply({
+      action: "https://github.com/settings/apps/new?state=" + state,
+      manifest: {
+        name: "agent-foreman-" + state.slice(0, 8),
+        url: url.origin,
+        hook_attributes: { url: url.origin + "/auth/github/hook", active: false },
+        redirect_url: url.origin + "/auth/github/app",
+        callback_urls: [url.origin + "/auth/github/callback"],
+        public: true, // lets teammates authorize it, access still requires linking
+        default_permissions: {},
+        default_events: [],
+      },
+    }, setCookie("gh_setup", state, 600))
+  }
+
   async github(url: URL, request: Request, d: Data, admin: boolean) {
+    if (["/auth/github/setup", "/auth/github/reset", "/auth/github/app"].includes(url.pathname))
+      return this.setup(url, request)
     const method = request.method
     const browser = url.pathname.startsWith("/auth/")
+    const app = browser && !configured(this.env) ? this.get("gh_app") : null
     const action = browser
       ? (url.pathname === "/auth/github/login" ? "oauth/start" : "oauth/" + url.pathname.slice(13))
       : url.pathname.slice(12)
-    if (browser && (!configured(this.env) || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
+    if (browser && (!(configured(this.env) || app) || !["oauth/start", "oauth/callback"].includes(action))) return fail(403)
     const flow = browser ? "gh_flow" : "oauth"
-    const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = this.env
+    const id: string | undefined = app ? app.id : this.env.GITHUB_CLIENT_ID
+    const secret: string | undefined = app ? app.secret : this.env.GITHUB_CLIENT_SECRET
     const oauth_configured = !!(id && secret)
     const callback = action === "oauth/callback" && oauth_configured
     if (!admin && !callback && !browser) return fail(401)
@@ -252,11 +318,13 @@ export class Fleet {
     }
     const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
     if (action === "oauth/start" && id && secret) {
+      if (browser) {
+        const { target, header } = this.beginLogin(url, id, false)
+        return redirect(target, header)
+      }
       const state =
         crypto.randomUUID() + "." + encodeURIComponent(url.searchParams.get("project") || "default")
       this.put(flow, { state, expires: Date.now() + 600000 })
-      if (browser) return redirect("https://github.com/login/oauth/authorize?" +
-        new URLSearchParams({ client_id: id, scope: "repo", state, redirect_uri }), setCookie(flow, state, 600))
       return json({
         url:
           "https://github.com/login/oauth/authorize?" +
@@ -264,7 +332,7 @@ export class Fleet {
       })
     }
     if (callback || action === "connect") {
-      let token = d.token
+      let token = d.token, link = false
       if (callback) {
         const pending = this.get(flow)
         if (
@@ -274,6 +342,7 @@ export class Fleet {
         )
           return fail(403)
         this.put(flow, null)
+        link = !!pending.link
         const result = await fetch("https://github.com/login/oauth/access_token", {
           method: "POST",
           redirect: "manual",
@@ -288,7 +357,15 @@ export class Fleet {
         valid(result.ok)
         token = (await result.json<Data>()).access_token
       }
-      const { login } = await api("user", token)
+      const { login, id: uid } = await api("user", token)
+      if (app) {
+        // Match on the numeric ID: a released username can be claimed by someone else.
+        const users: Data = this.get("gh_users") ?? {}
+        valid(login && uid)
+        if (link || Object.hasOwn(users, uid)) this.put("gh_users", { ...users, [uid]: login })
+        else if (!allowed(this.env, login)) return redirect("/#unlinked", setCookie(flow, "", 0))
+        return redirect("/", setCookie("foreman", await session(this.env, login), 86400))
+      }
       if (browser && !allowed(this.env, login)) return fail(403)
       this.put("github", { token, login, mode: callback ? "oauth" : "pat" })
       if (browser) return redirect("/", setCookie("foreman", await session(this.env, login), 86400))

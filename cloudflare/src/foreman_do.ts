@@ -150,6 +150,10 @@ export class ForemanState extends DurableObject<Env> {
     )
   }
 
+  signIn() {
+    return this.fleet.signIn()
+  }
+
   async fetch(request: Request) {
     const path = new URL(request.url).pathname
     const get = request.method === "GET"

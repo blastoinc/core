@@ -111,9 +111,11 @@ async function api(path,data,method=data?'POST':'GET'){
   if(token)headers.Authorization='Bearer '+token
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
   if(r.status===401){
-    token=prompt('Enter the Foreman admin API token')||''
-    sessionStorage.foreman=token
-    if(token)return api(path,data,method)
+    token='';sessionStorage.removeItem('foreman')
+    const me=await (await fetch('/api/auth/me')).json()
+    if(!me.sign_in)throw Error('Set FOREMAN_API_TOKEN on the server to use this feature.')
+    location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
+    await new Promise(()=>{})
   }
   if(r.status===409)throw Error('Not saved. The task already started, or that name or ID is taken.')
   if(!r.ok)throw Error('Request failed ('+r.status+'). Check your settings and credentials.')
@@ -410,7 +412,65 @@ start().finally(live)
 </script></html>
 `
 
-export const loginPage = String.raw`<!doctype html><title>Agent Foreman</title>
-<style>body{color-scheme:light dark;background:Canvas;color:CanvasText;text-align:center;margin:25vh auto;font:16px system-ui}
-a{display:inline-block;background:#ad4828;color:white;padding:14px 24px;border-radius:10px;text-decoration:none}</style>
-<h1>Agent Foreman</h1><a href="/auth/github/login">Sign in with GitHub</a>`
+export const loginPage = String.raw`<!doctype html><html lang="en" data-mode="__MODE__"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Foreman</title>
+<style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText;text-align:center;max-width:380px;margin:20vh auto;padding:0 20px;font:16px/1.5 system-ui}
+a,button,input{box-sizing:border-box;display:block;width:100%;padding:13px 20px;margin:12px 0;border:1px solid #8886;border-radius:10px;font:inherit}
+a,#link{background:#ad4828;color:white;text-decoration:none}button,summary{cursor:pointer}details{margin-top:24px}label{text-align:left}[hidden]{display:none!important}</style>
+<h1>Agent Foreman</h1><a id="github" href="/auth/github/login">Sign in with GitHub</a>
+<p id="note" role="status"></p>
+<details id="more"><summary>Use the API token</summary><form id="form">
+<label>API token<input id="key" type="password" autocomplete="off" required></label>
+<button id="link">Link a GitHub account</button>
+<button id="use" type="button">Continue with API token</button>
+<button id="reset" type="button">Reset GitHub sign-in</button></form></details>
+<script>
+const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
+function dashboard(){
+  const query=new URLSearchParams(location.search)
+  query.set('auth','token')
+  location.replace('/?'+query+location.hash)
+}
+if(sessionStorage.foreman)dashboard()
+$('github').hidden=mode==='setup'||mode==='token'
+$('link').hidden=mode==='env'||mode==='token'
+$('reset').hidden=mode!=='ready'
+$('more').open=mode==='setup'||mode==='token'
+if(mode==='setup'){
+  $('link').textContent='Sign in with GitHub'
+  $('note').textContent='First time here? Enter your API token once to set up GitHub sign-in. GitHub will ask you to create a small app that can only identify you.'
+}
+if(mode==='token')$('note').textContent='Set FOREMAN_PUBLIC_URL on the server to enable GitHub sign-in.'
+if(location.hash==='#unlinked'){
+  $('note').textContent='That GitHub account is not linked yet. Enter the API token once to link it.'
+  $('more').open=true
+}
+async function send(action){
+  const headers={Authorization:'Bearer '+$('key').value,'Content-Type':'application/json'}
+  const r=await fetch('/auth/github/'+action,{method:'POST',headers})
+  if(!r.ok)throw Error({401:'That API token was not accepted.',503:'Set FOREMAN_API_TOKEN on the server first.'}[r.status]||'Request failed ('+r.status+').')
+  return r.json()
+}
+function use(){
+  if(!$('form').reportValidity())return
+  sessionStorage.foreman=$('key').value
+  dashboard()
+}
+$('use').onclick=use
+$('reset').onclick=async()=>{
+  if(!$('form').reportValidity()||!confirm('Unlink every GitHub account and set up sign-in again?'))return
+  try{await send('reset');location.replace('/')}catch(e){$('note').textContent=e.message}
+}
+$('form').onsubmit=async e=>{
+  e.preventDefault()
+  if($('link').hidden)return use()
+  try{
+    const next=await send('setup')
+    if(next.url)return location.assign(next.url)
+    const form=document.createElement('form'), field=document.createElement('input')
+    form.method='post';form.action=next.action;form.hidden=true
+    field.name='manifest';field.value=JSON.stringify(next.manifest)
+    form.append(field);document.body.append(form);form.submit()
+  }catch(e){$('note').textContent=e.message}
+}
+</script></html>`

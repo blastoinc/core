@@ -203,6 +203,14 @@ class Fleet:
         self.root = Path(root)
         self.ttl = ttl
 
+    def sign_in(self, cookies):
+        """Sign-in page mode for this browser, or None to open the dashboard."""
+        path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), state):
+            return None
+        return browser_auth.mode(state)
+
     def handle(self, *args):
         self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / "fleet.json"
@@ -231,11 +239,11 @@ class Fleet:
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = os.getenv("FOREMAN_API_TOKEN", "")
-        privileged = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
-        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"))
-        privileged = privileged or bool(login)
+        bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
+        login = browser_auth.verify_session(browser_auth.read_cookie(cookies, "foreman"), s)
+        privileged = bearer or bool(login)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login)
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, login, bearer)
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         github_token = path == "/api/nodes/github-token" and method == "GET"
         if (
@@ -263,7 +271,7 @@ class Fleet:
                 if entry.get("node_id") not in (None, node_id) or (worker and not entry.get("node_id")):
                     raise Denied()
         elif not privileged and (
-            admin or browser_auth.configured()
+            admin or browser_auth.client(s)
             or (path.startswith("/api/projects") and method != "GET")
             or path.startswith(("/api/nodes", "/api/github", "/api/config", "/api/tasks"))
         ):

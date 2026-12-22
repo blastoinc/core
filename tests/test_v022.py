@@ -152,6 +152,81 @@ class ProjectTests(RepoTestCase):
         self.assertTrue(json.loads(self.request("/api/github/status", session)[1])["connected"])
         self.assertIn("Max-Age=0", self.request("/auth/logout", session, "POST")[0]["Set-Cookie"])
 
+    def follow(self, target, headers, user, status=302):
+        """Return from GitHub to the callback as the given account."""
+        params = parse_qs(urlsplit(target).query)
+        self.assertNotIn("scope", params)
+        self.assertEqual(params["client_id"], ["app-id"])
+        callback = "/auth/github/callback?code=test&state=" + params["state"][0]
+        with patch.object(auth, "exchange", return_value={"access_token": secrets.token_hex()}), \
+                patch("agent_foreman.fleet.request_json", return_value=user):
+            return self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)[0]
+
+    def test_token_needed_once(self):
+        self.enterContext(patch.dict(os.environ, FOREMAN_PUBLIC_URL="https://foreman.example.org/",
+                                     GITHUB_CLIENT_ID="", GITHUB_CLIENT_SECRET="", ALLOWED_GITHUB_USERS=""))
+        self.assertIn('data-mode="setup"', self.request("/")[1])
+        self.assertIn("Project Switcher", self.request("/?auth=token")[1])
+        self.request("/auth/github/login", status=401)
+        self.request("/auth/github/setup", method="POST", status=401)
+
+        headers, body = self.request("/auth/github/setup", method="POST", admin=True)
+        setup = json.loads(body)
+        manifest = setup["manifest"]
+        self.assertEqual(manifest["default_permissions"], {})
+        self.assertEqual(manifest["callback_urls"], ["https://foreman.example.org/auth/github/callback"])
+        self.assertLessEqual(len(manifest["name"]), 34)
+        created = "/auth/github/app?code=abc&" + urlsplit(setup["action"]).query
+        cookie = headers["Set-Cookie"].split(";")[0]
+        app = {"client_id": "app-id", "client_secret": "app-secret"}
+        with patch.object(auth, "exchange", return_value=app) as exchange:
+            self.request(created, status=403)
+            self.request(created.replace("state=", "state=x"), cookie, status=403)
+            exchange.assert_not_called()
+            headers, _ = self.request(created, cookie, status=302)
+            self.request(created, cookie, status=403)
+
+        headers = self.follow(headers["Location"], headers, {"id": 7, "login": "Sam"})
+        self.assertEqual(headers["Location"], "/")
+        session = headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(json.loads(self.request("/api/auth/me", session)[1])["login"], "Sam")
+        self.request("/api/config", session)
+        self.request("/api/state", status=401)
+        self.assertIn("Project Switcher", self.request("/", session)[1])
+        self.assertIn('data-mode="ready"', self.request("/")[1])
+        # Sign-in does not replace the repository credential
+        self.assertFalse(self.api("github/status")["connected"])
+
+        # Later sign-ins need no token, and a renamed account is still recognized
+        def login(user):
+            headers, _ = self.request("/auth/github/login", status=302)
+            return self.follow(headers["Location"], headers, user)
+
+        self.assertEqual(login({"id": 7, "login": "Samantha"})["Location"], "/")
+        self.request("/api/config", session, status=401)
+        for stranger in ({"id": 8, "login": "jo"}, {"id": 9, "login": "Samantha"}):
+            headers = login(stranger)
+            self.assertEqual(headers["Location"], "/#unlinked")
+            self.assertNotIn("foreman=", headers["Set-Cookie"])
+
+        # A session cannot link accounts, the token can
+        session = login({"id": 7, "login": "Sam"})["Set-Cookie"].split(";")[0]
+        self.request("/auth/github/setup", session, "POST", status=401)
+        self.request("/auth/github/reset", session, "POST", status=401)
+        headers, body = self.request("/auth/github/setup", method="POST", admin=True)
+        self.assertEqual(self.follow(json.loads(body)["url"], headers, {"id": 8, "login": "jo"})["Location"], "/")
+        self.assertEqual(login({"id": 8, "login": "jo"})["Location"], "/")
+        self.assertNotIn("app-secret", json.dumps([self.api("state"), self.api("config"), self.api("github/status")]))
+
+        self.request("/auth/github/reset", method="POST", admin=True)
+        self.request("/api/config", session, status=401)
+        self.assertIn('data-mode="setup"', self.request("/")[1])
+
+    def test_sign_in_needs_public_url(self):
+        self.enterContext(patch.dict(os.environ, FOREMAN_PUBLIC_URL="", GITHUB_CLIENT_ID=""))
+        self.assertIn('data-mode="token"', self.request("/")[1])
+        self.request("/auth/github/setup", method="POST", admin=True, status=400)
+
     def test_openrouter_pkce(self):
         key, received = secrets.token_hex(), {}
 

@@ -12,7 +12,7 @@ from test_ui import serve
 
 from agent_foreman.cli import build_parser
 from agent_foreman.fleet import Worker, merge_config
-from agent_foreman.ui import HTML, server
+from agent_foreman.ui import HTML, LOGIN, server
 
 
 class FleetTests(RepoTestCase):
@@ -173,6 +173,7 @@ class FleetTests(RepoTestCase):
             self.assertIn(text, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
         self.assertIn(HTML, ts.read_text())
+        self.assertIn(LOGIN, ts.read_text())
 
     def test_capabilities_stream_and_pause(self):
         a = self.node("a")
