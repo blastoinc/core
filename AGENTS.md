@@ -64,3 +64,7 @@ Encrypt credentials, redact errors and responses, validate destinations at confi
 ## Help & Docs
 
 Keep the six article IDs and both translations in the shared catalogs in sync with the shipped features. Match the Worker help version to the Python package on release. Keep retrieval, validation and dashboard behavior aligned. Use only the authenticated help scope for provider lookup and session history. Never mix product corpora or fall back to fleet credentials.
+
+## Invite-only signup
+
+Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. Both public waitlist paths must forward only signup fields and support credential-free CORS.

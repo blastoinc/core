@@ -27,7 +27,7 @@ class StandaloneTests(RepoTestCase):
         super().setUp()
         self.enterContext(contextlib.chdir(self.repo))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN=""))
+        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN=""))
         self.config_path = Path("agent-foreman.json")
         self.cfg = self.config({"fake": agent(FAKE)})
         self.config_path.write_text(json.dumps(self.cfg))
@@ -77,7 +77,7 @@ class StandaloneTests(RepoTestCase):
             url = serve(self, httpd)
 
             def inspect():
-                setup = urllib.request.Request(url + "/auth/setup", json.dumps(dict(username="me", password="test")).encode(),
+                setup = urllib.request.Request(url + "/auth/setup", json.dumps(dict(invite_code="TEST", username="me", password="test")).encode(),
                                                {"Content-Type": "application/json", "Origin": url})
                 with urllib.request.urlopen(setup, timeout=3) as response:
                     cookie = response.headers["Set-Cookie"].split(";")[0]

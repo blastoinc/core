@@ -12,7 +12,7 @@
 
 ## Why Blasto Core?
 
-Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own — but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.
+Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own - but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.
 
 **Blasto Core is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
 
@@ -20,7 +20,7 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 - **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
 - **Works with or without Cloudflare.** Run 100% standalone on a single machine using Python 3.11+, or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
-- **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
+- **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review - nothing merges automatically unless you explicitly opt in.
 
 ## Demo
 
@@ -30,7 +30,7 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ## Screenshots
 
-*Rendered from the built-in Web UI (`cloudflare/src/ui.ts`) with example data — Light and Dark themes supported.*
+*Rendered from the built-in Web UI (`cloudflare/src/ui.ts`) with example data - Light and Dark themes supported.*
 
 | Live Workers (Thinking, Tools & Diff) | Settings & Provider Presets (Dark Mode) |
 | --- | --- |
@@ -191,7 +191,13 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-Open `/` on either dashboard and create the single owner with a username and password. **Without FOREMAN_API_TOKEN the first visitor can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `FOREMAN_PUBLIC_URL` to the external HTTPS origin.
+Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without FOREMAN_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `FOREMAN_PUBLIC_URL` to the external HTTPS origin.
+
+Need an invite? Use the setup form or [join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
+
+Both runtimes accept `invite_code` or `inviteCode` on first setup. Core sends the trimmed uppercase code, username, email and product `core` to `POST /api/v1/invites/redeem` before saving the owner. Each successful redemption consumes one use. Set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to a trusted Admin origin (default `https://admin.blasto.dev`). For offline tests only, set `BLASTO_INVITE_CODES` to a comma-separated list of reusable codes. This replaces Admin validation and bypasses usage limits, expiration and revocation.
+
+Public `POST /api/v1/waitlist` and `POST /api/waitlist` forward a name and email to Admin. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access.
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
@@ -234,15 +240,15 @@ Security keys and passkeys need HTTPS or `localhost`, not an IP address, and bel
 
 Open **Settings → Connections & Secrets** as an administrator. **Add Connection** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Custom Secret** for any other environment variable. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
 
-**Upgrading** — Upgrade the control plane and workers together. Reconnect previous GitHub and OpenRouter credentials here and explicitly choose their scope. The old shared tokens are unused and removed on the first successful vault change. Existing browser sign-in stays linked.
+**Upgrading** - Upgrade the control plane and workers together. Reconnect previous GitHub and OpenRouter credentials here and explicitly choose their scope. The old shared tokens are unused and removed on the first successful vault change. Existing browser sign-in stays linked.
 
 The UI starts with the current project. You can list several project IDs or enter `*` to include every current and future project. Workers select the default account for each provider if it is in scope, otherwise the first eligible account. Custom secrets are selected by variable name. Changing a default or deleting a credential affects future fetches. Already-running agents may still have their original credentials.
 
-**Local storage** — Set `FOREMAN_API_TOKEN` to enable local administration. Blasto Core writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
+**Local storage** - Set `FOREMAN_API_TOKEN` to enable local administration. Blasto Core writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
 
-**OAuth** — API Key / Token works without a callback. For providers that support OAuth, set `FOREMAN_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `FOREMAN_OAUTH_<PROVIDER>_CLIENT_ID` and `FOREMAN_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
+**OAuth** - API Key / Token works without a callback. For providers that support OAuth, set `FOREMAN_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `FOREMAN_OAUTH_<PROVIDER>_CLIENT_ID` and `FOREMAN_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
 
-**API** — Authenticate with an administrator bearer token or session. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
+**API** - Authenticate with an administrator bearer token or session. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
 
 ```json
 {"provider":"github","account_label":"Work","env":{"GITHUB_TOKEN":"<token>"},"projects":["store"],"is_default":true}
@@ -254,7 +260,7 @@ The UI starts with the current project. You can list several project IDs or ente
 
 Use `PATCH /api/connections/<id>` to change a label, scope or individual fields, or send `{"is_default":true}` to choose a default. Omitted values are retained. Use `DELETE` at the same URL to remove the entry. OAuth starts with `POST /api/connections/oauth/<provider>/start` and the label, scope and default fields. Follow the returned URL in the same browser.
 
-**Worker access** — For `Blasto Bots` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
+**Worker access** - For `Blasto Bots` and other prompt builders, `GET /api/connections/context?project=store` lists in-scope accounts, custom variable names, labels and a value-free `prompt_snippet`. Fleet workers use a node bearer token and `POST /api/nodes/secrets` with `task_id` and `lease_id`. The server derives the project from a live lease owned by that node. It returns only `{"env":{...}}`. Optional `connection_ids` and `secret_ids` select particular in-scope accounts. Local queues, including legacy heartbeat sync, use their own store for the configured project or `default`.
 
 Only run trusted tasks and nodes. Agents can use the credentials in their environment. Blasto Core redacts known values of six or more characters from captured output and events, but encoded or transformed values may still be visible. Keep credentials out of prompts, source files and artifacts.
 
@@ -563,9 +569,9 @@ Uncomment the bindings you use and substitute your resource IDs.
 // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
 ```
 
-* **D1** — From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
+* **D1** - From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
   Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
-* **Hyperdrive** — Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
+* **Hyperdrive** - Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
   and run `npm install --prefix hyperdrive` from `cloudflare/`. Select
   `postgres` or `mysql` to match the binding. Standalone reads `HYPERDRIVE_URL`
   with a SQLAlchemy URL using `postgresql+psycopg://` or `mysql+pymysql://`.

@@ -172,10 +172,10 @@ class PolicyTests(unittest.TestCase):
 class MfaApiTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         self.url = serve(self, server(self.local, port=0))
-        self.call("/auth/setup", {"username": "owner", "password": secrets.token_hex(), "setup_token": "offline-test"})
+        self.call("/auth/setup", {"username": "owner", "password": secrets.token_hex(), "invite_code": "TEST", "setup_token": "offline-test"})
         self.session = self.cookie
         self.admin = {"Authorization": "Bearer offline-test"}
 

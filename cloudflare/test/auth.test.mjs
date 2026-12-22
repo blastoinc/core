@@ -12,7 +12,7 @@ const cookie = res => res.headers.get("Set-Cookie").split(";")[0]
 const bearer = token => ({ Authorization: "Bearer " + token })
 
 function server(t, bindings = {}, outboundService) {
-  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings, outboundService,
+  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService,
     durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200) => {
@@ -28,7 +28,7 @@ test("setup chains six Worker-compatible PBKDF2 rounds", async () => {
   const { account } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
   const store = new Map([["owner", null]])
   await account({ get: key => store.get(key), put: (key, value) => store.set(key, value) },
-    null, "/auth/setup", "POST", credentials, false, false)
+    null, "/auth/setup", "POST", { ...credentials, invite_code: "TEST" }, false, false, undefined, false, undefined, { BLASTO_INVITE_CODES: "TEST" })
   const { salt, password } = store.get("owner")
   let input = Buffer.from(credentials.password)
   for (let i = 0; i < 6; i++) input = pbkdf2Sync(input, Buffer.from(salt, "base64"), 100000, 32, "sha256")
@@ -39,7 +39,7 @@ test("setup is atomic without an environment secret", async t => {
   const request = server(t)
   assert.match(await (await request("/")).text(), /data-mode="setup"/)
   const results = await Promise.all(["first", "second"].map(username =>
-    request("/auth/setup", { ...credentials, username }, {}, null)))
+    request("/auth/setup", { invite_code: "TEST", ...credentials, username }, {}, null)))
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
 })
 
@@ -49,8 +49,8 @@ test("upgrade, owner session, origin checks, worker and programmatic tokens", as
   for (const path of ["state", "events", "auth/me", "github/status", "openrouter/oauth/callback"])
     await request("/api/" + path, undefined, { "X-Foreman-Session": "1" }, 401)
   await request("/auth/setup", credentials, {}, 401)
-  await request("/auth/setup", { ...credentials, setup_token })
-  await request("/auth/setup", { ...credentials, setup_token }, {}, 409)
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token })
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token }, {}, 409)
   await request("/auth/login", { ...credentials, password: "wrong" }, {}, 401)
   const login = await request("/auth/login", credentials)
   assert.match(login.headers.get("Set-Cookie"), /HttpOnly; Secure; SameSite=Lax/)
@@ -88,7 +88,7 @@ test("GitHub matches only the configured username", async t => {
     return Response.json({ login })
   })
   const github = { id: "client", secret: randomUUID(), user: "Sam" }
-  const session = { Cookie: cookie(await request("/auth/setup", { ...credentials, github })) }
+  const session = { Cookie: cookie(await request("/auth/setup", { invite_code: "TEST", ...credentials, github })) }
   assert.ok(!(await (await request("/api/auth/settings", undefined, session)).text()).includes(github.secret))
   for (login of ["Jo", "sam"]) {
     const start = await request("/auth/github/login", undefined, {}, 302)
@@ -113,7 +113,7 @@ test("Access verifies signed claims against cached team JWKS", async t => {
     calls++
     return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "key" }] })
   })
-  const session = { Cookie: cookie(await request("/auth/setup", credentials)) }
+  const session = { Cookie: cookie(await request("/auth/setup", { ...credentials, invite_code: "TEST" })) }
   await request("/api/auth/providers", { access: { ...access, domain: "localhost" } }, session, 400)
   await request("/api/auth/providers", { access }, session)
   const encode = obj => Buffer.from(JSON.stringify(obj)).toString("base64url")
@@ -160,4 +160,64 @@ test("Blasto Admin redemption, outage and revocation", async t => {
   assert.equal((await api("status")).mode, "grace")
   assert.equal((await api("status")).valid, false)
   assert.equal((await api("status")).valid, false)
+})
+
+test("owner creation requires Admin redemption and login does not", async t => {
+  const calls = []
+  const request = server(t, { BLASTO_INVITE_CODES: "", ADMIN_API_URL: "https://admin.test/" }, async req => {
+    const data = await req.json()
+    calls.push([req.url, data])
+    if (data.code === "TEST") return Response.json({ ok: true, api_version: "1", data: { redeemed: true } })
+    return Response.json({ ok: false, api_version: "1", error: "INVITE_" + data.code, message: "Rejected", locale: "en" },
+      { status: data.code === "INVALID" ? 404 : 410 })
+  })
+  for (const path of ["/auth/setup", "/api/auth/password"])
+    assert.equal((await (await request(path, credentials, {}, 400)).json()).error, "INVITE_REQUIRED")
+  assert.equal(calls.length, 0)
+  for (const invite_code of ["INVALID", "REVOKED", "EXPIRED", "EXHAUSTED"]) {
+    const result = await request("/auth/setup", { ...credentials, invite_code }, {}, invite_code === "INVALID" ? 404 : 410)
+    assert.equal((await result.json()).error, "INVITE_" + invite_code)
+  }
+  await request("/api/auth/password", { ...credentials, inviteCode: " test " })
+  await request("/auth/login", credentials)
+  assert.equal(calls.length, 5)
+  assert.deepEqual(calls.at(-1), ["https://admin.test/api/v1/invites/redeem",
+    { code: "TEST", username: "owner", product: "core", email: "" }])
+})
+
+test("public waitlist validates fields and proxies only signup data", async t => {
+  const calls = []
+  const success = { ok: true, api_version: "1", data: { request: { id: "a", status: "pending" } } }
+  const error = { ok: false, api_version: "1", error: "Invalid input", message: "Rejected", locale: "en" }
+  const request = server(t, { BLASTO_ADMIN_URL: "https://admin.test" }, async req => {
+    calls.push([req.url, await req.json()])
+    return calls.length === 1 ? Response.json(success) : Response.json(error, { status: 400 })
+  })
+  const data = { name: "Ana", email: "ana@example.org", language: "es", source: "core", company: "Example", use_case: "Docs" }
+  await request("/api/waitlist", { ...data, name: " " }, {}, 400)
+  await request("/api/v1/waitlist", { ...data, email: "bad" }, {}, 400)
+  assert.equal(calls.length, 0)
+  const result = await request("/api/waitlist", { ...data, password: "omit" }, { Origin: "https://blasto.dev" })
+  assert.equal(result.headers.get("Access-Control-Allow-Origin"), "*")
+  assert.deepEqual(await result.json(), success)
+  assert.deepEqual(calls, [["https://admin.test/api/v1/waitlist", data]])
+  assert.deepEqual(await (await request("/api/v1/waitlist", data, {}, 400)).json(), error)
+})
+
+test("public waitlist preflight and URL-encoded setup", async t => {
+  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
+    bindings: { BLASTO_INVITE_CODES: "FIRST, TEST" },
+    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+  t.after(() => mf.dispose())
+  for (const path of ["/api/waitlist", "/api/v1/waitlist"]) {
+    const response = await mf.dispatchFetch(origin + path, { method: "OPTIONS" })
+    assert.equal(response.status, 204)
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*")
+    assert.equal(response.headers.get("Access-Control-Allow-Credentials"), null)
+  }
+  const response = await mf.dispatchFetch(origin + "/auth/setup", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ ...credentials, inviteCode: "test" }).toString(),
+  })
+  assert.equal(response.status, 200)
 })

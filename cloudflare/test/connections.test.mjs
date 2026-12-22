@@ -34,7 +34,7 @@ const script = buildSync({
 function worker(t, bindings = {}, outboundService = () => Response.error()) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01", outboundService,
-    bindings: { FOREMAN_API_TOKEN: "admin", ...bindings },
+    bindings: { BLASTO_INVITE_CODES: "TEST", FOREMAN_API_TOKEN: "admin", ...bindings },
     durableObjects: { FOREMAN_STATE: { className: "CheckedState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
@@ -154,7 +154,7 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   assert.equal(calls.at(-1)[1], "Bearer personal-token")
 
   // Owner sign-in with GitHub is configured in the owner setup (legacy env sign-in is gone).
-  await request("/auth/setup", { username: "owner", password: "owner-password", setup_token: "admin",
+  await request("/auth/setup", { username: "owner", password: "owner-password", invite_code: "TEST", setup_token: "admin",
     github: { id: "client", secret: "client-secret", user: "tester" } })
   const login = await request("/auth/github/login", {}, { status: 302, token: "" })
   const loginState = new URL(login.headers.get("location")).searchParams.get("state")
@@ -172,7 +172,7 @@ test("Owner GitHub sign-in callbacks preserve the vault and use a POST to consum
     if (req.url.endsWith("/access_token")) return Response.json({ access_token: "sign-in-token" })
     return Response.json({ id: 1, login: "tester" })
   })
-  await request("/auth/setup", { username: "owner", password: "owner-password", setup_token: "admin",
+  await request("/auth/setup", { username: "owner", password: "owner-password", invite_code: "TEST", setup_token: "admin",
     github: { id: "app", secret: "app-secret", user: "tester" } })
   const login = await request("/auth/github/login", {}, { status: 302, token: "" })
   const state = new URL(login.headers.get("location")).searchParams.get("state")

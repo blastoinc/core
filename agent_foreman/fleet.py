@@ -735,6 +735,8 @@ class Fleet:
             if not owner:
                 return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
+        if method == "POST" and not owner and path == "/api/auth/password":
+            path = "/auth/setup"
         context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
@@ -817,7 +819,7 @@ class Fleet:
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             if path.startswith("/api/openrouter/") and current != "owner":
                 s = s.setdefault("user_openrouter", {}).setdefault(current, {})
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data)
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data, lang or "en")
         if oauth:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged, current
