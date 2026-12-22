@@ -30,8 +30,11 @@ jobs:
           python - <<'PY'
           import json, pathlib, re
           for name in ("package.json", "wrangler.jsonc", "tsconfig.json"):
-              text = (pathlib.Path("cloudflare") / name).read_text()
-              json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
+              for directory in ("cloudflare", "cloudflare/sso-broker"):
+                  text = (pathlib.Path(directory) / name).read_text()
+                  json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
+          for spec in ("service.json", "sso-broker.blasto.json"):
+              json.loads((pathlib.Path("spec") / spec).read_text())
           PY
       - uses: actions/setup-node@v4
         with:
@@ -40,3 +43,8 @@ jobs:
         working-directory: cloudflare
       - run: npm run check && npm run check:i18n
         working-directory: cloudflare
+      - name: Check Blasto SSO broker and relying party
+        working-directory: cloudflare
+        run: |
+          ./node_modules/.bin/tsc --noEmit -p sso-broker/tsconfig.json
+          node --test test/sso.test.mjs sso-broker/test/sso_broker.test.mjs

@@ -108,6 +108,7 @@ button:disabled{opacity:.55;cursor:default}
 <p>[[optional_remote_control_requires_a_trusted]]</p>
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
+<p>[[sso_guide]]</p>
 <button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
@@ -2377,7 +2378,10 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1><p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
+<a hidden id="ssoSign">[[sso_sign]]</a>
+<button hidden id="emergency">[[sso_emergency]]</button>
 <form id="account" method="post">
+<label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
 <label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
@@ -2402,7 +2406,27 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
 <button id="resetPassword">[[reset_password]]</button></details>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
-<div id="security" hidden><form id="providers" method="post"><button>[[save_sign_in_options]]</button></form>
+<div id="security" hidden>
+<section><h2>[[sso_title]]</h2>
+<button hidden id="linkSso">[[sso_link]]</button> <button hidden id="logoutSso">[[sso_logout]]</button>
+<form id="ssoConfig" hidden>
+<label><input type="checkbox" id="sso_broker_enabled"> [[sso_enabled]]</label>
+<label>[[client_id]]<input id="client_id"></label>
+<label>[[client_secret]]<input type="password" autocomplete="off" id="client_secret"></label>
+<label>[[sso_org]]<input id="org_id"></label>
+<label>[[sso_instance]]<input id="instance_id"></label>
+<fieldset id="ssoProviders"><legend>[[sso_providers]]</legend></fieldset>
+<label>[[sso_custom]]<input id="customProviders"></label>
+<label>[[sso_domains]]<input id="domains"></label>
+<label>[[sso_matching]] <select id="matching"><option value="strict_link_only">[[sso_strict]]</option><option value="verified_email">[[sso_auto]]</option></select></label>
+<label>[[sso_provision]] <select id="provisioning"><option value="invited_only">[[sso_invited]]</option><option value="jit">[[sso_jit]]</option></select></label>
+<label>[[sso_role]] <select id="default_role"><option value="viewer">[[sso_viewer]]</option><option value="member">[[sso_member]]</option><option value="admin">[[sso_admin]]</option></select></label>
+<label><input type="checkbox" id="require_mfa"> [[sso_require]]</label>
+<label><input type="checkbox" id="sso_only"> [[sso_only]]</label>
+<label>[[sso_recovery]]<input type="password" autocomplete="off" id="break_glass"></label>
+<label>[[sso_policy]]<textarea rows="8" id="advancedPolicy"></textarea></label>
+<label>[[sso_apps]]<textarea rows="5" autocomplete="off" id="ssoApps"></textarea></label>
+<button>[[sso_save]]</button></form></section><form id="providers" method="post"><button>[[save_sign_in_options]]</button></form>
 <section><h2>[[programmatic_api_token]]</h2>[[for_cli_clients_and_automation]]
 <button id="rotate">[[generate_token]]</button><button hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
 <script>
@@ -2472,6 +2496,63 @@ function action(element,fn){
     finally{button.disabled=false}
   }
 }
+const ssoPath='/api/auth/sso/', configPath='/api/admin/sso/config'
+const langParam='ui_locales='+document.documentElement.lang
+const ssoStatus=new URLSearchParams(location.search).get('sso')
+if(ssoStatus==='error')$('message').textContent=t('sso_error')
+if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
+  if(!c.sso_broker_enabled)return
+  $('ssoSign').hidden=false
+  $('ssoSign').href=ssoPath+'start?'+langParam
+  if(ssoStatus==='silent')location.replace($('ssoSign').href+'&prompt=none')
+  if(c.sso_only){
+    $('account').hidden=true
+    $('emergency').hidden=false
+    $('emergency').onclick=()=>{$('account').hidden=$('emergencyKey').hidden=false}
+  }
+}).catch(()=>{})
+if(settings){
+  const fields=['client_id','instance_id','org_id','matching','provisioning','default_role']
+  const flags=['sso_broker_enabled','require_mfa','sso_only']
+  const names=Object.keys(messages).filter(k=>k.startsWith('sso_provider_')).map(k=>k.slice('sso_provider_'.length))
+  const split=id=>$(id).value.split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
+  const buttons=enabled=>{$('linkSso').hidden=$('logoutSso').hidden=!enabled}
+  request(configPath).then(c=>{
+    buttons(c.sso_broker_enabled)
+    for(const key of fields)$(key).value=c[key]
+    for(const key of flags)$(key).checked=c[key]
+    for(const name of names){
+      const label=document.createElement('label'),box=document.createElement('input')
+      box.type='checkbox'
+      box.value=name
+      box.checked=c.providers.includes(box.value)
+      label.append(box,' '+t('sso_provider_'+name))
+      $('ssoProviders').append(label)
+    }
+    $('customProviders').value=c.providers.filter(v=>!names.includes(v)).join(', ')
+    $('domains').value=c.domains.join(', ')
+    const {provider_domains,members,group_role_mapping,native_redirects}=c
+    $('advancedPolicy').value=JSON.stringify({provider_domains,members,group_role_mapping,native_redirects},null,2)
+    $('ssoConfig').hidden=false
+  }).catch(()=>{$('message').textContent=t('sso_error')})
+  action($('ssoConfig'),async()=>{
+    try{
+      const data=JSON.parse($('advancedPolicy').value)
+      for(const key of [...fields,'client_secret','break_glass'])data[key]=$(key).value
+      for(const key of flags)data[key]=$(key).checked
+      data.domains=split('domains')
+      data.providers=[...$('ssoProviders').querySelectorAll('input:checked')].map(v=>v.value).concat(split('customProviders'))
+      if($('ssoApps').value.trim())data.connections=JSON.parse($('ssoApps').value)
+      const res=await fetch(configPath,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+      if(!res.ok)throw Error()
+      buttons(data.sso_broker_enabled)
+      $('client_secret').value=$('break_glass').value=$('ssoApps').value=''
+      $('message').textContent=t('sso_saved')
+    }catch{throw Error(t('sso_error'))}
+  })
+  action($('linkSso'),async()=>location.assign((await request(ssoPath+'link/confirm?'+langParam,{})).url))
+  action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
+}
 $('signupAddress').hidden=!setup
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 $('recovery').hidden=setup
@@ -2492,6 +2573,7 @@ action($('resetPassword'),async()=>{
 })
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
+  if($('recoveryKey').value)data.break_glass=$('recoveryKey').value
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
   if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)

@@ -575,6 +575,16 @@ export class Fleet {
     return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
   }
 
+  ssoTenants() {
+    const { s } = this.read()
+    this.restore(s)
+    return { users: s.tenant_users ?? {}, shares: s.project_shares ?? {}, provision: (data: Data) => {
+      const response = tenantRoute(s, "POST", "/api/tenants/provision", data, data.user_id)
+      if (!response?.ok) throw Error()
+      this.write(JSON.stringify(s))
+    } }
+  }
+
   projects(): Data {
     return this.read().s.projects
   }
