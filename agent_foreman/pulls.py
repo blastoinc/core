@@ -58,12 +58,12 @@ esac
 
     git("clone", "--no-checkout", "--no-hardlinks", str(checkout), str(tree))
     git("remote", "set-url", "origin", f"{ORIGIN}/{repo}.git")
-    stem = "foreman/" + re.sub(r"[^a-zA-Z0-9_-]", "-", task_id[:24])
+    stem = "blasto/" + re.sub(r"[^a-zA-Z0-9_-]", "-", task_id[:24])
     git("checkout", "-B", stem, sha)
     git("apply", "--index", "-", data=patch)
-    marker = f"Foreman-Task: {task_id}"
+    marker = f"Blasto-Task: {task_id}"
     git("config", "user.name", "Blasto")
-    git("config", "user.email", "blasto@users.noreply.github.com")
+    git("config", "user.email", "blastoinc@users.noreply.github.com")
     git("commit", "-m", title, "-m", marker)
     env["FOREMAN_GIT_TOKEN"] = token
     for n in range(1, 101):

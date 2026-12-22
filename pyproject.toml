@@ -13,7 +13,12 @@ license-files = ["LICENSE"]
 authors = [{ name = "Chris Muench" }]
 dependencies = ["cryptography>=41"]
 
+[project.optional-dependencies]
+storage = ["boto3", "sqlalchemy>=2", "psycopg[binary]", "pymysql", "azure-storage-blob", "google-auth[requests]"]
+remote = ["playwright", "Pillow", "PyAutoGUI", "PyWinCtl"]
+
 [project.scripts]
+blasto-display = "agent_foreman.control_plane:remote_worker"
 blasto = "agent_foreman.cli:main"
 agent-foreman = "agent_foreman.cli:main"
 
@@ -24,4 +29,4 @@ include = ["agent_foreman*"]
 Repository = "https://github.com/blastoinc/core"
 
 [tool.setuptools.package-data]
-agent_foreman = ["catalog.json", "locales/*.json"]
+agent_foreman = ["catalog.json", "toolchains.json", "locales/*.json"]

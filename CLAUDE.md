@@ -1,4 +1,12 @@
-# Blasto localization
+# Blasto Core
+
+@AGENTS.md
+
+Read [`spec/service.json`](spec/service.json) before making any change; it is the service and cross-repo contract.
+
+Tenancy, bot scope, email and guided setup changes must keep the [product invariants](AGENTS.md#product-invariants).
+
+## Blasto localization
 
 - Follow `spec/i18n.json` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.
 - Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Keep Python and Worker templates synchronized.
