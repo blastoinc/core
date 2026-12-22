@@ -85,6 +85,22 @@ class RunnerTests(RepoTestCase):
         self.assertFalse(runner.state.root.exists())
         self.assertEqual([job.task_id for job in runner.run(tasks, execute=True)], ["first", "last"])
         self.assertEqual(runner.state.load("last").depends_on, ["first"])
+    def test_titles_survive_execution_and_legacy_records_load_without_writes(self):
+        runner = self.runner({"a": agent(EDIT)})
+        task = Task("T", "Use the original prompt.", title="Add export filters")
+        self.assertEqual(runner.run([task])[0].title, task.title)
+        [job] = runner.run([task], execute=True)
+        self.assertEqual(runner.state.load("T").title, "Add export filters")
+        self.assertIn(task.prompt, Path(job.patch_path).read_text())
+        self.assertFalse(runner.pending([Task("T", task.prompt, title="Another label")]))
+
+        path = runner.state.job_dir("T") / "job.json"
+        old = json.loads(path.read_text())
+        del old["title"]
+        old["status"] = "running"
+        path.write_text(json.dumps(old))
+        self.assertEqual(runner.state.load("T").title, "Use the original prompt")
+        self.assertEqual(json.loads(path.read_text()), old)
 
     def test_patch_has_modified_and_untracked_files(self):
         for name, code in (("uncommitted", EDIT), ("committed", COMMIT)):
@@ -277,6 +293,22 @@ class TaskLoadingTests(unittest.TestCase):
         self.assertEqual([task.depends_on for task in tasks],
                          [["shared"], ["extra", "API-001", "shared"], ["shared", "two"]])
         self.assertEqual([task.depends_on for task in parse_tasks(items)], [[], ["extra", "API-001"], []])
+    def test_automatic_titles(self):
+        tasks = parse_tasks([
+            ["DOCS", "\n## Update  `README.md`\nInclude setup instructions."],
+            {"prompt": "- [ ] **Fix pagination**. Run the tests.", "kind": "plan"},
+            {"prompt": "Which clients use CSV? Cite evidence.", "kind": "research", "title": "  "},
+            {"prompt": "https://user:password@example.org/specs/CSV%20export.md?key=secret#details"},
+            {"prompt": "prompt", "title": "  User\n  title "},
+            {"id": "fallback", "prompt": "---"},
+        ])
+        self.assertEqual([t.title for t in tasks], [
+            "Update README.md", "Fix pagination", "Which clients use CSV?",
+            "example.org/CSV export.md", "User title", "fallback",
+        ])
+        self.assertEqual(Task("long", "word " * 30).title, "word " * 13 + "word…")
+        self.assertEqual(Task("unicode", "🚀" * 100).title, "🚀" * 71 + "…")
+        self.assertEqual(Task("file", "Fix " + "a" * 100).title, "Fix " + "a" * 67 + "…")
 
     def test_mixed_formats(self):
         tasks = parse_tasks([
@@ -294,6 +326,7 @@ class TaskLoadingTests(unittest.TestCase):
         for bad in (
             "x", {"task": []}, ["x"], [["A"]], [["A", 1]], [{"id": "A"}],
             [{"prompt": "x", "extra": 1}], [{"id": "../x", "prompt": "x"}],
+            [{"prompt": "x", "title": 1}],
             [{"id": "A", "prompt": " "}], [{"id": "A", "prompt": "x"}] * 2,
             {"serial": "true", "tasks": [["A", "x"]]},
             {"depends_on": ["A-001"], "tasks": [["A", "x"]]},
@@ -349,10 +382,14 @@ class CliTests(RepoTestCase):
         self.assertEqual(output.count("review"), 3)
 
     def test_execute_and_status(self):
+        self.tasks_path.write_text(json.dumps([["BLASTO", "# Fix checkout\nKeep details."], ["SPEC", "two"]]))
+        self.assertIn("Fix checkout", self.cli("plan")[1])
         code, output = self.cli("run", "--execute", "--limit", "1", "--jobs", "1", "--timeout", "60")
         self.assertEqual(code, 0, output)
+        self.assertIn("Fix checkout", output)
         code, output = self.cli("status")
         self.assertEqual(code, 0)
+        self.assertIn("Fix checkout", output)
         self.assertRegex(output, r"BLASTO-001 +review +a")
         self.assertNotIn("SPEC-002", output)
         self.assertNotIn("BLASTO-001", self.cli("plan")[1])

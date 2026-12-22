@@ -61,6 +61,30 @@ class FleetTests(RepoTestCase):
         self.rejected(401, "config", None, a)
         self.assertEqual("waiting", self.api("state")["jobs"][0]["status"])
 
+    def test_titles_on_submit_claim_and_upgrade(self):
+        token = self.node("one")
+        prompt = "# Fix signup\nAdd form validation."
+        [key] = self.api("tasks/submit", {"spec": prompt})["task_ids"]
+        self.api("tasks/submit", {"tasks": [
+            {"id": "docs", "prompt": "Write setup docs.", "title": "Quick start"},
+            {"id": "plan", "prompt": "Plan deployment. Split into steps.", "kind": "plan"},
+        ]})
+        self.assertEqual([j["title"] for j in self.api("state")["jobs"]],
+                         ["Fix signup", "Quick start", "Plan deployment"])
+        lease = self.api("nodes/one/claim", {}, token)
+        self.assertEqual(lease["task"]["title"], "Fix signup")
+        self.assertEqual(lease["task"]["prompt"], prompt)
+
+        # Simulate an existing lease from before titles were stored.
+        path = self.local.state.root / "fleet.json"
+        state = json.loads(path.read_text())
+        del state["queues"]["default"][key]["title"]
+        path.write_text(json.dumps(state))
+        [active] = self.api("nodes")["nodes"][0]["active_leases"]
+        self.assertEqual((active["task_id"], active["title"]), (key, "Fix signup"))
+        self.api("nodes/one/complete", {"lease_id": lease["lease_id"], "status": "review"}, token)
+        self.assertEqual(self.api("jobs/" + key)["title"], "Fix signup")
+
     def test_atomic(self):
         a, b = self.node("a"), self.node("b")
         self.api("tasks/submit", {"spec_url": "https://example.org/spec.md"})
@@ -131,6 +155,7 @@ class FleetTests(RepoTestCase):
             self.assertEqual("waiting", self.api("jobs/ask")["status"])
             new = self.api("nodes/b/claim", {}, b)
             self.assertEqual("Yes", new["task"]["human_answer"]["answer"])
+            self.assertEqual(new["task"]["title"], old["task"]["title"])
             self.assertNotEqual(new["lease_id"], old["lease_id"])
             self.rejected(409, "nodes/a/complete", {"status": "review", "lease_id": old["lease_id"]}, a)
         self.assertEqual("+line", self.api("jobs/done")["patch"])

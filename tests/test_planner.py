@@ -20,7 +20,8 @@ class PlannerTests(ServerTestCase):
     def test_cli(self):
         spec, out = self.tmp / "spec.md", self.tmp / "out.json"
         spec.write_text("rough spec")
-        proposal = json.dumps([dict(id="X", kind="research", prompt="explore"), ["APP", "code"]])
+        proposal = json.dumps([dict(id="X", kind="research", title="Explore APIs", prompt="explore"),
+                               ["APP", "Implement export. Add tests."]])
         config = self.config({"a": agent("exit(1)"), "b": agent(f"print({proposal!r})")},
                              planner_provider="b")
         path = self.tmp / "queue.json"
@@ -30,6 +31,7 @@ class PlannerTests(ServerTestCase):
         self.assertFalse(out.exists())
         self.assertEqual(self.cli(*args, "--execute")[0], 0)
         self.assertEqual([t.kind for t in load_tasks(out)], ["research", "code"])
+        self.assertEqual([t["title"] for t in json.loads(out.read_text())], ["Explore APIs", "Implement export"])
 
     def test_validation(self):
         for bad in ("[]", '[{"kind":"plan","prompt":"loop"}]', '["bad"]', "oops"):

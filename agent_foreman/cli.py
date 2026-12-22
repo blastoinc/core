@@ -113,10 +113,10 @@ def _table(header: Sequence[str], rows: list[Sequence[object]]) -> None:
 
 def _print_plan(plan: list[tuple[Task, list[str]]]) -> None:
     rows = [
-        (t.id, t.stream, " -> ".join(chain), ", ".join(t.depends_on) or "-", " ".join(t.prompt.split())[:60])
+        (t.id, t.stream, " -> ".join(chain), ", ".join(t.depends_on) or "-", t.title)
         for t, chain in plan
     ]
-    _table(("TASK", "STREAM", "PROVIDERS", "DEPENDS ON", "PROMPT"), rows)
+    _table(("TASK", "STREAM", "PROVIDERS", "DEPENDS ON", "TITLE"), rows)
 
 
 def _load_tasks(runner: QueueRunner, source: str, *, save: bool) -> list[Task]:
@@ -203,7 +203,7 @@ def _dispatch(args, runner):
         runner.run([task], execute=True)
         job = runner.state.load(task.id)
         if not job or job.status != "review":
-            print(task.id, job.status if job else "paused")
+            print(task.id, job.status if job else "paused", task.title)
             return 1
         path = runner.state.job_dir(task.id) / "tasks.json"
         planner.write_tasks(path.read_text(), Path(args.out))
@@ -227,7 +227,7 @@ def _dispatch(args, runner):
             print("Dry run")
         records = Coordinator(runner).run(tasks, execute=args.execute)
         for job in records:
-            print(job.task_id, job.status, job.provider, job.pr or job.error or "")
+            print(job.task_id, job.status, job.provider, job.title, job.pr or job.error or "")
         return int(any(j.status == "blocked" for j in records))
     if args.command == "watch" or (args.command == "run" and args.continuous):
         return _watch(args, runner, source)
@@ -249,10 +249,11 @@ def _dispatch(args, runner):
         records = runner.state.all()
     rows = [
         (r.task_id, r.status, r.provider or "-", r.model or "-", len(r.attempts),
-         f"{r.duration_s:.1f}s", len(r.changed_files), r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
+         f"{r.duration_s:.1f}s", len(r.changed_files), r.title,
+         r.patch_path or r.report_path or " ".join((r.error or "-").split())[:80])
         for r in records
     ]
-    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "PATCH / ERROR"), rows)
+    _table(("TASK", "STATUS", "PROVIDER", "MODEL", "TRIES", "TIME", "FILES", "TITLE", "PATCH / ERROR"), rows)
     return int(args.command == "run" and any(r.status != "review" for r in records))
 
 

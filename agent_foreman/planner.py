@@ -8,9 +8,9 @@ from pathlib import Path
 from .models import parse_tasks_json
 from .sources import is_url, read_text
 
-INSTRUCTIONS = """Return only a JSON array of tasks with unique stable id, stream, prompt
-and kind (code or research). Split the spec into actionable changes with acceptance tests.
-Keep tasks independent where possible. When order matters, include depends_on as an array
+INSTRUCTIONS = """Return only a JSON array of tasks with unique stable id, short descriptive
+title, stream, prompt and kind (code or research). Split the spec into independent,
+actionable changes with acceptance tests. When order matters, include depends_on as an array
 of earlier task IDs. This controls scheduling only, so each prompt must be self-contained.
 Use research for unknowns. Do not implement the changes."""
 
