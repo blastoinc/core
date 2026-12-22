@@ -1,0 +1,173 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+import test_fleet
+from test_runner import RepoTestCase, agent
+from test_ui import serve
+
+from agent_foreman import rbac
+from agent_foreman.ui import HTML, server
+
+
+def person(key, core="member", **fields):
+    return {"id": key, "email": None, "username": key, "display_name": None, "core_role": core, "vibe_role": "none",
+            "projects": {}, "active": True, "created_at": None, "updated_at": None, "mfa": [], **fields}
+
+
+class PermissionTests(unittest.TestCase):
+    def test_roles(self):
+        member = person("m", projects={"web": "contributor"})
+        for user, permission, project, expected in (
+            (person("o", "owner"), "mfa:policy", None, True),
+            (person("o", "owner"), "vibe:admin", None, True),
+            (person("a", "admin"), "users:manage", None, True),
+            (person("a", "admin"), "mfa:policy", None, False),
+            (person("a", "admin"), "project:manage", "any", True),
+            (member, "tasks:write", None, True),
+            (member, "settings:write", None, False),
+            (member, "project:write", "web", True),
+            (member, "project:approve", "web", False),
+            (member, "project:read", "other", False),
+            (member, "project:read", None, False),
+            (person("v", "viewer", vibe_role="developer"), "vibe:code", None, True),
+            (person("v", "viewer", vibe_role="developer"), "vibe:admin", None, False),
+            (person("x", "owner", active=False), "tasks:read", None, False),
+            (None, "tasks:read", None, False),
+        ):
+            with self.subTest(user=user and user["id"], permission=permission, project=project):
+                self.assertEqual(rbac.has_permission(user, permission, project), expected)
+        with self.assertRaises(ValueError):
+            rbac.has_permission(member, "unknown")
+        with self.assertRaises(rbac.Refused) as caught:
+            rbac.require_permission(member, "users:manage")
+        self.assertEqual((caught.exception.code, caught.exception.body["permission"]), (403, "users:manage"))
+
+    def test_last_owner(self):
+        users = {"a": person("a", "owner"), "b": person("b", "owner", active=False)}
+        for change in ({"core_role": "admin"}, {"active": False}):
+            with self.assertRaises(rbac.Refused) as caught:
+                rbac.save_user(users, "a", change, {}, "now")
+            self.assertEqual(caught.exception.code, 409)
+        with self.assertRaises(rbac.Refused):
+            rbac.delete_user(users, "a")
+        rbac.save_user(users, "b", {"active": True}, {}, "now")
+        rbac.delete_user(users, "a")
+        self.assertEqual(list(users), ["b"])
+
+
+class UserApiTests(RepoTestCase):
+    api, node, rejected = (getattr(test_fleet.FleetTests, n) for n in ("api", "node", "rejected"))
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.local = self.runner({"fake": agent("pass")})
+        self.url = serve(self, server(self.local, port=0))
+        self.api("projects", {"id": "demo", "name": "Demo", "repos": ["org/api"]})
+
+    def user(self, name, **fields):
+        """Create a user and return their API token."""
+        self.api("users", {"id": name, "username": name, **fields})
+        return self.api(f"users/{name}/token", {})["token"]
+
+    def test_crud(self):
+        [owner] = self.api("users")["users"]
+        self.assertEqual((owner["id"], owner["core_role"], owner["active"]), ("owner", "owner", True))
+        user = self.api("users", {"email": "sam@example.org", "projects": {"demo": "viewer"}})
+        self.assertEqual((user["core_role"], user["vibe_role"], user["mfa_methods"]), ("member", "none", []))
+        path = "users/" + user["id"]
+        changed = self.api(path, {"display_name": "Sam", "vibe_role": "developer"}, method="PATCH")
+        self.assertEqual(changed["email"], "sam@example.org")
+        self.assertEqual(self.api(path, changed | {"core_role": "viewer"}, method="PUT")["core_role"], "viewer")
+        self.assertEqual(self.api(path)["display_name"], "Sam")
+        self.rejected(409, "users", {"email": "SAM@example.org"})
+        for bad in ({}, {"email": "nope"}, {"username": "x", "core_role": "king"}, {"username": "x", "extra": 1},
+                    {"username": "x", "projects": {"missing": "viewer"}}, {"id": "../x", "username": "x"}):
+            with self.subTest(bad=bad):
+                self.rejected(400, "users", bad)
+        self.api(path, method="DELETE")
+        self.rejected(404, path)
+        self.assertEqual(len(self.api("users")["users"]), 1)
+
+    def test_owner_guard(self):
+        self.rejected(409, "users/owner", None, "offline-test", "DELETE")
+        for change in ({"core_role": "member"}, {"active": False}):
+            self.rejected(409, "users/owner", change, "offline-test", "PATCH")
+        self.assertEqual(self.api("users/owner", {"display_name": "Boss"}, method="PATCH")["display_name"], "Boss")
+        self.assertEqual(self.api("users/owner")["core_role"], "owner")
+
+    def test_member_is_limited_to_their_projects(self):
+        token = self.user("sam", projects={"demo": "contributor"})
+        self.api("state?project=demo", token=token)
+        self.rejected(403, "state", None, token)
+        self.assertEqual([p["id"] for p in self.api("projects?project=demo", token=token)["projects"]], ["demo"])
+        self.api("tasks/submit?project=demo", {"id": "T", "spec": "x"}, token)
+        self.rejected(403, "tasks/submit", {"spec": "x"}, token)
+        self.rejected(403, "tasks/submit", {"spec": "x", "project": "default"}, token)
+        self.api("config", token=token)
+        self.api("connections/context?project=demo", token=token)
+        config = self.api("config")["config"]
+        for path, data, method in (
+            ("config", config, "PUT"), ("voice-models", {}, "PUT"), ("connections", None, None), ("users", None, None),
+            ("users/owner", None, None), ("users/sam", {"core_role": "owner"}, "PATCH"), ("users/sam/token", {}, None),
+            ("nodes/tokens", {}, None), ("control", {"action": "pause"}, None), ("mfa/policy", {}, "PUT"),
+            ("projects/demo?project=demo", {"name": "X"}, "PUT"), ("update", {}, None),
+            ("review?project=demo", {"action": "approve", "items": []}, None), ("auth/token", {}, None),
+        ):
+            with self.subTest(path=path, method=method):
+                self.rejected(403, path, data, token, method)
+        self.assertEqual(self.api("users/sam", token=token)["id"], "sam")
+
+    def test_viewer_cannot_write(self):
+        token = self.user("vic", core_role="viewer", projects={"demo": "owner"})
+        self.api("state?project=demo", token=token)
+        self.rejected(403, "tasks/submit?project=demo", {"spec": "x"}, token)
+        self.rejected(403, "config", None, token)
+
+    def test_admin_cannot_touch_owners(self):
+        token = self.user("ada", core_role="admin")
+        self.api("users", {"id": "new", "username": "new"}, token)
+        self.api("state?project=demo", token=token)
+        for path, data, method in (
+            ("users", {"username": "x", "core_role": "owner"}, None), ("users/ada", {"core_role": "owner"}, "PATCH"),
+            ("users/owner", {"display_name": "x"}, "PATCH"), ("mfa/policy", {"mode": "required"}, "PUT"),
+        ):
+            with self.subTest(path=path, data=data):
+                self.rejected(403, path, data, token, method)
+
+    def test_tokens(self):
+        first = self.user("sam", core_role="admin")
+        second = self.api("users/sam/token", {})["token"]
+        self.rejected(401, "state", None, first)
+        self.api("state", token=second)
+        self.api("users/sam", {"active": False}, method="PATCH")
+        self.rejected(401, "state", None, second)
+        self.api("users/sam", {"active": True}, method="PATCH")
+        self.api("users/sam/token", {"revoke": True})
+        self.rejected(401, "state", None, second)
+        third = self.api("users/sam/token", {})["token"]
+        saved = json.loads((self.local.state.root / "fleet.json").read_text())["users"]["sam"]
+        self.assertNotIn(third, json.dumps(saved))
+        self.assertNotIn(saved["token"], json.dumps(self.api("users")))
+        self.assertTrue(self.api("users/sam")["has_token"])
+
+    def test_roles_and_check(self):
+        token = self.user("sam", projects={"demo": "maintainer"})
+        self.assertEqual(self.api("rbac/roles", token=token)["project"]["viewer"], ["project:read"])
+        check = {"permission": "project:approve", "project": "demo"}
+        self.assertTrue(self.api("rbac/check", check, token)["allowed"])
+        self.assertFalse(self.api("rbac/check", check | {"project": "default"}, token)["allowed"])
+        self.assertFalse(self.api("rbac/check", check | {"user_id": "nobody"})["allowed"])
+        self.assertTrue(self.api("rbac/check", check | {"user_id": "sam"})["allowed"])
+        self.rejected(403, "rbac/check", check | {"user_id": "owner"}, token)
+        self.rejected(400, "rbac/check", {"permission": "unknown"})
+
+    def test_dashboard(self):
+        for item in ("Users &amp; Access (RBAC)", 'id="newUser"', 'id="userProjects"', "rbac/roles"):
+            self.assertIn(item, HTML)
+
+
+if __name__ == "__main__":
+    unittest.main()

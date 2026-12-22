@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from . import voice
 from .presets import TIERS
 from .sources import read_text
 
 POLICIES = ("round_robin", "weighted", "least_busy")
+WORK_TYPES = ("ui_ux", "backend_code", "quick_edit", "review_analysis", "chat", "voice")
 
 # Per-task controls: action -> (statuses it applies to, resulting status).
 # "delete" is separate because it applies to every status. Keep in sync with fleet.ts.
@@ -154,6 +156,33 @@ def task_title(prompt: str, task_id: str, title: str | None = None) -> str:
     return text or task_id
 
 
+# What a fleet job needs from a worker. Local runs ignore these. Keep in sync with routing.ts.
+REQUIREMENTS = (
+    "required_capabilities", "required_features", "required_toolchains", "needs_browser",
+    "preferred_worker_id", "workspace_affinity", "min_disk_free_bytes",
+)
+
+
+def _check_requirements(task: "Task") -> None:
+    tools = task.required_toolchains
+    if isinstance(tools, dict):
+        if not all(isinstance(v, str) and re.fullmatch(r"\d+(\.\d+)*", v, re.ASCII) for v in tools.values()):
+            raise ValueError("required_toolchains must map names to minimum versions")
+        tools = list(tools)
+    for names in (task.required_capabilities, task.required_features, tools):
+        if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+            raise ValueError("worker requirements must be lists of names")
+    if type(task.needs_browser) is not bool:
+        raise ValueError("needs_browser must be a boolean")
+    if task.preferred_worker_id is not None:
+        _check_name("worker", task.preferred_worker_id)
+    if task.workspace_affinity is not None:
+        _check_name("workspace", task.workspace_affinity)
+    floor = task.min_disk_free_bytes
+    if floor is not None and (type(floor) is not int or floor < 0):
+        raise ValueError("min_disk_free_bytes must be a non-negative integer")
+
+
 @dataclass(slots=True)
 class Task:
     id: str
@@ -168,6 +197,14 @@ class Task:
     difficulty: str = "auto"  # auto, low, medium or high; used by router.auto_model_selection
     provider: str | None = None  # overrides the routes
     model: str | None = None  # overrides the provider's configured model
+    required_capabilities: list[str] = field(default_factory=list)  # OS, arch, features, tools or labels
+    required_features: list[str] = field(default_factory=list)
+    required_toolchains: list[str] | dict[str, str] = field(default_factory=list)  # names, or minimum versions
+    needs_browser: bool = False
+    preferred_worker_id: str | None = None  # used while healthy, capable and free
+    workspace_affinity: str | None = None  # prefers the worker that last ran this workspace
+    min_disk_free_bytes: int | None = None
+    work_type: str = "auto"  # auto or one of WORK_TYPES; used by router.auto_model_selection
 
     @property
     def pick(self) -> str | None:
@@ -184,6 +221,8 @@ class Task:
             raise ValueError("invalid task kind")
         if self.difficulty not in ("auto", *TIERS):
             raise ValueError("invalid task difficulty")
+        if self.work_type not in ("auto", *WORK_TYPES):
+            raise ValueError("invalid work type")
         if not isinstance(self.stream, str) or not self.stream.strip():
             raise ValueError("invalid stream")
         _check_name("task id", self.id)
@@ -196,6 +235,9 @@ class Task:
             raise ValueError("invalid tags")
         if self.role is not None and not isinstance(self.role, str):
             raise ValueError("invalid role")
+        _check_requirements(self)
+        for name in self.required_toolchains:
+            _check_name("toolchain", name)
 
 
 def _check_dependencies(dependencies: list[str]) -> None:
@@ -324,7 +366,7 @@ class CoordinatorConfig:
     reviewer_provider: str | None = None
     test_command: str | list[str] | None = None
     base_branch: str = "main"
-    branch_prefix: str = "foreman/"
+    branch_prefix: str = "blasto/"
     auto_pr: bool = False
     auto_merge: bool = False
     merge_method: str = "squash"
@@ -380,6 +422,7 @@ class QueueConfig:
     poll_interval_s: float = 30
     allow_paid_fallback: bool = False
     router: RouterConfig = field(default_factory=RouterConfig)
+    voice_models: dict[str, Any] | None = None  # see voice.py
 
     def __post_init__(self) -> None:
         if type(self.allow_paid_fallback) is not bool:
@@ -401,6 +444,7 @@ class QueueConfig:
             self.router = _build(RouterConfig, self.router, "router")
         if not isinstance(self.router, RouterConfig):
             raise ValueError("invalid router")
+        voice.resolve(self.voice_models)
         for name in (self.planner_provider, self.coordinator.reviewer_provider):
             if name is not None and name not in self.providers:
                 raise ValueError(f"unknown provider {name}")
@@ -497,6 +541,7 @@ class JobRecord:
     routing_reason: str | None = None
     depends_on: list[str] = field(default_factory=list)
     generation: int = 0  # incremented when a running attempt is interrupted
+    resolved: dict[str, str] | None = None  # provider, model, family, speed and work type of the route
 
     def __post_init__(self) -> None:
         # Records saved by earlier versions have no title.

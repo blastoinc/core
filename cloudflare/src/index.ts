@@ -16,7 +16,9 @@ export interface Env {
   querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
+  FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
   FOREMAN_API_TOKEN?: string
+  ORIGIN_API_URL?: string
   GITHUB_CLIENT_ID?: string
   GITHUB_CLIENT_SECRET?: string
   FOREMAN_PUBLIC_URL?: string

@@ -3,16 +3,20 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import asdict
 from socket import gethostname
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import USER_AGENT
-from .connections import redact
+from .browser import Refused
+from .connections import SecretStore, make_redactor, redact
 from .events import event_sink
+from .fleet import collect_worker_telemetry, detect_worker_capabilities, select_worker
 from .human import answer, append, now
 from .sources import digest
 from .ui import artifacts, control, snapshot
@@ -22,6 +26,60 @@ def fetch_node_secrets(api, job):
     """Resolve credentials against the claim, never a worker-supplied project."""
     lease = {"task_id": job["id"], "lease_id": job["lease_id"]}
     return api("nodes/secrets", lease)["env"]
+
+
+def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
+    """Serve /api/browser/sessions* without holding the fleet lock, because browsers can be slow.
+
+    Return a status and a JSON object, or an iterator of frames for a server-sent event stream.
+    """
+    path, _, query = url.partition("?")
+    params = dict(parse_qsl(query))
+    match = re.fullmatch(r"/api/browser/sessions(?:/([\w-]+)(?:/(control|action|stream))?)?", path)
+    key, verb = match.groups() if match else (None, None)
+    token = params.get("view_token", "") if method == "GET" and verb == "stream" else ""
+    if not token or not sessions.may_view(key, token):
+        token = ""
+        fleet.authorize(auth, cookies, assertion, method, path, mfa)
+        if method != "GET" and not auth.startswith("Bearer ") and origin != base.rstrip("/"):
+            return 403, {}
+    if not match:
+        return 404, {}
+
+    def place(loads, home):
+        state, online = fleet.online()
+        if wanted := data.get("worker_id"):
+            online = {name: node for name, node in online.items() if name == wanted}
+        home = home or state.get("workspaces", {}).get(data.get("workspace_id"))
+        return select_worker(online.values(), {"needs_browser": True}, loads, home)
+
+    clean = make_redactor(SecretStore(fleet.root).values(), keys=False)
+    try:
+        match method, key and (verb or "session"):
+            case "GET", None:
+                filters = {k: params[k] for k in ("bot_id", "worker_id", "status") if k in params}
+                result = {"sessions": sessions.list(**filters)}
+            case "POST", None:
+                result = sessions.create(data, place)
+            case "GET", "session":
+                result = sessions.get(key)
+            case "DELETE", "session":
+                result = sessions.close(key)
+            case "POST", "control":
+                result = sessions.control(key, data)
+            case "POST", "action":
+                if sessions.get(key)["worker_id"] not in fleet.online()[1]:
+                    raise Refused(409, "worker_unavailable")
+                result = sessions.act(key, data)
+            case "GET", "stream":
+                result = sessions.frame(key, token)
+                if params.get("format") == "sse":
+                    return 200, map(clean, sessions.watch(key, token))
+            case _:
+                return 404, {}
+    except Refused as exc:
+        return exc.status, exc.body
+    return 200, clean(result)
 
 
 class ControlPlane:
@@ -58,7 +116,11 @@ class ControlPlane:
                         events.append(json.loads(line))
                         offsets[key] = log.tell()
         secrets = self.runner.local_secrets()
+        running = state["counts"]["running"]
         return dict(project=self.project, worker=self.worker, heartbeat=now(),
+                    # Kept out of state, which the control plane stores whenever it changes.
+                    capabilities=detect_worker_capabilities(state["max_jobs"], running),
+                    telemetry=collect_worker_telemetry(self.runner.repo, active_workspaces=running),
                     state=secrets.clean(state), events=redact(events, secrets.values), ack=self.ack), offsets
 
     def sync(self):
@@ -155,3 +217,71 @@ def storage_request(state, root, method, path, data):
             state["storage"] = storage.config
         return storage.status()
     return 404, {}, ""
+
+
+def vcs_request(state, store, project, method, path, data):
+    """Resolve project-owned product bindings before selecting a credential."""
+    from . import vcs
+
+    bindings = state.setdefault("vcs_bindings", {}).setdefault(project["id"], {})
+    if path == "providers" and method == "GET":
+        return dict(
+            providers=vcs.PROVIDERS, products=vcs.PRODUCTS, api_version="2026-12",
+            capabilities=dict(
+                vcs_providers=vcs.PROVIDERS, actions=True, pulls=True, reviews=True,
+                merge_management=True, cross_product_bindings=True,
+            ),
+        )
+    product = data.get("product")
+    if product is not None and product not in vcs.PRODUCTS:
+        raise ValueError("Invalid product")
+    if path == "bindings":
+        if method == "GET":
+            return bindings
+        if not product or method not in ("POST", "DELETE"):
+            raise ValueError("Invalid binding")
+        if method == "DELETE":
+            bindings.pop(product, None)
+            return bindings
+    target = (vcs.repository(data["repo"], data.get("provider"))
+              if "repo" in data else bindings[product])
+    if project["repos"] and target["repo"] not in project["repos"]:
+        raise ValueError("Outside project")
+    if path == "bindings":
+        bindings[product] = target
+        return bindings
+    provider = target["provider"]
+    account = store.vcs(project["id"], provider, data.get("account_id"))
+    if not account:
+        raise ValueError("Missing connection")
+    token = account["env"][provider.upper() + "_TOKEN"]
+    result = vcs.execute(provider, target["repo"], token, method, path, data)
+    return redact(result, store.values(), keys=False)
+
+
+def workspace_request(manager, method, url, data):
+    parts = urlsplit(url)
+    path = parts.path.split("/")[3:]
+    manager.sweep()
+    if not path:
+        if method == "GET":
+            query = parse_qs(parts.query)
+            filters = {k: query[k][0] for k in ("worker_id", "project_id", "status") if k in query}
+            return 200, {"workspaces": [asdict(w) for w in manager.list(**filters)]}
+        if method == "POST":
+            return 200, asdict(manager.create(**data))
+    try:
+        match method, path:
+            case "GET", [key]:
+                return 200, asdict(manager.get(key))
+            case "DELETE", [key]:
+                manager.destroy(key)
+                return 200, {"ok": True}
+            case "POST", [key, "exec"]:
+                return 200, manager.exec(key, **data)
+            case "POST", [key, "reset"]:
+                operation = manager.snapshot if data.get("snapshot") else manager.reset
+                return 200, asdict(operation(key))
+    except KeyError:
+        pass
+    return 404, {}

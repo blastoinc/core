@@ -4,6 +4,8 @@ export const metadata = {
     db_backends: ["durable_object", "d1", "hyperdrive"],
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     health_recovery: true, state_sync: true, storage_policy: true,
+    worker_telemetry: true, capability_routing: true, browser_control: true,
+    human_takeover: true, browser_stream: true,
   },
 } as const
 

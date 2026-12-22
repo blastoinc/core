@@ -41,6 +41,11 @@ class Capabilities(TypedDict):
     health_recovery: bool
     state_sync: bool
     storage_policy: bool
+    worker_telemetry: bool
+    capability_routing: bool
+    browser_control: bool
+    human_takeover: bool
+    browser_stream: bool
 
 
 class Metadata(TypedDict):
@@ -54,4 +59,6 @@ def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
         db_backends=["durable_object", "d1", "hyperdrive"],
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
-        health_recovery=True, state_sync=True, storage_policy=True))
+        health_recovery=True, state_sync=True, storage_policy=True,
+        worker_telemetry=True, capability_routing=True, browser_control=True,
+        human_takeover=True, browser_stream=True))

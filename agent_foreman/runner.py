@@ -352,6 +352,7 @@ class QueueRunner:
         if route := self.router.route(task, chain[0]):
             record.model, record.difficulty = route.config.model, route.difficulty
             record.routing_reason = route.reason
+        record.resolved = self.router.resolve(chain[0], task)
         return record
 
     def run_task(
@@ -440,6 +441,7 @@ class QueueRunner:
         provider = self._provider(name, task)
         job_dir = self.state.job_dir(task.id)
         record.provider = name
+        record.resolved = self.router.resolve(name, task)
         if route:
             provider = copy.copy(provider)  # concurrent jobs share the original
             provider.config = route.config
@@ -478,6 +480,8 @@ class QueueRunner:
                 {
                     "provider": name,
                     "model": provider.config.model,
+                    "family": record.resolved["family"],
+                    "speed": record.resolved["speed"],
                     "outcome": result.outcome,
                     "exit_code": result.exit_code,
                     "duration_s": result.duration_s,
