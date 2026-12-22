@@ -59,7 +59,7 @@ class DashboardTests(RepoTestCase):
                     return response.readline()
                 return json.load(response)
 
-        self.assertIn(b"Agent Foreman", request("/"))
+        self.assertIn(b"Blasto Core", request("/"))
         state = request("/api/state")
         self.assertEqual(state["counts"]["needs_human"], 1)
         self.assertEqual(state["jobs"][0]["title"], "Fix signup")

@@ -142,7 +142,7 @@ class Coordinator:
             _git(tree, "read-tree", sha)
             for job in accepted:
                 _git(tree, "apply", "--cached", job.patch_path)
-            title = "Foreman " + ", ".join(j.task_id for j in accepted)
+            title = "Blasto " + ", ".join(j.task_id for j in accepted)
             stream = re.sub("[^a-zA-Z0-9_-]", "-", accepted[0].stream)
             branch = branch or f"{self.config.branch_prefix}{stream}-{digest(title + sha)[:10]}"
             _git(tree, "commit", "-m", title)
