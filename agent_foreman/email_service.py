@@ -74,15 +74,18 @@ def deliver(messages):
             send(*args)
 
 
-def queue(state, kind, message, category=None):
+def queue(state, kind, message, category=None, owner_user_id="owner"):
     owner = state.get("owner") or {}
-    if owner.get("email") and (not category or owner.get("preferences", {}).get(category, True)):
+    if owner_user_id != "owner":
+        owner = state.get("tenant_users", {}).get(owner_user_id) or state.get("users", {}).get(owner_user_id, {})
+    preferences = state.get("user_email_preferences", {}).get(owner_user_id, owner.get("preferences", {}))
+    if owner.get("email") and (not category or preferences.get(category, True)):
         state.setdefault("_mail", []).append((owner["email"], kind, message))
 
 
-def task_update(state, task_id, status):
+def task_update(state, task_id, status, owner_user_id="owner"):
     category = "human_needed" if status == "needs_human" else "activity"
-    queue(state, "notification", f"Open Blasto Core to review task {task_id} ({status}).", category)
+    queue(state, "notification", f"Open Blasto Core to review task {task_id} ({status}).", category, owner_user_id)
 
 
 def local_update(root, record):
@@ -104,7 +107,7 @@ def issue(state, kind):
     queue(state, kind, "Enter this one-time code in Blasto Core within 30 minutes: " + code)
 
 
-def handle(state, method, path, data, admin, connected, stored):
+def handle(state, method, path, data, admin, connected, stored, owner_user_id="owner"):
     from .fleet import Denied
     owner = state.get("owner") or {}
     email = owner.get("email")
@@ -136,6 +139,17 @@ def handle(state, method, path, data, admin, connected, stored):
     if method == "GET" and path == "/api/email/status":
         return dict(features, configured=configured(), mode="cloudflare" if configured() else "outbox",
                     email=email, verified=bool(owner.get("verified")), tested=owner.get("tested"))
+    if path == "/api/notifications/email/preferences" and method in ("GET", "PUT"):
+        preferences = state.setdefault("user_email_preferences", {})
+        legacy = owner.get("preferences", {}) if owner_user_id == "owner" else {}
+        saved = preferences.get(owner_user_id, legacy)
+        prefs = {k: saved.get(k, True) for k in categories}
+        if method == "PUT":
+            prefs.update({k: data[k] for k in categories if isinstance(data.get(k), bool)})
+            preferences[owner_user_id] = prefs
+            if owner_user_id == "owner":
+                owner["preferences"] = prefs
+        return prefs
     if not owner and path != "/api/email/test":
         if path != "/api/setup/walkthrough" or method != "GET":
             raise Denied()
@@ -151,7 +165,7 @@ def handle(state, method, path, data, admin, connected, stored):
         if category == "security":
             queue(state, "security_alert", message)
         else:
-            queue(state, "invite" if category == "invite" else "notification", message, category)
+            queue(state, "invite" if category == "invite" else "notification", message, category, owner_user_id)
         return {"ok": True}
     if path == "/api/email/test" and method == "POST":
         to = address(data.get("to") or email)
@@ -160,12 +174,6 @@ def handle(state, method, path, data, admin, connected, stored):
         ok = send(to, "notification", "Your Blasto Core test email arrived.")
         owner["tested"] = configured() and ok
         return dict(ok=ok, mode="cloudflare" if configured() else "outbox")
-    if path == "/api/notifications/email/preferences" and method in ("GET", "PUT"):
-        prefs = {k: owner.get("preferences", {}).get(k, True) for k in categories}
-        if method == "PUT":
-            prefs.update({k: data[k] for k in categories if isinstance(data.get(k), bool)})
-            owner["preferences"] = prefs
-        return prefs
     if (method, path) in (("GET", "/api/setup/walkthrough"), ("POST", "/api/setup/walkthrough/progress")):
         progress = owner.get("progress", dict(dismissed=False, completed=[], clients=[]))
         if method == "POST":

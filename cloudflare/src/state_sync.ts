@@ -1,3 +1,4 @@
+import { userKey } from "./tenants"
 import { Storage, type Config } from "./storage"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import type { Env } from "./index"
@@ -24,6 +25,10 @@ interface Saved {
 }
 
 type Pointer = { id: string, storage: Config, record?: Saved }
+
+export function checkpointKey(uid: string, scope: string) {
+  return (uid === "owner" ? "checkpoint:" : userKey("user_checkpoint", uid) + ":") + scope
+}
 
 export const scopeId = (job: Record<string, unknown>) => (job.project ?? "default") + ":" + job.task_id
 

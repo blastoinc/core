@@ -10,6 +10,16 @@ const field = (value: unknown) => {
   return value.trim()
 }
 
+export function validateUserId(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || Array.from(value).length > 128 ||
+      /[\p{Cc}\p{Cs}/\\]|\.\./u.test(value)) throw Error()
+  return value
+}
+
+export function userKey(key: string, current: string) {
+  return current === "owner" ? key : key + ":" + encodeURIComponent(current)
+}
+
 // Escape uppercase and punctuation (including the escape marker) without collisions.
 function workspaces(user_id: string) {
   const slug = user_id.replace(/[^a-z0-9-]/gu, c => "_" + c.codePointAt(0)!.toString(16) + "_")
@@ -33,14 +43,14 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
     id, email: "", display_name: id === "owner" ? ownerName : id, role: id === "owner" ? "owner" : "member",
   }
   if (method === "GET") {
-    if (path === "/api/tenants/me") return json({ ...identity(profile(field(current))), capabilities })
+    if (path === "/api/tenants/me") return json({ ...identity(profile(validateUserId(current))), capabilities })
     const match = path.match(/^\/api\/users\/([^/]+)\/workspaces$/)
     if (match) {
-      const user_id = field(decodeURIComponent(match[1]))
+      const user_id = validateUserId(decodeURIComponent(match[1]))
       return json({ user_id, workspaces: workspaces(user_id) })
     }
     if (path === "/api/projects/shared") {
-      const uid = field(current)
+      const uid = validateUserId(current)
       const projects = Object.entries<Data>(grants).flatMap(([pid, shares]) =>
         Object.hasOwn(shares, uid) && Object.hasOwn(s.projects, pid)
           ? [{ ...s.projects[pid], role: shares[uid].role }] : [])
@@ -48,7 +58,7 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
     }
   }
   if (method === "POST" && path === "/api/tenants/provision") {
-    const uid = field(data.user_id)
+    const uid = validateUserId(data.user_id)
     const user = { ...profile(uid) }
     for (const key of ["display_name", "role", "email"]) if (key in data) user[key] = field(data[key])
     const email = user.email = user.email.toLowerCase()
@@ -87,7 +97,7 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
     const role = data.role
     if (!["viewer", "collaborator", "editor", "admin"].includes(role)) throw Error()
     const email = "email" in data ? field(data.email).toLowerCase() : ""
-    const uid = "user_id" in data ? field(data.user_id) : Object.values<Data>(users).find(u => email && u.email === email)?.id
+    const uid = "user_id" in data ? validateUserId(data.user_id) : Object.values<Data>(users).find(u => email && u.email === email)?.id
     // Pending emails and user IDs occupy separate key spaces.
     const key = uid || "\0" + field(email)
     const user = uid ? profile(uid) : { display_name: email }

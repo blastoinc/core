@@ -59,6 +59,9 @@ def credential_values(env):
 class TaskSecrets:
     """A single task's credentials, never part of its persisted task or provider config."""
 
+    lease_id = None
+    isolated = False
+
     def __init__(self, env, prompt_snippet="", known=()):
         self.env = dict(env)
         if token := self.env.get("GITHUB_TOKEN"):
@@ -102,9 +105,15 @@ class CodingProvider(ABC):
     def build_env(self) -> dict[str, str]:
         config = self.config
         explicit = {**config.env, **(self.secrets.env if self.secrets else {})}
-        env = {**os.environ, **explicit}
+        inherited = os.environ
+        if self.secrets and self.secrets.isolated:
+            from ..workspaces import sanitize_env
+
+            inherited = sanitize_env(os.environ)
+            explicit = self.secrets.env
+        env = {**inherited, **explicit}
         # CLIs disagree on proxy variable case, so export both. Explicit config wins.
-        sources = [explicit, os.environ] if config.proxy_passthrough else [explicit]
+        sources = [explicit, inherited] if config.proxy_passthrough else [explicit]
         for name in PROXY_VARS:
             keys = (name, name.lower())
             value = next((src[k] for src in sources for k in keys if k in src), None)

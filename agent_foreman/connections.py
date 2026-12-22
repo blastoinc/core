@@ -239,9 +239,14 @@ class SecretStore:
         # Server-only OAuth application credentials never participate in worker resolution.
         self.app = document.get("github_app")
         self.workers_ai = document.get("workers_ai")
+        self.user_workers_ai = document.get("user_workers_ai", {})
+
+    def _owned(self, owner_user_id):
+        return [i for i in self._items if i.get("owner_user_id", "owner") == owner_user_id]
 
     def _save(self):
-        document = dict(connections=self._items, github_app=self.app, workers_ai=self.workers_ai)
+        document = dict(connections=self._items, github_app=self.app, workers_ai=self.workers_ai,
+                        user_workers_ai=self.user_workers_ai)
         if self._key:
             document = _seal(document, self._key)
         root = self.path.parent
@@ -265,8 +270,13 @@ class SecretStore:
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
 
-    def set_workers_ai(self, credentials):
-        self.workers_ai = credentials
+    def set_workers_ai(self, credentials, owner_user_id="owner"):
+        if owner_user_id == "owner":
+            self.workers_ai = credentials
+        elif credentials:
+            self.user_workers_ai[owner_user_id] = credentials
+        else:
+            self.user_workers_ai.pop(owner_user_id, None)
         self._save()
 
     def set_app(self, app):
@@ -294,18 +304,19 @@ class SecretStore:
             finally:
                 _held.depth = 0
 
-    def refresh(self, items):
+    def refresh(self, items, owner_user_id="owner"):
         """Renew OAuth access tokens that expire within a minute when a refresh token exists."""
         def due(item):
             info = item.get("oauth") or {}
             return info.get("refresh_token") and info.get("expires_at", float("inf")) <= time.time() + 60
 
+        items = [i for i in items if i.get("owner_user_id", "owner") == owner_user_id]
         if not any(due(i) for i in items):
             return
         with self._mutation_lock():
             # Reload under the lock so concurrent vault edits are never overwritten.
             current = SecretStore(self.path.parent)
-            fresh = {i["id"]: i for i in current._items}
+            fresh = {i["id"]: i for i in current._owned(owner_user_id)}
             before, renewed = {}, {}
             for item in items:
                 latest = fresh.get(item["id"])
@@ -338,7 +349,7 @@ class SecretStore:
             if renewed:
                 # Merge onto whatever is stored now so edits made meanwhile survive.
                 latest_store = SecretStore(self.path.parent)
-                for item in latest_store._items:
+                for item in latest_store._owned(owner_user_id):
                     source = renewed.get(item["id"])
                     if source and (item.get("oauth") or {}).get("refresh_token") == before[item["id"]]:
                         var = CATALOG[item["provider"]]["oauth"]["env_var"]
@@ -348,35 +359,42 @@ class SecretStore:
             # Keep this snapshot current for any later save by the same request.
             self._items = [fresh.get(i["id"], i) if any(i is x for x in items) else i for i in self._items]
 
-    def values(self):
-        values = [v for item in self._items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
-        values += [i["oauth"]["refresh_token"] for i in self._items if (i.get("oauth") or {}).get("refresh_token")]
+    def values(self, owner_user_id="owner"):
+        credentials = self.workers_ai if owner_user_id == "owner" else self.user_workers_ai.get(owner_user_id)
+        return self._values(self._owned(owner_user_id), [credentials])
+
+    def redaction_values(self):
+        """Worker reports can include output from concurrent leases for different users."""
+        return self._values(self._items, [self.workers_ai, *self.user_workers_ai.values()])
+
+    def _values(self, items, credentials):
+        values = [v for item in items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
+        values += [i["oauth"]["refresh_token"] for i in items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(v for k, v in os.environ.items() if k in (
             "BLASTO_CONNECTOR_KEY", "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN",
             "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
         ) or k.startswith(("FOREMAN_OAUTH_", "BLASTO_OAUTH_")) and k.endswith("_CLIENT_SECRET"))
-        if self.workers_ai:
-            values.append(self.workers_ai["token"])
+        values.extend(c["token"] for c in credentials if c)
         if self.app:
             values.append(self.app["secret"])
         return values
 
-    def list(self):
-        return redact([_metadata(item) for item in self._items], self.values(), keys=False)
+    def list(self, owner_user_id="owner"):
+        return redact([_metadata(item) for item in self._owned(owner_user_id)], self.values(owner_user_id), keys=False)
 
-    def create(self, data):
-        return self._upsert(data, None)
+    def create(self, data, owner_user_id="owner"):
+        return self._upsert(data, None, owner_user_id)
 
-    def _find(self, key):
-        for item in self._items:
+    def _find(self, key, owner_user_id="owner"):
+        for item in self._owned(owner_user_id):
             if item["id"] == key:
                 return item
         raise KeyError("Unknown connection")
 
-    def update(self, key, data):
-        return self._upsert(data, self._find(key))
+    def update(self, key, data, owner_user_id="owner"):
+        return self._upsert(data, self._find(key, owner_user_id), owner_user_id)
 
-    def _upsert(self, data, old):
+    def _upsert(self, data, old, owner_user_id):
         prev = old or {}
         provider = data.get("provider", prev.get("provider", "custom"))
         mode = data.get("auth_mode", prev.get("auth_mode", "api_key"))
@@ -386,11 +404,11 @@ class SecretStore:
         fallback = next(iter(env)) if provider == "custom" else CATALOG[provider]["display_name"]
         options = account_options(data, fallback, prev)
         stamp = now()
-        item = dict(id=prev.get("id") or secrets.token_hex(16), provider=provider, auth_mode=mode,
+        item = dict(owner_user_id=owner_user_id, id=prev.get("id") or secrets.token_hex(16), provider=provider, auth_mode=mode,
                     env=env, created_at=prev.get("created_at", stamp), updated_at=stamp, **options)
         if mode == "oauth" and (data.get("oauth") or prev.get("oauth")):
             item["oauth"] = data.get("oauth") or prev["oauth"]
-        for other in self._items:
+        for other in self._owned(owner_user_id):
             if other is old or other["provider"] == provider:
                 continue
             a, b = item["projects"], other["projects"]
@@ -400,31 +418,31 @@ class SecretStore:
             self._items[self._items.index(old)] = item
         else:
             self._items.append(item)
-        self._defaults(stamp, item if item["is_default"] else None)
+        self._defaults(owner_user_id, stamp, item if item["is_default"] else None)
         self._save()
-        self.changed = True
-        return redact(_metadata(item), self.values(), keys=False)
+        self.changed = self.changed or owner_user_id == "owner"
+        return redact(_metadata(item), self.values(owner_user_id), keys=False)
 
-    def _defaults(self, stamp, preferred=None):
+    def _defaults(self, owner_user_id, stamp, preferred=None):
         winners = {_group(preferred): preferred} if preferred else {}
-        for item in self._items:
+        for item in self._owned(owner_user_id):
             if item["is_default"]:
                 winners.setdefault(_group(item), item)
-        for item in self._items:
+        for item in self._owned(owner_user_id):
             default = winners.setdefault(_group(item), item) is item
             if item["is_default"] != default:
                 item.update(is_default=default, updated_at=stamp)
 
-    def delete(self, key):
-        self._items.remove(self._find(key))
-        self._defaults(now())
+    def delete(self, key, owner_user_id="owner"):
+        self._items.remove(self._find(key, owner_user_id))
+        self._defaults(owner_user_id, now())
         self._save()
-        self.changed = True
+        self.changed = self.changed or owner_user_id == "owner"
         return {"ok": True}
 
-    def _scoped(self, project, ids=None, selected=True):
+    def _scoped(self, project, ids=None, selected=True, owner_user_id="owner"):
         _check_name("project", project)
-        items = [i for i in self._items if "*" in i["projects"] or project in i["projects"]]
+        items = [i for i in self._owned(owner_user_id) if "*" in i["projects"] or project in i["projects"]]
         if ids is not None:
             items = [i for i in items if i["id"] in ids]
             if len(items) != len(ids) or len({_group(i) for i in items}) != len(items):
@@ -437,23 +455,23 @@ class SecretStore:
                 chosen[_group(item)] = item
         return list(chosen.values())
 
-    def resolve(self, project="default", ids=None):
-        items = self._scoped(project, ids)
-        self.refresh(items)
+    def resolve(self, project="default", ids=None, owner_user_id="owner"):
+        items = self._scoped(project, ids, owner_user_id=owner_user_id)
+        self.refresh(items, owner_user_id)
         return {k: v for item in items for k, v in item["env"].items()}
 
-    def github(self, project, account_id=None):
-        return self.vcs(project, "github", account_id)
+    def github(self, project, account_id=None, owner_user_id="owner"):
+        return self.vcs(project, "github", account_id, owner_user_id)
 
-    def vcs(self, project, provider, account_id=None):
-        items = self._scoped(project, [account_id] if account_id else None)
-        self.refresh(items)
+    def vcs(self, project, provider, account_id=None, owner_user_id="owner"):
+        items = self._scoped(project, [account_id] if account_id else None, owner_user_id=owner_user_id)
+        self.refresh(items, owner_user_id)
         return next((i for i in items if i["provider"] == provider), None)
 
-    def context(self, project="default", selected=False):
+    def context(self, project="default", selected=False, owner_user_id="owner"):
         result = dict(project=project, connections=[], custom_secrets=[], prompt_snippet="")
         lines = []
-        for item in self._scoped(project, selected=selected):
+        for item in self._scoped(project, selected=selected, owner_user_id=owner_user_id):
             provider = item["provider"]
             summary = {k: item[k] for k in ("id", "provider", "account_label", "is_default", "auth_mode")}
             summary.update(env_vars=list(item["env"]), status="connected")
@@ -468,4 +486,4 @@ class SecretStore:
             result["prompt_snippet"] = (
                 "Available environment variables (never print or commit values):\n" + "\n".join(lines)
             )
-        return redact(result, self.values(), keys=False)
+        return redact(result, self.values(owner_user_id), keys=False)

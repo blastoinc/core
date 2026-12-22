@@ -64,7 +64,7 @@ def fetch_node_secrets(api, job):
     return api("nodes/secrets", lease)["env"]
 
 
-def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa=""):
+def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):
     """Serve /api/browser/sessions* without holding the fleet lock, because browsers can be slow.
 
     Return a status and a JSON object, or an iterator of frames for a server-sent event stream.
@@ -74,9 +74,13 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
     match = re.fullmatch(r"/api/browser/sessions(?:/([\w-]+)(?:/(control|action|stream))?)?", path)
     key, verb = match.groups() if match else (None, None)
     token = params.get("view_token", "") if method == "GET" and verb == "stream" else ""
-    if not token or not sessions.may_view(key, token):
+    viewer = sessions.viewer(key, token) if not (auth or cookies or assertion or user_id) else None
+    if viewer:
+        sessions = viewer
+    else:
         token = ""
-        fleet.authorize(auth, cookies, assertion, method, path, mfa)
+        current = fleet.authorize(auth, cookies, assertion, method, path, mfa, user_id)
+        sessions = sessions.for_user(current)
         if method != "GET" and not auth.startswith("Bearer ") and origin != base.rstrip("/"):
             return 403, {}
     if not match:
@@ -89,7 +93,7 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
         home = home or state.get("workspaces", {}).get(data.get("workspace_id"))
         return select_worker(online.values(), {"needs_browser": True}, loads, home)
 
-    clean = make_redactor(SecretStore(fleet.root).values(), keys=False)
+    clean = make_redactor(SecretStore(fleet.root).values(sessions.owner_user_id), keys=False)
     try:
         match method, key and (verb or "session"):
             case "GET", None:
@@ -255,7 +259,7 @@ def storage_request(state, root, method, path, data):
     return 404, {}, ""
 
 
-def vcs_request(state, store, project, method, path, data):
+def vcs_request(state, store, project, method, path, data, owner_user_id="owner"):
     """Resolve project-owned product bindings before selecting a credential."""
     from . import vcs
 
@@ -287,37 +291,38 @@ def vcs_request(state, store, project, method, path, data):
         bindings[product] = target
         return bindings
     provider = target["provider"]
-    account = store.vcs(project["id"], provider, data.get("account_id"))
+    account = store.vcs(project["id"], provider, data.get("account_id"), owner_user_id)
     if not account:
         raise ValueError("Missing connection")
     token = account["env"][provider.upper() + "_TOKEN"]
     result = vcs.execute(provider, target["repo"], token, method, path, data)
-    return redact(result, store.values(), keys=False)
+    return redact(result, store.values(owner_user_id), keys=False)
 
 
-def workspace_request(manager, method, url, data):
+def workspace_request(manager, method, url, data, owner_user_id="owner"):
     parts = urlsplit(url)
     path = parts.path.split("/")[3:]
     manager.sweep()
+    data = {**data, "owner_user_id": owner_user_id}
     if not path:
         if method == "GET":
             query = parse_qs(parts.query)
             filters = {k: query[k][0] for k in ("worker_id", "project_id", "status") if k in query}
-            return 200, {"workspaces": [asdict(w) for w in manager.list(**filters)]}
+            return 200, {"workspaces": [asdict(w) for w in manager.list(owner_user_id=owner_user_id, **filters)]}
         if method == "POST":
             return 200, asdict(manager.create(**data))
     try:
         match method, path:
             case "GET", [key]:
-                return 200, asdict(manager.get(key))
+                return 200, asdict(manager.get(key, owner_user_id))
             case "DELETE", [key]:
-                manager.destroy(key)
+                manager.destroy(key, owner_user_id)
                 return 200, {"ok": True}
             case "POST", [key, "exec"]:
                 return 200, manager.exec(key, **data)
             case "POST", [key, "reset"]:
                 operation = manager.snapshot if data.get("snapshot") else manager.reset
-                return 200, asdict(operation(key))
+                return 200, asdict(operation(key, owner_user_id=owner_user_id))
     except KeyError:
         pass
     return 404, {}

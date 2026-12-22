@@ -273,7 +273,7 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data):
     return 302, "/#settings", cookie(flow, "", 0)
 
 
-def connection_oauth(s, store, provider, action, method, data, query, cookies, privileged):
+def connection_oauth(s, store, provider, action, method, data, query, cookies, privileged, owner_user_id="owner"):
     """Start with an administrator POST. Bind the callback to that browser and provider."""
     from .fleet import Denied
 
@@ -288,6 +288,8 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
     oauth = spec["oauth"]
     style = oauth.get("style")
     flow = "connection_" + provider
+    if owner_user_id != "owner":
+        s = s.setdefault("connection_flows", {}).setdefault(owner_user_id, {})
     if start:
         params = dict(client_id=client_id, response_type="code", redirect_uri=callback)
         if oauth["scope"]:
@@ -327,7 +329,8 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
         result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
                           basic=f"{client_id}:{secret}" if style in ("basic", "basic_form") else None)
         store.create(dict(provider=provider, auth_mode="oauth", **pending["options"],
-                          env={oauth["env_var"]: result["access_token"]}, oauth=oauth_tokens(result)))
+                          env={oauth["env_var"]: result["access_token"]}, oauth=oauth_tokens(result)),
+                     owner_user_id=owner_user_id)
     except (OSError, ValueError, KeyError, TypeError):
         # Persist consumption of state even when the upstream exchange fails.
         return 400, {"error": "Could not connect account"}, clear

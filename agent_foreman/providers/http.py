@@ -213,6 +213,8 @@ class OpenAICompatibleProvider(ChatProvider):
 
     def _key(self):
         # The Cloudflare preset needs its API token, which is withheld from child processes.
+        if self.secrets and self.secrets.isolated:
+            return self.secrets.env.get(self.key_env)
         if self.key_env == "CLOUDFLARE_API_TOKEN":
             env = self.secrets.env if self.secrets else {}
             return env.get(self.key_env) or self.config.env.get(self.key_env) or os.getenv(self.key_env)
@@ -243,11 +245,15 @@ class WorkersAIProvider(ChatProvider):
     api = None
 
     def check_available(self):
+        if self.secrets and self.secrets.isolated:
+            return bool(self.config.model and self.api)
         configured = os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN")
         return bool(self.config.model and (self.api or configured))
 
     def _request(self, payload, timeout, cancel):
         if self.api:
+            if self.secrets and self.secrets.lease_id:
+                payload = dict(payload, lease_id=self.secrets.lease_id)
             return _message(self.api("nodes/workers-ai", payload, timeout=timeout))
         url = workers_ai_url(os.environ["CLOUDFLARE_ACCOUNT_ID"])
         return _post(url, payload, timeout, os.environ["CLOUDFLARE_API_TOKEN"])
@@ -264,7 +270,10 @@ class ModelServerProvider(ChatProvider):
         last_failure = None
         tried = []
         while not (cancel and cancel.is_set()):
-            route = self.api("nodes/model-route", {"model": payload["model"], "exclude": tried.copy(), "timeout": timeout})
+            request = {"model": payload["model"], "exclude": tried.copy(), "timeout": timeout}
+            if self.secrets and self.secrets.lease_id:
+                request["lease_id"] = self.secrets.lease_id
+            route = self.api("nodes/model-route", request)
             server = route["server"]
             if not server:
                 if last_failure is not None:

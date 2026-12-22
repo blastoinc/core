@@ -6,6 +6,7 @@ type Data = Record<string, any>
 type Fields = Record<string, string>
 
 interface Account {
+  owner_user_id?: string
   id: string
   provider: string
   account_label: string
@@ -77,7 +78,7 @@ export function publicCatalog(env: Env, origin: string, app?: Data) {
   })
 }
 
-function metadata({ env, oauth, ...account }: Account) {
+function metadata({ env, oauth, owner_user_id, ...account }: Account) {
   const masked_preview = Object.fromEntries(Object.entries(env).map(([key, value]) =>
     [key, "****" + (value.length >= 6 ? value.slice(-4) : "")]))
   return { ...account, env_vars: Object.keys(env), masked_preview, status: "connected" }
@@ -105,9 +106,19 @@ export function options(d: Data, old?: Account) {
   return { projects: [...new Set<string>(projects)], account_label, is_default: d.is_default ?? old?.is_default ?? false }
 }
 
-// One credential document, edited synchronously. Only metadata crosses a dashboard boundary.
+export function secretValues(account: Account) {
+  const values = Object.entries(account.env).filter(([key]) => !NON_SECRET_FIELDS.has(key)).map(([, value]) => value)
+  if (account.oauth?.refresh_token) values.push(account.oauth.refresh_token)
+  return values
+}
+
+// Each instance edits a private snapshot of one user's accounts.
 export class Connections {
-  constructor(readonly accounts: Account[], private extraValues: string[] = []) {}
+  readonly accounts: Account[]
+
+  constructor(accounts: Account[], private extraValues: string[] = [], readonly current = "owner") {
+    this.accounts = structuredClone(accounts.filter(a => (a.owner_user_id ?? "owner") === current))
+  }
 
   list() {
     return this.redact(this.accounts.map(metadata))
@@ -156,7 +167,7 @@ export class Connections {
     }
     check(Object.keys(env).length && Object.values(env).every(value =>
       typeof value === "string" && value.trim() && !value.includes("\0")))
-    const account: Account = { id: old?.id ?? crypto.randomUUID(), provider, auth_mode, ...options(d, old),
+    const account: Account = { owner_user_id: this.current, id: old?.id ?? crypto.randomUUID(), provider, auth_mode, ...options(d, old),
       created_at: old?.created_at ?? now, updated_at: now, env }
     account.account_label ||= provider === "custom" ? Object.keys(env)[0] : spec.display_name
     for (const a of this.accounts) {
@@ -243,8 +254,7 @@ export class Connections {
   }
 
   redact<T>(data: T, keys = false): T {
-    const raw = [...this.extraValues, ...this.accounts.flatMap(a =>
-      Object.entries(a.env).filter(([k]) => !NON_SECRET_FIELDS.has(k)).map(([, v]) => v))]
+    const raw = [...this.extraValues, ...this.accounts.flatMap(secretValues)]
     const patterns = new Set<string>()
     for (const value of raw) {
       if (value.length < 6) continue
