@@ -68,11 +68,11 @@ function validate(c: Data) {
     ),
   )
   valid(typeof (c.allow_paid_fallback ?? false) === "boolean")
-  const router = c.router ?? {}
-  valid(typeof router === "object" && !Array.isArray(router) &&
+  const router = c.router === undefined ? {} : c.router
+  valid(router !== null && typeof router === "object" && !Array.isArray(router) &&
     Object.keys(router).every((k) => ["auto_model_selection", "quota_reserve_pct"].includes(k)))
-  valid(typeof (router.auto_model_selection ?? false) === "boolean")
-  const reserve = router.quota_reserve_pct ?? 10
+  valid(router.auto_model_selection === undefined || typeof router.auto_model_selection === "boolean")
+  const reserve = router.quota_reserve_pct === undefined ? 10 : router.quota_reserve_pct
   valid(typeof reserve === "number" && reserve >= 0 && reserve <= 100)
   valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
   valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
