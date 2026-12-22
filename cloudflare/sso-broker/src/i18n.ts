@@ -5,8 +5,8 @@ export const en = {
   discord:"Discord", x:"X", instagram:"Instagram", tiktok:"TikTok", enterprise:"Organization",
 }
 export const es: typeof en = {
-  title:"Iniciar sesión con Blasto", email:"Correo de trabajo", continue:"Continuar", error:"No se pudo iniciar sesión. Vuelve a la aplicación e inténtalo de nuevo.",
-  logout:"Cerrar sesión en Blasto", done:"Has cerrado la sesión.", google:"Google", microsoft:"Microsoft", apple:"Apple",
+  title:"Iniciar sesión con Blasto", email:"Correo de trabajo", continue:"Continuar", error:"No se pudo iniciar sesión. Vuelva a la aplicación e inténtelo de nuevo.",
+  logout:"Cerrar sesión en Blasto", done:"Ha cerrado la sesión.", google:"Google", microsoft:"Microsoft", apple:"Apple",
   facebook:"Facebook", linkedin:"LinkedIn", github:"GitHub", gitlab:"GitLab", bitbucket:"Bitbucket", slack:"Slack",
   discord:"Discord", x:"X", instagram:"Instagram", tiktok:"TikTok", enterprise:"Organización",
 }
