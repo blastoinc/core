@@ -2,11 +2,23 @@ import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
 import { Fleet, equal, hash } from "./fleet"
+import { taskTitle } from "./titles"
 import { ensureReview, type ReviewJob } from "./review"
 
 interface Job extends ReviewJob {
+  task_id: string
+  title?: string
+  prompt?: string
+  status: string
   human_question?: { asked_at: string }
 }
+
+function readJob(data: unknown): Job {
+  const job: Job = JSON.parse(String(data))
+  job.title ||= taskTitle(job.prompt ?? "", job.task_id)
+  return job
+}
+
 interface Snapshot {
   version: string
   max_jobs: number
@@ -139,8 +151,9 @@ export class ForemanState extends DurableObject<Env> {
       .exec("SELECT data FROM jobs WHERE substr(id,1,instr(id,'/'))=?", prefix)
       .toArray()
       .map((row) => {
-        const job: Job = JSON.parse(String(row.data))
+        const job = readJob(row.data)
         ensureReview(job, "sync/" + prefix + job.task_id)
+        if (Object.hasOwn(counts, job.status)) counts[job.status]++
         return job
       })
     return {
@@ -234,7 +247,7 @@ export class ForemanState extends DurableObject<Env> {
       const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
       if (!row) return new Response(null, { status: 404 })
-      const job: Job = JSON.parse(String(row.data))
+      const job = readJob(row.data)
       if (get && !match[2]) {
         ensureReview(job, "sync/" + id)
         const events = this.sql

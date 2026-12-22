@@ -12,6 +12,7 @@ button,summary{cursor:pointer}button:hover,.selected{color:var(--accent);border-
 textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--muted)}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 .layout{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 3vw}
 nav{align-self:start;padding:10px;position:sticky;top:12px}nav button,aside button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
+#jobs button{font-weight:600}#jobs small,#title small{display:block;font-size:13px;font-weight:400}
 main{display:grid;grid-template-columns:minmax(190px,29%) minmax(0,1fr);gap:14px}article,aside{margin-bottom:14px}
 pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
 pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus,[data-status=review]{color:var(--good)}.minus,#error,[data-status=blocked]{color:var(--bad)}
@@ -172,6 +173,11 @@ let current, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
 let token=sessionStorage.foreman||'', selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
 const labels={running:'Working',waiting:'Queued',needs_human:'Waiting for You',review:'Ready for Review',completed:'Ready for Review',blocked:'Blocked'}
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+function showJobTitle(el,j,...details){
+  const title=j.title||j.task_id
+  el.textContent=title
+  add(el,'small',[title!==j.task_id&&j.task_id,...details].filter(Boolean).join(' · '))
+}
 function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?'☀ Light':'☾ Dark'}
 theme(localStorage.theme?localStorage.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)
 $('theme').onclick=()=>{theme(!document.documentElement.classList.contains('dark'));localStorage.theme=document.documentElement.className||'light'}
@@ -231,7 +237,7 @@ async function inspect(id){
   if(serialized===lastJob)return
   lastJob=serialized
   const reviewing=page===2
-  $('title').textContent=[id,j.repo,!reviewing&&statusText(j)].filter(Boolean).join(' · ')
+  showJobTitle($('title'),j,j.repo,!reviewing&&statusText(j))
   if(reviewing){
     inspected=j
     $('reviewStatus').hidden=false
@@ -634,7 +640,11 @@ async function refresh(){
       const a=add($('nodes'),'article','')
       add(a,'strong',n.node_id+' · '+n.status)
       add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
-      add(a,'p',n.active_leases.length+'/'+n.max_concurrency+' active · '+n.active_leases.map(l=>(l.project||'default')+'/'+l.task_id).join(', '))
+      const leases=n.active_leases.map(l=>{
+        const path=(l.project||'default')+'/'+l.task_id
+        return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
+      })
+      add(a,'p',[leases.length+'/'+n.max_concurrency+' active',...leases].join(' · '))
       if(!n.revoked)add(a,'button','Revoke').onclick=async()=>{if(confirm('Release jobs and revoke this machine?')){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
     }
   }
@@ -665,9 +675,9 @@ async function refresh(){
   $('jobs').replaceChildren()
   if(!jobs.some(j=>j.task_id===selected))selected=jobs[0]?.task_id||''
   for(const j of jobs){
-    const b=add($('jobs'),'button',j.task_id)
+    const b=add($('jobs'),'button','')
+    showJobTitle(b,j,j.node_id||j.provider||j.stream)
     if(j.task_id===selected)b.className='selected'
-    add(b,'div',j.node_id||j.provider||j.stream)
     const badge=add(b,'span',statusText(j));badge.className='badge';badge.dataset.status=j.status
     b.onclick=()=>inspect(j.task_id)
   }
