@@ -11,7 +11,7 @@ from importlib.metadata import PackageNotFoundError, metadata
 from pathlib import Path
 from urllib.parse import quote
 
-from . import __version__
+from . import USER_AGENT, __version__
 
 API = "https://api.github.com"
 
@@ -33,6 +33,7 @@ def update(repo=None, ref="main", *, check=False, dry_run=False):
 
     def get(path):
         request = urllib.request.Request(f"{API}/repos/{repo}/{path}")
+        request.add_header("User-Agent", USER_AGENT)
         token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
         if token and API.startswith("https://"):
             request.add_unredirected_header("Authorization", f"Bearer {token}")

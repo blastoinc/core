@@ -44,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--local-config")
     worker.add_argument("--poll-interval", type=_positive_float, default=5)
     worker.add_argument("--execute", action="store_true")
+    worker.add_argument("--auto-pr", action="store_true")
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-c", "--config", help="queue config file or URL (queue.json or agent-foreman.json)")

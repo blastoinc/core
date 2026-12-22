@@ -1,5 +1,8 @@
 """Route coding tasks across agent CLIs and collect reviewable patches."""
 
+__version__ = "0.2.3"
+USER_AGENT = f"agent-foreman/{__version__}"
+
 from .daemon import Daemon
 from .models import (
     CoordinatorConfig,
@@ -17,8 +20,6 @@ from .models import (
 from .providers import CodingProvider, ProviderRegistry
 from .router import TaskRouter
 from .runner import QueueRunner
-
-__version__ = "0.2.2"
 
 __all__ = [
     "CodingProvider",

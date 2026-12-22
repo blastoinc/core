@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from . import USER_AGENT
+
 if TYPE_CHECKING:
     from .runner import StateStore
 
@@ -56,6 +58,7 @@ def _github_token(url: str) -> str | None:
 
 def _request(url: str, etag: str | None = None) -> urllib.request.Request:
     request = urllib.request.Request(url)
+    request.add_header("User-Agent", USER_AGENT)
     if etag:
         request.add_header("If-None-Match", etag)
     if token := _github_token(url):
