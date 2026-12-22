@@ -4,12 +4,14 @@ import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
-import { WORK_TYPES, candidates, isPaid, resolveRoute } from "./routing"
+import { sessionLoads, versioned } from "./browser"
+import { WORK_TYPES, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport } from "./routing"
 import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
 
 type Data = Record<string, any>
+const DEFER_S = 30 // how long a job waits for a better worker to claim it
 function redirect(location: string, header: string) {
   return new Response(null, { status: 302, headers: {
     Location: location, "Set-Cookie": header, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -473,7 +475,28 @@ export class Fleet {
       s.queues = { default: s.jobs }
       delete s.jobs
     }
+    // Earlier workers stored affinity IDs under the same key as workspace records.
+    for (const [id, value] of Object.entries(s.workspaces ?? {})) {
+      if (typeof value === "string") {
+        s.workspaceHomes ??= {}
+        s.workspaceHomes[id] = value
+        delete s.workspaces[id]
+      }
+    }
     return { before, s }
+  }
+
+  private ttl() {
+    return Number(this.env.LEASE_TTL) || 120
+  }
+
+  // Online workers, and the worker that last ran each workspace.
+  placement() {
+    const { s } = this.read()
+    this.restore(s)
+    const now = Date.now() / 1000
+    const nodes = Object.values<Data>(s.nodes).filter((n) => nodeStatus(n, now, this.ttl()) === "online")
+    return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
   }
 
   projects(): Data {
@@ -503,7 +526,10 @@ export class Fleet {
       const now = Date.now() / 1000
       const name = url.pathname.split("/")[3]
       const n = s.nodes[name]
-      if (n) this.live.set(name, { ...advertisement(n), last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      if (n) {
+        const { last_heartbeat, provider_metrics, capabilities, telemetry } = n
+        this.live.set(name, { ...advertisement(n), last_heartbeat, provider_metrics, capabilities, telemetry })
+      }
       for (const queue of Object.values<Data>(s.queues ?? {}))
         for (const j of Object.values<Data>(queue))
           if (j.lease_id && j.node_id === name && j.status === "running")
@@ -554,7 +580,7 @@ export class Fleet {
   ) {
     const path = url.pathname,
       now = Date.now() / 1000,
-      ttl = Number(this.env.LEASE_TTL) || 120
+      ttl = this.ttl()
     const { nodes, tokens, config: c } = s
     const worker = path.match(/^\/api\/nodes\/([\w.-]+)\/(heartbeat|claim|complete)$/)
     const name = worker?.[1] ?? d.node_id
@@ -649,8 +675,9 @@ export class Fleet {
       const config = admin || s.config.router?.auto_model_selection ? s.config : rest
       return visible({ config, config_version: s.config_version })
     }
-    if (method === "GET" && ["/api/state", "/api/nodes", "/api/toolchains"].includes(path)) {
+    if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
+      const sessions = sessionLoads(this.get("browser"))
       const listing: Data[] = Object.values<Data>(nodes).map((n) => {
         const age = now - n.last_heartbeat
         for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
@@ -658,13 +685,17 @@ export class Fleet {
             ...m,
             cooldown_remaining_s: Math.max(0, (m.cooldown_remaining_s ?? 0) - age),
           }
+        const active_leases = running
+          .filter((j) => j.node_id === n.node_id && readable(j.project ?? "default"))
+          .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
+            ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
         return {
           ...n,
-          status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
-          active_leases: running
-            .filter((j) => j.node_id === n.node_id && readable(j.project ?? "default"))
-            .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
-              ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project })),
+          status: nodeStatus(n, now, ttl),
+          active_leases,
+          capabilities: { toolchains: {}, features: [], ...n.capabilities,
+            max_concurrency: n.max_concurrency, active_jobs: active_leases.length },
+          telemetry: { ...n.telemetry, active_browser_sessions: sessions.get(n.node_id) ?? 0 },
         }
       })
       if (path === "/api/toolchains") {
@@ -674,6 +705,10 @@ export class Fleet {
           fallback_image: capable.length ? null : registry.fallbackImage(required) ?? null })
       }
       if (path === "/api/nodes") return visible({ nodes: listing })
+      if (path === "/api/workers") {
+        const synced = legacy.workers.map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
+        return visible(versioned({ workers: [...listing.map((n) => ({ ...n, worker_id: n.node_id })), ...synced] }))
+      }
       const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
       const synced = legacy.jobs.filter((j: ReviewJob) => !Object.hasOwn(jobs, j.task_id))
       for (const j of synced) if (Object.hasOwn(counts, j.status)) counts[j.status]++
@@ -769,7 +804,6 @@ export class Fleet {
           role = null,
           difficulty = "auto",
           work_type = "auto",
-          required_toolchains = d.required_toolchains ?? [],
           depends_on: dependencies = [],
         } = raw
         valid(
@@ -781,8 +815,6 @@ export class Fleet {
             ["auto", "low", "medium", "high"].includes(difficulty) &&
             ["auto", ...WORK_TYPES].includes(work_type) &&
             strings(tags) &&
-            strings(required_toolchains) &&
-            required_toolchains.every(safe) &&
             (role === null || typeof role === "string"),
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
@@ -807,10 +839,10 @@ export class Fleet {
           work_type,
           status: "waiting",
           events: [],
-          required_toolchains,
           labels: d.labels ?? [],
           provider, model,
           repo, depends_on: [...depends_on], project: pid,
+          ...requirements(raw, d),
         }
         task_ids.push(id)
       }
@@ -830,6 +862,7 @@ export class Fleet {
       for (const [key, m] of Object.entries<Data>(d.provider_metrics ?? {}))
         valid(safe(key) && typeof m === "object" && typeof (m.cooldown_remaining_s ?? 0) === "number")
     }
+    const report = worker || register ? workerReport(d) : {}
     if (register) {
       if (nodes[name] && !entry.node_id && !nodes[name].revoked) return fail(409)
       const {
@@ -840,7 +873,7 @@ export class Fleet {
         providers,
         requires_model = [],
         requires_env = {},
-        max_concurrency = 1,
+        max_concurrency = d.capabilities?.max_concurrency ?? 1,
         provider_metrics = {},
       } = d
       valid(strings(providers) && strings(requires_model) && strings(labels) && positive(max_concurrency))
@@ -859,14 +892,17 @@ export class Fleet {
         requires_env,
         max_concurrency,
         provider_metrics,
+        ...report,
         ...advertisement(d),
         last_heartbeat: now,
       }
+      this.live.delete(name) // buffered heartbeats describe the previous registration
       return json({ ok: true, config_version: s.config_version })
     }
     if (!worker) return null
     const n = nodes[name]
     n.last_heartbeat = now
+    Object.assign(n, report)
     if (d.provider_metrics) n.provider_metrics = d.provider_metrics
     const own = running.filter((j) => j.node_id === name)
     if (worker[2] === "heartbeat") {
@@ -889,27 +925,42 @@ export class Fleet {
       const voice = voiceSettings(c)
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
+      const loads = new Map<string, number>()
+      for (const j of running) loads.set(j.node_id, (loads.get(j.node_id) ?? 0) + 1)
+      const canRun = (n: Data, j: Data) => {
+        if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
+        if (j.repo && j.repo !== n.repo) return false
+        if (Object.keys(j.required_toolchains ?? {}).length &&
+            Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
+          return false
+        const { pool } = candidates(c, j)
+        return pool.some((name) => {
+          const p = c.providers[name]
+          if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
+          const needed = n.requires_env?.[name]
+          if (needed && !vault.selected(j.project ?? "default")!.some(a => Object.hasOwn(a.env, needed))) return false
+          const paid = isPaid(name, p, j, !!c.router?.auto_model_selection, voice)
+          return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
+            n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
+        })
+      }
       if (!s.paused && own.length < n.max_concurrency)
         for (const j of all) {
-          if (full.has(j.project ?? "default")) continue
-          if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
-          if (j.required_toolchains?.length &&
-              (!matches(n, j.required_toolchains) || own.length >= (n.workspace_slots ?? 1))) continue
-          const queue = queues[j.project ?? "default"]
-          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
-          if (j.repo && j.repo !== n.repo) continue
-          const { pool } = candidates(c, j)
           const project = j.project ?? "default"
-          if (!pool.some((name) => {
-            const p = c.providers[name]
-            if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
-            const needed = n.requires_env?.[name]
-            if (needed && !vault.selected(project)!.some(a => Object.hasOwn(a.env, needed))) return false
-            const paid = isPaid(name, p, j, !!c.router?.auto_model_selection, voice)
-            return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
-              n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
-          }))
-            continue
+          if (full.has(project) || j.status !== "waiting") continue
+          const queue = queues[project]
+          if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
+          if (!canRun(n, j)) continue
+          const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
+          if (isRouted(j)) {
+            // Leave the job to a better worker, but not for long in case it is not claiming.
+            const ready = Object.values<Data>(nodes).filter((other) =>
+              other === n || (nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
+            const best = selectWorker(ready, j, loads, homes[j.workspace_affinity])
+            if (best !== n && now - (j.deferred_at ??= now) < DEFER_S) continue
+          }
+          delete j.deferred_at
+          if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
           const { prompt_snippet } = vault.context(project, true)

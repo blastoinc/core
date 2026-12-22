@@ -47,6 +47,6 @@ export function advertisement(data: Data) {
 
 export function matches(worker: Data, required: string[]) {
   return !worker.revoked && (worker.status ?? "online") === "online" &&
-    (worker.active_workspaces ?? 0) < (worker.workspace_slots ?? 1) &&
-    required.every(id => worker.toolchains?.includes(id))
+    (worker.active_workspaces ?? 0) < (worker.workspace_slots ?? worker.max_concurrency ?? 1) &&
+    required.every(id => worker.toolchains?.includes(id) || Object.hasOwn(worker.capabilities?.toolchains ?? {}, id))
 }

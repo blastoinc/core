@@ -73,6 +73,8 @@ def advertisement(data):
 
 
 def matches(worker, required_toolchains):
+    available = set(worker.get("toolchains", []))
+    available.update(worker.get("capabilities", {}).get("toolchains", {}))
     return (not worker.get("revoked") and worker.get("status", "online") == "online"
-            and worker.get("active_workspaces", 0) < worker.get("workspace_slots", 1)
-            and set(required_toolchains) <= set(worker.get("toolchains", [])))
+            and worker.get("active_workspaces", 0) < worker.get("workspace_slots", worker.get("max_concurrency", 1))
+            and set(required_toolchains) <= available)

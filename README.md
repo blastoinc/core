@@ -615,6 +615,50 @@ to every task. These combine with each task's own dependencies and any serial or
 - Dependencies control scheduling only. Each agent starts in an isolated worktree.
   Blasto does not pass along reports, apply earlier patches or wait for a PR merge.
 
+### Choosing a worker
+
+Fleet workers report their OS, architecture, tools, features, disk, memory and load. See them under
+**Machines** or with `GET /api/workers`. A submitted task can say what it needs from a worker:
+
+```json
+{
+  "id": "checkout-flow",
+  "prompt": "Check the checkout flow in a browser.",
+  "required_capabilities": ["linux"],
+  "required_toolchains": {"node": "20"},
+  "needs_browser": true,
+  "workspace_affinity": "store-web",
+  "min_disk_free_bytes": 5000000000
+}
+```
+
+- `required_capabilities` matches the OS, architecture, features, tools or labels. `required_features`
+  matches `browser`, `docker` and `gpu` only.
+- `required_toolchains` is a list of names, or names with minimum versions.
+- `preferred_worker_id` and `workspace_affinity` (the worker that last ran that workspace) choose among
+  capable workers with a free slot. Otherwise the least busy one is chosen.
+- A task with any of these waits up to 30 seconds for the best worker, then goes to the next capable one that asks.
+
+`GET /api/capabilities` returns the `api_version` and supported features. Worker and browser session
+responses also include `ok` and `api_version`, plus `error` when a request fails.
+
+### Browser sessions
+
+A session is an isolated browser profile on a worker with the `browser` feature. Either the AI or a
+person controls it. Watch sessions and take control under **Machines**.
+
+- `POST /api/browser/sessions` opens one. Optional fields are `bot_id`, `workspace_id`, `worker_id`,
+  `initial_url` and `viewport`. `GET` lists sessions. `GET` and `DELETE /api/browser/sessions/<id>` read and close one.
+- `POST /api/browser/sessions/<id>/action` takes an `action`: `navigate`, `click`, `type`, `key`, `scroll`,
+  `screenshot`, `dom_snapshot`, `back`, `forward` or `reload`. Send `"actor": "human"` for a person's input.
+- `POST /api/browser/sessions/<id>/control` with `{"controller": "human"}` pauses the AI, whose actions
+  then return 409 `paused_for_human` until control returns to `ai`.
+- `GET /api/browser/sessions/<id>/stream` returns the current frame, or a live stream with `?format=sse`.
+  Its `view_token` lets someone watch that session for five minutes without signing in.
+
+The built-in driver only simulates pages. To control a real browser, implement `BrowserDriver` in
+`agent_foreman/browser.py` and pass it to `server(browser_driver=...)`, or in `cloudflare/src/browser.ts`.
+
 ## Tasks and configs from URLs
 
 `--tasks`, `tasks` in the config and `--config` accept `http://` and `https://` URLs. GitHub
