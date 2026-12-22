@@ -48,6 +48,10 @@ node "$BLASTO/spec/contracts.mjs" check spec/service.json ../vibe/spec/service.j
 - Use `agent_foreman.i18n` or the Worker date/time helpers and locale-aware Intl formatting. Never display raw ISO timestamps or hardcode English month names, clocks or locales in UI code.
 - Run `python -m unittest discover -s tests` and `cd cloudflare && npm run check:i18n`. Both must pass.
 
+## Blasto SSO
+
+Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
+
 ## Connectors
 
 Use [the Blasto v5 connector contract](spec/connectors.blasto.json) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.

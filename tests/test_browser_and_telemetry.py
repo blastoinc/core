@@ -240,6 +240,7 @@ class ContractTests(ServerTests):
                 "shared_spaces": True, "vibe_bot_activity": True,
                 "remote_desktop_control": True, "onepassword_connector": True, "core_secrets_vault": True,
                 "remote_credential_fill": True, "remote_webauthn_bridge": True,
+                "sso_broker": True,
                 "guided_setup": True, "cloudflare_email": True, "password_reset": True, "email_verification": True}})
 
     def test_responses_are_versioned(self):

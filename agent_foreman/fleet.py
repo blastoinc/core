@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, tenants, voice, worker_updates
+from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, sso, tenants, voice, worker_updates
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, tier_models
@@ -606,6 +606,7 @@ class Fleet:
             service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
         caller = access.identify(state, auth, service, session)
+        caller = caller or sso.identify(state, auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman"))
         if not caller:
             raise Denied()
         access.authorize(state, caller, method, path, "default", access.session_token(mfa, cookies), time.time())
@@ -634,7 +635,8 @@ class Fleet:
         path = self.root / "fleet.json"
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
-            ("/api/updates/status", "/auth/github/", "/api/connectors/", "/api/connections/oauth/", "/api/openrouter/oauth/"))
+            (sso.PREFIX, "/api/updates/status", "/auth/github/", "/api/connectors/",
+             "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
                 json.loads(path.read_text())
@@ -687,6 +689,12 @@ class Fleet:
             bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         api_client = auth.startswith("Bearer ") and path.startswith("/api/") and not path.startswith("/api/auth/")
         signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
+        local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
+        local = sso.identify(s, local_token) if not signed and not bearer else None
+        if local and local.user["id"] == "owner" and not auth.startswith("Bearer "):
+            signed = True
+        if path == "/" and local:
+            return "dashboard"
         if path in ("/", "/security"):
             if signed:
                 return "settings" if path == "/security" else "dashboard"
@@ -694,13 +702,26 @@ class Fleet:
                 return "protected" if admin or browser_auth.legacy_github() else "setup"
             return "github" if owner["github"] else "login"
         context = path == BASE or path.startswith(BASE + "/")
-        if method != "GET" and (signed or path.startswith("/auth/")) and origin != base.rstrip("/"):
+        if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
         caller = None if path.startswith("/auth/") else access.identify(s, auth, bearer, signed)
+        if not path.startswith("/auth/"):
+            caller = caller or local
+        if path == "/auth/login" and not sso.password_allowed(s, data):
+            raise Denied()
+        if path == "/auth/logout" and method == "POST":
+            s.get("sso_sessions", {}).pop(sso.digest(browser_auth.read_cookie(cookies, "foreman")), None)
+        if path == sso.ADMIN or path.startswith(sso.PREFIX):
+            if path in (sso.ADMIN, sso.PREFIX + "link/confirm"):
+                if not caller:
+                    raise Denied()
+                access.authorize(s, caller, method, path if path == sso.ADMIN else "/api/tenants/me",
+                                 pid, access.session_token(mfa, cookies), now)
+            return sso.route(s, method, path, query, base, cookies, caller, data, local_token)
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
             verified = access.session_token(mfa, cookies)

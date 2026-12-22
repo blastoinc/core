@@ -1,0 +1,266 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { buildSync } from "esbuild"
+
+const { outputFiles } = buildSync({
+  stdin: { contents: ["index","keys","policy","sessions","instances","codes","i18n","providers/index"]
+    .map(name=>'export * from "./'+name+'"').join("\n"), resolveDir:fileURLToPath(new URL("../src/",import.meta.url)) },
+  bundle:true, format:"esm", write:false,
+})
+const api = await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"))
+
+class Store {
+  rows = new Map()
+  time = 0
+  put(key,value,ttl=Infinity) { this.rows.set(key,{ value:structuredClone(value), until:this.time+ttl }) }
+  get(key) { const row=this.rows.get(key); if (row?.until>this.time) return structuredClone(row.value) }
+  take(key) { const value=this.get(key); this.rows.delete(key); return value }
+}
+
+const env = { APPS:JSON.stringify({ github:{ client_id:"app",client_secret:"test" } }) }
+const redirect_uri = "https://app.example.com/api/auth/sso/callback"
+const client = { client_id:"alpha",org_id:"org",instance_id:"one",providers:["github"],redirect_uris:[redirect_uri],
+  verified:true, revision:"first" }
+const verifier = api.random()
+const params = { client_id:"alpha", redirect_uri, response_type:"code", scope:"openid email profile", state:"state",
+  nonce:"nonce", code_challenge_method:"S256", code_challenge:await api.digest(verifier) }
+const grant = { grant_type:"authorization_code", client_id:"alpha", redirect_uri, code_verifier:verifier }
+const get = (db,path,query={},cookie="")=>api.handle(new Request(api.issuer+path+"?"+new URLSearchParams(query),
+  { headers:{ Cookie:cookie } }),env,db)
+const post = (db,path,body,headers={})=>api.handle(new Request(api.issuer+path,{
+  method:"POST",body:new URLSearchParams(body),headers }),env,db)
+const location = r=>new URL(r.headers.get("Location"))
+const cookie = r=>r.headers.get("Set-Cookie").split(";")[0]
+
+test("broker messages, locale negotiation and provider policies",()=>{
+  assert.deepEqual(Object.keys(api.en).sort(),Object.keys(api.es).sort())
+  for (const k in api.en) {
+    assert.ok(api.en[k] && api.es[k])
+    assert.deepEqual(api.en[k].match(/\{\w+\}/g),api.es[k].match(/\{\w+\}/g))
+  }
+  assert.equal(api.language(new Request(api.issuer,{headers:{"Accept-Language":"en;q=.1,es-MX"}})),"es")
+  api.validatePolicy({providers:[...api.social,"oidc-work","saml-work"]})
+  assert.throws(()=>api.validatePolicy({providers:["origin"]}))
+  const c = {...client, provider_domains:{github:["example.org"]},require_mfa:true,members:["id"]}
+  assert.equal(api.realm(c,"me@example.org"),"github")
+  const user = {idp:"github",domain:"example.org",email_verified:true,amr:["mfa"],sub:"id"}
+  api.enforce(c,user)
+  for (const change of [{idp:"apple"},{domain:"other"},{email_verified:false},{amr:[]},{sub:"other"}])
+    assert.throws(()=>api.enforce(c,{...user,...change}))
+})
+
+test("authority is restricted to verified provider domains and signed tenant evidence",()=>{
+  const profile = {sub:"123",email:"me@customer.example",email_verified:true}
+  for (const idp of api.social) {
+    const p = api.identity(idp,"issuer",profile)
+    assert.equal(p.email_authoritative,false,idp)
+    if (api.linkOnly.includes(idp)) assert.equal(p.email,"")
+  }
+  for (const [name,extra] of [["google",{hd:"customer.example"}],["microsoft",{xms_edov:true}],
+    ["apple",{email:"test@privaterelay.appleid.com"}]]) {
+    assert.equal(api.identity(name,"i",{...profile,...extra}).email_authoritative,true)
+  }
+})
+
+test("verified registration, exact URI and limited loopback exception",async t=>{
+  const db=new Store()
+  const data={...client,origin:"https://app.example.com",redirect_uris:[redirect_uri,"http://127.0.0.1:*/auth/callback"]}
+  const result=await api.register(db,data)
+  const c=await api.authenticate(db,result)
+  assert.equal(api.redirectAllowed(c,redirect_uri),false)
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    assert.equal(url,data.origin+"/.well-known/blasto-sso-verification")
+    assert.equal(opts.redirect,"error")
+    return new Response(result.verification)
+  })
+  await api.verifyDomain(db,c)
+  const verified=await api.authenticate(db,result)
+  assert.ok(api.redirectAllowed(verified,redirect_uri))
+  assert.ok(api.redirectAllowed(verified,"http://127.0.0.1:54000/auth/callback"))
+  for (const bad of [redirect_uri+"/",redirect_uri+"?x", "http://localhost:7777/auth/callback","http://127.0.0.1:4/"])
+    assert.ok(!api.redirectAllowed(verified,bad))
+  await assert.rejects(api.register(db,{...data,redirect_uris:["https://other.example/path"]}))
+  await assert.rejects(api.authenticate(db,{...result,client_secret:"wrong"}))
+})
+
+test("only code with S256, state and nonce. Grants expire and only one redemption wins",async()=>{
+  for (const change of [{response_type:"token"},{nonce:""},{state:""},{code_challenge_method:"plain"},
+    {scope:"profile"},{code_challenge:"bad"},{idp:"apple"}]) assert.throws(()=>api.authorize(client,{...params,...change}))
+  const db=new Store(), code=await api.issue(db,client,params,"session")
+  for (const change of [{redirect_uri:redirect_uri+"/"},{code_verifier:api.random()},{grant_type:"password"}])
+    await assert.rejects(api.redeem(db,client,{...grant,code,...change}))
+  await assert.rejects(api.redeem(db,{...client,client_id:"beta"},{...grant,code}))
+  const results=await Promise.allSettled([1,2].map(()=>api.redeem(db,client,{...grant,code})))
+  assert.equal(results.filter(v=>v.status==="fulfilled").length,1)
+  const stale=await api.issue(db,client,params,"session")
+  db.time+=60
+  await assert.rejects(api.redeem(db,client,{...grant,code:stale}))
+})
+
+test("interactive OAuth, browser binding, silent SSO, token lifecycle and signed logout",async t=>{
+  const db=new Store(), client_secret=api.random()
+  db.put("client:alpha",{...client,secret:await api.digest(client_secret),refresh:true,logout_uri:"https://app.example.com/logout"})
+  const silent={...params,prompt:"none"}
+  assert.equal(location(await get(db,"/authorize",silent)).searchParams.get("error"),"login_required")
+  const picker=await (await get(db,"/authorize",{...params,ui_locales:"es"})).text()
+  assert.match(picker,/Iniciar sesión/)
+  assert.match(picker,/GitHub/)
+  assert.doesNotMatch(picker,/Google/)
+  const start=await get(db,"/authorize",{...params,idp:"github"})
+  const state=location(start).searchParams.get("state")
+  const callback={code:"upstream",state}
+  assert.equal((await get(db,"/callback/github",callback)).status,400)
+  let logout
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    if (url==="https://github.com/login/oauth/access_token") return Response.json({ access_token:"provider" })
+    if (url==="https://api.github.com/user") return Response.json({id:123})
+    if (url==="https://api.github.com/user/emails") return Response.json([{primary:true,verified:true,email:"a@example.org"}])
+    if (url==="https://app.example.com/logout") {
+      logout=opts.body.get("logout_token")
+      return Response.json({})
+    }
+    throw Error()
+  })
+  const result=await get(db,"/callback/github",callback,cookie(start))
+  assert.equal(result.status,302)
+  assert.equal(location(result).searchParams.get("state"),params.state)
+  assert.doesNotMatch(result.headers.get("Set-Cookie"),/Domain=/i)
+  assert.equal((await get(db,"/callback/github",callback,cookie(start))).status,400)
+  const browser=cookie(result)
+  const code=location(await get(db,"/authorize",silent,browser)).searchParams.get("code")
+  assert.ok(code)
+  const auth={ client_id:"alpha",client_secret }
+  const tokens=await (await post(db,"/token",{...auth,...grant,code})).json()
+  const keys=async ()=>(await api.jwks(db)).keys
+  const {claims,header}=await api.verifyJWT(tokens.id_token,keys)
+  assert.equal(header.alg,"RS256")
+  assert.equal(claims.nonce,"nonce")
+  assert.equal(claims.instance_id,"one")
+  assert.equal(claims.aud,"alpha")
+  assert.equal(claims.email_authoritative,false)
+  const info=await api.handle(new Request(api.issuer+"/userinfo",{headers:{Authorization:"Bearer "+tokens.access_token}}),env,db)
+  assert.equal((await info.json()).sub,claims.sub)
+  const introspect=async()=> (await (await post(db,"/introspect",{...auth,token:tokens.access_token})).json()).active
+  assert.ok(await introspect())
+  await post(db,"/revoke",{...auth,token:tokens.access_token})
+  assert.ok(!await introspect())
+  const refresh={...auth,grant_type:"refresh_token",refresh_token:tokens.refresh_token}
+  assert.equal((await post(db,"/token",refresh)).status,200)
+  assert.equal((await post(db,"/token",refresh)).status,400)
+  await post(db,"/logout",{},{Origin:api.issuer,Cookie:browser})
+  const signed=await api.verifyJWT(logout,keys)
+  assert.equal(signed.header.typ,"logout+jwt")
+  assert.equal(signed.claims.sid,claims.sid)
+  assert.equal(location(await get(db,"/authorize",silent,browser)).searchParams.get("error"),"login_required")
+  for (const [key,row] of db.rows) if (key.startsWith("audit:")) {
+    assert.ok(!JSON.stringify(row).includes(client_secret))
+    assert.ok(!JSON.stringify(row).includes(claims.email))
+  }
+})
+
+test("pairwise subjects and overlapping key rotation",async()=>{
+  const db=new Store(), user=api.identity("github","i",{sub:"23"})
+  const sub=org=>api.pairwise(db,org,user,"app")
+  assert.equal(await sub("org"),await sub("org"))
+  assert.notEqual(await sub("org"),await sub("other"))
+  const jwt=await api.sign(db,{sub:"test"})
+  const initial=await api.jwks(db)
+  assert.equal(initial.keys.length,2)
+  assert.ok(initial.keys.every(k=>k.kid && !k.d))
+  await api.keyring(db,true)
+  const rotated=await api.jwks(db)
+  assert.equal(rotated.keys[0].kid,initial.keys[1].kid)
+  await api.verifyJWT(jwt,async()=>rotated.keys)
+  await api.verifyJWT(await api.sign(db,{}),async()=>initial.keys)
+})
+
+test("Apple form_post, enterprise discovery, SP metadata and fail-closed ACS",async t=>{
+  t.mock.method(globalThis,"fetch",async url=>{
+    const issuer=url.split("/.well-known")[0]
+    return Response.json({issuer,authorization_endpoint:issuer+"/auth"})
+  })
+  const flow={q:{},nonce:"n",state:"s",verifier}
+  const apple=new URL(await api.start("apple",{client_id:"a"},flow))
+  assert.equal(apple.searchParams.get("response_mode"),"form_post")
+  const oidc=new URL(await api.start("oidc-hr",{issuer:"https://hr.example.com",client_id:"a"},flow))
+  assert.equal(oidc.searchParams.get("code_challenge_method"),"S256")
+  const db=new Store()
+  db.put("client:alpha",{...client,providers:["saml-hr"], connections:{"saml-hr":{
+    sso_url:"https://hr.example.com/sso",certs:["pin"],entity_id:"work"}}})
+  assert.match(await (await get(db,"/saml/alpha.saml-hr/metadata")).text(),/WantAssertionsSigned="true"/)
+  const result=await get(db,"/authorize",{...params,idp:"saml-hr"})
+  const relay=(await result.text()).match(/name="RelayState" value="([^"]+)"/)[1]
+  assert.equal((await post(db,"/saml/alpha.saml-hr/acs",{RelayState:relay,SAMLResponse:"bad"},{Cookie:cookie(result)})).status,400)
+})
+
+test("a shared browser can reach a sibling app only through its own policy and grant",async()=>{
+  const db=new Store()
+  const second={...client,client_id:"beta",instance_id:"two",redirect_uris:["https://second.example.org/callback"]}
+  db.put("client:alpha",client)
+  db.put("client:beta",second)
+  const profile=api.identity("github","https://api.github.com",{sub:"123"})
+  const connection=await api.connection(env,client,"github")
+  const session=await api.create(db,profile,connection)
+  const browser=session.header.split(";")[0]
+  const a=await api.allow(db,client,session.key,connection)
+  const b=await api.allow(db,second,session.key,connection)
+  assert.equal(a.sub,b.sub)
+  const request={...params,client_id:"beta",redirect_uri:second.redirect_uris[0],prompt:"none"}
+  const code=location(await get(db,"/authorize",request,browser)).searchParams.get("code")
+  await assert.rejects(api.redeem(db,client,{...grant,code}))
+  assert.equal((await api.redeem(db,second,{...grant,code,redirect_uri:request.redirect_uri})).client_id,"beta")
+  db.put("client:beta",{...second,domains:["restricted.example"]})
+  assert.equal(location(await get(db,"/authorize",request,browser)).searchParams.get("error"),"login_required")
+})
+
+test("SAML ACS binds the verified assertion to the original request and pinned certificates",async()=>{
+  const db=new Store()
+  const app={entity_id:"idp",certs:["current","next"],sso_url:"https://hr.example.com/sso"}
+  db.put("client:alpha",{...client,providers:["saml"],connections:{saml:app}})
+  const flow=await get(db,"/authorize",{...params,idp:"saml"})
+  const relay=(await flow.text()).match(/name="RelayState" value="([^"]+)"/)[1]
+  const endpoint=api.issuer+"/saml/alpha.saml/acs"
+  const request=()=>new Request(endpoint,{method:"POST",headers:{Cookie:cookie(flow)},
+    body:new URLSearchParams({RelayState:relay,SAMLResponse:"fixture"})})
+  let calls=0
+  const binding={SAML:{fetch:async (_,options)=>{
+    const body=JSON.parse(options.body)
+    assert.equal(body.request_id,"_"+relay)
+    assert.equal(body.acs,endpoint)
+    assert.equal(body.entity_id,"idp")
+    assert.deepEqual(body.certs,app.certs)
+    calls++
+    return Response.json({sub:"persistent",groups:["work"]})
+  }}}
+  assert.equal((await api.handle(request(),binding,db)).status,302)
+  assert.equal((await api.handle(request(),binding,db)).status,400)
+  assert.equal(calls,1)
+})
+
+test("custom OIDC accepts only signed upstream claims for the configured issuer, client and nonce",async t=>{
+  const db=new Store(), app={issuer:api.issuer,client_id:"enterprise",client_secret:"fixture",group_claim:"roles"}
+  const flow={verifier,nonce:"request"}
+  let token
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    if (url.endsWith("/token")) {
+      assert.equal(init.body.get("code_verifier"),verifier)
+      return Response.json({id_token:token})
+    }
+    if (url.endsWith("/keys")) return Response.json(await api.jwks(db))
+    return Response.json({issuer:app.issuer,token_endpoint:api.issuer+"/token",jwks_uri:api.issuer+"/keys"})
+  })
+  const claims={aud:app.client_id,nonce:flow.nonce,sub:"user",roles:["team"]}
+  token=await api.sign(db,claims)
+  const result=await api.finish("oidc-work",app,flow,"code")
+  assert.deepEqual(result.groups,["team"])
+  assert.equal(result.upstream_sub,"user")
+  for (const change of [{nonce:"incorrect"},{aud:"elsewhere"},{azp:"elsewhere"}]) {
+    token=await api.sign(db,{...claims,...change})
+    await assert.rejects(api.finish("oidc-work",app,flow,"code"))
+  }
+  token=await api.sign(db,claims)
+  await assert.rejects(api.finish("oidc-work",{...app,issuer:"https://other.example.org"},flow,"code"))
+  token=token.slice(0,token.lastIndexOf(".")+1)+"AA"
+  await assert.rejects(api.finish("oidc-work",app,flow,"code"))
+})

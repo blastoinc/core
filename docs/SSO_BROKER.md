@@ -1,0 +1,95 @@
+# Blasto single sign-on
+
+This opt-in integration connects Blasto Core on a customer domain to the identity broker at `https://auth.blasto.dev`. The separate connector service at `oauth.blasto.dev` has no role in authentication. This change does not provision infrastructure, DNS, provider applications or credentials.
+
+## Operator checklist
+
+1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.json) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.
+2. Prepare the `BROKER` Durable Object namespace and the v1 SQLite migration in the broker Wrangler configuration. Use a random, high-entropy Worker secret for `ADMIN_TOKEN`. Restrict management paths to operators. Configure rate limits for public starts, callbacks and token requests. Suppress query strings, cookies, authorization headers, form bodies and token responses in request logs.
+3. Register shared apps from the table below. Store the JSON object keyed by provider ID in the Worker secret `APPS`. Each entry needs `client_id` and `client_secret` unless specified otherwise. Use distinct production and test credentials. Confirm issuer, scopes, redirect, consent, privacy disclosures, revocation and app review for each provider before enabling it.
+4. For SAML, prepare the private verification companion described below. Leave SAML disabled until the binding and certificate checks work. Exercise signed fixtures, expired assertions, changed audience, duplicate assertions, rollover and logout against a staging IdP.
+5. Assign the organization and instance IDs after confirming customer ownership. Never accept a customer's assertion that it belongs to another organization. Use a different confidential client for each app. Protect the broker database, Core state and backups as secrets.
+
+| Provider ID | Registration checklist |
+| --- | --- |
+| `google` | Web client, OpenID profile and email consent, Workspace hosted domain, Google app verification |
+| `microsoft` | Entra web app, common or explicit `tenant`, admin consent, email, groups and `xms_edov` optional claims |
+| `apple` | Services ID as client ID, web domain, `form_post`, `team_id`, `key_id` and PKCS#8 PEM `private_key`. The broker mints a ten-minute ES256 client secret. Register relay email senders and offer Apple where required on iOS. |
+| `github` | OAuth app, read user and email access, private email handling |
+| `facebook` | Facebook Login web app, public profile and optional email permission, app review |
+| `gitlab` | GitLab.com OpenID app. Use a custom OIDC connection for self-managed GitLab. |
+| `linkedin`, `slack` | Enable each provider's OpenID sign-in product with profile and email access |
+| `bitbucket`, `discord` | Account and email scopes on the OAuth consumer, or identify and email on Discord |
+| `x`, `instagram`, `tiktok` | Confidential web client with PKCE on X, Instagram business basic access, TikTok Login Kit basic user info. All three require an explicit link. |
+| `oidc`, `oidc-<name>` | HTTPS issuer, client ID and secret, space-delimited `scopes` including openid. Set `auth_method` to `client_secret_basic` when required. Verify S256 support. |
+| `saml`, `saml-<name>` | Import SP metadata per connection and require signed assertions over HTTP POST |
+| `origin` | Unsupported for identity. Its API key integration remains separate. |
+
+Use the exact return URL `https://auth.blasto.dev/callback/<provider-id>` for OAuth and OIDC apps. The provider ID includes any custom connection suffix. Apple posts to this URL. SAML has a separate ACS.
+
+## Register a customer instance
+
+The broker operator accepts the customer's exact origins and sends JSON to `POST /admin/register` with the operator bearer credential. For example, a request for one deployment looks like this.
+
+```json
+{
+  "org_id": "customer",
+  "instance_id": "customer-core",
+  "origin": "https://core.customer.example",
+  "redirect_uris": ["https://core.customer.example/api/auth/sso/callback"],
+  "logout_uri": "https://core.customer.example/api/auth/sso/backchannel-logout"
+}
+```
+
+Deliver the returned `client_id`, one-time display of `client_secret` and `verification` through a secure channel. The customer publishes the challenge as plain text at `/.well-known/blasto-sso-verification` on that exact HTTPS origin, for example through their reverse proxy. Send the client ID and secret in a JSON POST to `/verify`. Redirects remain disabled until the broker fetches a matching challenge without following redirects. No subdomain wildcards, query strings or fragments are accepted. The only allowed port pattern is `http://127.0.0.1:*/auth/callback`. Core itself always uses its HTTPS callback.
+
+## Configure Blasto Core
+
+Set the Python deployment's existing public URL setting to the external HTTPS origin. Complete local owner setup first. Open **Auth & Security** at `/security`. The owner can also use GET and PUT on `/api/admin/sso/config`. Cookie-authenticated writes require a same-origin request. Supply the registration identifiers and secret, select providers and enable `sso_broker_enabled`. An enabled save synchronizes policy through the authenticated broker endpoint `POST /policy`. An empty client secret or emergency key leaves its stored value unchanged. Omitting `connections` keeps broker credentials. Supplying it replaces the entire connection map. The read response omits all three secrets and the connection map.
+
+The following policy illustrates the supported fields. Supply credentials separately through the protected settings form.
+
+```json
+{
+  "sso_broker_enabled": true,
+  "org_id": "customer",
+  "instance_id": "customer-core",
+  "providers": ["google", "oidc-work"],
+  "domains": ["customer.example"],
+  "provider_domains": {"oidc-work": ["customer.example"]},
+  "members": [],
+  "sso_only": false,
+  "require_mfa": false,
+  "matching": "strict_link_only",
+  "provisioning": "invited_only",
+  "default_role": "viewer",
+  "group_role_mapping": {"Engineering": "member"},
+  "native_redirects": ["http://127.0.0.1:*/auth/callback", "blasto-vibe://auth/callback"]
+}
+```
+
+For a customer OAuth app, add its credentials under the corresponding social provider ID in `connections`. For enterprise apps, add an entry such as `oidc-work` with its issuer and credentials or `saml-work` with its metadata. Use the optional `group_claim` on a custom OIDC or SAML connection to read group names from a different signed array claim or multivalued attribute. Configure identical provider IDs and trust settings across one organization's apps for session reuse. Domain lists intersect and require a verified address. The broker can route a work email to one matching provider domain. A nonempty `members` list restricts sign-in to those pairwise subjects. Requiring MFA demands the signed `mfa` authentication method. Core's local MFA and project permissions still apply.
+
+First link the owner while signed in. **Link my Blasto identity** sends an authenticated POST to `/api/auth/sso/link/confirm`, then opens the returned URL in the same browser. An individual RBAC token can initiate the same flow. The owner service token cannot link. Keep local recovery available and test the link before turning on `sso_only`. That setting requires a separate high-entropy emergency key of at least 24 characters stored offline. Emergency owner sign-in needs the key and the existing password. GitHub owner sign-in, Cloudflare Access and existing bearer mechanisms remain available.
+
+The default policy requires explicit links. The optional `verified_email` mode accepts verified, authoritative addresses from Google, Microsoft or Apple and refuses implicit owner linking. Other providers require explicit linking to existing users. Each issuer and subject maps to one active local user. Email collisions or a second implicit link fail closed. JIT creates a new local ID and isolated tenant, applying the first matching group role or the default role. Available roles are viewer, member and admin. Existing accounts keep their roles. Only authoritative opt-in matching can bind pending email invitations. No connectors, AI settings or user state move between accounts.
+
+## Protocol and failure handling
+
+- GET `/api/auth/sso/providers` advertises instance availability. GET `/api/auth/sso/start` starts a top-level authorization request. Use `?prompt=none` for silent SSO or open Core with `?sso=silent`. A missing session returns `error=login_required` with the original state. The normal login page remains available. Use `prompt=login` to bypass broker session reuse.
+- The broker requires `response_type=code`, `scope=openid profile email` from Core, state, nonce and S256. Browser state lives for ten minutes. Core exchanges the one-use 60-second grant by form POST with client ID, secret, exact redirect URI and verifier. The broker signs ID tokens with RS256 for five minutes. Core pins the issuer and discovery URLs, selects by key ID and accepts RS256 or EdDSA only. It checks audience, authorized party, instance, organization, time, nonce and identity claims.
+- The broker uses a host-only, Secure, HttpOnly, SameSite=Lax cookie. The transient upstream binding uses SameSite=None for cross-site form posts. Core stores opaque session digests for 24 hours. Existing local sessions do not call the broker. A failed discovery or exchange returns to login. Turning off the feature locally clears SSO grants and sessions without contacting the broker.
+- Native clients open the start URL in the system browser with `native_redirect`, `native_state` and `native_challenge` (base64url SHA-256 of a fresh verifier). Use a configured loopback port or app scheme, or the customer HTTPS path `/auth/callback` with OS app links. Only a code and state return to the app. Check state and POST JSON containing `code`, `state` and `verifier` to `/api/auth/sso/handoff` within 60 seconds. The response contains `token` and `expires_in` for local bearer use. App manifests and desktop integrations live in their own repositories.
+- The broker also issues an opaque five-minute access token for `/userinfo`. Clients can authenticate at `/introspect` or `/revoke`. A broker policy with `refresh=true` enables rotating refresh grants limited by the original session. Core uses local sessions.
+- Local sign-out is independent. POST `/api/auth/sso/logout` also returns the optional broker logout URL. A same-origin confirmation at the broker clears its session and sends signed, five-minute `logout+jwt` tokens by form POST to the registered logout endpoints. Core validates the logout event and session ID, rejects ID tokens there and invalidates matching sessions and pending handoffs. Delivery failures are audited. A disconnected instance may retain sessions until local logout or expiry.
+- The Durable Object publishes the current and next public keys and retains the previous public key for overlap. Rotation occurs on first use after 30 days or on an operator-authenticated POST to `/admin/rotate`. For compromise send `{"emergency":true}` to drop the old public key and clear RP caches. Core caches JWKS for ten minutes and throttles unknown-key refresh to once per ten seconds. Broker audit entries expire after 90 days. Inspect failed delivery events and Core's bounded denial log without logging tokens or assertions.
+
+## SAML verification companion
+
+The Worker handles metadata, ACS routing, one-use RelayState, browser binding and OIDC issuance. Configure the optional private `SAML` service binding to an internal HTTP service running the WSGI `application` in `cloudflare/sso-broker/saml/companion.py` with Python 3.11+, maintained SignXML 4.x and lxml. Provision this separately only for SAML. Keep the companion inaccessible from the public network and disable request logging. Without the binding the ACS rejects all assertions.
+
+Set `metadata_url` or `metadata_xml` for a single IdP entity, or set `entity_id`, HTTPS `sso_url`, optional `slo_url` and a `certs` array of signing certificates. Use trusted metadata and overlap old and new signing certificates during rollover. The SP entity ID and metadata URL are `https://auth.blasto.dev/saml/<client_id>.<connection>/metadata`. Replace `metadata` with `acs` for the assertion consumer. Configure HTTP POST, persistent NameID, signed assertions, email and groups attributes. The verifier reads only the signed assertion and checks issuer, audience, recipient, request binding and validity with 60 seconds of skew. Optional logout initiates a POST LogoutRequest. IdPs requiring signed requests or encrypted assertions need additional integration.
+
+## Verification
+
+GitHub Actions runs Python discovery, the parent Cloudflare TypeScript and localization checks, broker JSON and TypeScript checks, and both SSO Node suites. The broker has no npm dependencies or separate lockfile. Tests use isolated stores, generated keys and simulated upstream responses. Provider approval, domain verification and staging tests remain operational prerequisites.
