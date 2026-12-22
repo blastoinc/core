@@ -1,6 +1,7 @@
 import type { Language } from "./languages"
 import { t } from "./i18n"
 import { info } from "./remote_desktop"
+import { API } from "./component_updates"
 import { autoLearnFromJob } from "./system_context"
 import type { Notify } from "./email"
 import { tenantRoute } from "./tenants"
@@ -820,7 +821,7 @@ export class Fleet {
         counts[j.status] = (counts[j.status] ?? 0) + 1
       }
       return visible({
-        ...legacy, ...info, project: pid, counts, capabilities: ["system_context", ...info.capabilities],
+        ...legacy, ...info, project: pid, counts, capabilities: ["system_context", ...info.capabilities, ...API.capabilities],
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,

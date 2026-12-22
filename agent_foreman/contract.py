@@ -38,6 +38,9 @@ class Checkpoint(TypedDict, total=False):
 class Capabilities(TypedDict):
     db_backends: list[Database]
     object_backends: list[Objects]
+    component_auto_updates: bool
+    versioned_migrations: bool
+    crash_recovery_rollback: bool
     health_recovery: bool
     state_sync: bool
     storage_policy: bool
@@ -73,6 +76,7 @@ def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
         db_backends=["durable_object", "d1", "hyperdrive"],
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
+        component_auto_updates=True, versioned_migrations=True, crash_recovery_rollback=True,
         health_recovery=True, state_sync=True, storage_policy=True,
         worker_telemetry=True, capability_routing=True, browser_control=True,
         human_takeover=True, browser_stream=True,

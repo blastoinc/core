@@ -33,6 +33,8 @@ export interface Env extends MailEnv {
   GITHUB_CLIENT_SECRET?: string
   FOREMAN_PUBLIC_URL?: string
   [name: `FOREMAN_OAUTH_${string}`]: string | undefined
+  BLASTO_UPDATE_ADAPTERS?: string
+  BLASTO_ALERT_HOOK?: string
   LEASE_TTL?: string
   FOREMAN_UPDATE_REPO?: string
   FOREMAN_UPDATE_WORKFLOW?: string

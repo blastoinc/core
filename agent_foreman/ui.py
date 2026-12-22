@@ -15,6 +15,7 @@ from .browser import BrowserSessions
 from .connections import OAUTH_REASON, SecretStore, redact
 from .daemon import license_routes
 from .events import recent
+from .component_updates import API, ComponentUpdates
 from .contract import metadata
 from .fleet import Conflict, Denied, Fleet, LocalJob, versioned
 from .rbac import Refused
@@ -110,7 +111,7 @@ def artifacts(directory, limit=-1):
 
 
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=None, workspace_dispatch=None):
-    from .control_plane import browser_api, workspace_request  # imports this module
+    from .control_plane import browser_api, component_request, workspace_request  # imports this module
 
     license_request = license_routes(runner.state.root)
     fleet = Fleet(runner.state.root, lease_ttl)
@@ -121,6 +122,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         httpd.restarting = True
         httpd.shutdown()
 
+    components = ComponentUpdates(runner.state.root)
     updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
 
     class Handler(BaseHTTPRequestHandler):
@@ -173,7 +175,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 case "GET", "/api/update/check":
                     self.send(updates.check("refresh" in self.path.partition("?")[2], self.language()))
                 case "GET", "/api/update/status":
-                    self.send(updates.status(self.language()))
+                    self.send(updates.status(self.language()) | API)
                 case "POST", "/api/update":
                     if not updates.start():
                         raise Conflict()
@@ -195,6 +197,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             else:
                 base = "http://" + self.headers.get("Host", "")
             try:
+                worker_rollout = path == "/api/updates/rollout" and any(
+                    key in (data or {}) for key in ("scope", "worker_ids", "force", "dry_run"))
+                if (path in ("/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback")
+                        or path.startswith("/api/recovery/") or path == "/api/updates/rollout" and not worker_rollout):
+                    code, result = component_request(components, fleet, self.command, path, data, self.headers, base)
+                    self.send(result, code=code)
+                    return True
                 if path.startswith("/api/license/"):
                     authorization = self.headers.get("Authorization", "")
                     fleet.authorize(authorization, cookies, self.headers.get("Cf-Access-Jwt-Assertion", ""),
@@ -280,7 +289,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     for j in result["jobs"]:
                         local["counts"][j["status"]] = local["counts"].get(j["status"], 0) + 1
                     result = redact(dict(local, nodes=result["nodes"], api_version=result["api_version"],
-                                         capabilities=result["capabilities"]), SecretStore(runner.state.root).values(), keys=False)
+                                         capabilities=[*result["capabilities"], *API["capabilities"]]), SecretStore(runner.state.root).values(), keys=False)
                 if result is None:
                     return False
                 self.send(result)
@@ -842,6 +851,16 @@ button:disabled{opacity:.55;cursor:default}
 <div>[[allowed_methods]]<div class="row" id="mfaAllowed"></div></div>
 <div>[[accept_only_these_when_2fa_is]]<div class="row" id="mfaRequired"></div></div>
 <div class="row"><button>[[save_policy]]</button><small id="policySaved" role="status"></small></div></form></article>
+<article><h2>[[recovery_title]]</h2>
+<p id="watchdog"></p><div id="componentList"></div>
+<details><summary>[[recovery_history]]</summary><div id="migrationList"></div></details>
+<h3>[[recovery_snapshots]]</h3><div class="row">
+<select id="restoreScope" aria-label="[[recovery_component]]"></select>
+<select id="snapshotList" aria-label="[[recovery_snapshot]]"></select>
+<button id="makeSnapshot">[[recovery_create]]</button>
+<button class="primary" id="safeRollout">[[recovery_start]]</button>
+<button id="recover">[[recovery_rollback]]</button></div>
+<p role="status" id="recoveryResult"></p></article>
 <article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
 <div class="row"><button id="updateCheck">[[check_for_updates]]</button><button class="primary" id="updateStart" disabled>[[update_control_plane]]</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article></section>
@@ -2012,6 +2031,44 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+async function recoveryPanel(action){
+  const describe=value=>t('recovery_'+value.replaceAll(' ','_'))
+  const buttons=[$('makeSnapshot'),$('safeRollout'),$('recover')]
+  const result=$('recoveryResult')
+  buttons.forEach(b=>b.disabled=true)
+  try{
+    if(action){
+      result.textContent=t('working')+'…'
+      const r=await api(action,action==='updates/rollback'?{snapshot_id:$('snapshotList').value,component:$('restoreScope').value||undefined}:{})
+      result.textContent=!r.ok?describe(r.incident.reason)+' · '+t('recovery_check'):
+        r.steps?t('recovery_summary',{updated:r.steps.filter(x=>x.status==='updated').length,skipped:r.steps.filter(x=>x.status==='skipped').length}):t('done')
+    }
+    const {components,migrations,snapshots,watchdog,active,incidents}=await api('recovery/status')
+    const labels={core:'Blasto Core',admin:'Blasto Admin',bots:'Blasto Bots',vibe:'Blasto Vibe',pulse:'Blasto Pulse',
+      worker_regular:t('recovery_regular'),worker_ai:t('recovery_ai')}
+    const line=text=>Object.assign(document.createElement('p'),{textContent:text})
+    $('watchdog').textContent=t('recovery_watchdog',{count:watchdog.threshold,minutes:watchdog.window_seconds/60})+
+      (active?' · '+t('recovery_active'):incidents.length?' · '+t('recovery_last')+' · '+describe(incidents.at(-1).reason):'')
+    $('componentList').replaceChildren(...components.map(c=>line(labels[c.component]+' · '+c.current_version+
+      ' → '+c.target_version+' · '+t('recovery_schema')+' '+c.schema_version+' · '+describe(c.health_status)+' · '+t('recovery_crashes')+' '+c.crash_count+
+      (c.safe_mode?' · '+t('recovery_safe'):'')+(c.update_adapter_configured?'':' · '+t('recovery_adapter')))))
+    $('migrationList').replaceChildren(...(migrations.length?migrations.slice().reverse().map(m=>
+      line(labels[m.component]+' · '+t('recovery_schema')+' '+m.version+' · '+m.checksum.slice(0,12))):[line(t('recovery_empty'))]))
+    $('snapshotList').replaceChildren(...snapshots.reverse().map(s=>new Option(new Date(s.created_at*1000).toLocaleString(locale)+' · '+s.id.slice(0,8),s.id)))
+    $('snapshotList').onchange=()=>{
+      const scope=snapshots.find(s=>s.id===$('snapshotList').value)?.component
+      $('restoreScope').replaceChildren(...(scope?[new Option(labels[scope],scope)]:[new Option(t('recovery_all'),''),
+        ...components.filter(c=>c.update_adapter_configured).map(c=>new Option(labels[c.component],c.component))]))
+    }
+    $('snapshotList').onchange()
+    buttons.forEach(b=>b.disabled=!!active)
+    $('recover').disabled=!!active||!snapshots.length
+    if(active)setTimeout(()=>recoveryPanel(),3000)
+  }catch(e){result.textContent=e.status===409?t('recovery_busy'):e.message;buttons.forEach(b=>b.disabled=false)}
+}
+$('makeSnapshot').onclick=()=>recoveryPanel('recovery/snapshots')
+$('safeRollout').onclick=()=>recoveryPanel('updates/rollout')
+$('recover').onclick=()=>recoveryPanel('updates/rollback')
 const opPath='connectors/1password', remotePath='remote-sessions'
 let remoteId='', remoteTimer, remoteFps=15, remotePoint, remoteGeneration=0
 const remoteView=$('remoteView')
@@ -2562,6 +2619,7 @@ function unlock({user_id}){
   })()
 }
 async function settings(){
+  recoveryPanel()
   Promise.all([refreshRemote(),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>$('mailResult').textContent=e.message)

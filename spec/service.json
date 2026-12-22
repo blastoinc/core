@@ -184,7 +184,7 @@
           "method": "GET",
           "path": "/api/health",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns ok, api_version and remote control capabilities."
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status."
         },
         {
           "method": "GET",
@@ -591,7 +591,10 @@
         "onepassword_connector",
         "core_secrets_vault",
         "remote_credential_fill",
-        "remote_webauthn_bridge"
+        "remote_webauthn_bridge",
+        "component_auto_updates",
+        "versioned_migrations",
+        "crash_recovery_rollback"
       ],
       "envelope": {
         "success_fields": [
@@ -676,25 +679,25 @@
           "method": "GET",
           "path": "/api/updates/status",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Owner only. Returns worker update status and advances eligible batches."
         },
         {
           "method": "POST",
           "path": "/api/updates/rollout",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181. Automatic rolling updates of regular workers (daemon, toolchains, images) and AI workers (Claude Code, Codex, Grok, Cursor, Blasto CLIs): graceful drain, health verification, rollback on failure."
+          "notes": "Implemented. Owner only. Requests with scope, worker_ids, force or dry_run use rolling worker updates. Otherwise starts a coordinated component rollout with snapshots, versioned migrations, health checks and automatic rollback. Unconfigured adapters are skipped."
         },
         {
           "method": "POST",
           "path": "/api/updates/rollback",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181. Restores the last healthy version after a failed rollout."
+          "notes": "Implemented. Owner only. Restores a snapshot by snapshot_id, optionally limited to a component."
         },
         {
           "method": "GET",
           "path": "/api/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns ok, api_version and remote control capabilities."
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status."
         },
         {
           "method": "GET",
@@ -851,6 +854,42 @@
           "path": "/api/secrets/{id}",
           "auth": "bearer_or_session",
           "notes": "Implemented. Requires settings:write. Only owners can delete Core vault items."
+        },
+        {
+          "method": "GET",
+          "path": "/api/updates/components",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists component versions, schema versions and health."
+        },
+        {
+          "method": "GET",
+          "path": "/api/recovery/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns watchdog state, migration history, incidents and snapshots."
+        },
+        {
+          "method": "GET",
+          "path": "/api/recovery/snapshots",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists snapshots without private backup handles."
+        },
+        {
+          "method": "POST",
+          "path": "/api/recovery/snapshots",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Creates a durable snapshot and returns snapshot_id."
+        },
+        {
+          "method": "POST",
+          "path": "/api/recovery/restore",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Restores a snapshot by snapshot_id, optionally limited to a component."
+        },
+        {
+          "method": "POST",
+          "path": "/api/recovery/crash-report",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Records a component crash and triggers safe mode and recovery on a crash loop."
         }
       ]
     },

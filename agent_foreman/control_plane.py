@@ -18,9 +18,30 @@ from .connections import SecretStore, make_redactor, redact
 from .events import event_sink
 from .fleet import collect_worker_telemetry, detect_worker_capabilities, select_worker
 from .human import answer, append, now
+from .remote_desktop import INFO
 from .sources import digest
+from .component_updates import Busy, READ, WRITE
 from .system_context import BASE, SystemContextStore, failure
 from .ui import artifacts, control, snapshot
+
+
+def component_request(updates, fleet, method, path, body, headers, base):
+    from .fleet import Conflict
+    auth = headers.get("Authorization", "")
+    fleet.authorize(auth, headers.get("Cookie", ""), headers.get("Cf-Access-Jwt-Assertion", ""),
+                    method, path, headers.get("X-Foreman-MFA", ""))
+    if method != "GET" and not auth.startswith("Bearer ") and headers.get("Origin") != base.rstrip("/"):
+        return 403, {}
+    endpoint = path.removeprefix("/api/")
+    if endpoint not in (READ if method == "GET" else WRITE if method == "POST" else ()):
+        return 404, {}
+    try:
+        result = updates.handle(method, endpoint, body)
+        if endpoint in ("health", "status"):
+            result["capabilities"] = INFO["capabilities"] + result["capabilities"]
+        return 200, result
+    except Busy as exc:
+        raise Conflict() from exc
 
 
 def system_context_route(root, method, path, query, data):

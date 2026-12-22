@@ -1,6 +1,6 @@
 import { render, t } from "./i18n"
 import { normalizeLanguage, resolveLanguage } from "./languages"
-import { Remote } from "./remote_desktop"
+import { info, Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, type Notify } from "./email"
 import { Licensing } from "./licensing"
@@ -20,6 +20,7 @@ import { BrowserSessions, reply } from "./browser"
 import { Fleet, transition } from "./fleet"
 import { workerReport } from "./routing"
 import { taskTitle } from "./titles"
+import { API, Busy, ComponentUpdates } from "./component_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 
@@ -77,6 +78,17 @@ export class ForemanState extends DurableObject<Env> {
     this.updater = new Updater(env, this.fleet)
     this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
+  }
+
+  private async scheduleAlarm(deadline: number) {
+    const pending = await this.ctx.storage.getAlarm()
+    if (pending === null || pending > deadline) await this.ctx.storage.setAlarm(deadline)
+  }
+
+  private componentUpdates() {
+    return new ComponentUpdates(this.fleet, JSON.parse(this.env.BLASTO_UPDATE_ADAPTERS || "{}"),
+      undefined, undefined, expires => this.ctx.waitUntil(this.scheduleAlarm(Math.ceil(expires * 1000) + 1000)),
+      this.env.BLASTO_ALERT_HOOK)
   }
 
   private ready: boolean
@@ -234,6 +246,7 @@ export class ForemanState extends DurableObject<Env> {
         return job
       })
     return {
+      ...API,
       provider_metrics,
       version,
       providers,
@@ -256,6 +269,7 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   async alarm() {
+    await this.componentUpdates().expire()
     const config = this.fleet.get("storage")
     if (!config || config.database === "durable_object") return
     const storage = new Storage(this.env, this.ctx.storage, config)
@@ -335,7 +349,7 @@ export class ForemanState extends DurableObject<Env> {
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env), notify)
-      if (caller && (/^\/api\/(?:(health|status)$|(remote-sessions|connectors\/1password)(\/|$))/.test(path) ||
+      if (caller && (/^\/api\/(remote-sessions|connectors\/1password)(\/|$)/.test(path) ||
         path === "/api/secrets" && (get || post && "kind" in body) ||
         path === "/api/secrets/match" && get || path.startsWith("/api/secrets/core-") && request.method === "DELETE")) {
         if (caller.user.core_role === "owner") {
@@ -353,7 +367,7 @@ export class ForemanState extends DurableObject<Env> {
         if (request.method === "PUT" && path === "/api/storage/config") {
           await storage.test()
           this.fleet.put("storage", storage.config)
-          if (storage.config.database !== "durable_object") await this.ctx.storage.setAlarm(Date.now() + 1000)
+          if (storage.config.database !== "durable_object") await this.scheduleAlarm(Date.now() + 1000)
         } else if (post && path === "/api/storage/test") await storage.test()
         else if (!get || path !== "/api/storage/config") return failure(405)
         return Response.json(storage.status())
@@ -390,6 +404,24 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
         return await this.fleet.connectionRequest(url, request, body, admin, lang)
+      const workerRollout = path === "/api/updates/rollout" &&
+        ["scope", "worker_ids", "force", "dry_run"].some(key => key in body)
+      if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||
+          path.startsWith("/api/recovery/") || path === "/api/updates/rollout" && !workerRollout) {
+        try {
+          const result = await this.componentUpdates().handle(request.method, path.slice(5), body)
+          if (path === "/api/health" || path === "/api/status")
+            result.capabilities = [...info.capabilities, ...result.capabilities]
+          return Response.json(result, { headers: { "Cache-Control": "no-store" } })
+        } catch (e) {
+          if (e instanceof Busy) return Response.json({error: t("recovery_busy", lang)}, {status: 409})
+          throw e
+        }
+      }
+      if (get && path === "/api/update/status") {
+        const response = await this.updater.handle(url, request.method, admin, lang)
+        return Response.json({ ...await response.json<object>(), ...API }, { headers: response.headers })
+      }
       if (path.startsWith("/api/browser/")) {
         const response = await this.browser.handle(url, request.method, body, admin)
         if (response.ok && !get) this.broadcast()
@@ -423,8 +455,8 @@ export class ForemanState extends DurableObject<Env> {
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
       const database = res?.ok && !readOnly && this.fleet.get("storage")?.database
-      if (database && database !== "durable_object" && await this.ctx.storage.getAlarm() === null)
-        await this.ctx.storage.setAlarm(Date.now() + 1000)
+      if (database && database !== "durable_object")
+        await this.scheduleAlarm(Date.now() + 1000)
       if (res?.ok && post && /^\/api\/workspaces\/[\w.-]+\/exec$/.test(path) && this.env.FOREMAN_WORKSPACE_EXECUTOR)
         return await this.executeWorkspace(res, this.env.FOREMAN_WORKSPACE_EXECUTOR)
       if (owner && res?.ok && post && /^\/api\/nodes\/[\w.-]+\/revoke$/.test(path))
