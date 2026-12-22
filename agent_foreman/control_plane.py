@@ -135,3 +135,23 @@ def syncing(runner):
         thread.join(timeout=6)
         if not thread.is_alive():
             client.sync()
+
+
+def storage_request(state, root, method, path, data):
+    from .storage import Storage
+    from .contract import metadata
+    from .storage_policy import WORKER_STORAGE_RULES
+
+    if method == "GET" and path == "/api/storage/policy":
+        return dict(metadata(), policy=WORKER_STORAGE_RULES)
+
+    config = state.get("storage", {})
+    if method == "GET" and path == "/api/storage/config":
+        return Storage(root, config).status()
+    if (method, path) in (("PUT", "/api/storage/config"), ("POST", "/api/storage/test")):
+        storage = Storage(root, data.get("config", data or config))
+        storage.test()
+        if method == "PUT":
+            state["storage"] = storage.config
+        return storage.status()
+    return 404, {}, ""

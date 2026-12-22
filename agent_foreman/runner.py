@@ -522,8 +522,10 @@ class QueueRunner:
             try:
                 with self._git_lock:
                     _git(self.repo, "worktree", "add", "--detach", str(path), sha)
+                self.active_tree = path
                 yield path
             finally:
+                self.active_tree = None
                 with self._git_lock:
                     subprocess.run(
                         ["git", "worktree", "remove", "--force", str(path)],

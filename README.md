@@ -412,6 +412,80 @@ The runner writes timestamped JSON lines to each job's `events.jsonl`. Set
 including reasoning summaries when the CLI emits them. Command and Grok providers
 stream plain stdout and stderr. The UI uses server-sent events for live refreshes.
 
+### Storage and worker recovery
+
+Open **Machines → Storage & recovery → Configure storage**. Select a database and
+object store independently. Test writes, checks, reads and deletes a unique
+probe. Save repeats the test before activating the configuration. Use the
+control plane's environment or Worker secrets for credentials. Enter only
+variable names in fields ending in `_env`.
+
+The default `durable_object` stores state in the Worker’s Durable Object or the
+standalone fleet file. The `local` object fallback uses Durable Object storage
+or the standalone control plane’s objects directory. For external adapters on
+standalone, install `pip install '.[storage]'`.
+
+Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
+Uncomment the bindings you use and substitute your resource IDs.
+
+```jsonc
+// "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
+// "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
+// "compatibility_flags": ["nodejs_compat"],
+// "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
+```
+
+* **D1** — From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
+  Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
+* **Hyperdrive** — Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
+  and run `npm install --prefix hyperdrive` from `cloudflare/`. Select
+  `postgres` or `mysql` to match the binding. Standalone reads `HYPERDRIVE_URL`
+  with a SQLAlchemy URL using `postgresql+psycopg://` or `mysql+pymysql://`.
+  Test creates missing tables. External databases hold checkpoint records and
+  fleet and health snapshots. The control plane retains lease coordination,
+  settings and latest pointers. Keep it and previous backends available when
+  changing configuration so existing checkpoints remain readable.
+
+All remote object stores accept an optional slash-separated `prefix`.
+
+| Objects | Setup |
+| --- | --- |
+| `r2` | Bind `STORAGE_BUCKET` or `R2_BUCKET`. On standalone use the S3 settings below with the R2 endpoint and region `auto`. |
+| `s3` | Set `bucket`, `region` and an HTTPS `endpoint` matching `S3_ENDPOINT`. Set `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and optionally `S3_SESSION_TOKEN` for path-style SigV4. |
+| `azure_blob` | Set `account` and `container`. Use `shared_key_env` for a base64 account key or `sas_token_env` / `credential_env` for SAS (default `AZURE_STORAGE_SAS_TOKEN`). The endpoint defaults to `https://<account>.blob.core.windows.net`. Set `AZURE_BLOB_ENDPOINT` to allow a custom endpoint. |
+| `gcs` | Set `bucket` and `project_id`. Use both `hmac_access_key_env` and `hmac_secret_env`, or `service_account_env` for JSON, or `credential_env` for a bearer token (default `GCS_ACCESS_TOKEN`). The endpoint defaults to `https://storage.googleapis.com`. Set `GCS_ENDPOINT` to allow a custom endpoint. |
+
+#### API for core clients
+
+Public `GET /api/capabilities` reports `service: "core"`, `api_version` and
+`capabilities`. Clients can check `db_backends`, `object_backends`,
+`health_recovery`, `storage_policy` and `state_sync` before using these routes.
+Use owner authentication for administration. Success responses retain their
+top-level fields and include `ok: true`. Check HTTP status and `error` on failure.
+
+* `GET /api/storage/config` returns `config` and `policy`. Send a complete
+  configuration such as `{"database":"d1","objects":"r2","prefix":"core"}`
+  to `POST /api/storage/test` or `PUT /api/storage/config`.
+* `GET /api/health/fleet` returns workers and recent recovery events. Heartbeats
+  report disk free, RAM pressure and consecutive failures. Half a lease without
+  contact, RAM at 85%, or a failure degrades health. A missed lease, RAM at
+  95%, three failures or critical disk pressure drains the worker. Fleet reads
+  show current health. Mutations such as heartbeats and claims persist recovery.
+  `POST /api/workers/:id/recover` releases leases manually. A healthy worker
+  matching the task requirements picks up released work on its next claim.
+* `POST /api/state/checkpoints` accepts `scope_id` plus one or more of
+  `task_state`, `context_summary`, `workspace`, `session` and `diff`. A worker
+  must own the active `project:task` scope and supply its `lease_id` on writes.
+  Diffs and payloads over 65,536 bytes go to object storage. The replacement
+  worker uses `checkpoint_scope` to fetch `GET /api/state/checkpoints/:scope_id/latest`
+  and includes the context summary and diff in its prompt.
+* `GET /api/storage/policy` lists the rules. Only git checkouts, SDK and build
+  caches, browser runtimes and temporary scratch data belong on worker disks.
+  Evict expired inactive lease data after 24 hours. Warn below 15% free and
+  block new allocations below 8% while checking for expired data. Store bot
+  attachments and icons, conversation snapshots, context checkpoints, build
+  artifacts, audit logs, workspace backups and oversized payloads durably.
+
 ### Legacy watch sync with the remote control plane
 
 ```text

@@ -1,3 +1,6 @@
+import { metadata, failure } from "./contract"
+import { heartbeat, recoverOfflineWorkers } from "./health"
+import { scopeId } from "./state_sync"
 import type { Env } from "./index"
 import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog } from "./connections"
@@ -70,7 +73,7 @@ export function transition(action: string, status: string) {
   valid(actions[action].from.includes(status))
   return actions[action].to
 }
-const fail = (status: number) => Response.json({ error: "Request rejected" }, { status })
+const fail = (status: number) => Response.json({ ok: false, error: "Request rejected" }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
 function validate(c: Data) {
   JSON.stringify(c, (k, v) => {
@@ -212,11 +215,6 @@ export class Fleet {
         const v = j.lease_id && this.liveJobs.get(j.lease_id)
         if (v && j.status === "running") Object.assign(j, v)
       }
-  }
-
-  private flush(s: Data) {
-    this.restore(s)
-    this.flushed = Date.now() / 1000
   }
 
   private flushedOk() {
@@ -463,6 +461,22 @@ export class Fleet {
     return { before, s }
   }
 
+  snapshot() {
+    const { s } = this.read()
+    this.restore(s)
+    return { state: { projects: s.projects, queues: s.queues }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+  }
+
+  ownsCheckpoint(token: string, digest: string, scope: string, lease?: string) {
+    const { s } = this.read()
+    this.restore(s)
+    const entry = s.tokens[token.split(".")[0]]
+    if (!entry?.node_id || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return false
+    return Object.values<Data>(s.queues).some(queue => Object.values<Data>(queue).some(j =>
+      j.status === "running" && j.node_id === entry.node_id && j.lease_expires_at > Date.now() / 1000 &&
+      scopeId(j) === scope && (lease === undefined || j.lease_id === lease)))
+  }
+
   ensureProject(id: string) {
     valid(safe(id))
     if (id === "default") return
@@ -479,13 +493,14 @@ export class Fleet {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
+    const previous = s.recoveries?.at(-1)
     const response = this.dispatch(s, url, method, d, admin, token, digest, legacy)
     if (method === "GET" || url.pathname === "/api/nodes/secrets") return response
-    if (heartbeat && response?.ok) {
+    if (heartbeat && response?.ok && previous === s.recoveries?.at(-1)) {
       const now = Date.now() / 1000
       const name = url.pathname.split("/")[3]
       const n = s.nodes[name]
-      if (n) this.live.set(name, { last_heartbeat: n.last_heartbeat, provider_metrics: n.provider_metrics })
+      if (n) this.live.set(name, { ...n })
       for (const queue of Object.values<Data>(s.queues ?? {}))
         for (const j of Object.values<Data>(queue))
           if (j.lease_id && j.node_id === name && j.status === "running")
@@ -494,7 +509,7 @@ export class Fleet {
       if (now - this.flushed < 60) return response
     }
     const flushing = this.flushPending
-    if (flushing) this.flush(s)
+    if (flushing) this.flushed = Date.now() / 1000
     const after = JSON.stringify(s)
     if (response?.ok && (before !== after || flushing)) {
       try {
@@ -504,7 +519,7 @@ export class Fleet {
         if (!heartbeat) throw e
         console.error("state write skipped", String(e))
       }
-    } else if (flushing) this.flushedOk()
+    }
     return response
   }
 
@@ -592,6 +607,15 @@ export class Fleet {
     const jobs = queues[pid], scoped = Object.values<Data & ReviewJob>(jobs)
     if (method === "POST" && path === "/api/review") return updateReviews(this.sql, pid, jobs, d)
     const all = Object.values<Data>(queues).flatMap(q => Object.values<Data & ReviewJob>(q))
+    const manual = method === "POST" && path.match(/^\/api\/workers\/([\w.-]+)\/recover$/)
+    if (manual && (!safe(manual[1]) || !nodes[manual[1]])) return failure(404)
+    if (worker?.[2] === "heartbeat") {
+      if (now - nodes[name].last_heartbeat >= ttl) recoverOfflineWorkers(s, all, now, ttl, release)
+      heartbeat(nodes[name], d, now)
+    }
+    if (worker?.[2] === "claim") nodes[name].last_heartbeat = now
+    const health = recoverOfflineWorkers(s, all, now, ttl, release, manual ? manual[1] : undefined)
+    if (manual || (method === "GET" && path === "/api/health/fleet")) return visible({ ...metadata, ...health })
     for (const j of all) {
       // Older completions stored the attempted model in the task's model field.
       if (j.model && !("result_model" in j) && ("result_provider" in j || !j.provider)) {
@@ -621,7 +645,7 @@ export class Fleet {
           }
         return {
           ...n,
-          status: n.revoked || age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online",
+          status: n.health === "offline" ? "offline" : age > ttl / 2 ? "stale" : "online",
           active_leases: running
             .filter((j) => j.node_id === n.node_id)
             .map(({ task_id, title, lease_id, lease_expires_at, project = "default" }) =>
@@ -807,6 +831,7 @@ export class Fleet {
         provider_metrics,
         last_heartbeat: now,
       }
+      heartbeat(nodes[name], d, now)
       return json({ ok: true, config_version: s.config_version })
     }
     if (!worker) return null
@@ -832,7 +857,7 @@ export class Fleet {
     if (worker[2] === "claim") {
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
-      if (!s.paused && own.length < n.max_concurrency)
+      if (n.health === "healthy" && !s.paused && own.length < n.max_concurrency)
         for (const j of all) {
           if (full.has(j.project ?? "default")) continue
           if (j.status !== "waiting" || !j.labels.every((l: string) => n.labels.includes(l))) continue
@@ -871,7 +896,10 @@ export class Fleet {
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
           Object.assign(j, lease, { status: "running", events: [] })
           const { prompt_snippet } = vault.context(project, true)
-          return json({ ...lease, task: prompt_snippet ? { ...j, prompt_snippet } : j })
+          const task = { ...j }
+          if (prompt_snippet) task.prompt_snippet = prompt_snippet
+          if (this.get("checkpoint:" + scopeId(j))) task.checkpoint_scope = scopeId(j)
+          return json({ ...lease, task })
         }
       return json({ task: null })
     }

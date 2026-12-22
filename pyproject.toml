@@ -24,3 +24,6 @@ Repository = "https://github.com/blasto333/agent-foreman"
 
 [tool.setuptools.package-data]
 agent_foreman = ["catalog.json"]
+
+[project.optional-dependencies]
+storage = ["boto3", "sqlalchemy>=2", "psycopg[binary]", "pymysql", "azure-storage-blob", "google-auth[requests]"]
