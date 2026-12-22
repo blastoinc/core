@@ -1,3 +1,4 @@
+import { Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, type Notify } from "./email"
 import { Licensing } from "./licensing"
@@ -55,6 +56,7 @@ interface Heartbeat {
 
 export class ForemanState extends DurableObject<Env> {
   private fleet: Fleet
+  private remote?: Remote
   private browser: BrowserSessions
   private updater: Updater
   private licensing: Licensing
@@ -321,6 +323,15 @@ export class ForemanState extends DurableObject<Env> {
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
         return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
           legacyGithub(this.env), notify)
+      if (caller && (/^\/api\/(?:(health|status)$|(remote-sessions|connectors\/1password)(\/|$))/.test(path) ||
+        path === "/api/secrets" && (get || post && "kind" in body) ||
+        path === "/api/secrets/match" && get || path.startsWith("/api/secrets/core-") && request.method === "DELETE")) {
+        if (caller.user.core_role === "owner") {
+          this.remote ??= new Remote(this.fleet, this.env, this.ctx.id.toString())
+          return await this.remote.handle(url, request.method, body)
+        }
+        if (path !== "/api/secrets" || !get) return refuse(403)
+      }
       const prefix = pid === "default" ? "" : pid + "/"
       if (get && path === "/api/storage/policy") return Response.json({ ...metadata, policy: WORKER_STORAGE_RULES })
       if (path === "/api/storage/config" || path === "/api/storage/test") {

@@ -236,6 +236,8 @@ class ContractTests(ServerTests):
                 "human_takeover": True, "browser_stream": True,
                 "multi_tenant_workspaces": True, "project_sharing": True, "system_wide_bots": True,
                 "shared_spaces": True, "vibe_bot_activity": True,
+                "remote_desktop_control": True, "onepassword_connector": True, "core_secrets_vault": True,
+                "remote_credential_fill": True, "remote_webauthn_bridge": True,
                 "guided_setup": True, "cloudflare_email": True, "password_reset": True, "email_verification": True}})
 
     def test_responses_are_versioned(self):

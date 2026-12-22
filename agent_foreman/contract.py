@@ -51,6 +51,11 @@ class Capabilities(TypedDict):
     system_wide_bots: bool
     shared_spaces: bool
     vibe_bot_activity: bool
+    remote_desktop_control: bool
+    onepassword_connector: bool
+    core_secrets_vault: bool
+    remote_credential_fill: bool
+    remote_webauthn_bridge: bool
     guided_setup: bool
     cloudflare_email: bool
     password_reset: bool
@@ -73,4 +78,6 @@ def metadata() -> Metadata:
         human_takeover=True, browser_stream=True,
         multi_tenant_workspaces=True, project_sharing=True, system_wide_bots=True,
         shared_spaces=True, vibe_bot_activity=True,
+        remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
+        remote_credential_fill=True, remote_webauthn_bridge=True,
         guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))

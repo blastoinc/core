@@ -183,8 +183,8 @@
         {
           "method": "GET",
           "path": "/api/health",
-          "auth": "none",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control capabilities."
         },
         {
           "method": "GET",
@@ -549,7 +549,12 @@
         "worker_telemetry",
         "live_browser",
         "rolling_worker_updates",
-        "rolling_ai_cli_updates"
+        "rolling_ai_cli_updates",
+        "remote_desktop_control",
+        "onepassword_connector",
+        "core_secrets_vault",
+        "remote_credential_fill",
+        "remote_webauthn_bridge"
       ],
       "envelope": {
         "success_fields": [
@@ -647,6 +652,168 @@
           "path": "/api/updates/rollback",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181. Restores the last healthy version after a failed rollout."
+        },
+        {
+          "method": "GET",
+          "path": "/api/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control capabilities."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists workspace sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Starts a session under AI control."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads session details."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/remote-sessions/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates display settings."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/remote-sessions/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Closes a session."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/focus",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Selects a window, application or URL."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/control",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Changes the controller or pauses or resumes AI control."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/input",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Queues input for the current controller."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}/frame",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads the latest frame."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/frame",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Publishes an in-memory frame."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}/windows",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists windows."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/windows",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates the window list."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/pending",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Drains commands for the assigned display worker."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/fill-credential",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Queues credential delivery to the assigned worker."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}/webauthn/challenges",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists security key challenges."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/webauthn/challenges",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Creates a security key challenge."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/webauthn/challenges/{challenge_id}/respond",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Records the result of a challenge."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/1password/configure",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Configures the connector."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/1password/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Checks connector health."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/1password/vaults",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists vaults."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/1password/items",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists item metadata."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/connectors/1password",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Disconnects the connector."
+        },
+        {
+          "method": "GET",
+          "path": "/api/secrets",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Requires settings:write. Unfiltered listings retain connection metadata. Owners can also list workspace vault metadata."
+        },
+        {
+          "method": "POST",
+          "path": "/api/secrets",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Requires settings:write. With kind, owners can create or update a workspace vault item. Without kind, creates a connection."
+        },
+        {
+          "method": "GET",
+          "path": "/api/secrets/match",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists matching login metadata."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/secrets/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Requires settings:write. Only owners can delete Core vault items."
         }
       ]
     },

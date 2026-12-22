@@ -20,6 +20,10 @@ export interface Env extends MailEnv {
   S3_SECRET_ACCESS_KEY?: string
   S3_SESSION_TOKEN?: string
   querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
+  BLASTO_MASTER_KEY?: string
+  FOREMAN_SECRET_KEY?: string
+  BLASTO_WORKER_KEY?: string
+  ONEPASSWORD_ADAPTER_URL?: string
   FOREMAN_STATE: DurableObjectNamespace<ForemanState>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_WORKSPACE_EXECUTOR?: Fetcher

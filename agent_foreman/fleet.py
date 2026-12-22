@@ -37,6 +37,7 @@ from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
 from .human import now as timestamp
+from . import remote_desktop
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
     transition, with_additions,
@@ -417,6 +418,7 @@ class Fleet:
         if ttl <= 0:
             raise ValueError("invalid lease TTL")
         self.root = Path(root)
+        self.frames = {}
         self.ttl = ttl
 
     def peek(self):
@@ -567,6 +569,13 @@ class Fleet:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged
             )
+        if remote_desktop.accepts(path, method, data):
+            if not caller:
+                raise Denied()
+            if caller.user["core_role"] == "owner":
+                return remote_desktop.handle(self, s, method, path, query, data, store)
+            if path != "/api/secrets" or method != "GET":
+                return 403, {}, ""
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -767,6 +776,8 @@ class Fleet:
                 return {"workers": [dict(node, worker_id=node["node_id"]) for node in listing]}
             config = queue_config(s)
             return {
+                **remote_desktop.INFO,
+                "capabilities": ["system_context", *remote_desktop.INFO["capabilities"]],
                 "project": pid,
                 "nodes": listing,
                 "provider_metrics": metrics,

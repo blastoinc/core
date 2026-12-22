@@ -16,6 +16,8 @@ vibe-app (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-app (Flutter)
 
 Blasto Core owns projects, jobs, leases, credentials and review. A Cloudflare Worker handles HTTP traffic and routes it to a SQLite-backed Durable Object. A **worker machine** is a separate process that connects outbound, claims work, runs a provider and reports a result. No inbound SSH port is needed.
 
+For optional [remote control](remote-control.md), run a separate display worker on a trusted machine. It uses an owner token and can control the local desktop. Configure the vault and worker keys before using credential fill.
+
 Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can collect plans and human input, including a Planning Worksheet. Their Flutter clients connect to their respective services. The arrows describe integration points. This checkout deploys Core only. Connecting a service requires an adapter on that service. A convenient domain layout is `core.blasto.dev`, `bots.blasto.dev` and `vibe.blasto.dev`. Substitute domains you control throughout.
 
 ## 1. Prepare the CLI

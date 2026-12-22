@@ -1,3 +1,4 @@
+import { info } from "./remote_desktop"
 import { autoLearnFromJob } from "./system_context"
 import type { Notify } from "./email"
 import { tenantRoute } from "./tenants"
@@ -812,7 +813,7 @@ export class Fleet {
         counts[j.status] = (counts[j.status] ?? 0) + 1
       }
       return visible({
-        ...legacy, project: pid, counts, capabilities: ["system_context"],
+        ...legacy, ...info, project: pid, counts, capabilities: ["system_context", ...info.capabilities],
         paused: s.paused || legacy.paused,
         nodes: listing,
         provider_metrics,
