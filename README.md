@@ -2,6 +2,8 @@
 
 **An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
+**[Website & Live Demo](https://foreman.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://foreman.blasto.dev/agent-foreman-demo.mp4)**
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blasto333/agent-foreman/tree/main/cloudflare)
 
 ## Why Agent Foreman?
@@ -15,6 +17,12 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 - **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
 - **Works with or without Cloudflare.** Run 100% standalone on a single machine using pure Python 3.11+ standard library (zero third-party Python dependencies), or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review — nothing merges automatically unless you explicitly opt in.
+
+## Demo
+
+[![Watch the 38-second Agent Foreman demo](docs/demo-poster.jpg)](https://foreman.blasto.dev/agent-foreman-demo.mp4)
+
+Try the live demo at [foreman.blasto.dev](https://foreman.blasto.dev).
 
 ## Screenshots
 
