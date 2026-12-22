@@ -237,12 +237,23 @@ export class Fleet {
   connections(nodeToken = "") {
     const values = Object.entries(this.env).filter(([name, value]) =>
       typeof value === "string" && (name.endsWith("_SECRET") || name === "FOREMAN_API_TOKEN")).map(([, value]) => value)
-    return new Connections(this.get("connections") ?? [], [nodeToken, ...values, this.get("gh_app")?.secret ?? ""])
+    return new Connections(this.get("connections") ?? [], [nodeToken, ...values, this.githubApp()?.secret ?? ""])
   }
 
   async refreshOAuth(origin: string) {
     const vault = this.connections()
-    if (await vault.refresh(this.env, origin, this.get("gh_app"))) this.saveConnections(vault)
+    const before = new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token]))
+    if (!(await vault.refresh(this.env, origin, this.githubApp()))) return
+    // Reload after the network calls so concurrent vault edits survive.
+    const latest = this.connections()
+    for (const account of latest.accounts) {
+      const renewed = vault.accounts.find(a => a.id === account.id)
+      if (!renewed?.oauth || account.oauth?.refresh_token !== before.get(account.id)) continue
+      const key = definition(account.provider).oauth?.env_var
+      if (key) account.env[key] = renewed.oauth.access_token
+      account.oauth = renewed.oauth
+    }
+    this.saveConnections(latest)
   }
 
   private saveConnections(vault: Connections) {
@@ -259,13 +270,17 @@ export class Fleet {
     return pending
   }
 
+  githubApp(): Data | undefined {
+    return this.get("gh_app") ?? this.get("owner")?.github
+  }
+
   async connectionRequest(url: URL, request: Request, d: Data, admin: boolean) {
     const { pathname: path, origin } = url, { method } = request
     const oauth = path.match(/^\/api\/connections\/oauth\/(\w+)\/(start|callback)$/)
     if (!admin && oauth?.[2] !== "callback") return fail(401)
     if (oauth) {
       const provider = oauth[1], flow = "connect_" + provider
-      const client = oauthClient(this.env, origin, provider, this.get("gh_app"))
+      const client = oauthClient(this.env, origin, provider, this.githubApp())
       if (!client) return fail(400)
       if (oauth[2] === "start") {
         valid(method === "POST")
@@ -293,7 +308,7 @@ export class Fleet {
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
     if (method === "GET" && path === "/api/connections/catalog")
-      return json({ catalog: publicCatalog(this.env, origin, this.get("gh_app")) })
+      return json({ catalog: publicCatalog(this.env, origin, this.githubApp()) })
     const vault = this.connections()
     if (method === "GET" && path === "/api/connections/context")
       return json(vault.context(url.searchParams.get("project") || "default"))
@@ -408,7 +423,7 @@ export class Fleet {
       return json(vault.redact({
         connected: !!account, login: account?.account_label ?? "", auth_mode: account?.auth_mode ?? null,
         token_masked: account ? "****" : null,
-        oauth_configured: !!oauthClient(this.env, url.origin, "github", this.get("gh_app")),
+        oauth_configured: !!oauthClient(this.env, url.origin, "github", this.githubApp()),
         browser_login: legacyGithub(this.env),
       }))
     if (!account) return fail(403)

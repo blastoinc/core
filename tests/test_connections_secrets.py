@@ -379,3 +379,36 @@ class OAuthRefreshTests(ConnectionsTests):
         self.assertEqual(saved._items[0]["oauth"]["refresh_token"], "next-refresh")
         self.assertGreater(saved._items[0]["oauth"]["expires_at"], time.time() + 7000)
         self.assertIn("next-refresh", saved.values())
+
+    def test_metadata_edit_keeps_oauth_grant(self):
+        store = SecretStore(self.root)
+        created = store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "gitlab-token"},
+                                "oauth": {"refresh_token": "gitlab-refresh", "expires_at": 1}})
+        key = created.get("id") or store._items[0]["id"]
+        store.update(key, {"label": "Renamed"})
+        self.assertEqual(SecretStore(self.root)._items[0]["oauth"]["refresh_token"], "gitlab-refresh")
+
+    def test_refresh_does_not_overwrite_concurrent_vault_edits(self):
+        import time
+        os.environ.update(FOREMAN_PUBLIC_URL="https://foreman.example.org",
+                          FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
+        store = SecretStore(self.root)
+        store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},
+                      "oauth": {"refresh_token": "gitlab-refresh", "expires_at": time.time() - 1}})
+        stale = SecretStore(self.root)
+
+        def exchange(*args, **kwargs):
+            SecretStore(self.root).create({"provider": "custom", "env": {"NEW_SECRET": "added-during-refresh"}})
+            return {"access_token": "new-gitlab-token", "expires_in": 7200}
+
+        with patch.object(auth, "exchange", side_effect=exchange):
+            self.assertEqual(stale.resolve()["GITLAB_TOKEN"], "new-gitlab-token")
+        self.assertIn("added-during-refresh", SecretStore(self.root).values())
+
+    def test_owner_github_client_enables_connection_oauth(self):
+        os.environ["FOREMAN_PUBLIC_URL"] = "https://foreman.example.org"
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "fleet.json").write_text(json.dumps({"tokens": {}, "nodes": {}, "jobs": {},
+            "owner": {"username": "owner", "github": {"id": "owner-app", "secret": "owner-secret", "user": "owner"}}}))
+        catalog = self.api("connections/catalog")["catalog"]
+        self.assertTrue(next(c for c in catalog if c["provider"] == "github")["oauth_available"])

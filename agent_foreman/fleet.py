@@ -239,7 +239,7 @@ class Fleet:
     def peek(self):
         path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
         state = json.loads(path.read_text()) if path.exists() else {}
-        if app := SecretStore(self.root).app:
+        if app := SecretStore(self.root).app or (state.get("owner") or {}).get("github"):
             state["gh_app"] = app
         return state
 
@@ -276,8 +276,8 @@ class Fleet:
             )
             before = None if read_only else json.dumps(state)
             store = SecretStore(self.root)
-            if store.app:
-                state["gh_app"] = store.app
+            if store.app or (state.get("owner") or {}).get("github"):
+                state["gh_app"] = store.app or state["owner"]["github"]
             result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion, origin)
             if read_only:
                 if url.startswith(("/api/connections", "/api/secrets")):
@@ -785,16 +785,16 @@ class Worker:
             self.pool = ThreadPoolExecutor(max_workers=cfg.max_jobs)
         # HTTP credentials can come from a lease, and a job or automatic routing can supply the model.
         http = {n: p for n, p in runner.providers.items() if isinstance(p, OpenAICompatibleProvider)}
-        no_model = [n for n, p in http.items() if not p.config.model and p.has_credentials()]
+        available = [n for n, p in runner.providers.items() if n in http or p.check_available()]
+        if selected := os.getenv("FOREMAN_PROVIDERS"):
+            available = [n for n in available if n in selected.split(",")]
+        requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
+        no_model = [n for n, p in http.items() if not p.config.model and (p.has_credentials() or n in requires_env)]
         # Any tier model covers every difficulty, so only the rest need a job that picks a model.
         requires_model = [
             n for n in no_model
             if not (cfg.router.auto_model_selection and tier_models(cfg.providers[n]))
         ]
-        available = [n for n, p in runner.providers.items() if n in http or p.check_available()]
-        if selected := os.getenv("FOREMAN_PROVIDERS"):
-            available = [n for n in available if n in selected.split(",")]
-        requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
         runner.router.quota = self.quota
         gate = runner.router._gate
         runner.router._gate = lambda p, t: (

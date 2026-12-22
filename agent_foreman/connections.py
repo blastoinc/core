@@ -1,6 +1,9 @@
 """Project-scoped connections. Only an executing worker needs resolved values."""
 
 import base64
+import contextlib
+import fcntl
+import threading
 import hmac
 import json
 import os
@@ -10,6 +13,8 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+
+_held = threading.local()
 
 from .human import now
 from .models import _check_name
@@ -237,36 +242,80 @@ class SecretStore:
         self.app = app
         self._save()
 
+    @contextlib.contextmanager
+    def _mutation_lock(self):
+        """Share the fleet mutation lock; reentrant because fleet requests already hold it."""
+        root = self.path.parent
+        depth = getattr(_held, "depth", 0)
+        if depth:
+            _held.depth = depth + 1
+            try:
+                yield
+            finally:
+                _held.depth -= 1
+            return
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / "fleet.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _held.depth = 1
+            try:
+                yield
+            finally:
+                _held.depth = 0
+
     def refresh(self, items):
         """Renew OAuth access tokens that expire within a minute when a refresh token exists."""
-        changed = False
-        for item in items:
+        def due(item):
             info = item.get("oauth") or {}
-            if not info.get("refresh_token") or info.get("expires_at", float("inf")) > time.time() + 60:
-                continue
-            client = oauth_client(item["provider"], self.app)
-            if not client:
-                continue
-            client_id, secret, _ = client
-            oauth = CATALOG[item["provider"]]["oauth"]
-            style = oauth.get("style")
-            payload = dict(grant_type="refresh_token", refresh_token=info["refresh_token"])
-            if style != "basic":
-                payload.update(client_id=client_id, client_secret=secret)
-            try:
-                from .auth import exchange
-                result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
-                                  basic=f"{client_id}:{secret}" if style == "basic" else None)
-                token = result["access_token"]
-                if not isinstance(token, str) or not token.strip():
+            return info.get("refresh_token") and info.get("expires_at", float("inf")) <= time.time() + 60
+
+        if not any(due(i) for i in items):
+            return
+        with self._mutation_lock():
+            # Reload under the lock so concurrent vault edits are never overwritten.
+            current = SecretStore(self.path.parent)
+            fresh = {i["id"]: i for i in current._items}
+            before, renewed = {}, {}
+            for item in items:
+                latest = fresh.get(item["id"])
+                if not latest:
                     continue
-            except Exception:
-                continue  # keep the stored token; the provider call reports any failure
-            item["env"][oauth["env_var"]] = token
-            item["oauth"] = {**info, **oauth_tokens(result)}
-            changed = True
-        if changed:
-            self._save()
+                info = latest.get("oauth") or {}
+                client = oauth_client(latest["provider"], current.app) if due(latest) else None
+                if client:
+                    client_id, secret, _ = client
+                    oauth = CATALOG[latest["provider"]]["oauth"]
+                    style = oauth.get("style")
+                    payload = dict(grant_type="refresh_token", refresh_token=info["refresh_token"])
+                    if style != "basic":
+                        payload.update(client_id=client_id, client_secret=secret)
+                    try:
+                        from .auth import exchange
+                        result = exchange(oauth["token"], payload, form=style not in ("json", "basic"),
+                                          basic=f"{client_id}:{secret}" if style == "basic" else None)
+                        token = result["access_token"]
+                        if isinstance(token, str) and token.strip():
+                            before[latest["id"]] = info["refresh_token"]
+                            latest["env"][oauth["env_var"]] = token
+                            latest["oauth"] = {**info, **oauth_tokens(result)}
+                            renewed[latest["id"]] = latest
+                    except Exception:
+                        pass  # keep the stored token; the provider call reports any failure
+                item["env"].update(latest["env"])
+                if latest.get("oauth"):
+                    item["oauth"] = latest["oauth"]
+            if renewed:
+                # Merge onto whatever is stored now so edits made meanwhile survive.
+                latest_store = SecretStore(self.path.parent)
+                for item in latest_store._items:
+                    source = renewed.get(item["id"])
+                    if source and (item.get("oauth") or {}).get("refresh_token") == before[item["id"]]:
+                        var = CATALOG[item["provider"]]["oauth"]["env_var"]
+                        item["env"][var] = source["env"][var]
+                        item["oauth"] = source["oauth"]
+                latest_store._save()
+            # Keep this snapshot current for any later save by the same request.
+            self._items = [fresh.get(i["id"], i) if any(i is x for x in items) else i for i in self._items]
 
     def values(self):
         values = [v for item in self._items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
@@ -305,8 +354,8 @@ class SecretStore:
         stamp = now()
         item = dict(id=prev.get("id") or secrets.token_hex(16), provider=provider, auth_mode=mode,
                     env=env, created_at=prev.get("created_at", stamp), updated_at=stamp, **options)
-        if mode == "oauth" and data.get("oauth"):
-            item["oauth"] = data["oauth"]
+        if mode == "oauth" and (data.get("oauth") or prev.get("oauth")):
+            item["oauth"] = data.get("oauth") or prev["oauth"]
         for other in self._items:
             if other is old or other["provider"] == provider:
                 continue

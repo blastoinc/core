@@ -181,7 +181,7 @@ test("Owner GitHub sign-in callbacks preserve the vault and use a POST to consum
   const redirect = await request("/auth/github/callback?state=" + state + "&code=test", {}, { cookie, status: 302, token: "" })
   const session = { cookie: redirect.headers.get("set-cookie").split(";")[0], token: "" }
   const { catalog } = await (await request("/api/connections/catalog", undefined, session)).json()
-  assert.equal(catalog.find(c => c.provider === "github").oauth_available, false)
+  assert.equal(catalog.find(c => c.provider === "github").oauth_available, true)
   assert.deepEqual(await (await request("/api/connections", undefined, session)).json(), { connections: [] })
   await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "repo-token" } })
   await request("/auth/github/login", {}, { ...session, status: 302 })
