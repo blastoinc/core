@@ -45,6 +45,8 @@ Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both ru
 
 Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
 
+Keep signed bundle sync and air-gap import aligned across runtimes. Require `fleet:manage`, verify each envelope before atomic replacement and retain the last verified copy on failure. Keep feed credentials and bundle contents out of status and logs. Use synthetic test data only.
+
 ## Trust & Guardrails
 
 Read [the v5 trust contract](spec/trust-guardrails.blasto.json) and follow [the trust rules](AGENTS.md#trust--guardrails) in both runtimes. Cover risk tiers and hard approvals, daily and monthly caps, append-only audit and undo, scoped connector leases and secret redaction, emergency stops, and dry runs with automatic circuit breakers. Keep authenticated identity, CarPlay restrictions, queue state and usage reservations under server control. Add tests for live dispatch as well as the policy API.

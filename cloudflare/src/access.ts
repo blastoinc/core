@@ -52,7 +52,7 @@ function needs(method: string, path: string, pid: string): [string, string[] | n
   const read = method === "GET", [area, key, action] = path.split("/").slice(2), route = path.slice(5)
   const tasks = read ? ["tasks:read", "project:read"] : ["tasks:write", "project:write"]
   if (area === "v1" && key === "schedules") return [pid, tasks.slice(0, 1)] // Project checked per schedule.
-  if (area === "trust") return [pid, ["fleet:manage"]]
+  if (area === "trust" || path.startsWith("/api/v1/core-safety/bundles/")) return [pid, ["fleet:manage"]]
   if (["rbac/roles", "rbac/check", "auth/me"].includes(route)) return [pid, []]
   if (route === "mfa/policy") return [pid, read ? [] : ["mfa:policy"]]
   if (route === "connections/context" && read) return [pid, tasks]

@@ -87,6 +87,7 @@
   "help_support_category": "Operaciones",
   "help_support_title": "Solución de problemas y soporte",
   "help_support_summary": "Investigue una cola bloqueada, un fallo de conexión o una respuesta ausente.",
+  "safety_invalid_bundle": "Blasto Core no pudo verificar este paquete. Revise el contenido, la firma, las fechas y la clave pública.",
   "safety_attestation_required": "Blasto Core no pudo verificar la firma obligatoria de core-safety. Vuelva a intentarlo a través de su puerta de enlace de Blasto.",
   "safety_blocked": "El control de seguridad bloqueó esta solicitud porque podría causar daño.",
   "safe_response": "Usted merece apoyo. Si está en peligro inmediato, comuníquese con los servicios de emergencia locales.",

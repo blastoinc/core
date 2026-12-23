@@ -780,7 +780,7 @@ async function loadSchedules(){
     const source=Object.hasOwn(sources,s.source.kind)?sources[s.source.kind]:s.source.kind
     add(card,'small',[s.project,triggerSummary(s.trigger),t('schedule_source',{source}),s.source.bot_id].filter(Boolean).join(' · '))
     const status=!s.last_run?t('schedule_never'):s.last_run.status==='submitted'?t('schedule_submitted'):t('failed')
-    add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'—'})+' · '+t('schedule_last',{status}))
+    add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'–'})+' · '+t('schedule_last',{status}))
     const row=add(card,'div','')
     row.className='row'
     pullAction(row,t('edit'),()=>scheduleEditor(s))
