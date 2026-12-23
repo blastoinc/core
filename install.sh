@@ -10,7 +10,7 @@ message() {
 usage() {
   cat <<'HELP'
 Blasto Core
-./install.sh [--local | --local-https | --domain HOST]
+./install.sh [--local-https | --local-ports | --domain HOST]
              [--host-worker | --docker-worker | --no-worker] [--login]
 ./install.sh --trust
 ./install.sh --help
@@ -18,7 +18,7 @@ Blasto Core
 HELP
   message install_help
 }
-mode=local
+mode=local-https
 domain=${BLASTO_DOMAIN:-localhost}
 worker=auto
 mount_cli=false
@@ -26,8 +26,8 @@ login=false
 if [[ $# == 0 && -t 0 ]]; then
   read -rp "$(message install_mode) " answer
   case "$answer" in
-    ''|local) set -- --local ;;
-    local-https) set -- --local-https ;;
+    ''|local|local-https) set -- --local-https ;;
+    local-ports|ports) set -- --local-ports ;;
     *) set -- --domain "$answer" ;;
   esac
 elif [[ $domain != localhost ]]; then
@@ -35,7 +35,8 @@ elif [[ $domain != localhost ]]; then
 fi
 while (( $# )); do
   case "$1" in
-    --local|--local-https) mode=${1#--}; domain=localhost ;;
+    --local-ports) mode=local; domain=localhost ;;
+    --local|--local-https) mode=local-https; domain=localhost ;;
     --domain) mode=public; domain=${2:?--domain HOST}; shift ;;
     --no-worker) worker=none ;;
     --host-worker) worker=host ;;
@@ -118,6 +119,10 @@ if [[ $mode != local ]]; then
   profiles+=("$mode")
   url=https://$domain
 fi
+if [[ $mode == local-https ]]; then
+  # Local installs use the same subdomain layout as the hosted stack.
+  url=https://core.$domain
+fi
 if [[ $worker == docker ]]; then profiles+=(worker); fi
 put_setting COMPOSE_PROFILES "$(IFS=,; echo "${profiles[*]-}")"
 put_setting BLASTO_PUBLIC_URL "$url"
@@ -174,6 +179,12 @@ if [[ $mode != public ]]; then
     if curl -fsS "http://127.0.0.1:$port/api/capabilities" >/dev/null 2>&1; then break; fi
     sleep 1
   done
+  if [[ $mode == local-https ]]; then
+    for _ in {1..30}; do
+      if curl -fksS --resolve "core.$domain:443:127.0.0.1" "$url/api/capabilities" >/dev/null 2>&1; then break; fi
+      sleep 1
+    done
+  fi
   if command -v xdg-open >/dev/null; then xdg-open "$url" || true
   elif command -v open >/dev/null; then open "$url" || true
   fi

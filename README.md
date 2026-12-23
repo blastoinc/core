@@ -1,6 +1,6 @@
 # Blasto Core
 
-[Install locally or self-host](docs/self-hosting.md) with `./install.sh --local`.
+[Install locally or self-host](docs/self-hosting.md) with `./install.sh --local` (local HTTPS subdomains such as https://core.localhost by default).
 
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
