@@ -12,7 +12,7 @@ from .human import now as timestamp
 from .rbac import (OWNER_ID, PERMISSIONS, Refused, delete_user, has_permission, permissions, require_permission, roles,
                    save_user)
 
-MFA_COOKIE = "foreman_mfa"
+MFA_COOKIE = "blasto_core_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
 MAX_FAILURES, LOCK_S = 5, 300
 _PRIVATE = {"mfa", "token", "failures", "token_surface"}
@@ -344,5 +344,5 @@ def _prove(s, user, policy, data, origin, now, enroll):
 
 
 def session_token(header, cookies):
-    """Return the MFA session token from the X-Foreman-MFA header or the browser's cookie."""
-    return header or read_cookie(cookies, MFA_COOKIE)
+    """Return the MFA session token from the X-Blasto-MFA header or the browser's cookie."""
+    return header or read_cookie(cookies, MFA_COOKIE) or read_cookie(cookies, "foreman_mfa")

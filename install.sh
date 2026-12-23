@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 message() {
   local lang=en
   case ${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}} in es*) lang=es ;; esac
-  sed -n 's/^  "'"$1"'": "\([^"]*\)",$/\1/p' "agent_foreman/locales/$lang.json"
+  sed -n 's/^  "'"$1"'": "\([^"]*\)",$/\1/p' "blasto_node/locales/$lang.json"
 }
 usage() {
   cat <<'HELP'
@@ -64,9 +64,20 @@ fi
 touch .env
 chmod 600 .env
 get_setting() {
-  local value
-  value=$(sed -n "s/^$1=//p" .env | tail -1)
-  printf %s "${!1:-$value}"
+  local name value
+  case $1 in
+    CORE_API_TOKEN) set -- "$1" FOREMAN_API_TOKEN ;;
+    CORE_SECRET_KEY) set -- "$1" FOREMAN_SECRET_KEY ;;
+    BLASTO_NODE_TOKEN) set -- "$1" FOREMAN_NODE_TOKEN AGENT_FOREMAN_TOKEN ;;
+  esac
+  for name in "$@"; do
+    value=$(sed -n "s/^$name=//p" .env | tail -1)
+    value=${!name:-$value}
+    if [[ -n $value ]]; then
+      printf %s "$value"
+      return
+    fi
+  done
 }
 put_setting() {
   local temp
@@ -76,11 +87,11 @@ put_setting() {
   mv "$temp" .env
   export "$1=$2"
 }
-for key in FOREMAN_SECRET_KEY FOREMAN_NODE_TOKEN POSTGRES_PASSWORD MINIO_ROOT_PASSWORD; do
+for key in CORE_SECRET_KEY BLASTO_NODE_TOKEN POSTGRES_PASSWORD MINIO_ROOT_PASSWORD; do
   value=$(get_setting "$key")
   if [[ -z $value ]]; then
     value=$(openssl rand -hex 32)
-    if [[ $key == FOREMAN_NODE_TOKEN ]]; then value=local.$value; fi
+    if [[ $key == BLASTO_NODE_TOKEN ]]; then value=local.$value; fi
   fi
   put_setting "$key" "$value"
 done
@@ -103,8 +114,9 @@ fi
 port=$(get_setting BLASTO_PORT)
 port=${port:-8765}
 [[ $port =~ ^[0-9]+$ ]] || exit 2
-if [[ $mode == public && -z $(get_setting FOREMAN_API_TOKEN) ]]; then
-  put_setting FOREMAN_API_TOKEN "$(openssl rand -hex 32)"
+if [[ $mode == public ]]; then
+  value=$(get_setting CORE_API_TOKEN)
+  put_setting CORE_API_TOKEN "${value:-$(openssl rand -hex 32)}"
 fi
 put_setting BLASTO_PORT "$port"
 put_setting BLASTO_DOMAIN "$domain"
@@ -154,7 +166,7 @@ if [[ $worker == host ]]; then
     .venv/bin/python -m pip install .
     export PATH="$PWD/.venv/bin:$PATH"
   fi
-  unset BLASTO_LICENSE_KEY FOREMAN_API_TOKEN FOREMAN_SECRET_KEY POSTGRES_PASSWORD MINIO_ROOT_PASSWORD
+  unset BLASTO_LICENSE_KEY CORE_API_TOKEN CORE_SECRET_KEY FOREMAN_API_TOKEN FOREMAN_SECRET_KEY POSTGRES_PASSWORD MINIO_ROOT_PASSWORD
   checkout=${BLASTO_WORKER_REPO:-$HOME/.blasto/checkout}
   if [[ ! -d $checkout/.git ]]; then
     mkdir -p "$checkout"
@@ -163,6 +175,8 @@ if [[ $worker == host ]]; then
   fi
   (
     cd "$checkout"
+    # A previously installed host CLI may still read only the old name.
+    export FOREMAN_NODE_TOKEN="$BLASTO_NODE_TOKEN"
     BLASTO_LOCAL_MODE=true exec nohup blasto worker --control-plane "http://127.0.0.1:$port" --node-id local --execute
   ) </dev/null >>.blasto-worker.log 2>&1 &
   echo "$!" >.blasto-worker.pid

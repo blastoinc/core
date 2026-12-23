@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check Compose profiles
         env:
-          FOREMAN_SECRET_KEY: ci-placeholder
+          CORE_SECRET_KEY: ci-placeholder
         run: docker compose --profile '*' config --quiet
       - name: Validate Caddy policies
         run: |

@@ -148,9 +148,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     r"https?://(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)(?::[0-9]+)?", origin):
                 return origin
 
-        def do_OPTIONS(self):
-            self.send({}, code=200 if self.local_origin() else 403)
-
         def send(self, body, mime="application/json", code=200, cookie=""):
             if code >= 400 and code != 402 and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/")):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
@@ -158,21 +155,23 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 body = versioned(body, code)
             data = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(code)
-            if self.path.partition("?")[0] in signup.WAITLIST:
-                self.waitlist_headers()
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            if origin := self.local_origin():
+            if self.path.partition("?")[0] in signup.WAITLIST:
+                self.waitlist_headers()
+            elif origin := self.local_origin():
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Foreman-MFA")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
             if cookie:
                 if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):
                     cookie = cookie.replace("; Secure", "")
                 self.send_header("Set-Cookie", cookie)
+                if cookie.startswith(auth.SESSION_COOKIE + "=;"):
+                    self.send_header("Set-Cookie", cookie.replace(auth.SESSION_COOKIE + "=", "foreman=", 1))
             if code == 302:
                 self.send_header("Location", body)
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -195,7 +194,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             """Handled outside the fleet lock because GitHub may be slow to answer."""
             fleet.authorize(self.headers.get("Authorization", ""), cookies,
                             self.headers.get("Cf-Access-Jwt-Assertion", ""),
-                            self.command, path, self.headers.get("X-Foreman-MFA", ""))
+                            self.command, path, auth.mfa_header(self.headers))
             match self.command, path:
                 case "GET", "/api/update/check":
                     self.send(updates.check("refresh" in self.path.partition("?")[2], self.language()))
@@ -242,7 +241,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 authorization = self.headers.get("Authorization", "")
                 assertion = self.headers.get("Cf-Access-Jwt-Assertion", "")
                 if not path.startswith("/api/help/") and (
-                        authorization.startswith("Bearer ") or auth.read_cookie(cookies, "foreman").startswith("sso.")):
+                        authorization.startswith("Bearer ") or auth.session_cookie(cookies).startswith("sso.")):
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     self.current = current_user(caller, uid)
                 # These dispatchers live outside Fleet.handle. Apply identical RBAC, origin and policy gates.
@@ -255,7 +254,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                                     k in data for k in ("scope", "worker_ids", "force", "dry_run"))):
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     current = fleet.authorize(authorization, cookies, assertion, self.command, path,
-                                              self.headers.get("X-Foreman-MFA", ""), uid)
+                                              auth.mfa_header(self.headers), uid)
                     origin = self.headers.get("Origin")
                     if not authorization.startswith("Bearer ") and (origin != base if path != "/api/update" else (origin is not None and origin != base)):
                         raise trust.Reject("forbidden")
@@ -283,7 +282,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.send(result, code=code)
                     return True
                 if path.startswith("/api/license/"):
-                    fleet.authorize(authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""))
+                    fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers))
                     if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         self.send({}, code=403)
                         return True
@@ -297,7 +296,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     code, body = browser_api(
                         fleet, sessions, self.command, self.path, data or {}, authorization,
                         base, cookies, assertion, origin,
-                        self.headers.get("X-Foreman-MFA", ""), uid,
+                        auth.mfa_header(self.headers), uid,
                     )
                     if isinstance(body, dict):
                         self.send(body, code=code)
@@ -306,7 +305,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
                     current = fleet.authorize(
-                        authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""), uid,
+                        authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers), uid,
                     )
                     if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         self.send({}, code=403)
@@ -330,7 +329,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     data or {},
                     authorization,
                     base, cookies, assertion, origin,
-                    self.headers.get("X-Foreman-MFA", ""),
+                    auth.mfa_header(self.headers),
                     uid,
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
                 )
@@ -424,6 +423,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
         def do_OPTIONS(self):
             if self.path.partition("?")[0] not in signup.WAITLIST:
+                if self.local_origin():
+                    return self.send({})
                 return self.send_error(404)
             self.send_response(204)
             self.waitlist_headers()
@@ -1929,6 +1930,7 @@ $('cloudForm').onsubmit=async e=>{
 }
 $('logout').onclick=async()=>{
   await fetch('/auth/logout',{method:'POST'})
+  sessionStorage.removeItem('blasto_core')
   sessionStorage.removeItem('foreman')
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
@@ -2398,9 +2400,9 @@ $('serverForm').onsubmit=async e=>{
   const {control_plane,token}=await api('nodes/tokens',{role:'model_server'})
   if(!$('serverDialog').open)return
   const command=mode==='CLI'?'blasto model-server':
-    'docker run --rm -e FOREMAN_NODE_TOKEN python:3.12-slim sh -c '+
+    'docker run --rm -e BLASTO_NODE_TOKEN python:3.12-slim sh -c '+
     quote('pip install -q https://github.com/blastoinc/core/archive/refs/heads/main.zip && exec blasto model-server "$@"')+' sh'
-  $('serverCommand').textContent="(read -rsp " + quote(t('server_prompt')) + " FOREMAN_NODE_TOKEN && export FOREMAN_NODE_TOKEN && "+
+  $('serverCommand').textContent="(read -rsp " + quote(t('server_prompt')) + " BLASTO_NODE_TOKEN && export BLASTO_NODE_TOKEN && "+
     command+' --control-plane '+quote(control_plane)+' --node-id '+quote(node.node_id)+' --backend '+node.backend+
     ' --endpoint-url '+quote(node.endpoint_url)+' --max-concurrency '+node.max_concurrency+' --labels='+quote(node.labels.join(','))+')'
   copyButton('copyPreset',$('serverCommand').textContent)

@@ -1,4 +1,4 @@
-// Who is calling, what they may do, and their second factor. Keep in sync with agent_foreman/access.py.
+// Who is calling, what they may do, and their second factor. Keep in sync with blasto_node/access.py.
 import { hash, setCookie, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
 import { tenantRoute } from "./tenants"
@@ -10,7 +10,7 @@ import {
 
 type Data = Record<string, any>
 
-export const MFA_COOKIE = "foreman_mfa"
+export const MFA_COOKIE = "blasto_core_mfa"
 const CHALLENGE_S = 300, SESSION_S = 43200, MAX_FAILURES = 5, LOCK_S = 300
 
 export interface Caller {

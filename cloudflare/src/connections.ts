@@ -1,4 +1,4 @@
-import catalog from "../../agent_foreman/catalog.json"
+import catalog from "../../blasto_node/catalog.json"
 import type { Env } from "./index"
 import { refreshGrant, type Grant } from "./oauth"
 

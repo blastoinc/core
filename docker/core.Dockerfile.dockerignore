@@ -1,4 +1,6 @@
 **
+!blasto_node/
+!blasto_node/**
 !agent_foreman/
 !agent_foreman/**
 !LICENSE

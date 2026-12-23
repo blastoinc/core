@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_foreman import human, i18n, ui
+from blasto_node import human, i18n, ui
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = re.compile(r"\{\{\s*[\w.]+\s*\}\}|\{\s*[\w.]+\s*\}")
@@ -63,11 +63,11 @@ class LocalizationTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertTrue(en[key].strip() and es[key].strip())
                 self.assertEqual(sorted(PLACEHOLDER.findall(en[key])), sorted(PLACEHOLDER.findall(es[key])))
-        for service in json.loads((ROOT / "agent_foreman/catalog.json").read_text()):
+        for service in json.loads((ROOT / "blasto_node/catalog.json").read_text()):
             self.assertIn("hint_" + service["provider"], en)
 
     def test_source(self):
-        for folder in ("agent_foreman", "cloudflare/src", "cloudflare/oauth-broker/src", "cloudflare/sso-broker/src"):
+        for folder in ("blasto_node", "cloudflare/src", "cloudflare/oauth-broker/src", "cloudflare/sso-broker/src"):
             for path in (ROOT / folder).rglob("*"):
                 if path.suffix not in (".py", ".ts", ".js", ".html", ".tsx"):
                     continue
@@ -118,7 +118,7 @@ class LocalizationTests(unittest.TestCase):
             self.assertNotIn("__MESSAGES__", page)
             self.assertNotIn("Agent Foreman", page)
 
-    @patch("agent_foreman.human.subprocess.run")
+    @patch("blasto_node.human.subprocess.run")
     def test_notification(self, run):
         question = {"asked_at": "2026-03-14T16:05:00Z", "question": "¿Listo?"}
         with TemporaryDirectory() as folder:

@@ -4,7 +4,7 @@ import test from "node:test"
 import { runInNewContext } from "node:vm"
 
 const html = readFileSync(new URL("../src/ui.ts", import.meta.url), "utf8")
-const en = JSON.parse(readFileSync(new URL("../../agent_foreman/locales/en.json", import.meta.url)))
+const en = JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url)))
 const script = html.replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").match(/<script>([\s\S]*?)<\/script>/)[1]
 
 // Run the dashboard with just enough DOM for startup and hold each POST until the test resolves it.
@@ -96,7 +96,7 @@ test("Queue work preserves the draft on failure and allows retry", async () => {
   assert.match(queueStatus.textContent, /1 task queued/)
 })
 
-const python = readFileSync(new URL("../../agent_foreman/ui.py", import.meta.url), "utf8")
+const python = readFileSync(new URL("../../blasto_node/ui.py", import.meta.url), "utf8")
   .split("DASHBOARD_TEMPLATE = ")[1].split("<script>")[1].split("</script>")[0]
   .replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").replace("__PRESETS__", "[]")
 

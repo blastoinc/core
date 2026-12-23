@@ -1,12 +1,13 @@
 set -eu
-if [ -n "${FOREMAN_REPO:-}" ]; then
-    git clone --depth=1 "https://github.com/$FOREMAN_REPO.git" checkout
+repo=${BLASTO_NODE_REPO:-${FOREMAN_REPO:-}}
+if [ -n "$repo" ]; then
+    git clone --depth=1 "https://github.com/$repo.git" checkout
 else
     git init checkout
     git -C checkout -c user.name=Blasto -c user.email=worker@example.invalid commit --allow-empty -m Initialize
 fi
 cd checkout
-printf '{"max_jobs":%s}\n' "${FOREMAN_MAX_JOBS:-1}" > /tmp/worker.json
-exec agent-foreman worker --control-plane "$FOREMAN_CONTROL_PLANE_URL" \
-    --token "$FOREMAN_WORKER_TOKEN" --node-id "$FOREMAN_NODE_ID" \
-    --labels "${FOREMAN_LABELS:-}" --local-config /tmp/worker.json --execute
+printf '{"max_jobs":%s}\n' "${BLASTO_NODE_MAX_JOBS:-${FOREMAN_MAX_JOBS:-1}}" > /tmp/worker.json
+exec blasto-node worker --control-plane "${CORE_URL:-$FOREMAN_CONTROL_PLANE_URL}" \
+    --token "${BLASTO_NODE_WORKER_TOKEN:-$FOREMAN_WORKER_TOKEN}" --node-id "${BLASTO_NODE_ID:-$FOREMAN_NODE_ID}" \
+    --labels "${BLASTO_NODE_LABELS:-${FOREMAN_LABELS:-}}" --local-config /tmp/worker.json --execute

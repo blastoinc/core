@@ -1,4 +1,4 @@
-// TOTP and WebAuthn verification, and the MFA policy. Keep in sync with agent_foreman/mfa.py.
+// TOTP and WebAuthn verification, and the MFA policy. Keep in sync with blasto_node/mfa.py.
 import { equal } from "./auth"
 import { CORE_ROLES, check, type User } from "./rbac"
 

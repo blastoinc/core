@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_foreman.email_service import outbox
-from agent_foreman.fleet import Denied, Fleet
+from blasto_node.email_service import outbox
+from blasto_node.fleet import Denied, Fleet
 
 
 class SetupEmail(unittest.TestCase):
@@ -49,6 +49,13 @@ class SetupEmail(unittest.TestCase):
             self.call("/api/email/status", cookie=self.cookie)
         self.assertEqual(self.call("/auth/login", dict(self.credentials, password="changed"))[0], 200)
 
+    def test_session_alias(self):
+        self.assertTrue(self.cookie.startswith("blasto_core="))
+        previous = self.cookie.replace("blasto_core=", "foreman=")
+        self.assertTrue(self.call("/api/auth/me", cookie=previous)["authenticated"])
+        with self.assertRaises(Denied):
+            self.call("/api/auth/me", cookie=previous + "; blasto_core=invalid")
+
     def test_settings(self):
         with self.assertRaises(Denied):
             self.call("/api/email/test", {})
@@ -60,6 +67,9 @@ class SetupEmail(unittest.TestCase):
         result = self.call(guide, cookie=self.cookie)
         self.assertTrue(result["progress"]["dismissed"])
         self.assertEqual(result["steps"][-1]["status"], "complete")
+        for client in ("bots-mobile", "vibe-mobile", "vibe-app"):
+            result = self.call(guide + "/progress", dict(client=client), self.cookie)
+            self.assertIn(client, result["progress"]["clients"])
         path = "/api/notifications/email/preferences"
         self.call(path, dict(activity=False, security=False), self.cookie, "PUT")
         prefs = self.call(path, cookie=self.cookie)
@@ -91,8 +101,8 @@ class SetupEmail(unittest.TestCase):
 
     def test_local_notification_and_provider_isolation(self):
         from types import SimpleNamespace
-        from agent_foreman.email_service import local_update
-        from agent_foreman.providers.base import execution_env
+        from blasto_node.email_service import local_update
+        from blasto_node.providers.base import execution_env
 
         local_update(self.fleet.root, SimpleNamespace(task_id="T1", status="needs_human"))
         self.assertIn("T1", outbox[-1]["text"])

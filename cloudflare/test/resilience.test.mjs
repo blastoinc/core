@@ -4,7 +4,7 @@ import test from "node:test"
 import { buildSync } from "esbuild"
 
 const bundle = buildSync({ stdin: { resolveDir: process.cwd(), contents:
-  ["storage", "storage_policy", "state_sync", "health", "contract", "foreman_do"]
+  ["storage", "storage_policy", "state_sync", "health", "contract", "core_do"]
     .map(name => 'export * from "./src/' + name + '"').join("\n") },
   alias: { "cloudflare:workers": "./test/fixtures/durable.mjs" }, bundle: true, write: false, format: "esm" })
 const { Storage, validateConfig, metadata, heartbeat, evaluateFleetHealth, recoverOfflineWorkers, saveCheckpoint,
@@ -126,7 +126,7 @@ function fleetApi() {
     if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
-  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { FOREMAN_API_TOKEN: "admin-token", ...licenseEnv })
+  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...licenseEnv })
   async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token") {
     const res = await handler.fetch(new Request("https://example.test/api/" + path, { method,
       body: JSON.stringify(body), headers: { Authorization: "Bearer " + token } }))

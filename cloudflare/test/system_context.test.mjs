@@ -20,6 +20,14 @@ function context() {
   }
 }
 
+test("mobile source IDs survive upgrades", async () => {
+  const api = context()
+  for (const client of ["bots-mobile", "vibe-mobile", "bots-app", "vibe-app"]) {
+    const entry = { content: client, source_service: client }
+    assert.equal((await api("POST", "/learn", { entry })).learned[0].source_service, client)
+  }
+})
+
 test("settings gate automatic learning and preserve explicit normalized upserts", async () => {
   const api = context()
   const entry = { category: "goal", content: "Ship today" }

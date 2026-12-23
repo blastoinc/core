@@ -14,7 +14,7 @@ import { Storage } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import { Access, MFA_COOKIE } from "./access"
-import { account, cookie, equal, hash, legacyGithub, signedIn, type Owner } from "./auth"
+import { account, cookie, equal, hash, legacyGithub, sessionCookie, signedIn, type Owner } from "./auth"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -365,13 +365,15 @@ export class ForemanState extends DurableObject<Env> {
       const digest = await hash(token)
       const owner: Owner | null = this.fleet.get("owner")
       if (post && !owner && path === "/api/auth/password") path = "/auth/setup"
-      const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
+      const apiToken = this.env.CORE_API_TOKEN || this.env.FOREMAN_API_TOKEN
+      const bearer = (!!apiToken && equal(auth, "Bearer " + apiToken))
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/")
       const existing = !apiClient && await signedIn(owner, request)
-      const local = existing || bearer ? null : await sso.identify(this.fleet,this.access,token || cookie(request,"foreman"))
+      const local = existing || bearer ? null : await sso.identify(this.fleet,this.access,token || sessionCookie(request))
       const signed = existing || (!token && local?.user.id === "owner")
-      const mfaToken = request.headers.get("X-Foreman-MFA") || cookie(request, MFA_COOKIE)
+      const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
+        || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
       const verified = mfaToken ? await hash(mfaToken) : ""
       const caller = this.access.identify(token && digest, bearer, signed) ?? local
       let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
@@ -387,7 +389,7 @@ export class ForemanState extends DurableObject<Env> {
       const admin = !!caller
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
-          : this.env.FOREMAN_API_TOKEN || legacyGithub(this.env) ? "protected" : "setup"
+          : apiToken || legacyGithub(this.env) ? "protected" : "setup"
         return new Response(render((signed || local) && path === "/" ? html : loginPage.replace("__MODE__", mode),
           signed || local ? lang : browser ?? lang),
           { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
@@ -411,7 +413,7 @@ export class ForemanState extends DurableObject<Env> {
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
       const recovery = post && publicMail.includes(path)
-      if (!caller && get && path === "/api/tenants/me" && !owner && !this.env.FOREMAN_API_TOKEN && !legacyGithub(this.env))
+      if (!caller && get && path === "/api/tenants/me" && !owner && !apiToken && !legacyGithub(this.env))
         return tenantRoute({}, request.method, path, {}, current)!
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
@@ -509,7 +511,7 @@ export class ForemanState extends DurableObject<Env> {
         if (claiming && (this.claimingOwner || this.fleet.get("owner"))) return new Response(null, { status: 409 })
         if (claiming) this.claimingOwner = true
         try {
-          return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
+          return await account(this.fleet, owner, path, request.method, body, signed, admin, apiToken,
             legacyGithub(this.env), notify, this.env, lang)
         } finally {
           if (claiming) this.claimingOwner = false
@@ -666,7 +668,7 @@ export class ForemanState extends DurableObject<Env> {
           body.status === "needs_human" ? "human_needed" : "activity")
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body, lang, body.owner_user_id)
-      if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
+      if (res?.ok && post && path === "/api/nodes/container" && this.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.fleet.launch(node, url, body.value)
       }

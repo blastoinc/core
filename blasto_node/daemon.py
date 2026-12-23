@@ -92,7 +92,7 @@ class Daemon:
         self._hold = False
         self._jobs: dict[Future[JobRecord], Task] = {}
         self._pool = ThreadPoolExecutor(max_workers=runner.pool_size + 1)  # +1 to refresh
-        self._log = logging.Logger("agent-foreman")
+        self._log = logging.Logger("blasto-node")
         self._last_note = ""
 
     def preview(self) -> list[tuple[Task, list[str]]]:
@@ -342,7 +342,8 @@ class Daemon:
         if not (self.root / "jobs").exists():
             return
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        archive = self.root.with_name(f"{self.root.name}-archive-{stamp}")
+        name = ".blasto-node" if self.root.name == ".agent-foreman" else self.root.name
+        archive = self.root.with_name(f"{name}-archive-{stamp}")
         archive.mkdir()
         (archive / ".gitignore").write_text("*\n", encoding="utf-8")
         with self.runner.state.lock():

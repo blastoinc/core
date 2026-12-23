@@ -1,7 +1,7 @@
 import { waitlist, type SignupEnv } from "./signup"
 import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
-import { ForemanState } from "./foreman_do"
+import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
 export { ForemanState }
 
@@ -25,12 +25,16 @@ export interface Env extends MailEnv, SignupEnv {
   S3_SESSION_TOKEN?: string
   querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
   BLASTO_MASTER_KEY?: string
+  CORE_SECRET_KEY?: string
   FOREMAN_SECRET_KEY?: string
   BLASTO_WORKER_KEY?: string
   ONEPASSWORD_ADAPTER_URL?: string
-  FOREMAN_STATE: DurableObjectNamespace<ForemanState>
+  CORE_STATE: DurableObjectNamespace<ForemanState>
+  FOREMAN_STATE?: DurableObjectNamespace<ForemanState>
+  CORE_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
+  CORE_API_TOKEN?: string
   FOREMAN_API_TOKEN?: string
   ORIGIN_API_URL?: string
   GITHUB_CLIENT_ID?: string
@@ -44,9 +48,13 @@ export interface Env extends MailEnv, SignupEnv {
   BLASTO_UPDATE_ADAPTERS?: string
   BLASTO_ALERT_HOOK?: string
   LEASE_TTL?: string
+  CORE_UPDATE_REPO?: string
   FOREMAN_UPDATE_REPO?: string
+  CORE_UPDATE_WORKFLOW?: string
   FOREMAN_UPDATE_WORKFLOW?: string
+  CORE_UPDATE_REF?: string
   FOREMAN_UPDATE_REF?: string
+  CORE_DEPLOY_HOOK_URL?: string
   FOREMAN_DEPLOY_HOOK_URL?: string
 }
 
@@ -64,7 +72,8 @@ export default {
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)
-    const state = env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default"))
+    const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
+    const state = namespace.get(namespace.idFromName("default"))
     const url = new URL(request.url)
     const loopback = /^(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)$/
     if (env.BLASTO_LOCAL_MODE !== "true" || !loopback.test(url.hostname)) return state.fetch(request)
@@ -81,7 +90,7 @@ export default {
       headers.append("Vary", "Origin")
       headers.set("Access-Control-Allow-Origin", origin)
       headers.set("Access-Control-Allow-Credentials", "true")
-      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Foreman-MFA")
+      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
       headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
     }
     if (url.protocol === "http:") {

@@ -4,16 +4,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_foreman import vcs
-from agent_foreman.fleet import Fleet
+from blasto_node import vcs
+from blasto_node.fleet import Fleet
 
 
 class VCSTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-token",
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-token",
                                      ORIGIN_API_URL="https://origin.example/v1"))
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
-        self.http = self.enterContext(patch("agent_foreman.vcs.urlopen"))
+        self.http = self.enterContext(patch("blasto_node.vcs.urlopen"))
         self.response = self.http.return_value.__enter__.return_value
         self.response.read.return_value = b""
         for provider in vcs.PROVIDERS:

@@ -41,7 +41,7 @@ from .human import now as timestamp
 from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_backend
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import remote_desktop, trust
+from . import environment, remote_desktop, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
@@ -631,12 +631,12 @@ class Fleet:
 
     def identify(self, state, auth, cookies, assertion):
         owner = state.get("owner")
-        admin = os.getenv("FOREMAN_API_TOKEN", "")
+        admin = environment.api_token()
         service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
         if owner and owner.get("token") and auth.startswith("Bearer "):
             service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
-        token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
+        token = auth[7:] if auth.startswith("Bearer ") else browser_auth.session_cookie(cookies)
         return access.identify(state, auth, service, session) or sso.identify(state, token)
 
     def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id=""):
@@ -749,14 +749,14 @@ class Fleet:
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
-        admin = os.getenv("FOREMAN_API_TOKEN", "")
+        admin = environment.api_token()
         bearer = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
         owner = s.get("owner")
         if owner and owner.get("token") and auth.startswith("Bearer "):
             bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         api_client = auth.startswith("Bearer ") and path.startswith("/api/")
         signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
-        local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.read_cookie(cookies, "foreman")
+        local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.session_cookie(cookies)
         local = sso.identify(s, local_token) if not signed and not bearer else None
         if local and local.user["id"] == "owner" and not auth.startswith("Bearer "):
             signed = True
@@ -787,7 +787,7 @@ class Fleet:
         if path == "/auth/login" and not sso.password_allowed(s, data):
             raise Denied()
         if path == "/auth/logout" and method == "POST":
-            s.get("sso_sessions", {}).pop(sso.digest(browser_auth.read_cookie(cookies, "foreman")), None)
+            s.get("sso_sessions", {}).pop(sso.digest(browser_auth.session_cookie(cookies)), None)
         if path == sso.ADMIN or path.startswith(sso.PREFIX):
             if path in (sso.ADMIN, sso.PREFIX + "link/confirm"):
                 if not caller:
@@ -958,7 +958,7 @@ class Fleet:
             token = auth.removeprefix("Bearer ")
             if token.startswith("local."):
                 if (os.getenv("BLASTO_ENABLE_LOCAL_WORKER") != "true"
-                        or not hmac.compare_digest(token.encode(), os.getenv("FOREMAN_NODE_TOKEN", "").encode())
+                        or not hmac.compare_digest(token.encode(), environment.node_token().encode())
                         or (path == "/api/nodes/register" and data.get("node_id") != "local")):
                     raise Denied()
                 if "local" not in nodes and "local" not in tokens:
@@ -1791,7 +1791,7 @@ class Worker(NodeClient):
                      if n in http or p.config.type == "workers_ai" or p.check_available()]
         if "workers_ai" not in runner.providers:
             available.append("workers_ai")
-        if selected := os.getenv("FOREMAN_PROVIDERS"):
+        if selected := os.getenv("CORE_PROVIDERS") or os.getenv("FOREMAN_PROVIDERS"):
             available = [n for n in available if n in selected.split(",")]
         requires_env = {n: p.key_env for n, p in http.items() if n in available and not p.has_credentials()}
         no_model = [n for n, p in http.items() if not p.config.model and (p.has_credentials() or n in requires_env)]

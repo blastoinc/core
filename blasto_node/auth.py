@@ -12,8 +12,20 @@ import urllib.request
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlencode
 
+from . import environment
 from .connections import CATALOG, broker_url, OAUTH_REASON, account_options, oauth_client, oauth_tokens
 from .models import _check_name
+
+
+SESSION_COOKIE = "blasto_core"
+
+
+def session_cookie(cookies):
+    return read_cookie(cookies, SESSION_COOKIE) or read_cookie(cookies, "foreman")
+
+
+def mfa_header(headers):
+    return headers.get("X-Blasto-MFA") or headers.get("X-Foreman-MFA", "")
 
 
 def legacy_github():
@@ -72,7 +84,7 @@ def access_login(config, assertion):
 def signed_in(owner, cookies, assertion):
     if not owner:
         return False
-    value = read_cookie(cookies, "foreman")
+    value = session_cookie(cookies)
     expires = value.partition(".")[0]
     if (expires.isascii() and expires.isdigit() and len(expires) <= 12 and int(expires) > time.time()
             and hmac.compare_digest(value.encode(), sign_session(owner, expires).encode())):
@@ -111,13 +123,13 @@ def account(s, method, path, data, signed, privileged, lang="en"):
     if method != "POST":
         raise Denied()
     if path == "/auth/logout":
-        return 200, {"ok": True}, cookie("foreman", "", 0)
+        return 200, {"ok": True}, cookie(SESSION_COOKIE, "", 0)
     if path == "/auth/setup":
         if owner:
             return 409, {}, ""
-        admin = os.getenv("FOREMAN_API_TOKEN")
+        admin = environment.api_token()
         if not admin and legacy_github():
-            raise Denied()  # previously GitHub-protected deployment: set FOREMAN_API_TOKEN to claim it
+            raise Denied()  # previously GitHub-protected deployment: set CORE_API_TOKEN to claim it
         if admin and not hmac.compare_digest(admin.encode(), str(data.get("setup_token", "")).encode()):
             raise Denied()
         raw = data.get("invite_code") or data.get("inviteCode")
@@ -130,7 +142,7 @@ def account(s, method, path, data, signed, privileged, lang="en"):
                 password_hash(data["password"], owner["salt"]), owner["password"]):
             raise Denied()
         queue(s, "security_alert", "New password login to Blasto Core.")
-        return 200, {}, cookie("foreman", sign_session(owner), 86400)
+        return 200, {}, cookie(SESSION_COOKIE, sign_session(owner), 86400)
     elif not signed:
         raise Denied()
     elif path == "/api/auth/providers":
@@ -165,7 +177,7 @@ def account(s, method, path, data, signed, privileged, lang="en"):
         owner.pop("password_reset", None)
         queue(s, "security_alert", "Your Blasto Core password changed.")
     s.pop("gh_flow", None)
-    return 200, {}, cookie("foreman", sign_session(owner), 86400)
+    return 200, {}, cookie(SESSION_COOKIE, sign_session(owner), 86400)
 
 
 def challenge(verifier):
@@ -272,7 +284,7 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data, lan
             return 403, {}, ""
         from .email_service import queue
         queue(s, "security_alert", "New GitHub login to Blasto Core.")
-        return 302, "/", cookie("foreman", sign_session(s["owner"]), 86400)
+        return 302, "/", cookie(SESSION_COOKIE, sign_session(s["owner"]), 86400)
     key = exchange(OPENROUTER_KEYS, dict(
         code=code, code_verifier=pending["verifier"], code_challenge_method="S256",
     ))["key"]

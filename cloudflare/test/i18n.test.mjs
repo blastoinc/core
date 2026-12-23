@@ -10,7 +10,7 @@ const { outputFiles } = buildSync({
   bundle: true, write: false, format: "esm",
 })
 const api = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"))
-const catalog = lang => JSON.parse(readFileSync("../agent_foreman/locales/" + lang + ".json", "utf8"))
+const catalog = lang => JSON.parse(readFileSync("../blasto_node/locales/" + lang + ".json", "utf8"))
 
 test("catalog and template parity", () => {
   const en = catalog("en"), es = catalog("es")

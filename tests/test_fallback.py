@@ -7,10 +7,10 @@ from unittest.mock import patch
 from test_runner import EXAMPLES, QUOTA, RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import ProviderConfig, ProviderRegistry, Task, load_config
-from agent_foreman.fleet import validate
-from agent_foreman.i18n import render
-from agent_foreman.ui import HTML
+from blasto_node import ProviderConfig, ProviderRegistry, Task, load_config
+from blasto_node.fleet import validate
+from blasto_node.i18n import render
+from blasto_node.ui import HTML
 
 
 class ChatTests(RepoTestCase):

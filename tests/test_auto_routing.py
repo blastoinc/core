@@ -12,13 +12,13 @@ import test_fleet
 from test_runner import EDIT, ERROR, RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import presets
-from agent_foreman.auto import classify, tier_models
-from agent_foreman.fleet import Worker, task_from, validate
-from agent_foreman.models import ProviderConfig, ProviderResult, QueueConfig, Task
-from agent_foreman.providers import OpenAICompatibleProvider, ProviderRegistry
-from agent_foreman.router import TaskRouter
-from agent_foreman.ui import HTML, server
+from blasto_node import presets
+from blasto_node.auto import classify, tier_models
+from blasto_node.fleet import Worker, task_from, validate
+from blasto_node.models import ProviderConfig, ProviderResult, QueueConfig, Task
+from blasto_node.providers import OpenAICompatibleProvider, ProviderRegistry
+from blasto_node.router import TaskRouter
+from blasto_node.ui import HTML, server
 
 AUTO = {"auto_model_selection": True}
 HARD = Task("T", "x", difficulty="high")
@@ -348,7 +348,7 @@ class AutoFleetTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        env = patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test")
+        env = patch.dict(os.environ, CORE_API_TOKEN="offline-test")
         env.start()
         self.addCleanup(env.stop)
         self.url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
@@ -395,7 +395,7 @@ class AutoFleetTests(RepoTestCase):
                                   local_config=str(local), auto_pr=False, execute=True, poll_interval=1))
         doc = {"config": {"providers": {"claude": {}, "codex": {}}, "router": AUTO}, "config_version": 1}
         with patch.object(worker, "api", return_value=doc), \
-                patch("agent_foreman.providers.base.CodingProvider.check_available", return_value=True):
+                patch("blasto_node.providers.base.CodingProvider.check_available", return_value=True):
             worker.reload()
         self.addCleanup(worker.pool.shutdown)
         self.assertEqual(worker.runner.router.acquire(HARD, cancel=threading.Event()), "codex")

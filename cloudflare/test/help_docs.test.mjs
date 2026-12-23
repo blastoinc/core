@@ -21,8 +21,8 @@ test("authenticated help, provider isolation and custom product grounding", asyn
   const scope = "service:owner", secret = "BLASTO_AI_" + Buffer.from(scope).toString("hex")
   const calls = []
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { FOREMAN_API_TOKEN: "admin", [secret]: JSON.stringify({ provider: "openai", api_key: "private", model: "example" }) },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    bindings: { CORE_API_TOKEN: "admin", [secret]: JSON.stringify({ provider: "openai", api_key: "private", model: "example" }) },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     outboundService: async request => {
       calls.push(await request.json())
       return Response.json({ choices: [{ message: { content: "Choose Export. [report]" } }] })

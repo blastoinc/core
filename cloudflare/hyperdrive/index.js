@@ -1,6 +1,6 @@
 import postgres from "postgres"
 import mysql from "mysql2/promise"
-import { ForemanState as Base } from "../src/foreman_do"
+import { ForemanState as Base } from "../src/core_do"
 export { default, ContainerWorker } from "../src/index"
 
 async function querySQL(binding, dialect, sql, params) {

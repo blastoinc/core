@@ -9,9 +9,9 @@ from unittest.mock import patch
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import JobRecord, load_config
-from agent_foreman.cli import main
-from agent_foreman.ui import server
+from blasto_node import JobRecord, load_config
+from blasto_node.cli import main
+from blasto_node.ui import server
 
 FAKE = """
 import sys
@@ -27,8 +27,8 @@ class StandaloneTests(RepoTestCase):
         super().setUp()
         self.enterContext(contextlib.chdir(self.repo))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN=""))
-        self.config_path = Path("agent-foreman.json")
+        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN=""))
+        self.config_path = Path("blasto-node.json")
         self.cfg = self.config({"fake": agent(FAKE)})
         self.config_path.write_text(json.dumps(self.cfg))
         Path("tasks.json").write_text('[{"id":"T","prompt":"inspect","kind":"research"}]')
@@ -45,7 +45,7 @@ class StandaloneTests(RepoTestCase):
         self.assertTrue(json.loads(Path("tasks.json").read_text()))
 
     def test_local_workflows(self):
-        with patch("agent_foreman.control_plane.ControlPlane") as client:
+        with patch("blasto_node.control_plane.ControlPlane") as client:
             self.workflows()
             client.assert_not_called()
 
@@ -88,11 +88,11 @@ class StandaloneTests(RepoTestCase):
             httpd.serve_forever = inspect
             return httpd
 
-        with patch("agent_foreman.cli.ui.server", local):
+        with patch("blasto_node.cli.ui.server", local):
             self.assertEqual(main(["ui", "--port", "0"]), 0)
 
     def test_update(self):
-        with patch("agent_foreman.updater.urllib.request.urlopen", side_effect=[
+        with patch("blasto_node.updater.urllib.request.urlopen", side_effect=[
             io.BytesIO(b'{"sha":"abc"}'), io.BytesIO(b'[project]\nversion="0.2.1"')
         ]):
             self.assertEqual(main(["update", "--check"]), 0)

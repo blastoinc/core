@@ -1,4 +1,4 @@
-// Users, roles and permissions. Keep in sync with agent_foreman/rbac.py.
+// Users, roles and permissions. Keep in sync with blasto_node/rbac.py.
 import type { Method } from "./mfa"
 
 type Data = Record<string, any>

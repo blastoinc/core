@@ -16,12 +16,12 @@ from test_daemon import WAIT_S, DaemonTestCase
 from test_runner import EDIT, RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import JobRecord, Task
-from agent_foreman.cli import main
-from agent_foreman.control_plane import ControlPlane
-from agent_foreman.coordinator import Coordinator
-from agent_foreman.models import ACTIONS, ProviderResult, transition
-from agent_foreman.ui import server
+from blasto_node import JobRecord, Task
+from blasto_node.cli import main
+from blasto_node.control_plane import ControlPlane
+from blasto_node.coordinator import Coordinator
+from blasto_node.models import ACTIONS, ProviderResult, transition
+from blasto_node.ui import server
 
 STATUSES = ("waiting", "running", "review", "needs_human", "blocked", "paused", "stopped")
 
@@ -75,7 +75,7 @@ class StateTests(RepoTestCase):
             content = json.dumps({"files": {"tracked.txt": text}})
             return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
 
-        with patch("urllib.request.urlopen", respond), patch("agent_foreman.providers.http.apply_files") as apply:
+        with patch("urllib.request.urlopen", respond), patch("blasto_node.providers.http.apply_files") as apply:
             [first] = runner.run([task], execute=True)
             apply.assert_not_called()
         self.assertEqual(first.status, "waiting")
@@ -212,7 +212,7 @@ class DashboardControlTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         self.url = serve(self, server(self.local, port=0))
 

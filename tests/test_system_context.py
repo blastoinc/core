@@ -9,10 +9,10 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from agent_foreman import JobRecord
-from agent_foreman.runner import StateStore
-from agent_foreman.system_context import BASE, SystemContextStore
-from agent_foreman.ui import DASHBOARD_TEMPLATE, HTML, server
+from blasto_node import JobRecord
+from blasto_node.runner import StateStore
+from blasto_node.system_context import BASE, SystemContextStore
+from blasto_node.ui import DASHBOARD_TEMPLATE, HTML, server
 
 
 class SystemContextTests(unittest.TestCase):
@@ -20,10 +20,10 @@ class SystemContextTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = SystemContextStore(self.root)
         self.token = token_hex()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN=self.token))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN=self.token))
         self.runner = SimpleNamespace(state=StateStore(self.root), license=Mock())
         self.runner.license.status.return_value = {"valid": True}
-        with patch("agent_foreman.ui.ThreadingHTTPServer") as http:
+        with patch("blasto_node.ui.ThreadingHTTPServer") as http:
             server(self.runner)
             self.handler = http.call_args.args[1]
 
@@ -44,6 +44,12 @@ class SystemContextTests(unittest.TestCase):
         self.assertEqual(result["ok"], status == 200)
         self.assertEqual(result["api_version"], "2026-12-22")
         return result
+
+    def test_mobile_sources(self):
+        for client in ("bots-mobile", "vibe-mobile", "bots-app", "vibe-app"):
+            entry = dict(content=client, source_service=client)
+            learned = self.api("POST", "/learn", dict(entry=entry))["learned"]
+            self.assertEqual(learned[0]["source_service"], client)
 
     def test_http(self):
         self.assertEqual(self.api(authorized=False, status=401)["error"]["code"], "unauthorized")

@@ -16,7 +16,7 @@ from uuid import uuid4
 API_VERSION = "2026-12-22"
 BASE = "/api/context/system"
 CATEGORIES = ("background", "interest", "preference", "convention", "project_learning", "goal")
-SERVICES = ("core", "vibe", "bots", "vibe-app", "bots-app")
+SERVICES = ("core", "vibe", "bots", "vibe-mobile", "bots-mobile", "vibe-app", "bots-app")
 EDITABLE = {"content", "category", "confidence", "pinned", "active"}
 
 

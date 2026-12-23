@@ -1,4 +1,4 @@
-import trust from "../../agent_foreman/trust.json"
+import trust from "../../blasto_node/trust.json"
 
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,

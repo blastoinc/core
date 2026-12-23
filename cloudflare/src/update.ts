@@ -5,7 +5,7 @@ import type { Env } from "./index"
 
 type Data = Record<string, any>
 
-// Keep in step with agent_foreman.__version__ (checked by the Python tests).
+// Keep in step with blasto_node.__version__ (checked by the Python tests).
 export const VERSION = "0.2.4"
 const UPSTREAM = "blastoinc/core"
 const DEPLOY_LIMIT = 20 * 60000 // give up on a deployment after this long
@@ -52,7 +52,7 @@ function newer(a: string, b: string) {
 
 function github(path: string, token?: string, body?: Data) {
   const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "agent-foreman",
+    Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "blasto-node",
   }
   if (token) headers.Authorization = "Bearer " + token
   return fetch("https://api.github.com/repos/" + path, {
@@ -84,8 +84,16 @@ export class Updater {
     return json({ error: t("not_found", lang) }, 404)
   }
 
+  private get repo() {
+    return this.env.CORE_UPDATE_REPO || this.env.FOREMAN_UPDATE_REPO
+  }
+
+  private get hook() {
+    return this.env.CORE_DEPLOY_HOOK_URL || this.env.FOREMAN_DEPLOY_HOOK_URL
+  }
+
   private get method(): Release["method"] {
-    return this.env.FOREMAN_UPDATE_REPO ? "workflow" : this.env.FOREMAN_DEPLOY_HOOK_URL ? "deploy_hook" : null
+    return this.repo ? "workflow" : this.hook ? "deploy_hook" : null
   }
 
   private get token(): string | undefined {
@@ -147,7 +155,8 @@ export class Updater {
   }
 
   private workflow() {
-    const repo = this.env.FOREMAN_UPDATE_REPO ?? "", file = this.env.FOREMAN_UPDATE_WORKFLOW || "deploy-cloudflare.yml"
+    const repo = this.repo ?? ""
+    const file = this.env.CORE_UPDATE_WORKFLOW || this.env.FOREMAN_UPDATE_WORKFLOW || "deploy-cloudflare.yml"
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.includes("..") || !/^[\w-][\w.-]*$/.test(file)) throw Error("invalid")
     return { repo, path: repo + "/actions/workflows/" + file }
   }
@@ -161,7 +170,7 @@ export class Updater {
   private async dispatch(): Promise<Partial<Job>> {
     if (!this.token) return { state: "failed", ...notice("deploy_connect") }
     const after = Math.max(0, ...(await this.runs()).map((run) => run.id))
-    const ref = this.env.FOREMAN_UPDATE_REF || "main"
+    const ref = this.env.CORE_UPDATE_REF || this.env.FOREMAN_UPDATE_REF || "main"
     const res = await github(this.workflow().path + "/dispatches", this.token, { ref })
     return res.ok
       ? { after, ...notice("deploy_wait") }
@@ -169,7 +178,7 @@ export class Updater {
   }
 
   private async callHook(): Promise<Partial<Job>> {
-    const url = new URL(this.env.FOREMAN_DEPLOY_HOOK_URL!)
+    const url = new URL(this.hook!)
     if (url.protocol !== "https:") throw Error("invalid")
     const res = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000) })
     return res.ok

@@ -3,7 +3,7 @@
   "tasks": "https://github.com/blastoinc/core/blob/main/examples/blasto-tasks.json",
   "coordinator": {"auto_pr": true, "auto_merge": true},
   "ref": "HEAD",
-  "state_dir": ".agent-foreman",
+  "state_dir": ".blasto-node",
   "max_jobs": 12,
   "timeout_s": 1800,
   "poll_interval_s": 60,
