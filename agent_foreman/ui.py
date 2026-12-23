@@ -9,7 +9,8 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human, presets, reviews, signup
+from . import __version__, auth, human, presets, reviews, signup, trust
+from .redaction import scrub
 from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
 from .browser import BrowserSessions
 from .connections import OAUTH_REASON, SecretStore, redact
@@ -189,7 +190,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             path = self.path.split("?")[0]
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and self.headers.get("Sec-Fetch-Site") == "cross-site":
-                self.send(failure("forbidden", "Invalid origin") if path.startswith(BASE) else {}, code=403)
+                if path.startswith("/api/trust/"):
+                    self.send(dict(ok=False, api_version="v1", error=t("trust_forbidden", self.language()),
+                                   code="forbidden"), code=403)
+                else:
+                    self.send(failure("forbidden", "Invalid origin") if path.startswith(BASE) else {}, code=403)
                 return True
             base = os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL")
             if base:
@@ -209,6 +214,36 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         authorization.startswith("Bearer ") or auth.read_cookie(cookies, "foreman").startswith("sso.")):
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     self.current = current_user(caller, uid)
+                # These dispatchers live outside Fleet.handle. Apply identical RBAC, origin and policy gates.
+                from urllib.parse import parse_qsl
+                params = dict(parse_qsl(self.path.partition("?")[2]))
+                command = trust.control(path, self.command, data or {}, params)
+                if command and (path.startswith(("/api/workspaces/", "/api/browser/", "/api/recovery/"))
+                                or path in ("/api/update", "/api/updates/rollback")
+                                or path == "/api/updates/rollout" and not any(
+                                    k in data for k in ("scope", "worker_ids", "force", "dry_run"))):
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
+                    current = fleet.authorize(authorization, cookies, assertion, self.command, path,
+                                              self.headers.get("X-Foreman-MFA", ""), uid)
+                    origin = self.headers.get("Origin")
+                    if not authorization.startswith("Bearer ") and (origin != base if path != "/api/update" else (origin is not None and origin != base)):
+                        raise trust.Reject("forbidden")
+                    bound = caller.user.get("token_surface") if caller.kind == "token" else None
+                    if bound:
+                        raise trust.Reject("carplay_forbidden")
+                    source = trust.surface(bound, self.headers.get("X-Blasto-Surface"),
+                                           params.get("surface"), data.get("surface"))
+                    bot = None
+                    if command["action"] == "browser.action":
+                        from .browser import Refused as BrowserRefused
+                        try:
+                            bot = sessions.for_user(current).get(path.split("/")[4]).get("bot_id")
+                        except BrowserRefused as exc:
+                            self.send(exc.body, code=exc.status)
+                            return True
+                    fleet.policy_transaction(current, source, lambda p: p.gate(command, session_bot=bot))
+                    if path.endswith("/exec"):
+                        data = {k: v for k, v in data.items() if k in command["payload"]["body"]}
                 worker_rollout = path == "/api/updates/rollout" and any(
                     key in (data or {}) for key in ("scope", "worker_ids", "force", "dry_run"))
                 if (path in ("/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback")
@@ -246,12 +281,17 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         self.send({}, code=403)
                         return True
                     code, body = workspace_request(workspaces, self.command, self.path, data or {}, current)
+                    if command and path.endswith("/exec"):
+                        body = scrub(body)
+                        fleet.policy_transaction(current, source, lambda p: p.audit(
+                            "workspace.exec", "completed" if code == 200 else "failed", command,
+                            outputs=body, risk="high_risk"))
                     self.send(body, code=code)
                     return True
                 lang = self.language(public=True) if path in ("/auth/setup", "/api/auth/password") else None
                 if path.startswith("/api/help/"):
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
-                elif path.startswith("/api/connectors/") or path == "/api/connections/providers":
+                elif path.startswith(("/api/connectors/", "/api/trust/")) or path == "/api/connections/providers":
                     lang = self.language()
                 result = fleet.handle(
                     self.command,
@@ -261,7 +301,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     base, cookies, assertion, self.headers.get("Origin"),
                     self.headers.get("X-Foreman-MFA", ""),
                     uid,
-                    lang=lang,
+                    lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
@@ -311,14 +351,24 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                                          capabilities=[*result["capabilities"], *API["capabilities"]]), SecretStore(runner.state.root).values(self.current), keys=False)
                 if result is None:
                     return False
-                self.send(result)
+                self.send(result, "text/csv" if path == "/api/trust/audit/export" and isinstance(result, str)
+                          else "application/json")
+            except trust.Reject as exc:
+                code, body, _ = exc.response(self.language())
+                self.send(body, code=code)
             except Denied:
                 self.send({}, code=401)
             except Refused as exc:
+                if path.startswith("/api/trust/"):
+                    exc.body.update(ok=False, api_version="v1", code="forbidden", error=t("trust_forbidden", self.language()))
                 self.send(exc.body, code=exc.code)
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
+                if path.startswith("/api/trust/"):
+                    self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
+                                   code="invalid_request"), code=400)
+                    return True
                 key = "invalid_language" if path == "/api/preferences" else "invalid_request"
                 self.send({"error": t(key, self.language())}, code=400)
             return True
@@ -391,9 +441,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             except human.NotQueued as exc:
                 self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
+                if self.path.startswith("/api/trust/"):
+                    return self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
+                                          code="invalid_request"), code=400)
                 if public:
                     status, body = signup.waitlist({}, resolve_language(header=self.headers.get("Accept-Language")))
                     return self.send(body, code=status)
+
                 if self.path.startswith("/api/updates/"):
                     return self.send({"ok": False, "api_version": "1", "error": {
                         "code": "invalid_request", "message": t("invalid_body", self.language())}}, code=400)
@@ -792,7 +846,7 @@ button:disabled{opacity:.55;cursor:default}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
-<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button><button class="primary" id="toggle">[[start]]</button></header>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
 <div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
@@ -821,6 +875,7 @@ button:disabled{opacity:.55;cursor:default}
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
 <p>[[sso_guide]]</p>
+<p>[[trust_walkthrough]]</p>
 <button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
@@ -1244,7 +1299,7 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
-  if(r.status===403||r.status===409&&/^(users|mfa)/.test(path)||r.status===429){
+  if(r.status===403||r.status===409&&/^(users|mfa|trust)/.test(path)||r.status===429){
     const {error,mfa}=await r.json().catch(()=>({}))
     if(mfa&&!/\/mfa\b/.test(path)){
       await unlock(mfa)
@@ -2191,6 +2246,24 @@ async function refresh(){
   }
   await inspect(selected)
 }
+$('emergency').onclick=async()=>{
+  try{
+    await api('trust/kill-switch/pause',{scope:'tenant',surface:'admin'})
+    $('resumeTrust').hidden=false
+    alert(t('trust_stopped'))
+    refresh()
+  }catch(error){alert(error.message)}
+}
+$('resumeTrust').onclick=async()=>{
+  const reason=prompt(t('trust_reason'))
+  if(!reason?.trim())return
+  try{
+    await api('trust/kill-switch/resume',{scope:'tenant',surface:'admin',reason})
+    $('resumeTrust').hidden=true
+    refresh()
+  }catch(error){alert(error.message)}
+}
+api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
 $('appendForm').onsubmit=async e=>{

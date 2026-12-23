@@ -79,12 +79,31 @@ class Coordinator:
         env = {k: v for k, v in secrets.env.items() if k in ("GH_TOKEN", "GITHUB_TOKEN")}
         return secrets.clean(self.command(["gh", "pr", *args], self.runner.repo, env))
 
+    def permitted(self, action, task_id, **payload):
+        """Respect the same pause and budget gates for explicitly configured local automation."""
+        from .fleet import Fleet
+        from .trust import Reject
+
+        def reserve(policy):
+            if action == "model.infer":
+                policy.reserve_run({"task_id": task_id}, action, payload)
+            else:
+                policy.action(dict(action=action, task_id=task_id, payload=payload), "commit", direct=True)
+
+        try:
+            Fleet(self.state.root).policy_transaction("owner", "worker", reserve)
+            return True
+        except Reject:
+            return False
+
     def review(self, job, sha):
         name = self.config.reviewer_provider
         if not name:
             return True
         if not self.runner.config.permits(name):
             self.mark([job], "blocked", "Paid reviewer disabled")
+            return False
+        if not self.permitted("model.infer", job.task_id, provider=name):
             return False
         prompt = ("Review git diff --cached. Reply APPROVE alone to pass or explain rejection. "
                   "For clarification write needs_human.json with question and options.\n"
@@ -147,6 +166,8 @@ class Coordinator:
             branch = branch or f"{self.config.branch_prefix}{stream}-{digest(title + sha)[:10]}"
             _git(tree, "commit", "-m", title)
             head = _git(tree, "rev-parse", "HEAD").decode().strip()
+            if not self.permitted("message.send", accepted[0].task_id, branch=branch, head=head):
+                return
             _git(tree, "push", "origin", f"HEAD:refs/heads/{branch}")
             if not pr:
                 pr = self.gh("create", "--head", branch, "--base", self.config.base_branch,
@@ -191,11 +212,12 @@ class Coordinator:
             return
         if (self.config.auto_merge and not (self.state.root / "STOP").exists()
                 and checks and all(c == "SUCCESS" for c in checks)
-                and decision in (None, "", "APPROVED")):
+                and decision in (None, "", "APPROVED")
+                and self.permitted("github.merge", jobs[0].task_id, pr=pr, head=head)):
             self.gh("merge", pr, "--" + self.config.merge_method, "--match-head-commit", head)
             merged = json.loads(self.gh("view", pr, "--json", "state,mergeCommit"))
             sha = self.finish_pr(pr, jobs, merged)
-            if sha and self.config.publish_command:
+            if sha and self.config.publish_command and self.permitted("deploy.prod", jobs[0].task_id, sha=sha):
                 _git(self.runner.repo, "fetch", "origin", sha)
                 with self.runner._worktree(sha) as tree:
                     self.command(self.config.publish_command, tree)

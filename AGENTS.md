@@ -65,6 +65,17 @@ Encrypt credentials, redact errors and responses, validate destinations at confi
 
 Keep the six article IDs and both translations in the shared catalogs in sync with the shipped features. Match the Worker help version to the Python package on release. Keep retrieval, validation and dashboard behavior aligned. Use only the authenticated help scope for provider lookup and session history. Never mix product corpora or fall back to fleet credentials.
 
+## Trust & Guardrails
+
+Follow [the v5 trust contract](spec/trust-guardrails.blasto.json) and keep the shared action registry, both runtimes, discovery and integration tests synchronized.
+
+- Classify risk on the server. Bind each high-risk approval to the exact action and inputs. Preserve CarPlay restrictions on the credential, request, lease and approval.
+- Reserve daily and monthly usage under the fleet lock or Durable Object transaction before dispatch. Reject unpriced AI work under a configured cap unless the deployment supplies a provider-enforced upper bound.
+- Append redacted audit events. Register only server-defined, idempotent undo operations.
+- Scope connector leases to the authenticated tenant, bot, task and exact permissions. Store only the token digest. Never send the lease to the upstream service.
+- Apply emergency stops at admission and claim time. Revoke grants and live claims, including on automatic stops.
+- Keep previews free of side effects. Process Pulse and Blasto Vibe signals in rolling windows. Require breaker reset and explicit resume before admitting new work.
+
 ## Invite-only signup
 
 Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. Both public waitlist paths must forward only signup fields and support credential-free CORS.

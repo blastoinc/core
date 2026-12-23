@@ -10,7 +10,7 @@ const { account, mailRoute, notifier, outbox, send, signedIn } =
 function workspace() {
   const store = new Map()
   const fleet = { get: key => structuredClone(store.get(key) ?? null),
-    put: (key, value) => store.set(key, structuredClone(value)), storageReady: true, connected: () => true }
+    put: (key, value) => store.set(key, structuredClone(value)), trust: (_u, _o, fn) => fn({ gate: () => ({}), paused: () => false }), storageReady: true, connected: () => true }
   const notify = notifier({}, () => {})
   const call = (path, data, method = data ? "POST" : "GET") =>
     mailRoute(fleet, {}, fleet.get("owner"), method, "/api/" + path, data ?? {}, notify)

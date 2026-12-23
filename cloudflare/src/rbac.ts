@@ -16,6 +16,7 @@ export interface User {
   updated_at: string | null
   mfa: Method[]
   token?: string | null
+  token_surface?: string | null
   failures?: { count: number; until: number }
 }
 export type Users = Record<string, User>

@@ -109,7 +109,7 @@ button:disabled{opacity:.55;cursor:default}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
-<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button><button class="primary" id="toggle">[[start]]</button></header>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
 <div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
@@ -138,6 +138,7 @@ button:disabled{opacity:.55;cursor:default}
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
 <p>[[sso_guide]]</p>
+<p>[[trust_walkthrough]]</p>
 <button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
@@ -561,7 +562,7 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
-  if(r.status===403||r.status===409&&/^(users|mfa)/.test(path)||r.status===429){
+  if(r.status===403||r.status===409&&/^(users|mfa|trust)/.test(path)||r.status===429){
     const {error,mfa}=await r.json().catch(()=>({}))
     if(mfa&&!/\/mfa\b/.test(path)){
       await unlock(mfa)
@@ -1508,6 +1509,24 @@ async function refresh(){
   }
   await inspect(selected)
 }
+$('emergency').onclick=async()=>{
+  try{
+    await api('trust/kill-switch/pause',{scope:'tenant',surface:'admin'})
+    $('resumeTrust').hidden=false
+    alert(t('trust_stopped'))
+    refresh()
+  }catch(error){alert(error.message)}
+}
+$('resumeTrust').onclick=async()=>{
+  const reason=prompt(t('trust_reason'))
+  if(!reason?.trim())return
+  try{
+    await api('trust/kill-switch/resume',{scope:'tenant',surface:'admin',reason})
+    $('resumeTrust').hidden=true
+    refresh()
+  }catch(error){alert(error.message)}
+}
+api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
 $('appendForm').onsubmit=async e=>{

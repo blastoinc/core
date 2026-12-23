@@ -17,6 +17,7 @@ from .auth import read_cookie
 from .browser import Refused
 from .connections import SecretStore, make_redactor, redact
 from .events import event_sink
+from .trust import CAPABILITIES as TRUST
 from .fleet import collect_worker_telemetry, detect_worker_capabilities, select_worker
 from .human import answer, append, now
 from .remote_desktop import INFO
@@ -39,7 +40,8 @@ def component_request(updates, fleet, method, path, body, headers, base):
     try:
         result = updates.handle(method, endpoint, body)
         if endpoint in ("health", "status"):
-            result["capabilities"] = INFO["capabilities"] + result["capabilities"]
+            result["capabilities"] = INFO["capabilities"] + result["capabilities"] + ["trust_guardrails"]
+            result["trust_guardrails"] = TRUST
         return 200, result
     except Busy as exc:
         raise Conflict() from exc

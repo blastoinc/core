@@ -29,6 +29,10 @@ Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/S
 
 Follow [the help rules](AGENTS.md#help--docs). Update the frozen English and Spanish guides with product changes. Cover both the authenticated provider path and the offline excerpt path in Python and Worker tests.
 
+## Trust & Guardrails
+
+Read [the v5 trust contract](spec/trust-guardrails.blasto.json) and follow [the trust rules](AGENTS.md#trust--guardrails) in both runtimes. Cover risk tiers and hard approvals, daily and monthly caps, append-only audit and undo, scoped connector leases and secret redaction, emergency stops, and dry runs with automatic circuit breakers. Keep authenticated identity, CarPlay restrictions, queue state and usage reservations under server control. Add tests for live dispatch as well as the policy API.
+
 ## Signup and waitlist
 
 Follow the [invite-only signup rules](AGENTS.md#invite-only-signup) and the BlastoSpec v5 onboarding contract. Keep both invite field names, Admin error codes, both waitlist aliases and bilingual setup screens synchronized. Never retry a redemption automatically, since each success consumes one use.

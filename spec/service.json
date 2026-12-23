@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 6,
+  "revision": 7,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -63,6 +63,7 @@
         "passkey"
       ],
       "invariants": [
+        "Trust approvals and leases are bound to authenticated principals and may only narrow their permissions.",
         "API routes require authentication unless declared auth none.",
         "Worker tokens are limited to worker routes, stored hashed and revocable.",
         "Cookie-authenticated writes require a same-origin request.",
@@ -86,6 +87,11 @@
     }
   },
   "invariants": [
+    {
+      "id": "trust-guardrails",
+      "severity": "must",
+      "rule": "Both runtimes enforce spec/trust-guardrails.blasto.json v1. Require server-bound risk and CarPlay approvals, atomic hard caps, append-only redacted audit with idempotent undo, task-scoped leases, emergency stops and circuit breakers. Dry runs have no side effects. Keep trust state durable and tenant-private."
+    },
     {
       "id": "invite-only-signup",
       "rule": "Before saving the first owner, enforce deployment setup protections and require successful Admin POST /api/v1/invites/redeem with code, email, username and product core. Send BLASTO_INVITE_SERVICE_SECRET as X-Blasto-Service-Secret without browser Origin or Sec-Fetch-Mode. BLASTO_INVITE_CODES bypasses redemption for offline tests and CI with one warning per process or isolate. Existing login and authenticated password changes need no invite.",
@@ -128,7 +134,7 @@
     },
     {
       "id": "blasto-branding",
-      "rule": "User-facing surfaces use Blasto Core branding, never personal GitHub handles or legacy foreman branding.",
+      "rule": "User-facing surfaces use Blasto Core branding, never personal GitHub handles or legacy branding.",
       "severity": "must"
     },
     {
@@ -249,13 +255,13 @@
           "method": "GET",
           "path": "/api/health",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status."
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status. Includes trust_guardrails as a sibling of the legacy capabilities array."
         },
         {
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features. The capabilities object includes invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
         },
         {
           "method": "GET",
@@ -782,7 +788,7 @@
           "method": "GET",
           "path": "/api/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status."
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status. Includes trust_guardrails as a sibling of the legacy capabilities array."
         },
         {
           "method": "GET",
@@ -1533,6 +1539,193 @@
           "path": "/api/admin/sso/config",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections."
+        }
+      ]
+    },
+    {
+      "id": "core.trust.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "trust_guardrails",
+        "risk_tiers",
+        "approvals",
+        "hard_caps",
+        "audit",
+        "undo",
+        "scoped_leases",
+        "secret_redaction",
+        "kill_switch",
+        "dry_run",
+        "circuit_breakers"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/trust/evaluate",
+          "auth": "bearer_or_session",
+          "notes": "Action -> Decision. Enqueue when approval is required."
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/approvals",
+          "auth": "bearer_or_session",
+          "notes": "status?, bot?, user?, risk_tier? -> approvals"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/approvals/{id}/approve",
+          "auth": "bearer_or_session",
+          "notes": "surface?, reason?, spoken_confirmation? -> approval"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/approvals/{id}/deny",
+          "auth": "bearer_or_session",
+          "notes": "surface?, reason? -> approval"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/actions/commit",
+          "auth": "bearer_or_session",
+          "notes": "Action -> Decision, audit_id. Reserve usage and consume approval for downstream dispatch."
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/caps",
+          "auth": "bearer_or_session",
+          "notes": "policies"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/trust/caps",
+          "auth": "bearer_or_session",
+          "notes": "Policy -> policy, audit_id. Replace one policy, missing limits are unlimited."
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/usage",
+          "auth": "bearer_or_session",
+          "notes": "bot_id? -> headroom, alerts, frozen"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/usage/check",
+          "auth": "bearer_or_session",
+          "notes": "Context, usage -> headroom, alerts, frozen"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/usage/record",
+          "auth": "bearer_or_session",
+          "notes": "Context, usage -> headroom, alerts, frozen"
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/audit",
+          "auth": "bearer_or_session",
+          "notes": "actor?, bot?, tenant?, action?, risk_tier?, surface?, from?, to?, q?, limit? -> entries"
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/audit/export",
+          "auth": "bearer_or_session",
+          "notes": "Audit filters, format=json|csv -> entries or text/csv"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/audit/{id}/undo",
+          "auth": "bearer_or_session",
+          "notes": "reason? -> audit_id, undone"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/leases",
+          "auth": "bearer_or_session",
+          "notes": "Context with bot_id and task_id, scopes, ttl_seconds? -> lease, lease_token"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/leases/verify",
+          "auth": "bearer_or_session",
+          "notes": "Context with bot_id and task_id, lease_token, scopes -> valid, lease"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/leases/{id}/revoke",
+          "auth": "bearer_or_session",
+          "notes": "reason? -> lease"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/redact",
+          "auth": "bearer_or_session",
+          "notes": "value -> value"
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/kill-switch",
+          "auth": "bearer_or_session",
+          "notes": "paused, stops"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/kill-switch/pause",
+          "auth": "bearer_or_session",
+          "notes": "Stop -> stop, drained"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/kill-switch/resume",
+          "auth": "bearer_or_session",
+          "notes": "Stop with reason -> resumed"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/dry-run",
+          "auth": "bearer_or_session",
+          "notes": "Action -> Decision without side effects"
+        },
+        {
+          "method": "GET",
+          "path": "/api/trust/breakers",
+          "auth": "bearer_or_session",
+          "notes": "rules, alerts"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/trust/breakers",
+          "auth": "bearer_or_session",
+          "notes": "Rule -> rule"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/breakers/signals",
+          "auth": "bearer_or_session",
+          "notes": "bot_id, service, signal, source=pulse|vibe -> rule, tripped"
+        },
+        {
+          "method": "POST",
+          "path": "/api/trust/breakers/{id}/reset",
+          "auth": "bearer_or_session",
+          "notes": "reason -> rule. Resume explicitly after closing."
         }
       ]
     }

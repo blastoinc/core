@@ -371,11 +371,14 @@ export class Hub {
     private env: Env,
     private current = "owner",
   ) {}
-  handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current) {
-    const task = this.queue
-      .then(() => new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang))
-      .catch(() => json({ error: t("hub_failure", lang) }, 400))
-    this.queue = task.then(() => {})
+  handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current, gate?: () => void) {
+    const task = this.queue.then(() => {
+      // Check the live pause, lease and approval after earlier connector requests finish.
+      gate?.()
+      return new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang)
+        .catch(() => json({ error: t("hub_failure", lang) }, 400))
+    })
+    this.queue = task.then(() => {}, () => {})
     return task
   }
   private async load() {
