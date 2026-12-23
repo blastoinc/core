@@ -75,3 +75,9 @@ Follow [the v5 trust contract](spec/trust-guardrails.blasto.json) and keep the s
 - Scope connector leases to the authenticated tenant, bot, task and exact permissions. Store only the token digest. Never send the lease to the upstream service.
 - Apply emergency stops at admission and claim time. Revoke grants and live claims, including on automatic stops.
 - Keep previews free of side effects. Process Pulse and Blasto Vibe signals in rolling windows. Require breaker reset and explicit resume before admitting new work.
+
+## Invite-only signup
+
+Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. Both public waitlist paths must forward only signup fields and support credential-free CORS.
+
+Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.

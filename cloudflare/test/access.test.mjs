@@ -59,7 +59,7 @@ function authenticator(flags = UP | UV, site = origin) {
 
 function server(t) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { FOREMAN_API_TOKEN: "admin" },
+    bindings: { BLASTO_INVITE_CODES: "TEST", FOREMAN_API_TOKEN: "admin" },
     durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   const request = async (path, data, { status = 200, method = data ? "POST" : "GET", headers = { Authorization: "Bearer admin" } } = {}) => {
@@ -161,7 +161,7 @@ test("Users, tokens and permissions over the API", async t => {
 
 test("A required policy holds until a second factor is verified", async t => {
   const { request, api } = server(t), path = "/api/users/owner/mfa"
-  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), setup_token: "admin" }, { headers: {} })
+  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin" }, { headers: {} })
   const session = (proof = "", rest = {}) => ({ headers: { Cookie: setup.cookie + "; " + proof }, ...rest })
   await api("/api/mfa/policy", { mode: "required" }, session("", { method: "PUT" }))
   assert.equal((await api("/api/state", undefined, session("", { status: 403 }))).mfa.reason, "enrollment_required")

@@ -20,6 +20,7 @@ subjects = dict(welcome_signup="Welcome to Blasto Core", email_verification="Ver
                 invite="Workspace invitation", notification="Workspace update")
 categories = ("invite", "human_needed", "activity", "worker_health")
 features = dict(api_version=1, capabilities=dict(guided_setup=True, cloudflare_email=True,
+                                                 invite_only_signup=True, invite_codes=True, waitlist=True, waitlist_enabled=True,
                                                  password_reset=True, email_verification=True))
 steps = dict(owner="Owner account & auth", storage="Storage & database", email="Cloudflare Email Sending",
              worker="Worker connection", services="Blasto Bots & Blasto Vibe", mobile="Mobile app pairing")

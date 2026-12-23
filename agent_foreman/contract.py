@@ -71,6 +71,10 @@ class Capabilities(TypedDict):
     cloudflare_email: bool
     password_reset: bool
     email_verification: bool
+    invite_only_signup: bool
+    invite_codes: bool
+    waitlist: bool
+    waitlist_enabled: bool
 
 
 class Metadata(TypedDict):
@@ -94,4 +98,5 @@ def metadata() -> Metadata:
         shared_spaces=True, vibe_bot_activity=True,
         remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
         remote_credential_fill=True, remote_webauthn_bridge=True,
+        invite_only_signup=True, invite_codes=True, waitlist=True, waitlist_enabled=True,
         sso_broker=True, guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))
