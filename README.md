@@ -1,6 +1,6 @@
 # Blasto Core
 
-To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md).
+To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md) (e.g. `./install.sh --local`, which defaults to local HTTPS subdomains such as https://core.localhost).
 
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
