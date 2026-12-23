@@ -38,8 +38,16 @@
   "shared_deployment": {
     "installer_flag": "--database",
     "mysql_url": "<SERVICE>_MYSQL_URL",
-    "d1_database_id": "<SERVICE>_D1_DATABASE_ID",
-    "shared_env": ["BLASTO_DATABASE", "CF_ACCOUNT_ID", "CF_API_TOKEN"],
+    "d1_database_id": "CORE_D1_DATABASE_ID",
+    "d1_scope": "Core only. New installs run the other services on MySQL.",
+    "container_env": {
+      "core": ["BLASTO_DATABASE", "MYSQL_URL", "CF_ACCOUNT_ID", "D1_DATABASE_ID", "CF_API_TOKEN"],
+      "admin": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
+      "bots": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
+      "pulse": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
+      "command-center": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],
+      "vibe": ["VIBE_DATABASE=mysql", "VIBE_DATABASE_URL"]
+    },
     "service_prefixes": ["CORE", "ADMIN", "BOTS", "PULSE", "COMMAND_CENTER", "VIBE"],
     "databases": ["core", "admin", "bots", "pulse", "command_center", "vibe"]
   },

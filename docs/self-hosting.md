@@ -43,35 +43,77 @@ cookies only on those hosts. Keep public traffic behind TLS.
 | Choice | Setting | What it needs |
 | --- | --- | --- |
 | Hyperdrive with MySQL (recommended) | `hyperdrive_mysql` | Nothing. The installer creates the server, databases and password. |
-| D1 | `d1` | A Cloudflare account ID, a D1 database ID for each service and an API token |
+| D1 (Core only) | `d1` | A Cloudflare account ID, a D1 database ID and an API token |
 
 We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
 fine for many deployments.
 
 Interactive setup asks new installs for a database and recommends
 `hyperdrive_mysql`. For unattended setup, pass `--database hyperdrive_mysql`
-or `--database d1`, or set `BLASTO_DATABASE`. Existing installs keep their
-database unless you pass the option.
+or `--database d1`, or set `BLASTO_DATABASE`. An existing install without a
+choice keeps its storage until you make one. For an install that already uses
+MySQL, read [Update an install that uses MySQL](#update-an-install-that-uses-mysql).
 
 * **`hyperdrive_mysql`** - Hyperdrive runs only on Cloudflare, so self-hosted
   services connect to MySQL directly. The installer starts a bundled MySQL
   server with one database per service. To use your own server, set
   `CORE_MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core` and the matching
   `ADMIN_`, `BOTS_`, `PULSE_`, `COMMAND_CENTER_` and `VIBE_MYSQL_URL` values
-  before installation. Back up the `mysql-data` volume.
+  before installation, with the options below. The installer uses the bundled
+  server for every URL you leave empty. Back up the `mysql-data` volume.
 * **`d1`** - Set `CF_ACCOUNT_ID`, `CF_API_TOKEN` and `CORE_D1_DATABASE_ID`.
   Without a terminal, `install.sh` exits with status 2 if one is missing.
-  The other services read their own `<SERVICE>_D1_DATABASE_ID`.
+  Outside Cloudflare only Core can use D1. A new install runs the other
+  services on the bundled MySQL server unless you set their URLs. In an
+  existing install, services without a URL keep their current storage.
 
-Compose passes each service `BLASTO_DATABASE` with its own `MYSQL_URL` or
-`D1_DATABASE_ID`. A companion image uses them once that release supports the
-standard. Until then it keeps its storage under `/data`. Core applies the
-choice at startup unless you saved storage settings in the dashboard. Change
-it later under **Machines → Storage & recovery**.
+Compose passes each service the settings it reads:
+
+| Service | Settings in the container | Your own server with verified TLS | Your own server without TLS |
+| --- | --- | --- | --- |
+| Core | `BLASTO_DATABASE`, `MYSQL_URL` (for D1 `CF_ACCOUNT_ID`, `D1_DATABASE_ID`, `CF_API_TOKEN`) | `?ssl_ca=/etc/ssl/certs/ca-certificates.crt` | No options |
+| Admin | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` | `?allowPublicKeyRetrieval=true` |
+| Bots | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=true` | `?ssl=false` |
+| Pulse, Command Center | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?sslmode=verify-full` | `?sslmode=disable` |
+| Vibe | `VIBE_DATABASE=mysql`, `VIBE_DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` | `?allowPublicKeyRetrieval=true` |
+
+On your own server, create the databases named in the URLs first.
+Percent-encode special characters in the user name and password, for example
+`%24` for `$`. Use a host name that containers can reach, not `localhost`.
+Verified TLS needs a certificate for that host name from a public certificate
+authority, because this Compose file does not mount a private one. The
+[stack installer](https://github.com/blastoinc/stack-installer) also supports
+Amazon RDS certificates. Connect without TLS only on a private network.
+
+A service without a `<SERVICE>_MYSQL_URL` keeps its storage under `/data`.
+The installer does not move existing data. When Vibe first starts with an empty
+MySQL database, it copies its workspace from `/data`. For the other services,
+expect an empty database unless their release documentation describes an import.
+Earlier data stays in each service's `/data` volume.
+
+Core applies the choice at startup and saves it once the database works. A
+saved choice, including one from the dashboard, takes priority over
+`BLASTO_DATABASE` and `--database`. To switch Core later, use
+**Machines → Storage & recovery**.
 
 Automation such as the stack installer can set these values in the environment
 or `.env` and run `install.sh` without prompts. The names are defined in
 [the database contract](../spec/database.blasto.json).
+
+#### Update an install that uses MySQL
+
+Earlier versions of this Compose file passed the MySQL URLs to Admin, Bots,
+Pulse, Command Center and Vibe under names that those services did not read, so
+they kept their data in `/data`. With this version, each service that has a
+`<SERVICE>_MYSQL_URL` in `.env` switches to MySQL at the next start.
+
+1. Back up the volumes and `.env`.
+2. If you use your own server, add the options from the table to its URLs in
+   `.env`. The installer does not change URLs for your own server.
+3. Run `./install.sh` with your usual options instead of only
+   `docker compose up -d`. It adds the options to the bundled server's URLs.
+
+Installs that use D1 for Core and have no service URLs do not change.
 
 ### Local HTTPS
 
@@ -127,8 +169,8 @@ port 8080, `CORE_URL`, `CORE_PUBLIC_URL` and persistent storage under `/data`.
 Use matching release tags with `BLASTO_TAG`. Configure Node services with the
 same public URL and send all Core mutations through its authenticated API.
 The bundled Admin service is separate from the trusted license issuer.
-Configure the companion services' own database and authentication settings
-according to their release documentation.
+Configure the companion services' own authentication settings according to
+their release documentation.
 
 Enable optional infrastructure with
 `docker compose --profile postgres --profile minio up -d`. Configure clients

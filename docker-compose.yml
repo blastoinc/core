@@ -1,13 +1,8 @@
 name: blasto
-x-database: &database
-  BLASTO_DATABASE: ${BLASTO_DATABASE:-}
-  CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
-  CF_API_TOKEN: ${CF_API_TOKEN:-}
 x-app: &app
   restart: unless-stopped
   depends_on: [core]
   environment: &app-env
-    <<: *database
     PORT: "8080"
     CORE_URL: http://core:8765
     CORE_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
@@ -21,9 +16,11 @@ services:
     ports: ["127.0.0.1:${BLASTO_PORT:-8765}:8765"]
     volumes: [core-data:/data]
     environment:
-      <<: *database
+      BLASTO_DATABASE: ${BLASTO_DATABASE:-}
       MYSQL_URL: ${CORE_MYSQL_URL:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
       D1_DATABASE_ID: ${CORE_D1_DATABASE_ID:-}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
       BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
       BLASTO_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
       CORE_API_TOKEN: ${CORE_API_TOKEN:-${FOREMAN_API_TOKEN:-}}
@@ -67,8 +64,8 @@ services:
     volumes: [admin-data:/data]
     environment:
       <<: *app-env
-      MYSQL_URL: ${ADMIN_MYSQL_URL:-}
-      D1_DATABASE_ID: ${ADMIN_D1_DATABASE_ID:-}
+      STORAGE_BACKEND: ${ADMIN_MYSQL_URL:+mysql}
+      DATABASE_URL: ${ADMIN_MYSQL_URL:-}
   bots:
     <<: *app
     image: blastoinc/bots:${BLASTO_TAG:-latest}
@@ -76,8 +73,8 @@ services:
     volumes: [bots-data:/data]
     environment:
       <<: *app-env
-      MYSQL_URL: ${BOTS_MYSQL_URL:-}
-      D1_DATABASE_ID: ${BOTS_D1_DATABASE_ID:-}
+      STORAGE_BACKEND: ${BOTS_MYSQL_URL:+mysql}
+      DATABASE_URL: ${BOTS_MYSQL_URL:-}
   pulse:
     <<: *app
     image: blastoinc/pulse:${BLASTO_TAG:-latest}
@@ -85,8 +82,8 @@ services:
     volumes: [pulse-data:/data]
     environment:
       <<: *app-env
-      MYSQL_URL: ${PULSE_MYSQL_URL:-}
-      D1_DATABASE_ID: ${PULSE_D1_DATABASE_ID:-}
+      STORAGE_BACKEND: ${PULSE_MYSQL_URL:+mysql}
+      DATABASE_URL: ${PULSE_MYSQL_URL:-}
   command-center:
     <<: *app
     image: blastoinc/command-center:${BLASTO_TAG:-latest}
@@ -94,8 +91,8 @@ services:
     volumes: [command-center-data:/data]
     environment:
       <<: *app-env
-      MYSQL_URL: ${COMMAND_CENTER_MYSQL_URL:-}
-      D1_DATABASE_ID: ${COMMAND_CENTER_D1_DATABASE_ID:-}
+      STORAGE_BACKEND: ${COMMAND_CENTER_MYSQL_URL:+mysql}
+      DATABASE_URL: ${COMMAND_CENTER_MYSQL_URL:-}
   vibe:
     <<: *app
     image: blastoinc/vibe:${BLASTO_TAG:-latest}
@@ -103,8 +100,8 @@ services:
     volumes: [vibe-data:/data]
     environment:
       <<: *app-env
-      MYSQL_URL: ${VIBE_MYSQL_URL:-}
-      D1_DATABASE_ID: ${VIBE_D1_DATABASE_ID:-}
+      VIBE_DATABASE: ${VIBE_MYSQL_URL:+mysql}
+      VIBE_DATABASE_URL: ${VIBE_MYSQL_URL:-}
   caddy:
     image: caddy:2
     profiles: [local-https, public]
