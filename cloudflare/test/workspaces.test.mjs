@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const bundle = contents => buildSync({
   stdin: { resolveDir: process.cwd(), contents }, bundle: true, format: "esm",
-  external: ["cloudflare:workers"], write: false,
+  alias, external: ["cloudflare:workers"], write: false,
 }).outputFiles[0].text
 
 const source = bundle('export * from "./src/workspaces"; export * from "./src/toolchains"')
@@ -50,8 +51,8 @@ test("profiles and worker matching", () => {
 function server(t, serviceBindings = {}) {
   const mf = new Miniflare({
     script: bundle('export { default, ForemanState } from "./src/index"'), modules: true,
-    serviceBindings, compatibilityDate: "2026-01-01", bindings: { FOREMAN_API_TOKEN: "admin" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    serviceBindings, compatibilityDate: "2026-01-01", bindings: { CORE_API_TOKEN: "admin" },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   return async function api(path, data, token = "admin", status = 200, method = data ? "POST" : "GET") {

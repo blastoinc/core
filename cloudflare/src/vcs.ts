@@ -44,7 +44,7 @@ export async function execute(provider: string, repo: string, token: string, met
     const response = await fetch(root + "/" + repo + "/" + route, {
       method: verb, redirect: "error", body: JSON.stringify(body),
       headers: { Authorization: "Bearer " + token, Accept: "application/json",
-        "Content-Type": "application/json", "User-Agent": "agent-foreman" },
+        "Content-Type": "application/json", "User-Agent": "blasto-node" },
     })
     if (!response.ok) throw Error("VCS request failed")
     return JSON.parse(await response.text() || '{"ok":true}')

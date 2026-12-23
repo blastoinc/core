@@ -10,16 +10,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_foreman.fleet import Fleet
-from agent_foreman.i18n import CATALOGS
-from agent_foreman.rbac import Refused
-from agent_foreman.trust import REGISTRY, Trust
+from blasto_node.fleet import Fleet
+from blasto_node.i18n import CATALOGS
+from blasto_node.rbac import Refused
+from blasto_node.trust import REGISTRY, Trust
 
 
 class TrustTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="installation-test",
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="installation-test",
                                      BLASTO_CONNECTOR_KEY="connector-test"))
         self.fleet = Fleet(self.root)
 
@@ -167,7 +167,7 @@ class TrustTests(unittest.TestCase):
         self.api("leases/" + issued["lease"]["id"] + "/revoke", {})
         self.api("leases/verify", verify, status=403)
         self.assertNotIn(token, json.dumps(self.fleet.peek()))
-        with patch("agent_foreman.fleet.time.time", return_value=100):
+        with patch("blasto_node.fleet.time.time", return_value=100):
             expired = self.api("leases", dict(ctx, ttl_seconds=1))
         self.api("leases/verify", dict(ctx, lease_token=expired["lease_token"]), status=403)
 
@@ -257,5 +257,5 @@ class TrustTests(unittest.TestCase):
         signal = dict(bot_id="b", service="checkout", signal="error", source="pulse")
         self.api("breakers", dict(signal, threshold=2, window_seconds=10), "PUT")
         for at, expected in [(10, False), (20, False), (21, True)]:
-            with patch("agent_foreman.fleet.time.time", return_value=at):
+            with patch("blasto_node.fleet.time.time", return_value=at):
                 self.assertEqual(self.api("breakers/signals", signal)["tripped"], expected)

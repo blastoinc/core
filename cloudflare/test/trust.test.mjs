@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm",
-  external: ["cloudflare:workers"], write: false }).outputFiles[0].text
+  alias, external: ["cloudflare:workers"], write: false }).outputFiles[0].text
 
 function server(t) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
-    bindings: { FOREMAN_API_TOKEN: "installation-test", BLASTO_CONNECTOR_KEY: "test-connector" },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
+    bindings: { CORE_API_TOKEN: "installation-test", BLASTO_CONNECTOR_KEY: "test-connector" },
   })
   t.after(() => mf.dispose())
   return async (path, data, { user = "alice", method = data ? "POST" : "GET",
@@ -37,9 +38,9 @@ test("capabilities stay additive, with RBAC and Spanish errors", async t => {
   assert.equal(metadata.api_version, "2026-12-22")
   assert.ok(metadata.capabilities.workers_ai)
   assert.deepEqual((await api("/health")).trust_guardrails, metadata.capabilities.trust_guardrails)
-  const spec = JSON.parse(readFileSync("../spec/trust-guardrails.blasto.json"))
+  const spec = JSON.parse(readFileSync("../spec/trust-guardrails.blasto.blastospec"))
   for (const flag of spec.capabilities) assert.equal(metadata.capabilities.trust_guardrails[flag], true)
-  const [en, es] = ["en", "es"].map(lang => JSON.parse(readFileSync("../agent_foreman/locales/" + lang + ".json")))
+  const [en, es] = ["en", "es"].map(lang => JSON.parse(readFileSync("../blasto_node/locales/" + lang + ".json")))
   for (const key of Object.keys(en).filter(k => k.startsWith("trust_"))) {
     assert.ok(es[key])
     assert.doesNotMatch(es[key], /\u2014|\b(tu|tú)\b/i)

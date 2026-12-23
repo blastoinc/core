@@ -9,9 +9,9 @@ import test_fleet
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import voice
-from agent_foreman.models import QueueConfig
-from agent_foreman.ui import HTML, server
+from blasto_node import voice
+from blasto_node.models import QueueConfig
+from blasto_node.ui import HTML, server
 
 
 class VoiceTests(unittest.TestCase):
@@ -59,7 +59,7 @@ class VoiceApiTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
 
     def test_settings_persist(self):

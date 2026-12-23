@@ -9,7 +9,7 @@ const script = buildSync({ entryPoints: [src], bundle: true, format: "esm", writ
 const { default: broker } = await import(
   "data:text/javascript;base64," + Buffer.from(script).toString("base64")
 )
-const catalog = JSON.parse(readFileSync(new URL("../../../agent_foreman/catalog.json", import.meta.url)))
+const catalog = JSON.parse(readFileSync(new URL("../../../blasto_node/catalog.json", import.meta.url)))
 const env = { BROKER_STATE_SECRET: "test-state", GOOGLE_CLIENT_ID: "client" }
 const run = (path, config = env) => broker.fetch(new Request("https://oauth.blasto.dev/" + path), config)
 const start = (return_url) =>

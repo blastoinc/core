@@ -1,5 +1,6 @@
 import { hash, passwordHash, random, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
+import { databaseChoice, metadata } from "./contract"
 
 type Payload = { to: string, from: { email: string, name: string }, replyTo: string,
   subject: string, html: string, text: string }
@@ -170,18 +171,21 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
       (method === "POST" && path === "/api/setup/walkthrough/progress" && owner)) {
     const progress: Progress = owner?.progress ?? { dismissed: false, completed: [], clients: [] }
     const { clients } = progress
+    const mobileClients = ["bots-mobile", "vibe-mobile", "bots-app", "vibe-app"]
     if (method === "POST" && owner) {
       if (typeof data.dismissed === "boolean") progress.dismissed = data.dismissed
       if (Array.isArray(data.completed)) progress.completed = Object.keys(titles).filter(k => data.completed.includes(k))
-      if (["bots", "vibe", "bots-app", "vibe-app"].includes(data.client) && !clients.includes(data.client))
+      if (["bots", "vibe", ...mobileClients].includes(data.client) && !clients.includes(data.client))
         clients.push(data.client)
       owner.progress = progress
       if (!save()) return fail(409)
     }
     const checks: Record<string, unknown> = { owner, storage: fleet.storageReady, email: env.EMAIL && owner?.tested,
       worker: fleet.connected(), services: clients.includes("bots") && clients.includes("vibe"),
-      mobile: clients.includes("bots-app") || clients.includes("vibe-app") }
+      mobile: clients.some(client => mobileClients.includes(client)) }
     return Response.json({ ...features, progress, backend: "Durable Object SQLite",
+      database: databaseChoice(fleet.get("storage") ?? {}), database_options: metadata.capabilities.database_options,
+      recommended_database: metadata.capabilities.recommended_database,
       steps: Object.entries(titles).map(([id, title]) => ({ id, title,
         status: checks[id] ? "complete" : ["services", "mobile"].includes(id) ? "optional" : "pending" })) })
   }

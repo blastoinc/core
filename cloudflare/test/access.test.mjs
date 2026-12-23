@@ -3,15 +3,16 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const build = (entry, options = {}) =>
   buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, ...options }).outputFiles[0].text
 const load = entry => import("data:text/javascript;base64," + Buffer.from(build(entry)).toString("base64"))
-const script = build("src/index.ts", { external: ["cloudflare:workers"] })
+const script = build("src/index.ts", { alias, external: ["cloudflare:workers"] })
 const mfa = await load("src/mfa.ts")
 const rbac = await load("src/rbac.ts")
 
-const origin = "https://foreman.test"
+const origin = "https://core.test"
 const step = () => Math.floor(Date.now() / 30000)
 const person = (id, core_role = "member", fields = {}) =>
   ({ id, email: null, username: id, display_name: null, core_role, vibe_role: "none", projects: {}, active: true, mfa: [], ...fields })
@@ -59,8 +60,8 @@ function authenticator(flags = UP | UV, site = origin) {
 
 function server(t) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", FOREMAN_API_TOKEN: "admin" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin" },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   const request = async (path, data, { status = 200, method = data ? "POST" : "GET", headers = { Authorization: "Bearer admin" } } = {}) => {
     const response = await mf.dispatchFetch(origin + path, { method, redirect: "manual",
@@ -171,7 +172,10 @@ test("A required policy holds until a second factor is verified", async t => {
   const enroll = code => ({ challenge_id: totp.challenge_id, code })
   await api(path, enroll("wrong"), session("", { status: 403 }))
   const used = step(), first = await request(path, enroll(await mfa.totpCode(totp.secret, used)), session())
-  assert.match(first.cookie, /^foreman_mfa=/)
+  assert.match(first.cookie, /^blasto_core_mfa=/)
+  await api("/api/state", undefined, session(first.cookie.replace("blasto_core_mfa=", "foreman_mfa=")))
+  for (const header of ["X-Blasto-MFA", "X-Foreman-MFA"])
+    await api("/api/state", undefined, { headers: { Cookie: setup.cookie, [header]: first.body.mfa_token } })
   await api("/api/state", undefined, session(first.cookie))
   assert.equal((await api("/api/state", undefined, session("", { status: 403 }))).mfa.reason, "verification_required")
   await api(path + "/verify", { code: await mfa.totpCode(totp.secret, used) }, session("", { status: 403 }))

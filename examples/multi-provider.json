@@ -1,7 +1,7 @@
 {
   "repo": ".",
   "ref": "HEAD",
-  "state_dir": ".agent-foreman",
+  "state_dir": ".blasto-node",
   "max_jobs": 4,
   "timeout_s": 1800,
   "policy": "least_busy",

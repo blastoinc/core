@@ -2,10 +2,10 @@ name: blasto
 x-app: &app
   restart: unless-stopped
   depends_on: [core]
-  environment:
+  environment: &app-env
     PORT: "8080"
     CORE_URL: http://core:8765
-    CORE_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-http://localhost:8765}
+    CORE_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
     BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
     BLASTO_DOMAIN: ${BLASTO_DOMAIN:-localhost}
     ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-https://admin.blasto.dev}
@@ -13,14 +13,23 @@ services:
   core:
     image: blastoinc/core:${BLASTO_TAG:-latest}
     restart: unless-stopped
+    # Production traffic must reach Core only through core-safety.
     ports: ["127.0.0.1:${BLASTO_PORT:-8765}:8765"]
     volumes: [core-data:/data]
     environment:
+      BLASTO_DATABASE: ${BLASTO_DATABASE:-}
+      MYSQL_URL: ${CORE_MYSQL_URL:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      D1_DATABASE_ID: ${CORE_D1_DATABASE_ID:-}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
       BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
-      BLASTO_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-http://localhost:8765}
-      FOREMAN_API_TOKEN: ${FOREMAN_API_TOKEN:-}
-      FOREMAN_SECRET_KEY: ${FOREMAN_SECRET_KEY:?Run install.sh}
-      FOREMAN_NODE_TOKEN: ${FOREMAN_NODE_TOKEN:-}
+      BLASTO_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
+      # Core verifies signatures by default.
+      BLASTO_CORE_SAFETY_PUBLIC_KEY: ${BLASTO_CORE_SAFETY_PUBLIC_KEY:-${CORE_SAFETY_PUBLIC_KEY:-}}
+      BLASTO_CORE_SAFETY_REQUIRED: ${BLASTO_CORE_SAFETY_REQUIRED:-${CORE_SAFETY_REQUIRED:-true}}
+      CORE_API_TOKEN: ${CORE_API_TOKEN:-${FOREMAN_API_TOKEN:-}}
+      CORE_SECRET_KEY: ${CORE_SECRET_KEY:-${FOREMAN_SECRET_KEY:?Run install.sh}}
+      BLASTO_NODE_TOKEN: ${BLASTO_NODE_TOKEN:-${FOREMAN_NODE_TOKEN:-${AGENT_FOREMAN_TOKEN:-}}}
       BLASTO_ENABLE_LOCAL_WORKER: ${BLASTO_ENABLE_LOCAL_WORKER:-true}
       ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-https://admin.blasto.dev}
       BLASTO_LICENSE_KEY: ${BLASTO_LICENSE_KEY:-}
@@ -37,7 +46,8 @@ services:
     volumes: [worker-data:/data]
     environment:
       BLASTO_LOCAL_MODE: "true"
-      FOREMAN_NODE_TOKEN: ${FOREMAN_NODE_TOKEN:-}
+      BLASTO_NODE_TOKEN: ${BLASTO_NODE_TOKEN:-${FOREMAN_NODE_TOKEN:-${AGENT_FOREMAN_TOKEN:-}}}
+      CORE_PROVIDERS: ${CORE_PROVIDERS:-${FOREMAN_PROVIDERS:-}}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       XAI_API_KEY: ${XAI_API_KEY:-}
@@ -56,26 +66,46 @@ services:
     image: blastoinc/admin:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8081:8080"]
     volumes: [admin-data:/data]
+    environment:
+      <<: *app-env
+      STORAGE_BACKEND: ${ADMIN_MYSQL_URL:+mysql}
+      DATABASE_URL: ${ADMIN_MYSQL_URL:-}
   bots:
     <<: *app
     image: blastoinc/bots:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8082:8080"]
     volumes: [bots-data:/data]
+    environment:
+      <<: *app-env
+      STORAGE_BACKEND: ${BOTS_MYSQL_URL:+mysql}
+      DATABASE_URL: ${BOTS_MYSQL_URL:-}
   pulse:
     <<: *app
     image: blastoinc/pulse:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8083:8080"]
     volumes: [pulse-data:/data]
+    environment:
+      <<: *app-env
+      STORAGE_BACKEND: ${PULSE_MYSQL_URL:+mysql}
+      DATABASE_URL: ${PULSE_MYSQL_URL:-}
   command-center:
     <<: *app
     image: blastoinc/command-center:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8084:8080"]
     volumes: [command-center-data:/data]
+    environment:
+      <<: *app-env
+      STORAGE_BACKEND: ${COMMAND_CENTER_MYSQL_URL:+mysql}
+      DATABASE_URL: ${COMMAND_CENTER_MYSQL_URL:-}
   vibe:
     <<: *app
     image: blastoinc/vibe:${BLASTO_TAG:-latest}
     ports: ["127.0.0.1:8085:8080"]
     volumes: [vibe-data:/data]
+    environment:
+      <<: *app-env
+      VIBE_DATABASE: ${VIBE_MYSQL_URL:+mysql}
+      VIBE_DATABASE_URL: ${VIBE_MYSQL_URL:-}
   caddy:
     image: caddy:2
     profiles: [local-https, public]
@@ -85,6 +115,16 @@ services:
       BLASTO_DOMAIN: ${BLASTO_DOMAIN:-localhost}
       TLS_POLICY: ${TLS_POLICY:-local}
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", caddy-data:/data]
+  mysql:
+    image: mysql:8.4
+    profiles: [mysql]
+    restart: unless-stopped
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: core
+      MYSQL_USER: blasto
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+    volumes: [mysql-data:/var/lib/mysql, "./docker/mysql.sql:/docker-entrypoint-initdb.d/blasto.sql:ro"]
   postgres:
     image: postgres:17
     profiles: [postgres]
@@ -107,5 +147,6 @@ volumes:
   command-center-data:
   vibe-data:
   caddy-data:
+  mysql-data:
   postgres-data:
   minio-data:

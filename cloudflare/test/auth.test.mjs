@@ -3,8 +3,9 @@ import { generateKeyPairSync, pbkdf2Sync, randomUUID, sign } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, external: ["cloudflare:workers"],
+const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias, external: ["cloudflare:workers"],
   format: "esm", write: false }).outputFiles[0].text
 const origin = "https://dashboard.test"
 const credentials = { username: "owner", password: randomUUID() }
@@ -13,7 +14,7 @@ const bearer = token => ({ Authorization: "Bearer " + token })
 
 function server(t, bindings = {}, outboundService) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService,
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200) => {
     const response = await mf.dispatchFetch(origin + path, { redirect: "manual", method: data ? "POST" : "GET",
@@ -45,9 +46,9 @@ test("setup is atomic without an environment secret", async t => {
 
 test("upgrade, owner session, origin checks, worker and programmatic tokens", async t => {
   const setup_token = randomUUID()
-  const request = server(t, { FOREMAN_API_TOKEN: setup_token })
+  const request = server(t, { CORE_API_TOKEN: setup_token })
   for (const path of ["state", "events", "auth/me", "github/status", "openrouter/oauth/callback"])
-    await request("/api/" + path, undefined, { "X-Foreman-Session": "1" }, 401)
+    await request("/api/" + path, undefined, { "X-Blasto-Session": "1" }, 401)
   await request("/auth/setup", credentials, {}, 401)
   await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token })
   await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token }, {}, 409)
@@ -131,7 +132,7 @@ test("local suspension, owner activation and revoked grace", async t => {
   const { key, signed } = await import("./licensed.mjs")
   let status = 200
   let token = signed()
-  const request = server(t, { LICENSE_TENANT_ID: "t1", FOREMAN_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
+  const request = server(t, { LICENSE_TENANT_ID: "t1", CORE_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
     ADMIN_PUBLIC_URL: "https://admin.test" }, async req => {
     if (req.url.endsWith("/redeem")) return Response.json({ license_key: key })
     assert.equal(req.url, "https://admin.test/api/v1/licenses/checkin")
@@ -234,7 +235,7 @@ test("public waitlist validates fields and proxies only signup data", async t =>
 test("public waitlist preflight and URL-encoded setup", async t => {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
     bindings: { BLASTO_INVITE_CODES: "FIRST, TEST" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   for (const path of ["/api/waitlist", "/api/v1/waitlist"]) {
     const response = await mf.dispatchFetch(origin + path, { method: "OPTIONS" })

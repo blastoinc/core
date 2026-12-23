@@ -14,11 +14,11 @@ import test_fleet
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import JobRecord, auth
-from agent_foreman.cli import build_parser
-from agent_foreman.connections import SecretStore, redact
-from agent_foreman.fleet import Worker
-from agent_foreman.ui import server
+from blasto_node import JobRecord, auth
+from blasto_node.cli import build_parser
+from blasto_node.connections import SecretStore, redact
+from blasto_node.fleet import Worker
+from blasto_node.ui import server
 
 
 class ConnectionsTests(RepoTestCase):
@@ -28,7 +28,7 @@ class ConnectionsTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test", FOREMAN_PUBLIC_URL="",
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test", FOREMAN_PUBLIC_URL="",
                                      FOREMAN_SECRET_KEY="", GITHUB_CLIENT_ID="", GITHUB_CLIENT_SECRET="",
                                      FOREMAN_OAUTH_GITHUB_CLIENT_ID="", FOREMAN_OAUTH_GITHUB_CLIENT_SECRET=""))
         self.runner_local = self.runner({"fake": agent("pass")})
@@ -41,7 +41,7 @@ class ConnectionsTests(RepoTestCase):
         self.assertFalse(self.root.exists())
 
     def test_upgrade_preserves_sign_in_and_retires_shared_tokens(self):
-        os.environ.update(FOREMAN_SECRET_KEY=secrets.token_hex(), FOREMAN_PUBLIC_URL="https://foreman.example.org")
+        os.environ.update(FOREMAN_SECRET_KEY=secrets.token_hex(), FOREMAN_PUBLIC_URL="https://core.example.org")
         self.api("nodes/tokens", {})
         path = self.root / "fleet.json"
         state = json.loads(path.read_text())
@@ -178,7 +178,7 @@ class ConnectionsTests(RepoTestCase):
         other = self.api("connections", {"provider": "github", "account_label": "Home",
                                          "env": {"GH_TOKEN": second}, "projects": ["default"]})
         self.api("projects", {"id": "client", "name": "Client", "repos": ["org/app"]})
-        with patch("agent_foreman.fleet.request_json", return_value=[]) as upstream:
+        with patch("blasto_node.fleet.request_json", return_value=[]) as upstream:
             self.api("github/repos")
             self.assertEqual(upstream.call_args.args[1], primary)
             self.api("github/pulls?repo=org/app&account_id=" + other["id"])
@@ -221,7 +221,7 @@ class ConnectionsTests(RepoTestCase):
                          {"env": {"TEST_KEY": secret, "OPENAI_API_KEY": "provider-token"}})
         self.assertEqual(self.api(endpoint, dict(task, secret_ids=[entry["id"]]), a), {"env": {"TEST_KEY": secret}})
         self.assertEqual(self.api(endpoint, dict(task, secret_ids=[]), a), {"env": {}})
-        with patch("agent_foreman.fleet.time.time", return_value=claim["lease_expires_at"]):
+        with patch("blasto_node.fleet.time.time", return_value=claim["lease_expires_at"]):
             self.rejected(401, endpoint, lease, a)
         event = {"summary": json.dumps(secret), "data": {"nested": [secret, "provider-token"]}}
         self.api("nodes/a/heartbeat", {"lease_id": lease["lease_id"],
@@ -259,7 +259,7 @@ class ConnectionsTests(RepoTestCase):
                          {"github", "gitlab", "gcp", "digitalocean", "vercel", "netlify", "linear", "notion", "slack"})
         self.assertTrue(all("api_key" in c["auth_modes"] for c in initial.values()))
         self.assertIn("API Key / Token", initial["github"]["oauth_reason"])
-        os.environ["FOREMAN_PUBLIC_URL"] = "https://foreman.example.org"
+        os.environ["FOREMAN_PUBLIC_URL"] = "https://core.example.org"
         self.assertFalse(catalog()["github"]["oauth_available"])
         self.oauth("github/start", 400, {})
         os.environ.update(GITHUB_CLIENT_ID="gh-client", GITHUB_CLIENT_SECRET="private-client-value")
@@ -271,7 +271,7 @@ class ConnectionsTests(RepoTestCase):
         headers, body = self.oauth("github/start?project=demo", 200,
                                    {"account_label": "Team GitHub", "projects": ["demo"]})
         params = parse_qs(urlsplit(json.loads(body)["url"]).query)
-        self.assertEqual(params["redirect_uri"], ["https://foreman.example.org/api/connections/oauth/github/callback"])
+        self.assertEqual(params["redirect_uri"], ["https://core.example.org/api/connections/oauth/github/callback"])
         self.assertNotIn(b"private-client-value", body)
         callback = "github/callback?code=fake&state=" + params["state"][0]
         cookie = headers["Set-Cookie"].split(";")[0]
@@ -291,7 +291,7 @@ class ConnectionsTests(RepoTestCase):
         self.assertNotIn("oauth-private-token", (self.root / "fleet.json").read_text())
 
     def test_other_oauth_clients_and_failed_exchange(self):
-        os.environ["FOREMAN_PUBLIC_URL"] = "https://foreman.example.org"
+        os.environ["FOREMAN_PUBLIC_URL"] = "https://core.example.org"
         for provider in ("vercel", "notion", "gitlab"):
             prefix = "FOREMAN_OAUTH_" + provider.upper()
             os.environ[prefix + "_CLIENT_ID"] = "client"
@@ -328,7 +328,7 @@ print(os.environ['VENDOR_KEY'], file=sys.stderr)
 """
         cfg.write_text(json.dumps(self.config({"codex": agent(code)}, state_dir=".node")))
         token = self.api("nodes/tokens", {})["token"]
-        args = build_parser().parse_args(["worker", "--control-plane", "https://foreman.example.org",
+        args = build_parser().parse_args(["worker", "--control-plane", "https://core.example.org",
                                           "--token", token, "--node-id", "machine", "--local-config", str(cfg)])
         worker = Worker(args)
         worker.base = self.url + "/api/"
@@ -338,7 +338,7 @@ print(os.environ['VENDOR_KEY'], file=sys.stderr)
         self.api("connections", {"provider": "github", "token": "private-spec-token"})
         self.api("tasks/submit", {"id": "test", "prompt": "https://github.com/org/app/blob/main/spec.md"})
         claim = worker.api("nodes/machine/claim", {})
-        with patch("agent_foreman.sources.urllib.request.urlopen") as fetch:
+        with patch("blasto_node.sources.urllib.request.urlopen") as fetch:
             fetch.return_value.__enter__.return_value.read.return_value = b"test"
             worker.licensed_until = float("inf")  # Direct execution skips the Core heartbeat.
             result = worker.execute(claim["task"], worker.runner, threading.Event())
@@ -357,7 +357,7 @@ print(os.environ['VENDOR_KEY'], file=sys.stderr)
 
 class OAuthRefreshTests(ConnectionsTests):
     def test_region_is_not_treated_as_secret(self):
-        from agent_foreman.providers.base import TaskSecrets
+        from blasto_node.providers.base import TaskSecrets
         store = SecretStore(self.root)
         store.create({"provider": "aws", "env": {"AWS_ACCESS_KEY_ID": "AKIAEXAMPLEKEY",
                      "AWS_SECRET_ACCESS_KEY": "aws-private-key", "AWS_DEFAULT_REGION": "us-east-1"}})
@@ -368,7 +368,7 @@ class OAuthRefreshTests(ConnectionsTests):
 
     def test_expiring_oauth_token_is_refreshed(self):
         import time
-        os.environ.update(FOREMAN_PUBLIC_URL="https://foreman.example.org",
+        os.environ.update(FOREMAN_PUBLIC_URL="https://core.example.org",
                           FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
         store = SecretStore(self.root)
         store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},
@@ -393,7 +393,7 @@ class OAuthRefreshTests(ConnectionsTests):
 
     def test_refresh_does_not_overwrite_concurrent_vault_edits(self):
         import time
-        os.environ.update(FOREMAN_PUBLIC_URL="https://foreman.example.org",
+        os.environ.update(FOREMAN_PUBLIC_URL="https://core.example.org",
                           FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
         store = SecretStore(self.root)
         store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},
@@ -409,7 +409,7 @@ class OAuthRefreshTests(ConnectionsTests):
         self.assertIn("added-during-refresh", SecretStore(self.root).values())
 
     def test_owner_github_client_enables_connection_oauth(self):
-        os.environ["FOREMAN_PUBLIC_URL"] = "https://foreman.example.org"
+        os.environ["FOREMAN_PUBLIC_URL"] = "https://core.example.org"
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "fleet.json").write_text(json.dumps({"tokens": {}, "nodes": {}, "jobs": {},
             "owner": {"username": "owner", "github": {"id": "owner-app", "secret": "owner-secret", "user": "owner"}}}))
@@ -418,8 +418,8 @@ class OAuthRefreshTests(ConnectionsTests):
 
     def test_refresh_inside_fleet_lock_does_not_deadlock(self):
         import time
-        from agent_foreman.fleet import Fleet
-        os.environ.update(FOREMAN_PUBLIC_URL="https://foreman.example.org",
+        from blasto_node.fleet import Fleet
+        os.environ.update(FOREMAN_PUBLIC_URL="https://core.example.org",
                           FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
         store = SecretStore(self.root)
         store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},

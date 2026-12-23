@@ -17,8 +17,9 @@ export function signed(overrides = {}) {
 const active = { ok: true, signed: signed() }
 
 export class Miniflare extends Runtime {
-  constructor(options) {
+  constructor({ verifySafety = false, ...options }) {
     super({ ...options, bindings: {
+      ...(verifySafety ? {} : { BLASTO_CORE_SAFETY_REQUIRED: "false" }),
       LICENSE_ED25519_PUBLIC_KEY: spki,
       BLASTO_LICENSE_KEY: key, ADMIN_PUBLIC_URL: "https://license.test", ...options.bindings
     }, outboundService: req => req.url === "https://license.test/api/v1/licenses/checkin"

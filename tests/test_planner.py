@@ -4,8 +4,8 @@ from pathlib import Path
 from test_runner import agent
 from test_sources import ServerTestCase
 
-from agent_foreman import Task, load_tasks
-from agent_foreman.planner import load_specs, write_tasks
+from blasto_node import Task, load_tasks
+from blasto_node.planner import load_specs, write_tasks
 
 
 class PlannerTests(ServerTestCase):

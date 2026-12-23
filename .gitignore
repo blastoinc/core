@@ -5,7 +5,11 @@ build/
 dist/
 .venv/
 .env
+.blasto-node/
+.blasto-node-archive-*/
 .agent-foreman/
 
 .blasto-worker.*
 .env.??????
+
+docs/blastospec-drift.md

@@ -7,10 +7,10 @@ import test_fleet
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import JobRecord, Task
-from agent_foreman import reviews
-from agent_foreman.sources import digest
-from agent_foreman.ui import server
+from blasto_node import JobRecord, Task
+from blasto_node import reviews
+from blasto_node.sources import digest
+from blasto_node.ui import server
 
 
 class FingerprintTests(RepoTestCase):
@@ -34,7 +34,7 @@ class ReviewTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         self.local.state.save(JobRecord("memo", "S", "local work", status="review"))
         self.url = serve(self, server(self.local, port=0))

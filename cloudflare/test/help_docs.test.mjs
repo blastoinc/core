@@ -2,9 +2,10 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const build = entry => buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
-  external: ["cloudflare:workers"] }).outputFiles[0].text
+  alias, external: ["cloudflare:workers"] }).outputFiles[0].text
 const script = build("src/index.ts")
 const help = await import("data:text/javascript;base64," + Buffer.from(build("src/help_docs.ts")).toString("base64"))
 
@@ -21,8 +22,8 @@ test("authenticated help, provider isolation and custom product grounding", asyn
   const scope = "service:owner", secret = "BLASTO_AI_" + Buffer.from(scope).toString("hex")
   const calls = []
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { FOREMAN_API_TOKEN: "admin", [secret]: JSON.stringify({ provider: "openai", api_key: "private", model: "example" }) },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    bindings: { CORE_API_TOKEN: "admin", [secret]: JSON.stringify({ provider: "openai", api_key: "private", model: "example" }) },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     outboundService: async request => {
       calls.push(await request.json())
       return Response.json({ choices: [{ message: { content: "Choose Export. [report]" } }] })

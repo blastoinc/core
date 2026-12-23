@@ -1,0 +1,20 @@
+{
+  "repo": ".",
+  "tasks": "https://github.com/blastoinc/core/blob/main/examples/blasto-tasks.json",
+  "coordinator": {"auto_pr": true, "auto_merge": true},
+  "ref": "HEAD",
+  "state_dir": ".blasto-node",
+  "max_jobs": 12,
+  "timeout_s": 1800,
+  "poll_interval_s": 60,
+  "providers": {
+    "codex": {
+      "type": "codex",
+      "model": "gpt-6.3-astra",
+      "options": {"reasoning_effort": "ultra"},
+      "included_only": true,
+      "max_concurrency": 12
+    }
+  },
+  "stream_concurrency": {"BLASTO": 4, "SPEC": 4, "AI": 4}
+}

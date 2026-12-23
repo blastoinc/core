@@ -40,6 +40,17 @@ export function setCookie(name: string, value: string, age: number) {
   return name + "=" + value + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + age
 }
 
+export const SESSION_COOKIE = "blasto_core"
+
+export function sessionCookie(request: Request) {
+  return cookie(request, SESSION_COOKIE) || cookie(request, "foreman")
+}
+
+export function clearSession(response: Response) {
+  for (const name of [SESSION_COOKIE, "foreman"]) response.headers.append("Set-Cookie", setCookie(name, "", 0))
+  return response
+}
+
 export async function session(owner: Owner, expires = String(Date.now() + 86400000)) {
   const key = await crypto.subtle.importKey("raw", decode(owner.key),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
@@ -90,7 +101,7 @@ async function accessLogin(config: Access, assertion: string) {
 
 export async function signedIn(owner: Owner | null, request: Request) {
   if (!owner) return false
-  const value = cookie(request, "foreman") || ""
+  const value = sessionCookie(request) || ""
   const expires = value.split(".")[0]
   if (Number(expires) > Date.now() && equal(value, await session(owner, expires))) return true
   const assertion = request.headers.get("Cf-Access-Jwt-Assertion")
@@ -109,7 +120,7 @@ function providers(data: Data, owner: Owner | null) {
 
 const fail = (status: number) => new Response(null, { status })
 const success = (value: string) => Response.json({}, {
-  headers: { "Set-Cookie": setCookie("foreman", value, value ? 86400 : 0), "Cache-Control": "no-store" },
+  headers: { "Set-Cookie": setCookie(SESSION_COOKIE, value, 86400), "Cache-Control": "no-store" },
 })
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
@@ -129,11 +140,11 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
     fleet.put("owner", next)
     return true
   }
-  if (path === "/auth/logout") return success("")
+  if (path === "/auth/logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
   let inviteCode = ""
   if (path === "/auth/setup") {
     if (owner) return fail(409)
-    if (!setupToken && legacy) return fail(401)  // previously GitHub-protected: set FOREMAN_API_TOKEN to claim it
+    if (!setupToken && legacy) return fail(401)  // previously GitHub-protected: set CORE_API_TOKEN to claim it
     if (setupToken && (typeof data.setup_token !== "string" || !equal(data.setup_token, setupToken))) return fail(401)
     const raw = data.invite_code || data.inviteCode
     inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""

@@ -1,5 +1,5 @@
 // Policy mutations run synchronously with the durable fleet state. Hash before entering the transaction.
-import registry from "../../agent_foreman/trust.json"
+import registry from "../../blasto_node/trust.json"
 import { equal, hash } from "./auth"
 import { t } from "./i18n"
 import type { Language } from "./languages"

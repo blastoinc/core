@@ -1,5 +1,5 @@
-import en from "../../agent_foreman/locales/en.json"
-import es from "../../agent_foreman/locales/es.json"
+import en from "../../blasto_node/locales/en.json"
+import es from "../../blasto_node/locales/es.json"
 import { DEFAULT_LANGUAGE, localeFor, type Language } from "./languages"
 
 const catalogs: Record<Language, typeof en> = { en, es }

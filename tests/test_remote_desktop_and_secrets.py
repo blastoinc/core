@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_foreman.fleet import Denied, Fleet
-from agent_foreman.secrets_vault import totp, unseal
+from blasto_node.fleet import Denied, Fleet
+from blasto_node.secrets_vault import totp, unseal
 
 SEED = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 LOGIN = dict(
@@ -27,7 +27,7 @@ class RemoteTests(unittest.TestCase):
         self.fleet = Fleet(tmp.name)
         self.enterContext(
             patch.dict(
-                os.environ, FOREMAN_API_TOKEN="test", BLASTO_WORKER_KEY="worker-key"
+                os.environ, CORE_API_TOKEN="test", BLASTO_WORKER_KEY="worker-key"
             )
         )
         self.id = self.api(
@@ -101,7 +101,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(
             self.api("secrets/match?url=https://app.example.org")["matches"], [i]
         )
-        with patch("agent_foreman.secrets_vault.time.time", return_value=59):
+        with patch("blasto_node.secrets_vault.time.time", return_value=59):
             self.api(
                 self.path + "/fill-credential",
                 dict(
@@ -233,7 +233,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_worker_browser_fill_is_bound_to_origin(self):
         from unittest.mock import Mock
-        from agent_foreman.remote_worker import Display
+        from blasto_node.remote_worker import Display
 
         display = Display(False)
         display.web = True

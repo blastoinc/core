@@ -1,6 +1,6 @@
 # Blasto Core
 
-[Install locally or self-host](docs/self-hosting.md) with `./install.sh --local`.
+To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md) (e.g. `./install.sh --local`, which defaults to local HTTPS subdomains such as https://core.localhost).
 
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
@@ -8,7 +8,7 @@
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
-**[Website & Live Demo](https://core.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://core.blasto.dev/agent-foreman-demo.mp4)**
+**[Website & Live Demo](https://core.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://core.blasto.dev/blasto-core-demo.mp4)**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blastoinc/core/tree/main/cloudflare)
 
@@ -26,7 +26,7 @@ Modern coding agents like Codex CLI and Claude Code are strong enough to ship re
 
 ## Demo
 
-[![Watch the 38-second Blasto Core demo](docs/demo-poster.jpg)](https://core.blasto.dev/agent-foreman-demo.mp4)
+[![Watch the 38-second Blasto Core demo](docs/demo-poster.jpg)](https://core.blasto.dev/blasto-core-demo.mp4)
 
 Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
@@ -46,13 +46,17 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 | --- | --- |
 | ![AI Usage & Load tab](docs/screenshots/ai-usage-light.png) | ![Machines tab](docs/screenshots/machines-light.png) |
 
+## Core safety front door
+
+Every Blasto Core deployment runs behind [core-safety](https://github.com/blastoinc/core-safety). Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
+
 ## 60-Second Setup
 
-1. Deploy with the button above. Protect first setup with a strong `FOREMAN_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
-   agent-foreman worker --control-plane https://blasto.example.org --token <node-token> --execute
+   blasto-node worker --control-plane https://blasto.example.org --token <node-token> --execute
    ```
 
 3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
@@ -85,7 +89,7 @@ Each execution worker makes outbound HTTPS requests to the control plane. No inb
 
 Claims are atomic within a project. Heartbeats renew specific leases. Expired jobs return to the queue on the next claim, heartbeat or state read. The default TTL is 120 seconds (Worker variable `LEASE_TTL`, local `server(..., lease_ttl=120)`). Retries can repeat external side effects. Completed artifacts and human replies survive reassignment. Use separate IDs for fleet and legacy sync jobs.
 
-For the local dashboard set `FOREMAN_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
+For the local dashboard set `BLASTO_PUBLIC_URL` (the external HTTPS origin) and use a trusted TLS reverse proxy in front of loopback. The local fleet file is owner-only (0600). Keep the state directory and backups private. Trust the administrator, agents and tasks with access to your checkout and network. Prompts, provider output, patches and reports travel to the control plane.
 
 ### Worker auto-updates
 
@@ -98,10 +102,10 @@ To participate, run the worker with `--update-adapter /absolute/path/to/executab
 
 ### Model Server Nodes
 
-In **Machines → Add Model Server**, choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `FOREMAN_NODE_TOKEN` already set, an example is
+In **Machines → Add Model Server**, choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
 
 ```sh
-blasto model-server --control-plane https://core.example.org \
+blasto-node model-server --control-plane https://core.example.org \
   --node-id gpu-1 --backend ollama --endpoint-url https://gpu.example.org \
   --probe-url http://127.0.0.1:11434 --max-concurrency 2 --labels gpu
 ```
@@ -193,7 +197,13 @@ Cloudflare uses one shared Durable Object named `default`. Existing default data
 
 ### Browser sign-in
 
-Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without FOREMAN_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `FOREMAN_PUBLIC_URL` to the external HTTPS origin.
+On upgrades, Core and Blasto Node read the new environment variables first. Existing
+`FOREMAN_*` and `AGENT_FOREMAN_*` settings still work. Keep the same encryption key
+when moving from `FOREMAN_SECRET_KEY` to `CORE_SECRET_KEY`. For worker registration
+and watch sync, `BLASTO_NODE_TOKEN` replaces `FOREMAN_NODE_TOKEN` and `AGENT_FOREMAN_TOKEN`.
+Use `CORE_PROVIDERS` to select the providers a worker advertises.
+
+Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without CORE_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
 
 Need an invite? Use the setup form or [join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
 
@@ -235,10 +245,10 @@ Core owners and admins have full access to every project. Members and viewers se
 Modes are `optional`, `required` and `required_for_roles`. If `required_methods` is set, a user needs any one of those methods. A blocked request returns 403 with an `mfa` object that says whether to enroll or verify.
 
 - `POST /api/users/<id>/mfa/challenge` with `{"purpose": "enroll", "type": "totp"}` starts setup. Finish with `POST /api/users/<id>/mfa` and `challenge_id` plus `code` or `credential`.
-- `POST /api/users/<id>/mfa/verify` accepts a `code`, or a `credential` for a `{"purpose": "verify"}` challenge. It returns an `mfa_token` valid for 12 hours. Send it as `X-Foreman-MFA`. The dashboard uses a cookie. Five failures in a row lock the user's 2FA for five minutes.
+- `POST /api/users/<id>/mfa/verify` accepts a `code`, or a `credential` for a `{"purpose": "verify"}` challenge. It returns an `mfa_token` valid for 12 hours. Send it as `X-Blasto-MFA`. Core still accepts `X-Foreman-MFA`. Browsers use `blasto_core` and `blasto_core_mfa` cookies. Existing `foreman` and `foreman_mfa` cookies remain valid. Five failures in a row lock the user's 2FA for five minutes.
 - `GET /api/users/<id>/mfa` lists methods. `PATCH` and `DELETE /api/users/<id>/mfa/<method_id>` rename and remove them.
 
-Security keys and passkeys need HTTPS or `localhost`, not an IP address, and belong to the hostname where they were added. `FOREMAN_API_TOKEN` and the owner's API token are exempt from 2FA so that automation keeps working and a locked-out owner can recover, for example by setting the policy back to `optional`. Protect them accordingly.
+Security keys and passkeys need HTTPS or `localhost`, not an IP address, and belong to the hostname where they were added. `CORE_API_TOKEN` and the owner's API token are exempt from 2FA so that automation keeps working and a locked-out owner can recover, for example by setting the policy back to `optional`. Protect them accordingly.
 
 ### Connections & Secrets
 
@@ -248,9 +258,9 @@ Open **Settings → Connections & Secrets** as an administrator. **Add Connectio
 
 The UI starts with the current project. You can list several project IDs or enter `*` to include every current and future project. Workers select the default account for each provider if it is in scope, otherwise the first eligible account. Custom secrets are selected by variable name. Changing a default or deleting a credential affects future fetches. Already-running agents may still have their original credentials.
 
-**Local storage** - Set `FOREMAN_API_TOKEN` to enable local administration. Blasto Core writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `FOREMAN_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
+**Local storage** - Set `CORE_API_TOKEN` to enable local administration. Blasto Core writes `<state_dir>/secrets.json` atomically with mode `0600`. For authenticated encryption, supply the same high-entropy `CORE_SECRET_KEY` to the dashboard and local queue processes. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Keep it separately from the state directory and back it up securely. With no key, the file is plaintext. If enabling encryption on an existing store, save an edit to rewrite it. Losing the key prevents reading an encrypted store. Cloudflare persists the store in the Durable Object.
 
-**OAuth** - API Key / Token works without a callback. For providers that support OAuth, set `FOREMAN_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `FOREMAN_OAUTH_<PROVIDER>_CLIENT_ID` and `FOREMAN_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
+**OAuth** - API Key / Token works without a callback. For providers that support OAuth, set `BLASTO_PUBLIC_URL` to the stable HTTPS origin (Cloudflare defaults to the Worker origin), register `/api/connections/oauth/<provider>/callback` there, and set `BLASTO_OAUTH_<PROVIDER>_CLIENT_ID` and `BLASTO_OAUTH_<PROVIDER>_CLIENT_SECRET` using the uppercase provider ID. For GitHub, the fallback is `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` or the app created during setup. The app must allow the connection callback and have the required repository permissions. The automatic sign-in app starts with no repository permissions. Use a separate connection client or PAT if needed. Reconnect when an OAuth access token expires. On Cloudflare the callback page submits a same-origin POST so all GETs remain read-only.
 
 **API** - Authenticate with an administrator bearer token or session. `GET /api/connections/catalog` lists providers, field names, setup hints and OAuth availability. `GET /api/connections` and `GET /api/secrets` expose the same masked entries. For example, send either JSON body to `POST /api/connections`.
 
@@ -341,9 +351,15 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
-Run `agent-foreman init` inside a Git repository with at least one commit. Review
-`tasks.json`, then try `agent-foreman plan` and `agent-foreman run --execute`.
-The CLI looks for `queue.json` first for compatibility, then `agent-foreman.json`.
+Use the `blasto-node` command from the compiled Blasto packages. The licensed Blasto Docker image includes it.
+The `blasto` and `agent-foreman` commands remain aliases. Existing Python scripts
+can still import `agent_foreman` or run `python -m agent_foreman`.
+
+Run `blasto-node init` inside a Git repository with at least one commit. Review
+`tasks.json`, then try `blasto-node plan` and `blasto-node run --execute`.
+Blasto Node checks `queue.json`, `blasto-node.json`, then `agent-foreman.json`.
+It stores state under `.blasto-node/` in the target repository. If only
+`.agent-foreman/` exists, it continues using that directory.
 Use `-c` to select a file explicitly. Local queues need no deployment or Blasto Core token.
 
 | Command | Standalone | With the control plane |
@@ -364,8 +380,8 @@ Use `-c` to select a file explicitly. Local queues need no deployment or Blasto 
 
 Every config-taking command accepts `--control-plane URL` to override
 `control_plane.url`. Without a configured section the project is `default` and
-the token comes from `AGENT_FOREMAN_TOKEN`. For example, run
-`agent-foreman watch --execute --control-plane https://blasto.example.org`.
+the token comes from `BLASTO_NODE_TOKEN`. For example, run
+`blasto-node watch --execute --control-plane https://blasto.example.org`.
 Dry runs and read-only inspections stay local. Heartbeat failures log a warning and
 back off while local execution continues. Use `worker` for queues owned by the
 control plane. Standalone mode still needs access to any remote providers, sources,
@@ -373,38 +389,35 @@ or GitHub operations you choose.
 
 ## Quickstart
 
-Install from a checkout, along with whichever agent CLIs you want to use, logged in:
-
-```sh
-pip install .
-```
+Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer) or use the
+compiled Blasto packages. Install and log in to whichever agent CLIs you want to use.
 
 From the repository you want to change, with a `queue.json` and `tasks.json` (copy the
 [examples](examples)):
 
 ```sh
-agent-foreman providers                 # which CLIs are installed?
-agent-foreman plan                      # preview routing
-agent-foreman run                       # same preview; nothing runs without --execute
-agent-foreman run --execute --limit 1   # run one task
-agent-foreman status
-git apply .agent-foreman/jobs/BLASTO-001/change.patch
+blasto-node providers                 # which CLIs are installed?
+blasto-node plan                      # preview routing
+blasto-node run                       # same preview; nothing runs without --execute
+blasto-node run --execute --limit 1   # run one task
+blasto-node status
+git apply .blasto-node/jobs/BLASTO-001/change.patch
 ```
 
 Use `--config`, `--tasks` and `--repo` for other locations, and `--jobs` and `--timeout`
 (seconds per attempt) to override the config for one run. `run` exits with 0 if every
 task it ran reached `review`, 1 if any did not, and 2 on configuration errors.
 
-The task list can also be given as an argument (`agent-foreman plan other.json`) or as `tasks`
+The task list can also be given as an argument (`blasto-node plan other.json`) or as `tasks`
 in the config. The command line wins; without either, it is `tasks.json`.
 
 ## From rough notes to work
 
 ```sh
-agent-foreman plan-specs specs/                     # preview the prompt
-agent-foreman plan-specs specs/ --out tasks.json --execute
-agent-foreman plan tasks.json
-agent-foreman coordinate tasks.json --execute
+blasto-node plan-specs specs/                     # preview the prompt
+blasto-node plan-specs specs/ --out tasks.json --execute
+blasto-node plan tasks.json
+blasto-node coordinate tasks.json --execute
 ```
 
 Use a Markdown file, a directory of nested Markdown files, or a public or private
@@ -442,7 +455,7 @@ a decision. A reviewer can use the same protocol.
 Alternatively print a single JSON line with that object under `needs_human`. The job
 enters `needs_human` and releases its provider slot. Other jobs continue. An optional
 `human_notify_command` receives the question object and `task_id` as JSON on stdin.
-Reply through either dashboard or run `agent-foreman answer export-plan "CSV"`.
+Reply through either dashboard or run `blasto-node answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
 
@@ -452,10 +465,10 @@ Select a task in either dashboard and use its buttons, or use the command line f
 queues. The commands work while `watch` or `run` is active in another terminal.
 
 ```sh
-agent-foreman pause BLASTO-001
-agent-foreman resume BLASTO-001
-agent-foreman stop BLASTO-001
-agent-foreman delete BLASTO-001
+blasto-node pause BLASTO-001
+blasto-node resume BLASTO-001
+blasto-node stop BLASTO-001
+blasto-node delete BLASTO-001
 ```
 
 | Action | Applies to | Effect |
@@ -472,14 +485,14 @@ agent-foreman delete BLASTO-001
 - A deleted local task leaves a small `job.json` marker so that a task list which still
   contains it does not run it again. Edit the prompt or remove the job directory to run it.
   Tasks already produced by a deleted plan keep running. Deleting does not close a PR.
-- A local task can be controlled once it has a job record, as listed by `agent-foreman status`.
+- A local task can be controlled once it has a job record, as listed by `blasto-node status`.
 - With legacy watch sync, actions reach the worker on its next heartbeat. Update the
   worker first: older versions ignore them.
 
 ### Add instructions to a queued task
 
 While a task is `waiting`, select it in either dashboard and use **Append to task**, or run
-`agent-foreman append export-plan "Also cover Excel files."`. You can append several times.
+`blasto-node append export-plan "Also cover Excel files."`. You can append several times.
 The agent, and the coordinator's reviewer, get the additions after the original prompt, which
 itself stays unchanged. Once a task has started, appending is refused (HTTP 409).
 
@@ -491,9 +504,9 @@ Upgrade workers along with the control plane, because older ones ignore appended
 ## Coordinator
 
 ```sh
-agent-foreman coordinate                     # preview pending work
-agent-foreman coordinate --execute           # one pass
-agent-foreman watch --coordinate --execute   # continue through later CI and review updates
+blasto-node coordinate                     # preview pending work
+blasto-node coordinate --execute           # one pass
+blasto-node watch --coordinate --execute   # continue through later CI and review updates
 ```
 
 The pipeline runs plan → work → review/test → PR → CI/fix → merge/publish.
@@ -525,7 +538,7 @@ Add this section to a config with a configured `claude` provider.
   trigger a fix job on the PR head when enabled. Fixes go through the same gates before
   pushing to the same branch. Treat review text as untrusted agent input.
 - The coordinator links each bundled task and pushed fix to its PR automatically.
-  Both dashboards and `agent-foreman status` show the link and merge status.
+  Both dashboards and `blasto-node status` show the link and merge status.
   Run another coordinator pass or use `watch --coordinate --execute` to pick up a
   merge or closure on GitHub.
 - **Automatic merging defaults to off.** With `--execute` and `auto_merge`, merging
@@ -537,10 +550,10 @@ Add this section to a config with a configured `claude` provider.
 ## Dashboards and execution workers
 
 ```sh
-agent-foreman ui -c queue.json --host 127.0.0.1 --port 8765
+blasto-node ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
-Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
+Point core-safety at `http://127.0.0.1:8765` and open the dashboard through the gateway at `http://127.0.0.1:8787`. Run the queue in a separate
 terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
@@ -558,10 +571,26 @@ probe. Save repeats the test before activating the configuration. Use the
 control plane's environment or Worker secrets for credentials. Enter only
 variable names in fields ending in `_env`.
 
+The [Blasto stack installer](https://github.com/blastoinc/stack-installer) sets up the
+database for you. The rest of this section is for operators who configure Core
+themselves.
+
+Setup offers two standard databases. Set `BLASTO_DATABASE` or choose one in
+**Setup Walkthrough**. A configuration saved in the dashboard takes priority.
+Without either, Core keeps its built-in store.
+
+| Choice | Saved config | Worker | Self-hosted |
+| --- | --- | --- | --- |
+| `hyperdrive_mysql` (recommended) | `{"database":"hyperdrive","dialect":"mysql"}` | `HYPERDRIVE` binding | `MYSQL_URL` |
+| `d1` | `{"database":"d1"}` | `DB` binding | `CF_ACCOUNT_ID`, `D1_DATABASE_ID`, `CF_API_TOKEN` |
+
+We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
+fine for many deployments. Both work with the default Worker entry.
+
 The default `durable_object` stores state in the Worker’s Durable Object or the
 standalone fleet file. The `local` object fallback uses Durable Object storage
-or the standalone control plane’s objects directory. For external adapters on
-standalone, install `pip install '.[storage]'`.
+or the standalone control plane’s objects directory. External adapters on
+standalone need the `storage` extra. The Docker image does not include it.
 
 Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
 Uncomment the bindings you use and substitute your resource IDs.
@@ -569,20 +598,30 @@ Uncomment the bindings you use and substitute your resource IDs.
 ```jsonc
 // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
 // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
-// "compatibility_flags": ["nodejs_compat"],
+// "vars": {"BLASTO_DATABASE": "hyperdrive_mysql"},
 // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
 ```
 
 * **D1** - From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
   Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
-* **Hyperdrive** - Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
-  and run `npm install --prefix hyperdrive` from `cloudflare/`. Select
-  `postgres` or `mysql` to match the binding. Standalone reads `HYPERDRIVE_URL`
-  with a SQLAlchemy URL using `postgresql+psycopg://` or `mysql+pymysql://`.
-  Test creates missing tables. External databases hold checkpoint records and
-  fleet and health snapshots. The control plane retains lease coordination,
-  settings and latest pointers. Keep it and previous backends available when
-  changing configuration so existing checkpoints remain readable.
+* **Hyperdrive with MySQL** - From `cloudflare/`, run
+  `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`
+  and add the returned ID. Disabled caching lets Core read a checkpoint right
+  after saving it. If you maintain your own `wrangler.jsonc`, add the
+  `nodejs_compat` compatibility flag before upgrading, whichever database you use.
+* **Self-hosted MySQL** - Hyperdrive runs only on Cloudflare, so the standalone
+  server connects directly. Set
+  `MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core`. The Docker image includes
+  the driver. `HYPERDRIVE_URL` still works and takes priority.
+* **Hyperdrive with PostgreSQL** - Existing setups keep working. Standalone reads
+  `HYPERDRIVE_URL` with a `postgresql+psycopg://` URL and the `storage` extra.
+* **Existing Hyperdrive deployments** - `main` can stay on `hyperdrive/index.js`
+  or return to `src/index.ts`. Both load the same Worker.
+
+Test creates missing tables. External databases hold checkpoint records and
+fleet and health snapshots. The control plane retains lease coordination,
+settings and latest pointers. Keep it and previous backends available when
+changing configuration so existing checkpoints remain readable.
 
 All remote object stores accept an optional slash-separated `prefix`.
 
@@ -596,7 +635,8 @@ All remote object stores accept an optional slash-separated `prefix`.
 #### API for core clients
 
 Public `GET /api/capabilities` reports `service: "core"`, `api_version` and
-`capabilities`. Clients can check `db_backends`, `object_backends`,
+`capabilities`. Clients can check `db_backends`, `database_options`,
+`recommended_database`, `object_backends`,
 `health_recovery`, `storage_policy` and `state_sync` before using these routes.
 Use owner authentication for administration. Success responses retain their
 top-level fields and include `ok: true`. Check HTTP status and `error` on failure.
@@ -638,7 +678,7 @@ and the most recent 2,000 legacy events.
 1. Use the deploy button or run `npm install`, `npm run check` and `npm run deploy`
    in `cloudflare/`. Use `npm run dev` for local development. The optional manual
    GitHub workflow uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
-2. For legacy watch sync, set `AGENT_FOREMAN_TOKEN` on the execution worker to the generated API token or the control plane's `FOREMAN_API_TOKEN`. Keep secrets out of configs and logs.
+2. For legacy watch sync, set `BLASTO_NODE_TOKEN` on the execution worker to the generated API token or the control plane's `CORE_API_TOKEN`. Keep secrets out of configs and logs.
 3. Add this section to the execution worker's config and run `watch --execute`.
 
 ```json
@@ -646,7 +686,7 @@ and the most recent 2,000 legacy events.
   "url": "https://blasto.example.org",
   "project": "demo",
   "worker": "build-1",
-  "token_env": "AGENT_FOREMAN_TOKEN"
+  "token_env": "BLASTO_NODE_TOKEN"
 }
 ```
 
@@ -677,9 +717,9 @@ renewal, and migration from shared-secret licenses.
 See [Blasto component updates and recovery](docs/component-updates.md) for coordinated rollouts, migration checks and backup adapters.
 
 ```sh
-agent-foreman update --check
-agent-foreman update --dry-run
-agent-foreman update --repo blastoinc/core --ref main
+blasto-node update --check
+blasto-node update --dry-run
+blasto-node update --repo blastoinc/core --ref main
 ```
 
 The updater compares the installed version to the GitHub ref's package version and
@@ -699,17 +739,17 @@ are not updated.
 **Python.** A Git checkout runs `git pull --ff-only` on its current branch. Other installations
 use pip to install the release tag. The dashboard restarts with the same arguments and process ID
 once the new version loads. If anything fails, the running version stays up and details go to the
-server log. Set `FOREMAN_API_TOKEN` or browser login to enable the button.
+server log. Set `CORE_API_TOKEN` or browser login to enable the button.
 
 **Cloudflare.** Choose one method and store its values with `npx wrangler secret put NAME`, so
 that deployments keep them:
 
 | Name | Value |
 | --- | --- |
-| `FOREMAN_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
-| `FOREMAN_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
-| `FOREMAN_UPDATE_REF` | Branch to deploy (default `main`) |
-| `FOREMAN_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `FOREMAN_UPDATE_REPO` is not set |
+| `CORE_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
+| `CORE_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
+| `CORE_UPDATE_REF` | Branch to deploy (default `main`) |
+| `CORE_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `CORE_UPDATE_REPO` is not set |
 
 The workflow method uses the GitHub token connected in Settings, which needs write access to
 Actions in that repository. A deploy hook reports success once the new version is running, and
@@ -828,7 +868,7 @@ person controls it. Watch sessions and take control under **Machines**.
   Its `view_token` lets someone watch that session for five minutes without signing in.
 
 The built-in driver only simulates pages. To control a real browser, implement `BrowserDriver` in
-`agent_foreman/browser.py` and pass it to `server(browser_driver=...)`, or in `cloudflare/src/browser.ts`.
+`blasto_node/browser.py` and pass it to `server(browser_driver=...)`, or in `cloudflare/src/browser.ts`.
 
 ## Tasks and configs from URLs
 
@@ -836,8 +876,8 @@ The built-in driver only simulates pages. To control a real browser, implement `
 file pages are converted to their raw URL, so you can paste either one:
 
 ```sh
-agent-foreman plan -t https://github.com/OWNER/REPO/blob/main/tasks.json
-agent-foreman watch -c examples/blasto-codex-only.json \
+blasto-node plan -t https://github.com/OWNER/REPO/blob/main/tasks.json
+blasto-node watch -c examples/blasto-codex-only.json \
   -t https://github.com/OWNER/REPO/blob/main/tasks.json
 ```
 
@@ -857,10 +897,10 @@ Prompts are instructions for agents running as you: only use URLs whose content 
 ## Continuous mode
 
 ```sh
-agent-foreman watch             # preview what it would launch, then exit
-agent-foreman watch --execute   # keep running; same as: agent-foreman run --continuous --execute
-nohup agent-foreman watch --execute --pid-file daemon.pid --log-file daemon.log &
-touch .agent-foreman/STOP       # stop it
+blasto-node watch             # preview what it would launch, then exit
+blasto-node watch --execute   # keep running; same as: blasto-node run --continuous --execute
+nohup blasto-node watch --execute --pid-file daemon.pid --log-file daemon.log &
+touch .blasto-node/STOP       # stop it
 ```
 
 `watch` launches a pending task whenever a slot frees up, within `max_jobs`, `max_concurrency`
@@ -1048,11 +1088,11 @@ model `default` means that the CLI chooses.
 
 **Quota gate.** `quota_gate` is a shell string or argument list run before each attempt, for
 example to hold back a usage reserve. Exit code 0 allows the provider; anything else skips it
-for that task. The command receives `AGENT_FOREMAN_PROVIDER`, `AGENT_FOREMAN_MODEL`,
-`AGENT_FOREMAN_TASK_ID` and `AGENT_FOREMAN_STREAM`. From Python, pass a callable:
+for that task. The command receives `BLASTO_NODE_PROVIDER`, `BLASTO_NODE_MODEL`,
+`BLASTO_NODE_TASK_ID` and `BLASTO_NODE_STREAM`. The same values are also exported under the old `AGENT_FOREMAN_*` names. From Python, pass a callable:
 
 ```python
-from agent_foreman import QueueRunner, load_config, load_tasks
+from blasto_node import QueueRunner, load_config, load_tasks
 
 runner = QueueRunner(
     load_config("queue.json"),
@@ -1088,7 +1128,7 @@ Agents run with your user's permissions. A worktree isolates changes, but it is 
 ### Fallback providers and spending controls
 
 Try [the free fallback example](examples/fallback-free-providers.json) with
-`agent-foreman plan -c examples/fallback-free-providers.json`. Codex and Claude
+`blasto-node plan -c examples/fallback-free-providers.json`. Codex and Claude
 share the primary pool. On failure, the remaining primary gets a chance before
 OpenRouter Free, Gemini CLI and local Ollama. Missing executables, missing API
 credentials and failed requests can all trigger failover. Each attempt gets a
@@ -1146,7 +1186,7 @@ Git metadata and symlink targets are rejected. Research replies become
 ## Examples
 
 [Generic multi-provider routing](examples/multi-provider.json) balances Claude, Codex
-and Grok. [The autonomous example](examples/blasto-foreman.json) uses a public GitHub
+and Grok. [The autonomous example](examples/blasto-node.json) uses a public GitHub
 task source, 12 Codex slots and three equal stream caps. **It enables automatic PRs
 and merging** when coordination executes. Review the target and source first.
 
@@ -1155,7 +1195,7 @@ Claude and Codex, sends SPEC to Claude first, and alternates AI between Codex an
 with a fallback chain:
 
 ```sh
-agent-foreman plan -c examples/blasto-queue.json -t examples/blasto-tasks.json
+blasto-node plan -c examples/blasto-queue.json -t examples/blasto-tasks.json
 ```
 
 [`examples/blasto-codex-only.json`](examples/blasto-codex-only.json) is a drop-in replacement that
@@ -1163,7 +1203,7 @@ sends everything to one Codex model on your subscription, with up to 12 agents a
 4 each for BLASTO, SPEC and AI:
 
 ```sh
-agent-foreman watch -c examples/blasto-codex-only.json -t examples/blasto-tasks.json --execute
+blasto-node watch -c examples/blasto-codex-only.json -t examples/blasto-tasks.json --execute
 ```
 
 Both also work with a [task list on GitHub](#tasks-and-configs-from-urls): pass its URL to `-t`.
@@ -1180,7 +1220,7 @@ For more control, subclass `CodingProvider` and set `"type": "my_package.agents:
 The module must be importable, for example through `PYTHONPATH`.
 
 ```python
-from agent_foreman import CodingProvider
+from blasto_node import CodingProvider
 
 class MyProvider(CodingProvider):
     api_key_vars = ("MY_AGENT_API_KEY",)  # dropped when included_only is true

@@ -10,11 +10,11 @@ import test_fleet
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman.auto import infer_provider, model_catalog
-from agent_foreman.fleet import Worker, smart_routing, task_from
-from agent_foreman.models import QueueConfig, Task
-from agent_foreman.router import TaskRouter
-from agent_foreman.ui import server
+from blasto_node.auto import infer_provider, model_catalog
+from blasto_node.fleet import Worker, smart_routing, task_from
+from blasto_node.models import QueueConfig, Task
+from blasto_node.router import TaskRouter
+from blasto_node.ui import server
 
 PROVIDERS = {"claude": {"model": "own"}, "codex": {}}
 MIXED = {"type": "openrouter", "model": "base:free",

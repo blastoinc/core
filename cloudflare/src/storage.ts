@@ -1,4 +1,5 @@
 import { metadata } from "./contract"
+import { querySQL } from "./hyperdrive"
 import type { Env } from "./index"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 
@@ -210,8 +211,8 @@ export class Storage {
       const statement = this.env.DB.prepare(sql)
       return (await (params.length ? statement.bind(...params) : statement).all<{ data: string }>()).results
     }
-    if (!this.env.HYPERDRIVE || !this.env.querySQL) throw Error("missing Hyperdrive driver")
-    return this.env.querySQL(this.env.HYPERDRIVE, this.config.dialect ?? "postgres", sql, params)
+    if (!this.env.HYPERDRIVE) throw Error("missing HYPERDRIVE")
+    return (this.env.querySQL ?? querySQL)(this.env.HYPERDRIVE, this.config.dialect ?? "postgres", sql, params)
   }
 
   async save(table: "state" | "checkpoints" | "health", id: string, value: unknown) {

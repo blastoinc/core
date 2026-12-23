@@ -6,6 +6,7 @@ import test from "node:test"
 // is the very first request or follows a buffered heartbeat.
 const wrangler = createRequire(import.meta.resolve("wrangler"))
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
   stdin: { resolveDir: import.meta.dirname + "/..", contents: `
@@ -28,20 +29,20 @@ const script = buildSync({
       }
     }
   ` },
-  bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+  bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 
 function worker(t, bindings = {}, outboundService = () => Response.error()) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01", outboundService,
-    bindings: { BLASTO_INVITE_CODES: "TEST", FOREMAN_API_TOKEN: "admin", ...bindings },
-    durableObjects: { FOREMAN_STATE: { className: "CheckedState", useSQLite: true } },
+    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", ...bindings },
+    durableObjects: { CORE_STATE: { className: "CheckedState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   return async (path, data, { token = "admin", status = 200, method = data ? "POST" : "GET", cookie = "" } = {}) => {
-    const response = await mf.dispatchFetch("https://foreman.test" + path, {
+    const response = await mf.dispatchFetch("https://core.test" + path, {
       method, body: data && JSON.stringify(data), redirect: "manual",
-      headers: { Authorization: "Bearer " + token, Cookie: cookie, Origin: "https://foreman.test" },
+      headers: { Authorization: "Bearer " + token, Cookie: cookie, Origin: "https://core.test" },
     })
     assert.equal(response.status, status, path)
     return response
@@ -162,7 +163,7 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   const loginPath = "/auth/github/callback?code=abc&state=" + loginState
   await request(loginPath, undefined, { cookie: loginCookie })
   const done = await request(loginPath, {}, { cookie: loginCookie, token: "", status: 302 })
-  assert.match(done.headers.get("set-cookie"), /foreman=/)
+  assert.match(done.headers.get("set-cookie"), /blasto_core=/)
   const { connections } = await (await request("/api/connections")).json()
   assert.deepEqual(connections.map(c => c.auth_mode), ["oauth", "api_key"])
 })

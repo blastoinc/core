@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 from test_runner import RepoTestCase, agent
 
-from agent_foreman import CoordinatorConfig, Daemon, JobRecord, Task
-from agent_foreman.cli import main
-from agent_foreman.coordinator import Coordinator
+from blasto_node import CoordinatorConfig, Daemon, JobRecord, Task
+from blasto_node.cli import main
+from blasto_node.coordinator import Coordinator
 
 EDIT = "open('app','w').write('new')"
 
