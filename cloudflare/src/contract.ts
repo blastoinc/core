@@ -10,6 +10,7 @@ export const databaseOptions = {
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,
   capabilities: {
+    schedules: true, schedules_api_version: "v1",
     trust_guardrails: trust.capabilities,
     db_backends: ["durable_object", "d1", "hyperdrive"],
     database_options: ["hyperdrive_mysql", "d1"], recommended_database: "hyperdrive_mysql",

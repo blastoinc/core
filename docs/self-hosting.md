@@ -120,6 +120,20 @@ applications and TLS ingress for the same hosts. Run workers with scoped
 tokens and persistent checkouts. Use HTTPS between pods. Only a sidecar
 sharing Core's loopback can use the local worker HTTP configuration.
 
+## Scheduled tasks
+
+Open **Schedules** in Blasto Core to save a task for the current project.
+The Python server checks for due tasks every five seconds while running.
+Keep the server running and its state directory persistent. Daily schedules
+use the system IANA time zone database. The Core image includes `tzdata`.
+Cloudflare uses the existing Durable Object alarm. Neither deployment needs
+a separate cron service.
+
+Missed runs coalesce into one attempt on the next check. Core skips missing
+local times during spring clock changes and runs once at the first occurrence
+of a repeated time. See the [schedules API](../spec/schedules.blasto.json)
+for trigger formats and history.
+
 ## Cloudflare Workers
 
 Deploy the Worker with its Durable Object binding and migrations. Configure

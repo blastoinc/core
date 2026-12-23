@@ -76,6 +76,8 @@ def _needs(method, path, pid):
     read = method == "GET"
     tasks = ("tasks:read", "project:read") if read else ("tasks:write", "project:write")
     match path.split("/")[2:]:
+        case ["v1", "schedules", *_]:
+            return pid, tasks[:1]  # Check each stored project inside the schedule route.
         case ["trust", *_]:
             return pid, ("fleet:manage",)
         case ["rbac", _] | ["auth", "me"]:

@@ -41,7 +41,7 @@ from .human import now as timestamp
 from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_backend
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import environment, remote_desktop, trust
+from . import environment, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
@@ -50,7 +50,7 @@ from .models import (
 from .toolchains import advertisement, discover_toolchains, matches, registry
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr
-from .rbac import has_permission
+from .rbac import Refused, has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 from .system_context import BASE, failure, record_job
@@ -723,7 +723,37 @@ class Fleet:
         if not (self.root / ".gitignore").exists():
             (self.root / ".gitignore").write_text("*\n")
 
-    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None, surface=""):
+    def tick_schedules(self, licensed=None):
+        """Check a cheap snapshot first, then recheck due times under the fleet lock."""
+        path = self.root / "fleet.json"
+        if not path.exists():
+            return []
+        records = json.loads(path.read_text()).get("schedules", {})
+        now = schedules.stamp(time.time())
+        if not any(r["next_run_at"] and r["next_run_at"] <= now for r in records.values()):
+            return []
+        if licensed is None:
+            from .licensing import LicenseManager
+            valid = LicenseManager(self.root).status(periodic=True)["valid"]
+        else:
+            valid = licensed()
+        return self.handle("POST", schedules.BASE, {}, "", "", _tick=valid)
+
+    def _submit_schedule(self, state, store, record, body):
+        uid = record["owner_user_id"]
+        users = access.users_of(state)
+        user = users.get(uid)
+        trust.require((user or {}).get("created_at") == record["owner_created_at"], "forbidden")
+        # Delegated tenants may have no local login. Never retain a bearer or session.
+        principal = access.Caller(user or users["owner"], "service")
+        try:
+            self.dispatch(state, store, "POST", "/api/tasks/submit", body, "", "", user_id=uid,
+                          scheduled=principal)
+        except (Refused, Denied, Conflict):
+            raise trust.Reject("forbidden") from None
+
+    def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
+               lang=None, surface="", *, _tick=None):
         path = self.root / "fleet.json"
         # Help reads an atomic snapshot and never loads the fleet credential store.
         if url.partition("?")[0] in ("/api/help/docs", "/api/help/ask"):
@@ -748,8 +778,17 @@ class Fleet:
             if store.app or (state.get("owner") or {}).get("github"):
                 state["gh_app"] = store.app or state["owner"]["github"]
             try:
-                result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
-                                       origin, mfa, user_id, lang, surface)
+                if _tick is not None:
+                    def submit(record, body):
+                        trust.require(_tick, "license_suspended")
+                        self._submit_schedule(state, store, record, body)
+
+                    now = time.time()
+                    result = [run for record in state.get("schedules", {}).values()
+                              if (run := schedules.fire(state, record, now, False, submit))]
+                else:
+                    result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
+                                           origin, mfa, user_id, lang, surface)
             except trust.Reject as error:
                 result = error.response(user_language(state, store.request_user_id) or lang)
 
@@ -770,14 +809,16 @@ class Fleet:
             if before != after:
                 if state.get("storage", {}).get("database", "durable_object") != "durable_object":
                     storage = Storage(self.root, state["storage"])
-                    storage.save("state", "fleet", {k: state.get(k) for k in ("projects", "queues", "checkpoints")})
+                    keys = ("projects", "queues", "checkpoints", "schedules", "schedule_runs")
+                    storage.save("state", "fleet", {k: state.get(k) for k in keys})
                     storage.save("health", "fleet", dict(nodes=state["nodes"], events=state.get("recoveries", [])))
                 self._write_state(path, after)
         from .email_service import deliver
         deliver(messages)
         return result() if callable(result) else result
 
-    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="", lang=None, surface=""):
+    def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
+                 user_id="", lang=None, surface="", *, scheduled=None):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -804,14 +845,14 @@ class Fleet:
             path = "/auth/setup"
         context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
-            if path.startswith("/api/trust/"):
+            if path.startswith(("/api/trust/", schedules.BASE)):
                 raise trust.Reject("forbidden")
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
-        caller = None if path.startswith("/auth/") else (access.identify(s, auth, bearer, signed) or local)
+        caller = None if path.startswith("/auth/") else (scheduled or access.identify(s, auth, bearer, signed) or local)
         current = current_user(caller, user_id)
         if store is not None:
             store.request_user_id = current
@@ -867,7 +908,7 @@ class Fleet:
                 raise trust.Reject("paused")
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
-        if path.startswith("/api/trust/") and not caller:
+        if path.startswith(("/api/trust/", schedules.BASE)) and not caller:
             return 401, dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", lang)), ""
         if path in ("/api/help/docs", "/api/help/ask"):
             from . import help_docs
@@ -1067,6 +1108,12 @@ class Fleet:
             if result is not None:
                 return result
         projects, queues = s["projects"], s["queues"]
+        if path == schedules.BASE or path.startswith(schedules.BASE + "/"):
+            if source == "carplay" and method != "GET":
+                raise trust.Reject("carplay_forbidden")
+            return schedules.route(s, caller, current, method, path, params,
+                                   scrub(redact(data, store.values(current))), now,
+                                   functools.partial(self._submit_schedule, s, store))
         if path.startswith("/api/storage/"):
             from .control_plane import storage_request
             return storage_request(s, self.root, method, path, data)

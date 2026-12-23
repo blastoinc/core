@@ -11,7 +11,7 @@ FROM node:22-bookworm-slim AS cli
 RUN npm install --global --prefix /opt/cli @anthropic-ai/claude-code @openai/codex @google/gemini-cli
 
 FROM python:3.12-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && \
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates tzdata && \
     rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blasto && mkdir /data && chown blasto /data
 COPY --from=build /opt/blasto/ /usr/local/
 USER blasto

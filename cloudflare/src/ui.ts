@@ -129,7 +129,7 @@ button:disabled{opacity:.55;cursor:default}
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected">[[workers]]</button><button>[[needs_your_input]] <span class="badge" id="badge">0</span></button>
-<button>[[ready_for_review]] <span class="badge" id="reviewBadge">0</span></button><button>[[ai_usage_load]]</button><button>[[machines]]</button><button>[[settings]]</button></nav>
+<button>[[ready_for_review]] <span class="badge" id="reviewBadge">0</span></button><button>[[ai_usage_load]]</button><button>[[machines]]</button><button>[[settings]]</button><button>[[schedules]]</button></nav>
 <div>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
@@ -141,6 +141,7 @@ button:disabled{opacity:.55;cursor:default}
 <a href="/security">[[verify_email_manage_sign_in]]</a>
 <p>[[sso_guide]]</p>
 <p>[[trust_walkthrough]]</p>
+<p>[[schedule_guide]]</p>
 <button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
@@ -158,6 +159,21 @@ button:disabled{opacity:.55;cursor:default}
 <span class="row" id="workPick"><select id="taskProvider" aria-label="[[provider]]"></select>
 <input id="taskModel" aria-label="[[model]]" list="taskModels" disabled><datalist id="taskModels"></datalist></span><small id="target">[[current_checkout]]</small><button id="send" class="primary" disabled>[[queue_work]]</button>
 <span id="queueStatus" role="status"></span></div></article></section>
+<section id="schedules" hidden>
+<article><div class="row"><h2>[[schedules]]</h2><button class="primary" id="scheduleNew">[[schedule_new]]</button></div>
+<form id="scheduleForm" hidden>
+<div class="row"><label>[[name]] <input id="scheduleName" required></label><small id="scheduleProject"></small></div>
+<label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
+<div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
+<option value="interval">[[schedule_interval]]</option><option value="daily">[[schedule_daily]]</option>
+<option value="event">[[schedule_event]]</option></select></label>
+<label id="scheduleInterval">[[schedule_seconds]] <input type="number" min="60" step="any" id="scheduleSeconds" required></label>
+<span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
+<label>[[schedule_zone]] <input id="scheduleZone" required></label></span>
+<label id="scheduleEvent">[[schedule_event_type]] <input id="scheduleType" required></label></div>
+<p class="row"><button class="primary" id="scheduleSave">[[save_changes]]</button>
+<button type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
+</form></article><div id="scheduleList" aria-live="polite"></div></section>
 <article id="inbox" hidden>
 <div class="row"><div class="row" id="reviewTabs" role="group" aria-label="[[review_status]]">
 <button data-view="ready" data-icon="inbox" aria-pressed="true">[[ready]] <span class="badge" id="readyCount"></span></button>
@@ -556,7 +572,7 @@ $('dismiss').onclick=()=>{localStorage.dismiss='1';$('quick').hidden=true}
 $('menu').onclick=()=>$('nav').classList.toggle('open')
 async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
-  url.searchParams.set('project',project)
+  if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
   if(r.status===401){
@@ -686,18 +702,99 @@ async function api(path,data,method=data?'POST':'GET'){
 Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
   page=i;selected='';lastJob='';$('nav').classList.remove('open')
   checked.clear();lastList='';shown=[];inspected=null
-  $('quick').hidden=i===2||i===5||!!localStorage.dismiss
+  $('quick').hidden=i===2||i>=5||!!localStorage.dismiss
   $('panes').classList.toggle('reviewing',i===2)
   $('listTitle').hidden=i===2
   $('selection').hidden=$('shortcuts').hidden=$('inbox').hidden=i!==2
   $('emptyReview').hidden=$('single').hidden=$('reviewMeta').hidden=$('reviewStatus').hidden=$('batch').hidden=true
   if(i===2){view='ready';clearFilters();$('approveAll').hidden=$('reviewNotice').hidden=true}
   for(const x of $('nav').children)x.classList.toggle('selected',x===b)
-  for(const [key,on] of Object.entries({submit:i===0,work:i<2,review:i===2,usage:i===3,machines:i===4,settings:i===5}))$(key).hidden=!on
+  for(const [key,on] of Object.entries({submit:i===0,work:i<2,review:i===2,usage:i===3,machines:i===4,settings:i===5,schedules:i===6}))$(key).hidden=!on
   $('listTitle').textContent=[t('workers'),t('needs_your_input'),t('ready_for_review')][i]||''
   if(i===5)await settings()
   await refresh()
 })
+const schedulesPath='v1/schedules'
+let editingSchedule, scheduleRequest=0, lastSchedules=''
+function scheduleFields(){
+  const kind=$('scheduleKind').value
+  $('scheduleInterval').hidden=$('scheduleSeconds').disabled=kind!=='interval'
+  $('scheduleDaily').hidden=$('scheduleTime').disabled=$('scheduleZone').disabled=kind!=='daily'
+  $('scheduleEvent').hidden=$('scheduleType').disabled=kind!=='event'
+}
+function scheduleEditor(record){
+  editingSchedule=record
+  const trigger=record?.trigger
+  $('scheduleName').value=record?.name||''
+  $('scheduleProject').textContent=t('project')+' · '+(record?.project||project)
+  $('schedulePrompt').value=record?.task.prompt||''
+  $('scheduleKind').value=trigger?.kind||'interval'
+  $('scheduleSeconds').value=trigger?.every_seconds||3600
+  $('scheduleTime').value=trigger?.time||''
+  $('scheduleZone').value=trigger?.timezone||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
+  $('scheduleType').value=trigger?.event_type||''
+  $('scheduleError').textContent=''
+  scheduleFields()
+  $('scheduleForm').hidden=false
+  $('scheduleName').focus()
+}
+$('scheduleKind').onchange=scheduleFields
+$('scheduleNew').onclick=()=>scheduleEditor()
+$('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true}
+$('scheduleForm').onsubmit=async event=>{
+  event.preventDefault()
+  const record=editingSchedule, kind=$('scheduleKind').value
+  const trigger=kind==='daily'?{kind,time:$('scheduleTime').value,timezone:$('scheduleZone').value}:
+    kind==='event'?{kind,event_type:$('scheduleType').value,filter:record?.trigger.filter}:
+    {kind,every_seconds:Number($('scheduleSeconds').value)}
+  const task={...record?.task,prompt:$('schedulePrompt').value}
+  if(!record&&repo)task.repo=repo
+  const body={name:$('scheduleName').value,task,project:record?.project||project}
+  if(!record||JSON.stringify(trigger)!==JSON.stringify(record.trigger))body.trigger=trigger
+  $('scheduleSave').disabled=true
+  try{
+    await api(schedulesPath+(record?'/'+record.id:''),body,record?'PATCH':'POST')
+    $('scheduleForm').hidden=true
+    await loadSchedules()
+  }catch(error){$('scheduleError').textContent=error.status===400?t('schedule_invalid'):error.message}
+  finally{$('scheduleSave').disabled=false}
+}
+function triggerSummary(trigger){
+  if(trigger.kind==='interval')return t('schedule_every',{count:trigger.every_seconds.toLocaleString(locale)})
+  if(trigger.kind==='event')return t('schedule_event')+' · '+trigger.event_type
+  const clock=new Intl.DateTimeFormat(locale,{timeStyle:'short',timeZone:'UTC'})
+  return [t('schedule_daily'),clock.format(new Date('2000-01-01T'+trigger.time+'Z')),trigger.timezone].join(' · ')
+}
+async function loadSchedules(){
+  const request=++scheduleRequest, {schedules}=await api(schedulesPath)
+  const snapshot=JSON.stringify(schedules)
+  if(request!==scheduleRequest||snapshot===lastSchedules)return
+  lastSchedules=snapshot
+  const list=$('scheduleList'), when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
+  list.replaceChildren()
+  if(!schedules.length)add(list,'p',t('schedule_none'))
+  const sources={core:t('blasto_core'),bots:t('schedule_bots'),vibe:t('schedule_vibe')}
+  for(const s of schedules){
+    const card=add(list,'article',''), active=s.status==='active', path=schedulesPath+'/'+s.id
+    add(card,'h3',s.name+' · '+(active?t('schedule_active'):t('paused')))
+    const source=Object.hasOwn(sources,s.source.kind)?sources[s.source.kind]:s.source.kind
+    add(card,'small',[s.project,triggerSummary(s.trigger),t('schedule_source',{source}),s.source.bot_id].filter(Boolean).join(' · '))
+    const status=!s.last_run?t('schedule_never'):s.last_run.status==='submitted'?t('schedule_submitted'):t('failed')
+    add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'—'})+' · '+t('schedule_last',{status}))
+    const row=add(card,'div','')
+    row.className='row'
+    pullAction(row,t('edit'),()=>scheduleEditor(s))
+    const action=async name=>{await api(path+'/'+name,{});await loadSchedules()}
+    pullAction(row,active?t('pause'):t('resume'),()=>action(active?'pause':'resume'))
+    pullAction(row,t('schedule_run'),()=>action('run'))
+    pullAction(row,t('delete_alt'),async()=>{
+      if(!confirm(t('schedule_delete',{name:s.name})))return
+      await api(path,{},'DELETE')
+      if(editingSchedule?.id===s.id)$('scheduleForm').hidden=true
+      await loadSchedules()
+    })
+  }
+}
 function pullAction(row,label,action){
   const button=add(row,'button',label)
   button.onclick=async()=>{
@@ -1423,6 +1520,7 @@ async function refresh(){
   reviewJobs=s.jobs.filter(j=>j.review)
   $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
   $('toggle').textContent=paused?t('start'):t('pause')
+  if(page===6)return loadSchedules()
   if(page===4){
     const updates=await api('updates/status')
     if(request!==refreshId)return

@@ -44,6 +44,8 @@ class Checkpoint(TypedDict, total=False):
 
 
 class Capabilities(TypedDict):
+    schedules: bool
+    schedules_api_version: str
     trust_guardrails: dict
     db_backends: list[Database]
     database_options: list[str]
@@ -101,6 +103,7 @@ def database_choice(config):
 
 def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        schedules=True, schedules_api_version="v1",
         trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],
         database_options=list(DATABASE_OPTIONS), recommended_database=RECOMMENDED_DATABASE,

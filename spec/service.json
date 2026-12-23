@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 10,
+  "revision": 11,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -174,6 +174,11 @@
       "id": "sso-identity-isolation",
       "severity": "must",
       "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts or move user data. Local RBAC and MFA still apply."
+    },
+    {
+      "id": "scheduled-task-admission",
+      "severity": "must",
+      "rule": "Core owns schedules and run history per spec/schedules.blasto.json. Require authenticated ownership or explicit project access and matching RBAC. Advance a due deadline atomically with ordinary task submission under the saved owner and project. Add schedule_id, schedule_run_id and source_context to scheduled jobs."
     }
   ],
   "provides": [
@@ -269,7 +274,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
         },
         {
           "method": "GET",
@@ -1748,6 +1753,88 @@
           "path": "/api/trust/breakers/{id}/reset",
           "auth": "bearer_or_session",
           "notes": "reason -> rule. Resume explicitly after closing."
+        }
+      ]
+    },
+    {
+      "id": "core.schedules.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "schedules",
+        "schedules_api_version"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules",
+          "auth": "bearer_or_session",
+          "notes": "Filter schedules by project, source_kind, bot_id, conversation_id, vibe_project_id and status. Returns schedules."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules",
+          "auth": "bearer_or_session",
+          "notes": "Input -> 201 schedule. Core derives ownership."
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Returns schedule."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Replace supplied name, task, source or trigger. Project and owner are fixed. Returns schedule."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Remove schedule and its history. Returns deleted true and id."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/pause",
+          "auth": "bearer_or_session",
+          "notes": "Clear the next deadline. Returns schedule."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/resume",
+          "auth": "bearer_or_session",
+          "notes": "Compute the next deadline from resume time. Returns schedule."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/run",
+          "auth": "bearer_or_session",
+          "notes": "Submit once, including while paused, without changing the next deadline. Returns schedule and run."
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules/{id}/runs",
+          "auth": "bearer_or_session",
+          "notes": "Returns runs, newest first, up to the latest 100 attempts."
         }
       ]
     }
