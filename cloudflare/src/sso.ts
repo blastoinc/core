@@ -224,7 +224,8 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       const endpoint = (await discovery()).authorization_endpoint
       const pending = { nonce, verifier, binding:await digest(binding), expires:now()+600, revision:c.revision,
         explicit:link ? caller?.user.id : undefined, created:link ? caller?.user.created_at : undefined,
-        native:link ? undefined : handoff(c,q,url.origin) }
+        native:link ? undefined : handoff(c,q,url.origin),
+        next:!link && q.next?.startsWith("/authorize?") ? q.next : undefined } // back to an app sign-in
       fleet.put("sso_flows",{ ...live(fleet,"sso_flows"), [state]:pending })
       const target = endpoint+"?"+params, header = setCookie("__Host-flow",binding,600)
       return link ? json({ url:target },header) : redirect(target,header)
@@ -256,7 +257,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       return redirect(native.uri+"?"+new URLSearchParams({ code,state:native.state }))
     }
     save(item)
-    return redirect("/",setCookie(SESSION_COOKIE,token,86400))
+    return redirect(pending.next ?? "/",setCookie(SESSION_COOKIE,token,86400))
   } catch {
     if (action === "start") return redirect("/?sso=error")
     if (action === "callback") {

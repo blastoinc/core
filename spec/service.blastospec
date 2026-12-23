@@ -3,8 +3,8 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 16,
-  "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
+  "revision": 17,
+  "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
     "cloudflare-worker"
@@ -22,6 +22,8 @@
   "architecture": {
     "boundaries": [
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
+      "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
+      "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
       "Python runtime and Cloudflare Worker expose the same behavior for shared routes.",
       "Workers reach the control plane with scoped tokens and never access its durable storage directly."
     ],
@@ -56,7 +58,11 @@
         "core",
         "workspace",
         "vibe",
-        "project"
+        "project",
+        "bots",
+        "pulse",
+        "command_center",
+        "admin"
       ],
       "mfa_methods": [
         "totp",
@@ -72,7 +78,9 @@
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
         "Secrets are redacted from responses and never logged.",
-        "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in."
+        "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in.",
+        "Core is the OpenID Connect provider for the stack. Apps never read Core cookies. Only confidential server apps may pass a password, through the password grant. Others use codes with S256, exact registered redirects, RS256 tokens that last five minutes and introspection.",
+        "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection."
       ]
     },
     "vcs_providers": [
@@ -199,6 +207,21 @@
       "id": "sso-identity-isolation",
       "severity": "must",
       "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts or move user data. Local RBAC and MFA still apply."
+    },
+    {
+      "id": "app-access",
+      "severity": "must",
+      "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
+    },
+    {
+      "id": "app-sign-out",
+      "severity": "must",
+      "rule": "Every app session belongs to one Core session. Signing out, revoking a session, deactivating or deleting a user, or changing a password ends that session with its codes and refresh tokens, and Core sends a signed back-channel logout to registered apps. Passwords, salts, signing keys, client secrets and raw grants are never returned or logged. A new client secret is shown once."
+    },
+    {
+      "id": "coding-data-copy",
+      "severity": "must",
+      "rule": "Vibe copies projects, jobs, review records, schedules and shares through Core's authenticated read APIs as described in docs/data-migrations.md. Core keeps the source records. A release that copies data never deletes or rewrites them."
     },
     {
       "id": "scheduled-task-admission",
@@ -626,6 +649,252 @@
             }
           },
           "notes": "Implemented. Unwrapped response. 409 on stale version."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response with projects, active_project and providers. Lists only projects the caller can read. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "id": {
+              "type": "string",
+              "required": true,
+              "description": "Stable project id."
+            },
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "Display name."
+            },
+            "repos": {
+              "type": "array",
+              "required": true,
+              "description": "Repositories as owner/name."
+            },
+            "primary_repo": {
+              "type": "string",
+              "required": false,
+              "description": "One of repos; defaults to the first."
+            },
+            "tasks_url": {
+              "type": "string",
+              "required": false,
+              "description": "Optional tasks URL."
+            },
+            "max_active_tasks": {
+              "type": "integer",
+              "required": false,
+              "description": "Cap on running fleet tasks; null for no cap."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "Default provider; null for automatic routing."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Default model; needs a provider."
+            }
+          },
+          "notes": "Implemented. Creates and returns an unwrapped project. 409 when the id exists. Used by Blasto Vibe."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/projects/{id}",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": false,
+              "description": "Display name."
+            },
+            "repos": {
+              "type": "array",
+              "required": false,
+              "description": "Repositories as owner/name."
+            },
+            "primary_repo": {
+              "type": "string",
+              "required": false,
+              "description": "One of repos; defaults to the first."
+            },
+            "tasks_url": {
+              "type": "string",
+              "required": false,
+              "description": "Optional tasks URL."
+            },
+            "max_active_tasks": {
+              "type": "integer",
+              "required": false,
+              "description": "Cap on running fleet tasks; null for no cap."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "Default provider; null for automatic routing."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Default model; needs a provider."
+            }
+          },
+          "notes": "Implemented. Updates the supplied fields and returns the unwrapped project. Requires project:manage. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/pause",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Holds a waiting or running job. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/resume",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/stop",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Cancels a job and keeps its record. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/delete",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Cancels a job and removes its record and artifacts. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/answer",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "answer": {
+              "type": "string",
+              "required": true,
+              "description": "Reply for the agent."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/append",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "text": {
+              "type": "string",
+              "required": true,
+              "description": "Added instructions."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. 409 once the job has started. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connections",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/repos",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          },
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/pulls",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "repo": {
+              "type": "string",
+              "required": false,
+              "description": "Repository as owner/name."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          },
+          "notes": "Implemented. Lists open pull requests for a repository. Used by Blasto Vibe."
         }
       ]
     },
@@ -716,25 +985,25 @@
           "method": "GET",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Lists local users with their project roles. Requires users:manage. Blasto Vibe reads it for the coding data copy."
         },
         {
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",
           "path": "/api/rbac/roles",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Returns the roles of core, vibe, bots, pulse, command_center and admin, the same catalogs under apps, project roles and the permission list."
         },
         {
           "method": "PUT",
           "path": "/api/mfa/policy",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Requires mfa:policy."
         },
         {
           "method": "GET",
@@ -754,13 +1023,60 @@
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
         },
-        {"method": "GET", "path": "/api/auth/me", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the signed-in identity."},
-        {"method": "GET", "path": "/api/auth/settings", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Owner only. Returns sign-in provider settings."},
-        {"method": "POST", "path": "/api/auth/providers", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Owner only. Saves sign-in provider settings."},
-        {"method": "POST", "path": "/api/auth/token", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Owner only. Creates an API token, or revokes it when revoke is true."},
-        {"method": "GET", "path": "/api/openrouter/status", "auth": "bearer_or_session", "notes": "Implemented in the Node runtime. Returns the OpenRouter connection status."},
-        {"method": "POST", "path": "/api/openrouter/disconnect", "auth": "bearer_or_session", "notes": "Implemented in the Node runtime. Disconnects OpenRouter."},
-        {"method": "POST", "path": "/api/rbac/check", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Checks whether the caller may perform an action in a project."}
+        {
+          "method": "GET",
+          "path": "/api/auth/me",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app) and permissions."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/users/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/users/{id}/password",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Sets password, or removes it with null. Requires users:manage, or current_password for your own account. Ends the user's sessions. The sign-in owner uses /api/auth/password."
+        },
+        {
+          "method": "POST",
+          "path": "/api/rbac/check",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Checks permission with an optional project and user_id. With app, returns allowed, role, permissions and scopes in that app, and permission is optional."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/settings",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Returns sign-in provider settings."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/providers",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Saves sign-in provider settings."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/token",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Creates an API token, or revokes it when revoke is true."
+        },
+        {
+          "method": "GET",
+          "path": "/api/openrouter/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in the Node runtime. Returns the OpenRouter connection status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/openrouter/disconnect",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in the Node runtime. Disconnects OpenRouter."
+        }
       ]
     },
     {
@@ -1147,24 +1463,209 @@
           "auth": "bearer_or_session",
           "notes": "Implemented. Remove saved credentials. Deployment secrets remain available only to owner."
         },
-        {"method": "GET", "path": "/api/connections/providers", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists connection providers."},
-        {"method": "GET", "path": "/api/connections/catalog", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the connection catalog."},
-        {"method": "GET", "path": "/api/connections/context", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns connection context for the current project."},
-        {"method": "POST", "path": "/api/nodes/secrets", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. A node fetches its secrets."},
-        {"method": "POST", "path": "/api/state/checkpoints", "auth": "bearer_or_session", "notes": "Implemented. A worker saves a task checkpoint."},
-        {"method": "GET", "path": "/api/state/checkpoints/{id}/latest", "auth": "bearer_or_session", "notes": "Implemented. Returns the latest checkpoint for a scope."},
-        {"method": "GET", "path": "/api/config", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. A node reads its configuration."},
-        {"method": "GET", "path": "/api/projects", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists projects."},
-        {"method": "POST", "path": "/api/projects", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Creates a project."},
-        {"method": "GET", "path": "/api/health/fleet", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns fleet health."},
-        {"method": "GET", "path": "/api/updates/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. A worker reads its update policy by worker_id."},
-        {"method": "GET", "path": "/api/nodes", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists nodes."},
-        {"method": "GET", "path": "/api/workers", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists workers."},
-        {"method": "POST", "path": "/api/nodes/container", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Admin only. Registers a container node."},
-        {"method": "POST", "path": "/api/update", "auth": "bearer_or_session", "notes": "Implemented. Starts an update from the Core UI."},
-        {"method": "GET", "path": "/api/update/status", "auth": "bearer_or_session", "notes": "Implemented. Returns update status."},
-        {"method": "GET", "path": "/api/update/check", "auth": "bearer_or_session", "notes": "Implemented. Checks for an available update."},
-        {"method": "POST", "path": "/api/sync/heartbeat", "auth": "bearer_or_session", "notes": "Implemented. A synced worker reports in."}
+        {
+          "method": "DELETE",
+          "path": "/api/workspaces/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Deletes a workspace and its snapshot. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/container",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "Worker name."
+            },
+            "providers": {
+              "type": "array",
+              "required": true,
+              "description": "Configured API providers."
+            },
+            "labels": {
+              "type": "array",
+              "required": false,
+              "description": "Worker labels."
+            },
+            "max_concurrency": {
+              "type": "integer",
+              "required": false,
+              "description": "Parallel jobs."
+            }
+          },
+          "notes": "Implemented. Creates a container worker, or returns setup_required and a hint without a container binding. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/revoke",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers/{id}/recover",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Releases a worker's active tasks for reassignment. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/sessions",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "status": {
+              "type": "string",
+              "required": false,
+              "description": "For example active."
+            }
+          },
+          "notes": "Implemented in both runtimes. Lists browser sessions, optionally filtered by status. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/sessions/{id}/stream",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Live event stream. A view token permits only this session. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/sessions/{id}/control",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "controller": {
+              "type": "string",
+              "required": true,
+              "description": "Who controls the session."
+            },
+            "actor": {
+              "type": "string",
+              "required": false,
+              "description": "Who made the change."
+            }
+          },
+          "notes": "Implemented in both runtimes. Switches control between the AI and a person. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/sessions/{id}/action",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "Browser action."
+            },
+            "actor": {
+              "type": "string",
+              "required": false,
+              "description": "Who sent the action."
+            }
+          },
+          "notes": "Implemented in both runtimes. Sends an action to the page. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connections/providers",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists connection providers."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connections/catalog",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns the connection catalog."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connections/context",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns connection context for the current project."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/secrets",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. A node fetches its secrets."
+        },
+        {
+          "method": "POST",
+          "path": "/api/state/checkpoints",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. A worker saves a task checkpoint."
+        },
+        {
+          "method": "GET",
+          "path": "/api/state/checkpoints/{id}/latest",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns the latest checkpoint for a scope."
+        },
+        {
+          "method": "GET",
+          "path": "/api/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. A node reads its configuration."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists projects."
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Creates a project."
+        },
+        {
+          "method": "GET",
+          "path": "/api/health/fleet",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns fleet health."
+        },
+        {
+          "method": "GET",
+          "path": "/api/updates/policy",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. A worker reads its update policy by worker_id."
+        },
+        {
+          "method": "GET",
+          "path": "/api/nodes",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists nodes."
+        },
+        {
+          "method": "GET",
+          "path": "/api/workers",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists workers."
+        },
+        {
+          "method": "POST",
+          "path": "/api/update",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Starts an update from the Core UI."
+        },
+        {
+          "method": "GET",
+          "path": "/api/update/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns update status."
+        },
+        {
+          "method": "GET",
+          "path": "/api/update/check",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Checks for an available update."
+        },
+        {
+          "method": "POST",
+          "path": "/api/sync/heartbeat",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. A synced worker reports in."
+        }
       ]
     },
     {
@@ -1676,6 +2177,96 @@
           "path": "/api/admin/sso/config",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/openid-configuration",
+          "auth": "none",
+          "notes": "Implemented. OpenID Connect discovery for Core as the provider of the stack. See spec/sso-broker.blastospec."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/jwks.json",
+          "auth": "none",
+          "notes": "Implemented. RS256 public signing key."
+        },
+        {
+          "method": "GET",
+          "path": "/authorize",
+          "auth": "none",
+          "notes": "Implemented. Code flow with S256. Uses the Core session or shows a sign-in page. prompt=none answers login_required, access_denied or interaction_required."
+        },
+        {
+          "method": "POST",
+          "path": "/authorize",
+          "auth": "none",
+          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code."
+        },
+        {
+          "method": "POST",
+          "path": "/token",
+          "auth": "none",
+          "notes": "Implemented. Client credentials in the body or Basic header. Grants: authorization_code, refresh_token with rotation, and password for confidential clients only."
+        },
+        {
+          "method": "GET",
+          "path": "/userinfo",
+          "auth": "bearer",
+          "notes": "Implemented. Takes an app access token. Returns live claims, app_role, permissions and apps."
+        },
+        {
+          "method": "POST",
+          "path": "/introspect",
+          "auth": "none",
+          "notes": "Implemented. Requires a client secret or the installation bearer. Takes an access token or session ID and an optional app. Returns active false for anything invalid or withdrawn."
+        },
+        {
+          "method": "POST",
+          "path": "/revoke",
+          "auth": "none",
+          "notes": "Implemented. Takes an access token, refresh token or session ID and ends the whole session in every app."
+        },
+        {
+          "method": "GET",
+          "path": "/logout",
+          "auth": "none",
+          "notes": "Implemented. Ends the Core session in every app, then redirects to a registered post_logout_redirect_uri or to Core."
+        },
+        {
+          "method": "POST",
+          "path": "/logout",
+          "auth": "none",
+          "notes": "Implemented. Same as GET. A JSON request gets ok instead of a redirect. The cookie is used only for same-origin requests."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/clients",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists app clients without secrets. Requires settings:write."
+        },
+        {
+          "method": "POST",
+          "path": "/api/admin/sso/clients",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Creates or changes a client. Returns client_secret only when it is created or rotated. Requires settings:write, and an owner for admin app clients."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/admin/sso/clients/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Removes a saved client. Clients from SSO_APP_CLIENTS answer 409."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists active sessions by an opaque ID. Requires settings:write."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/admin/sso/sessions/{sid}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Ends a session in Core and every app. Requires settings:write."
         }
       ]
     },

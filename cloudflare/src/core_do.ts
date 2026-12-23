@@ -14,8 +14,11 @@ import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
-import { Access, MFA_COOKIE } from "./access"
-import { account, cookie, equal, hash, legacyGithub, sessionCookie, signedIn, type Owner } from "./auth"
+import * as idp from "./idp"
+import { Access, MFA_COOKIE, type Caller } from "./access"
+import {
+  account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner,
+} from "./auth"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { DurableObject } from "cloudflare:workers"
@@ -418,8 +421,10 @@ export class ForemanState extends DurableObject<Env> {
       const bearer = (!!apiToken && equal(auth, "Bearer " + apiToken))
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/")
-      const existing = !apiClient && await signedIn(owner, request)
-      const local = existing || bearer ? null : await sso.identify(this.fleet,this.access,token || sessionCookie(request))
+      const session = apiClient ? null : await cookieSession(this.fleet, owner, request)
+      const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request))
+      const local: Caller | null = existing || bearer ? null
+        : session && !token ? { user: this.access.users()[session.user_id], kind: "session" } : await sso.identify(this.fleet,this.access,token || sessionCookie(request))
       const signed = existing || (!token && local?.user.id === "owner")
       const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
         || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
@@ -436,6 +441,17 @@ export class ForemanState extends DurableObject<Env> {
       lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
       // authorize() below limits what each caller may do.
       const admin = !!caller
+      const notify = notifier(this.env, promise => this.ctx.waitUntil(promise))
+      const provider: idp.Context = { fleet: this.fleet, access: this.access, env: this.env, origin: url.origin, lang,
+        service: bearer, session, caller, verified, notify }
+      if (idp.handles(path)) {
+        this.initialize()
+        if (post && ["/token", "/introspect"].includes(path)) {
+          const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate()
+          if (blocked) return blocked
+        }
+        return await idp.route(provider, request)
+      }
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : apiToken || legacyGithub(this.env) ? "protected" : "setup"
@@ -451,13 +467,21 @@ export class ForemanState extends DurableObject<Env> {
         if (connector) return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
         return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
       }
-      if (post && path === "/auth/logout") await sso.clear(this.fleet,request)
+      // Ending a broker session also ends the app sessions that came from it.
+      const orphans = () => endSessions(this.fleet, s => !!s.sso && !liveSession(this.fleet, s.sid))
+      if (post && path === "/auth/logout") {
+        await sso.clear(this.fleet,request)
+        orphans()
+      }
       if (path === sso.adminPath || path.startsWith(sso.prefix)) {
         if (path === sso.adminPath || path === sso.prefix+"link/confirm") {
           if (!caller) return refuse(401)
           this.access.authorize(caller, request.method, path, "default", verified)
         }
-        return await sso.route(this.fleet,this.access,request,caller,t("sso_error",lang))
+        const response = await sso.route(this.fleet,this.access,request,caller,t("sso_error",lang))
+        if (session && post && path === sso.prefix+"logout") endSessions(this.fleet, s => s.sid === session.sid)
+        orphans()
+        return response
       }
       // OAuth providers redirect the browser back here; the callback is bound to its state cookie.
       const oauthCallback = /^\/api\/connections\/oauth\/\w+\/callback$/.test(path)
@@ -553,8 +577,8 @@ export class ForemanState extends DurableObject<Env> {
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)
+        if (idp.manages(path)) return await idp.manage(provider, request.method, path, body)
       }
-      const notify = notifier(this.env, promise => this.ctx.waitUntil(promise))
       if (recovery || (admin && /^\/api\/(setup\/|email\/|notifications\/email\/)/.test(path)))
         return await mailRoute(this.fleet, this.env, owner, request.method, path, body, notify, current)
       if (path === "/api/preferences" && (get || post)) {
@@ -573,7 +597,7 @@ export class ForemanState extends DurableObject<Env> {
         if (claiming) this.claimingOwner = true
         try {
           return await account(this.fleet, owner, path, request.method, body, signed, admin, apiToken,
-            legacyGithub(this.env), notify, this.env, lang)
+            legacyGithub(this.env), notify, this.env, lang, session)
         } finally {
           if (claiming) this.claimingOwner = false
         }
@@ -753,6 +777,9 @@ export class ForemanState extends DurableObject<Env> {
           code: "invalid_request", message: t("invalid_body", lang) } }, { status: 400 })
       const error = t(path.startsWith("/api/storage/") ? "storage_unavailable" : "invalid_request", lang)
       return contract ? reply({ error }, 400) : failure(400, error)
+    } finally {
+      const ended = this.fleet.ended?.splice(0) ?? []
+      if (ended.length) this.ctx.waitUntil(idp.notifyLogout(this.fleet, this.env, url.origin, ended))
     }
   }
 

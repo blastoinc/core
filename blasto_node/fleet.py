@@ -28,7 +28,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, sso, tenants, voice, worker_updates
+from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, reviews, sso, tenants, voice,
+               worker_updates)
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, infer_provider, model_catalog, offered, tier_models
@@ -639,9 +640,12 @@ class Fleet:
         service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
         if owner and owner.get("token") and auth.startswith("Bearer "):
             service |= hmac.compare_digest(owner["token"], digest(auth[7:]))
-        session = not auth.startswith("Bearer ") and browser_auth.signed_in(owner, cookies, assertion)
-        token = auth[7:] if auth.startswith("Bearer ") else browser_auth.session_cookie(cookies)
-        return access.identify(state, auth, service, session) or sso.identify(state, token)
+        bearer = auth.startswith("Bearer ")
+        item = None if bearer else browser_auth.cookie_session(state, cookies)
+        session = not bearer and (item["user_id"] == "owner" if item else browser_auth.signed_in(owner, cookies, assertion))
+        token = auth[7:] if bearer else browser_auth.session_cookie(cookies)
+        return (access.identify(state, auth, service, session) or access.session_caller(state, item)
+                or sso.identify(state, token))
 
     def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id=""):
         state = self.peek()
@@ -774,7 +778,8 @@ class Fleet:
                 return error.response(lang)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
-            (sso.PREFIX, "/api/updates/status", "/auth/github/", "/api/connectors/",
+            (sso.PREFIX, "/.well-known/", "/authorize", "/userinfo", "/logout",
+             "/api/updates/status", "/auth/github/", "/api/connectors/",
              "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
@@ -813,7 +818,7 @@ class Fleet:
             if store.changed:
                 for key in ("github", "login", "github_mode", "openrouter", "or_flow"):
                     state.pop(key, None)
-            messages = state.pop("_mail", [])
+            messages, ended = state.pop("_mail", []), state.pop("_logout", [])
             after = json.dumps(state, allow_nan=False)
             if before != after:
                 if state.get("storage", {}).get("database", "durable_object") != "durable_object":
@@ -824,6 +829,8 @@ class Fleet:
                 self._write_state(path, after)
         from .email_service import deliver
         deliver(messages)
+        if ended:
+            threading.Thread(target=idp.notify_logout, args=(state, base, ended), daemon=True).start()
         return result() if callable(result) else result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
@@ -837,11 +844,19 @@ class Fleet:
         if owner and owner.get("token") and auth.startswith("Bearer "):
             bearer |= hmac.compare_digest(owner["token"], digest(auth[7:]))
         api_client = auth.startswith("Bearer ") and path.startswith("/api/")
-        signed = not api_client and browser_auth.signed_in(owner, cookies, assertion)
+        login = None if api_client else browser_auth.cookie_session(s, cookies)
+        signed = not api_client and (
+            login["user_id"] == "owner" if login else browser_auth.signed_in(owner, cookies, assertion))
         local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.session_cookie(cookies)
-        local = sso.identify(s, local_token) if not signed and not bearer else None
+        local = None
+        if not signed and not bearer:
+            local = access.session_caller(s, login if not auth.startswith("Bearer ") else None) or sso.identify(s, local_token)
         if local and local.user["id"] == "owner" and not auth.startswith("Bearer "):
             signed = True
+        if idp.handles(path):
+            return idp.route(s, method, path, query, base, cookies, auth, origin, data, service=bearer, session=login,
+                             caller=access.identify(s, auth, bearer, signed) or local,
+                             mfa=access.session_token(mfa, cookies), lang=lang)
         if path == "/" and local:
             return "dashboard"
         if path in ("/", "/security"):
@@ -868,14 +883,24 @@ class Fleet:
             lang = user_language(s, current) or lang
         if path == "/auth/login" and not sso.password_allowed(s, data):
             raise Denied()
+
+        def end_orphans():
+            # Ending a broker session also ends the app sessions that came from it.
+            browser_auth.end_sessions(s, lambda v: v.get("sso") and not browser_auth.live_session(s, v["sid"]))
+
         if path == "/auth/logout" and method == "POST":
             s.get("sso_sessions", {}).pop(sso.digest(browser_auth.session_cookie(cookies)), None)
+            end_orphans()
         if path == sso.ADMIN or path.startswith(sso.PREFIX):
             if path in (sso.ADMIN, sso.PREFIX + "link/confirm"):
                 if not caller:
                     raise Denied()
                 access.authorize(s, caller, method, path, pid, access.session_token(mfa, cookies), now)
-            return sso.route(s, method, path, query, base, cookies, caller, data, local_token)
+            result = sso.route(s, method, path, query, base, cookies, caller, data, local_token)
+            if login and (method, path) == ("POST", sso.PREFIX + "logout"):
+                browser_auth.end_sessions(s, lambda v: v["sid"] == login["sid"])
+            end_orphans()
+            return result
         scoped = not caller and path.startswith("/api/connectors/") and auth.startswith("Bearer bt_")
         if scoped:
             params = {k: v[0] for k, v in parse_qs(query).items()}
@@ -917,6 +942,8 @@ class Fleet:
                 raise trust.Reject("paused")
             if access.handles(path):
                 return access.handle(s, caller, method, path, data, base, verified, now)
+            if idp.manages(path):
+                return idp.manage(s, caller, method, path, data, login)
         if path.startswith(("/api/trust/", schedules.BASE)) and not caller:
             return 401, dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", lang)), ""
         if path in ("/api/help/docs", "/api/help/ask"):
@@ -978,7 +1005,7 @@ class Fleet:
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             if path.startswith("/api/openrouter/") and current != "owner":
                 s = s.setdefault("user_openrouter", {}).setdefault(current, {})
-            return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data, lang or "en")
+            return browser_auth.browser(s, method, path, query, base, cookies, privileged, signed, data, lang or "en", login)
         if oauth:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged, current

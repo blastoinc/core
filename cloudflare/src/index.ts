@@ -44,6 +44,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv {
   CLOUDFLARE_ACCOUNT_ID?: string
   CLOUDFLARE_API_TOKEN?: string
   FOREMAN_PUBLIC_URL?: string
+  SSO_APP_CLIENTS?: string
   [name: `FOREMAN_OAUTH_${string}`]: string | undefined
   [name: `BLASTO_${string}`]: string | undefined
   MAIL_ADAPTER?: Fetcher

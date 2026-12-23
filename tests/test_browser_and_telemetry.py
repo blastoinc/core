@@ -16,7 +16,7 @@ from blasto_node.fleet import (
     METRICS, collect_worker_telemetry, detect_worker_capabilities, meets, select_worker, worker_report,
 )
 from blasto_node.models import Task
-from blasto_node.ui import HTML, server
+from blasto_node.ui import server
 
 GIB = 2**30
 
@@ -381,13 +381,6 @@ class BrowserSessionTests(ServerTests):
             self.api(path, method="DELETE")
             events = [json.loads(line[6:]) for line in stream if line.startswith(b"data: ")]
         self.assertEqual((events[-1]["status"], events[-1]["frame"]), ("closed", None))
-
-
-class DashboardMarkupTests(unittest.TestCase):
-    def test_telemetry_and_sessions_are_shown(self):
-        for text in ('id="browsers"', 'id="browserDialog"', "Low disk", "RAM: ", "browser ready",
-                     "browser/sessions?status=active", "Take control", "Hand back to AI"):
-            self.assertIn(text, HTML)
 
 
 if __name__ == "__main__":

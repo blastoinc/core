@@ -39,14 +39,12 @@ class ModelControlsTests(unittest.TestCase):
                     controls[fields["id"]] = tag, fields
 
         Controls().feed(HTML)
-        for field in ("taskModel", "providerModel"):
-            tag, attrs = controls[field]
-            self.assertEqual(tag, "input")  # custom IDs as well as the suggested models
-            self.assertEqual(controls[attrs["list"]][0], "datalist")
+        tag, attrs = controls["providerModel"]
+        self.assertEqual(tag, "input")  # custom IDs as well as the suggested models
+        self.assertEqual(controls[attrs["list"]][0], "datalist")
         self.assertEqual(controls["aiToken"][1]["type"], "password")
         self.assertEqual(controls["aiToken"][1]["autocomplete"], "off")
-        for field in ("addServer", "copyToken", "copyPreset", "aiDisconnect"):
-            self.assertEqual(controls[field][0], "button")
+        self.assertEqual(controls["aiDisconnect"][0], "button")
 
 
 class DashboardTests(RepoTestCase):
@@ -54,17 +52,12 @@ class DashboardTests(RepoTestCase):
         self.assertIn('href="/auth/github/login"', LOGIN)
         self.assertEqual(HTML.count('id="connectionForm"'), 1)
         for control in ("category", "connectionSearch", "accountLabel", "connectionProjects",
-                        "defaultAccount", "connectionOAuth", "secretName", "githubAccount", "repo"):
+                        "defaultAccount", "connectionOAuth", "secretName"):
             self.assertIn(f'id="{control}"', HTML)
-        for text in ("connections/catalog", "API Key / Token", "Set default", "masked_preview",
-                     "github/repos", "github/pulls/merge", "account_id"):
+        for text in ("connections/catalog", "API Key / Token", "Set default", "masked_preview"):
             self.assertIn(text, HTML)
         for legacy in ('id="pat"', "github/connect", "github/status", "openrouter/status", "openrouter/oauth"):
             self.assertNotIn(legacy, HTML)
-
-    def test_submission_options(self):
-        self.assertIn('Depends on <input id="dependsOn"', HTML)
-        self.assertIn('<input type="checkbox" id="serial"> Run JSON tasks in order', HTML)
 
     def test_dashboard(self):
         self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))

@@ -1,6 +1,7 @@
 import hmac
 import json
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -263,8 +264,14 @@ class FleetTests(RepoTestCase):
             self.assertIn(b'<html lang="en" dir="ltr"', response.read())
 
     def test_dashboard(self):
-        for text in ["Quick Start", "Light / Dark", "Add Machine", "<dialog", "AI Usage &amp; Load"]:
+        for text in ["Light / Dark", "Setup Walkthrough", "Help &amp; Docs", "<dialog"]:
             self.assertIn(text, HTML)
+        # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
+        sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)
+        self.assertEqual(sections, [("general", ""), ("access", " hidden"), ("connections", " hidden"),
+                                    ("system", " hidden"), ("schedules", " hidden")])
+        for path in ("tasks/submit", "api('state", "api('jobs", "api('review'", "nodes/tokens", "nodes/container"):
+            self.assertNotIn(path, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"
         self.assertIn(DASHBOARD_TEMPLATE, ts.read_text())
         self.assertIn(LOGIN_TEMPLATE, ts.read_text())

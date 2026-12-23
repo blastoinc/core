@@ -2,9 +2,11 @@
 
 To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md) (e.g. `./install.sh --local`, which defaults to local HTTPS subdomains such as https://core.localhost).
 
-[Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
+[Blasto Core connectors and OAuth setup](docs/CONNECTORS.md) · [Data migrations](docs/data-migrations.md)
 
-**A commercial, automation-first control plane and worker fleet for running coding agents across your repositories.**
+**Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
+
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -16,11 +18,11 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own - but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.
 
-**Blasto Core is not another chat app.** It is a lightweight queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
+**Blasto Core is not another chat app.** It is the system configuration, queue, coordinator, and fleet control plane built for asynchronous, unattended coding:
 
 - **Queue real work instead of babysitting chats.** Drop in a rough Markdown spec, a JSON task list, or a read-only research prompt. Blasto Core breaks work into concrete tasks (including cross-repo dependencies), runs each job in an isolated git worktree, streams live thinking, tool calls, and diffs, and pauses in **Needs Your Input** only when a human decision is genuinely needed.
 - **Maximize the AI subscriptions you already pay for.** Route jobs across Codex CLI (ChatGPT), Claude Code CLI, Gemini CLI, local Ollama, or OpenRouter with quota pacing, paid-fallback guardrails (`allow_paid_fallback: false` by default), and live quota-remaining + reset countdown tracking.
-- **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects from one dashboard while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
+- **One control plane for all your projects and machines.** Switch between isolated single- or multi-repo projects in Blasto Vibe while sharing a single fleet of outbound-only worker machines (laptops, dev VMs, or Cloudflare Containers) with revocable per-node tokens and atomic task leases.
 - **Works with or without Cloudflare.** Run 100% standalone on a single machine using Python 3.11+, or deploy the optional Cloudflare Workers + Durable Object Control Plane in 60 seconds.
 - **Safe, reviewable output.** Every coding job produces a clean patch or pull request for you to review - nothing merges automatically unless you explicitly opt in.
 
@@ -32,19 +34,9 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ## Screenshots
 
-*Rendered from the built-in Web UI (`cloudflare/src/ui.ts`) with example data - Light and Dark themes supported.*
+*Settings in Dark mode, with example data. Taken before the project and coding screens moved to Blasto Vibe.*
 
-| Live Workers (Thinking, Tools & Diff) | Settings & Provider Presets (Dark Mode) |
-| --- | --- |
-| ![Workers tab](docs/screenshots/workers-light.png) | ![Settings tab in Dark mode](docs/screenshots/settings-dark.png) |
-
-| Needs Your Input (Human-in-the-Loop) | Ready for Review (Patches & PRs) |
-| --- | --- |
-| ![Needs Your Input tab](docs/screenshots/needs-input-light.png) | ![Ready for Review tab](docs/screenshots/ready-for-review-light.png) |
-
-| AI Usage & Load | Connected Worker Machines |
-| --- | --- |
-| ![AI Usage & Load tab](docs/screenshots/ai-usage-light.png) | ![Machines tab](docs/screenshots/machines-light.png) |
+![Settings in Dark mode](docs/screenshots/settings-dark.png)
 
 ## Core safety front door
 
@@ -53,27 +45,27 @@ Every Blasto Core deployment runs behind [core-safety](https://github.com/blasto
 ## 60-Second Setup
 
 1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+2. In Blasto Vibe, open **Coding → Machines → Add Machine** and copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
    blasto-node worker --control-plane https://blasto.example.org --token <node-token> --execute
    ```
 
-3. Open **Workers**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Click **Start** to resume a paused queue. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
+3. In **Coding**, paste Markdown, an HTTPS spec URL or a JSON task array, and queue it. Resume the queue there if it is paused. Answer questions in **Needs Your Input** and [review finished work](#review-finished-work) in **Ready for Review**.
 
 ### Review finished work
 
-Open **Ready for Review** to see the current project's patches, memos and plans. The sidebar count shows how many still need review. Choose a row to inspect its output, or use **J** and **K** to move through the list. Press **X** to toggle the current checkbox.
+In Blasto Vibe's **Coding** area, open **Ready for Review** to see the current project's patches, memos and plans. The sidebar count shows how many still need review. Choose a row to inspect its output, or use **J** and **K** to move through the list. Press **X** to toggle the current checkbox.
 
 - **Approve** moves work from **Ready** to **Cleared**. Use **Reopen** to send it back. Approval records a dashboard decision only. It leaves patches, pull requests, worker scheduling and coordinator checks unchanged.
 - **Move** files work in one existing or new folder. Choose **Unfiled** to remove the folder. **Labels** lets you add or remove multiple categories independently of machine labels.
-- **Trash** hides work from Workers and the active review lists. **Restore** returns it to its previous status with its folder, labels and artifacts intact.
+- **Trash** hides work from the job list and the active review lists. **Restore** returns it to its previous status with its folder, labels and artifacts intact.
 
 Use search and the folder and label filters to narrow the list. Check individual rows or **Select all** to act on the visible results together. After a move or label change, matching items stay checked for the next action. **Approve all** becomes **Approve matches** when filtering. Check the count in the confirmation dialog before approving. Work arriving after the dialog opens stays in Ready.
 
 Use **Undo** in the confirmation message to reverse an approval, reopen, trash or restore action for the entire batch. If someone has since edited any of those items, Undo leaves the batch unchanged.
 
-Review decisions are shared within a project on the same dashboard. A standalone dashboard and a hosted control plane keep independent decisions. A replacement result starts fresh.
+Review decisions are shared within a project on the same control plane. A standalone control plane and a hosted control plane keep independent decisions. A replacement result starts fresh.
 
 For automation, read each result's `review.version` from `GET /api/state?project=store` and send the selected IDs and versions together to `POST /api/review?project=store`. For example, to add a label, replace the version below with the one you read.
 
@@ -93,7 +85,7 @@ For the local dashboard set `BLASTO_PUBLIC_URL` (the external HTTPS origin) and 
 
 ### Worker auto-updates
 
-Use **Machines → Worker Auto-Updates** to set the policy. The default is manual, one machine at a time. Supply versions with an authenticated `PUT /api/updates/policy`, for example `{"manifest":{"stable":{"core_agent":"1.2.0","codex_cli":"2.0.0"}}}`. Preview a rollout with `POST /api/updates/rollout` and `{"scope":"all","dry_run":true}`. In auto mode, heartbeats and `GET /api/updates/status` start eligible updates during the configured UTC window. Pinned targets require a manual rollout.
+In Core, use **System → Worker Auto-Updates** to set the policy. The default is manual, one machine at a time. Supply versions with an authenticated `PUT /api/updates/policy`, for example `{"manifest":{"stable":{"core_agent":"1.2.0","codex_cli":"2.0.0"}}}`. Preview a rollout with `POST /api/updates/rollout` and `{"scope":"all","dry_run":true}`. In auto mode, heartbeats and `GET /api/updates/status` start eligible updates during the configured UTC window. Pinned targets require a manual rollout.
 
 To participate, run the worker with `--update-adapter /absolute/path/to/executable`. Supply a trusted local installer that supports two commands.
 
@@ -102,7 +94,7 @@ To participate, run the worker with `--update-adapter /absolute/path/to/executab
 
 ### Model Server Nodes
 
-In **Machines → Add Model Server**, choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
+In Blasto Vibe, open **Coding → Machines → Add Model Server** and choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
 
 ```sh
 blasto-node model-server --control-plane https://core.example.org \
@@ -114,7 +106,7 @@ The agent probes Ollama at `/api/tags` and `vllm`, `llamacpp` or `openai_compati
 
 For a trusted endpoint without a reporting agent, choose **External URL** and enter its models. Workers must be able to reach the advertised URL. Use a private network or HTTPS and keep credentials out of URLs. The control plane treats external entries as available until a request fails or you revoke the entry.
 
-Choose **Model Server Nodes** in Settings and select an advertised model. Workers reserve a slot on the online server with the lowest active-to-maximum request ratio for that model. The worker sends the prompt and worktree snapshot directly to the server's `/v1/chat/completions`. A failed request puts that server on a 30-second cooldown and the worker tries the next eligible server. Blasto Core counts in-flight reservations even when discovery provides no `active_requests` field. Abandoned reservations expire after at least three minutes, allowing the inference timeout plus a minute for cleanup.
+Choose **Model Server Nodes** in Core Settings and select an advertised model. Workers reserve a slot on the online server with the lowest active-to-maximum request ratio for that model. The worker sends the prompt and worktree snapshot directly to the server's `/v1/chat/completions`. A failed request puts that server on a 30-second cooldown and the worker tries the next eligible server. Blasto Core counts in-flight reservations even when discovery provides no `active_requests` field. Abandoned reservations expire after at least three minutes, allowing the inference timeout plus a minute for cleanup.
 
 ### Cloudflare Workers AI and task selection
 
@@ -122,7 +114,7 @@ In **Settings → Cloudflare Workers AI**, enter your account ID and API token, 
 
 Add the **Cloudflare Workers AI** preset, choose a suggested model or type a custom ID, enable **Allow paid fallback** and save. Workers AI hosts inference, so you need no model machine. An execution worker still handles the checkout, patch or report. With control-plane credentials it sends chat requests to Blasto Core, which calls Cloudflare's account-scoped `/ai/v1/chat/completions` endpoint. Standalone runs can use the same two environment variables locally.
 
-In **New work**, keep automatic routing or choose a configured provider and optionally override the model for that submission. This also works with OpenRouter and frontier CLIs. For example, send the following to `POST /api/tasks/submit` after saving the Workers AI preset.
+For new work in Blasto Vibe, keep automatic routing or choose a configured provider and optionally override the model for that submission. This also works with OpenRouter and frontier CLIs. For example, send the following to `POST /api/tasks/submit` after saving the Workers AI preset.
 
 ```json
 {"kind":"research","spec":"Document the test setup","provider":"workers_ai","model":"@cf/meta/llama-3.3-70b-instruct-fp8-fast"}
@@ -163,7 +155,7 @@ The settings are saved as `voice_models` in the global configuration. Provider n
 
 ### Multi-repo projects
 
-Use **+ New Project** in the header. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. The switcher opens `/?project=<id>`. The optional tasks URL pre-fills New work. Choose another repository in Settings to inspect its PRs or target new work. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings and usage are shared. Each credential has a project scope. [Project roles](#users-roles-and-2fa) decide who can see and change each project. Agents on a shared machine are not isolated from each other.
+Create and edit projects in Blasto Vibe's **Coding** area or through the API. Enter a stable ID, a display name and comma-separated GitHub repositories, primary first. Each project has its own submissions, jobs, artifacts, questions and answers. The fleet, pause switch, provider settings and usage are shared. Each credential has a project scope. [Project roles](#users-roles-and-2fa) decide who can see and change each project. Agents on a shared machine are not isolated from each other.
 
 `GET /api/projects` returns the projects and active ID. Create with `POST /api/projects` and update with `PUT /api/projects/<id>`. An example creation body follows.
 
@@ -171,9 +163,9 @@ Use **+ New Project** in the header. Enter a stable ID, a display name and comma
 {"id":"store","name":"Store","repos":["team/api","team/web"],"primary_repo":"team/api","max_active_tasks":3}
 ```
 
-`max_active_tasks` caps how many of the project's fleet tasks run at once across all machines. Set it when creating the project, under **Settings → Project**, or with `PUT /api/projects/<id>`. Omit it, leave it blank or send `null` for no cap. Tasks over the cap stay queued while other projects keep claiming work. Tasks waiting for an answer or review do not count. Lowering the cap lets running tasks finish. Machine and provider limits still apply. The cap covers submitted fleet tasks, not local `run`/`watch` queues, which use `max_jobs`.
+`max_active_tasks` caps how many of the project's fleet tasks run at once across all machines. Set it when creating or editing the project in Blasto Vibe, or with `PUT /api/projects/<id>`. Omit it, leave it blank or send `null` for no cap. Tasks over the cap stay queued while other projects keep claiming work. Tasks waiting for an answer or review do not count. Lowering the cap lets running tasks finish. Machine and provider limits still apply. The cap covers submitted fleet tasks, not local `run`/`watch` queues, which use `max_jobs`.
 
-Use `?project=store` on state, events, submissions, job details and answers, or include `project` in a submission or answer. Without a selection, existing jobs and the standalone dashboard use `default`. Connect a worker in each checkout. Paste this array into New work to queue a change across repositories.
+Use `?project=store` on state, events, submissions, job details and answers, or include `project` in a submission or answer. Without a selection, existing jobs and the standalone dashboard use `default`. Connect a worker in each checkout. Submit this array to queue a change across repositories.
 
 ```json
 [
@@ -186,8 +178,8 @@ The service task targets the primary repository. Checkout waits for service to s
 
 #### Picking a model
 
-- **Project:** choose a provider and model in **+ New Project**, or later under **Settings → Project**. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
-- **Work:** choose them next to **Queue work**, or set `provider` and `model` on a submission or on single tasks in a JSON array.
+- **Project:** choose a provider and model when creating or editing the project in Blasto Vibe. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
+- **Work:** choose them when submitting in Blasto Vibe, or set `provider` and `model` on a submission or on single tasks in a JSON array.
 
 The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider. A model alone uses the inherited provider. Without one, it is accepted only if exactly one configured provider offers that model and may run it under the paid rules. Otherwise the request fails with HTTP 400. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
 
@@ -229,10 +221,11 @@ Change credentials with the current password to invalidate existing sessions. Ge
 | Vibe | `admin`, `developer`, `viewer`, `none` |
 | Project | `owner`, `maintainer` (approve and merge), `contributor` (submit), `viewer` |
 
-Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. Vibe roles are stored for downstream apps to check. The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
+Core owners and admins have full access to every project. Members and viewers see only the projects where they have a role. Users can also have a password and a role in each app (`apps`), which Core checks when they sign in to that app. See [single sign-on](docs/SSO_BROKER.md#core-as-the-identity-provider-for-your-apps). The sign-in owner and the last active owner cannot be demoted, deactivated or deleted.
 
 - `GET/POST /api/users` and `GET/PUT/PATCH/DELETE /api/users/<id>` manage users. `POST /api/users/<id>/token` creates or replaces a user's token, or revokes it with `{"revoke": true}`.
-- `GET /api/rbac/roles` lists roles and permissions. `POST /api/rbac/check` with `permission`, and optionally `project` and `user_id`, answers whether a user is allowed.
+- `GET /api/rbac/roles` lists roles and permissions. `POST /api/rbac/check` with `permission`, and optionally `project` and `user_id`, answers whether a user is allowed. Add `app` to check a role in one app.
+- `POST /api/users/<id>/password` sets a user's password, or your own with `current_password`.
 
 ```json
 {"username": "sam", "email": "sam@example.com", "core_role": "member", "vibe_role": "developer", "projects": {"store": "contributor"}}
@@ -284,15 +277,15 @@ Only run trusted tasks and nodes. Agents can use the credentials in their enviro
 
 > Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.
 
-Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. Use **Machines → Add Cloudflare Container Worker** to enter a name, parallel job count, provider names and labels without a terminal. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
+Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. In Blasto Vibe, use **Coding → Machines** to add a container worker with a name, parallel job count, provider names and labels without a terminal. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
 
 ### Quota countdown
 
-**AI Usage & Load** shows remaining quota in green at 40% or more, amber from 15% to below 40%, and red below 15%. Report an ISO timestamp with a timezone in `quota_reset_at` for a live countdown in days and hours, or hours and minutes inside one day. Other text is displayed as supplied. The separate active bar shows occupied concurrency slots.
+**AI Usage & Load** in Blasto Vibe's **Coding** area shows remaining quota in green at 40% or more, amber from 15% to below 40%, and red below 15%. Report an ISO timestamp with a timezone in `quota_reset_at` for a live countdown in days and hours, or hours and minutes inside one day. Other text is displayed as supplied. The separate active bar shows occupied concurrency slots.
 
 ### Source control across products
 
-In **Settings → Connections & Secrets**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, paste a repository URL or select a provider and enter `blastoinc/core`. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
+In **Connections & Secrets**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, paste a repository URL or select a provider and enter `blastoinc/core`. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
 
 Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
 
@@ -318,21 +311,21 @@ Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cur
 
 ### GitHub and the dashboard
 
-Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. In **Settings → Project** choose the account used to browse repositories, list PRs and confirm merges. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
 
 ### Automatic pull requests for fleet workers
 
 In **Settings**, select **Auto-open GitHub PRs (auto_pr)** and save, or set `"coordinator": {"auto_pr": true}` in the global configuration or a worker's `--local-config` file. The local value overrides the global setting. Pass `worker --auto-pr` to force it on. Both `auto_pr` and `auto_merge` default to false. Fleet workers never merge.
 
-For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `blasto/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Select **View PR** in **Ready for Review**. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
+For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `blasto/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Open the PR from **Ready for Review** in Blasto Vibe. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
 
 For automatic PRs the worker uses its leased GitHub credential, falling back to a machine-local `GH_TOKEN` or `GITHUB_TOKEN`. Grant permission to push branches and open PRs. No GitHub CLI is required. Revoking a node stops future requests. Rotate any credentials a compromised machine may have received.
 
-Both dashboards follow your system theme and remember a Light/Dark override. The selected job shows live output, expandable tool calls and thinking summaries when available. **AI Usage & Load** shows utilization, outcomes, fallback counts, cooldown and reported quota. **Machines** lists capabilities and active leases. The sidebar folds into a menu on small screens.
+Both Core dashboards follow your system theme and remember a Light/Dark override. The sidebar folds into a menu on small screens. Job output, AI usage and machines are in Blasto Vibe.
 
 ### Link a pull request to a task
 
-In **Workers** or **Ready for Review**, select a finished fleet code task. Paste a GitHub pull request URL or enter the PR number for the task's repository, then choose **Link pull request**. If the task has no repository, use a full URL or select a repository in Settings first. Linking records the association and leaves the patch and dependency scheduling unchanged.
+In Blasto Vibe's **Coding** area, select a finished fleet code task. Paste a GitHub pull request URL or enter the PR number for the task's repository, then choose **Link pull request**. If the task has no repository, use a full URL. Linking records the association and leaves the patch and dependency scheduling unchanged.
 
 The task shows the PR link and its last known state, **Open**, **Merged** or **Closed without merge**. Use **Refresh status** after changes on GitHub. You can also confirm a merge against the displayed head commit. A confirmed merge updates all fleet tasks linked to that PR in the current project. **Unlink** removes the association from just that task.
 
@@ -457,13 +450,13 @@ a decision. A reviewer can use the same protocol.
 Alternatively print a single JSON line with that object under `needs_human`. The job
 enters `needs_human` and releases its provider slot. Other jobs continue. An optional
 `human_notify_command` receives the question object and `task_id` as JSON on stdin.
-Reply through either dashboard or run `blasto-node answer export-plan "CSV"`.
+Reply in Blasto Vibe or run `blasto-node answer export-plan "CSV"`.
 The next execution picks up the waiting job in a fresh worktree with the question and
 answer appended to the original prompt. Save any essential context in the question.
 
 ### Pause, stop or delete one task
 
-Select a task in either dashboard and use its buttons, or use the command line for local
+Select a fleet task in Blasto Vibe and use its buttons, or use the command line for local
 queues. The commands work while `watch` or `run` is active in another terminal.
 
 ```sh
@@ -493,12 +486,12 @@ blasto-node delete BLASTO-001
 
 ### Add instructions to a queued task
 
-While a task is `waiting`, select it in either dashboard and use **Append to task**, or run
+While a task is `waiting`, select it in Blasto Vibe and use **Append to task**, or run
 `blasto-node append export-plan "Also cover Excel files."`. You can append several times.
 The agent, and the coordinator's reviewer, get the additions after the original prompt, which
 itself stays unchanged. Once a task has started, appending is refused (HTTP 409).
 
-The CLI and standalone dashboard need a job record, which exists once a run or watch cycle has
+The CLI and standalone API need a job record, which exists once a run or watch cycle has
 queued the task. Before that, edit the task list. With legacy watch sync, text reaches the
 worker on its next sync. If the task started first, its activity log says the text was not added.
 Upgrade workers along with the control plane, because older ones ignore appended instructions.
@@ -556,8 +549,8 @@ blasto-node ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
 Point core-safety at `http://127.0.0.1:8765` and open the dashboard through the gateway at `http://127.0.0.1:8787`. Run the queue in a separate
-terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
-Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
+terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. The dashboard holds system settings. Follow local jobs with `blasto-node status`,
+the job files or the API. Pausing the queue creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
 
 The runner writes timestamped JSON lines to each job's `events.jsonl`. Set
@@ -567,7 +560,7 @@ stream plain stdout and stderr. The UI uses server-sent events for live refreshe
 
 ### Storage and worker recovery
 
-Open **Machines → Storage & recovery → Configure storage**. Select a database and
+Open **System → Storage & recovery → Configure storage**. Select a database and
 object store independently. Test writes, checks, reads and deletes a unique
 probe. Save repeats the test before activating the configuration. Use the
 control plane's environment or Worker secrets for credentials. Enter only
@@ -773,7 +766,7 @@ A task file mixes `[stream, prompt]` pairs and full objects:
 ]
 ```
 
-The CLI and both dashboards show a title alongside each task ID, including for jobs
+The CLI, the API and Blasto Vibe show a title alongside each task ID, including for jobs
 already in progress. Blasto Core uses the opening heading or sentence of the prompt,
 or the host and filename for a spec URL. This requires no extra provider call.
 To choose the wording, include an optional `title` in the task object. Blasto Core
@@ -795,7 +788,7 @@ default, `auto`, detects it from the prompt.
 ### Running tasks in order
 
 To run a whole batch one task at a time, use `"serial": true` in `tasks.json` or in a
-`POST /api/tasks/submit` request. In **Workers → New work**, you can also paste the
+`POST /api/tasks/submit` request. In Blasto Vibe you can also paste the
 array alone and check **Run JSON tasks in order**.
 
 ```json
@@ -831,7 +824,7 @@ to every task. These combine with each task's own dependencies and any serial or
 ### Choosing a worker
 
 Fleet workers report their OS, architecture, tools, features, disk, memory and load. See them under
-**Machines** or with `GET /api/workers`. A submitted task can say what it needs from a worker:
+**Coding → Machines** in Blasto Vibe or with `GET /api/workers`. A submitted task can say what it needs from a worker:
 
 ```json
 {
@@ -858,7 +851,7 @@ responses also include `ok` and `api_version`, plus `error` when a request fails
 ### Browser sessions
 
 A session is an isolated browser profile on a worker with the `browser` feature. Either the AI or a
-person controls it. Watch sessions and take control under **Machines**.
+person controls it. Watch sessions and take control under **Coding → Machines** in Blasto Vibe.
 
 - `POST /api/browser/sessions` opens one. Optional fields are `bot_id`, `workspace_id`, `worker_id`,
   `initial_url` and `viewport`. `GET` lists sessions. `GET` and `DELETE /api/browser/sessions/<id>` read and close one.
@@ -1163,7 +1156,7 @@ and a valid `Retry-After` overrides the delay.
   only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
   default pool they join its fallback list. **Advanced JSON** exposes the model,
-  routes and options. **AI Usage & Load** shows each provider's cost. Local CLI
+  routes and options. **AI Usage & Load** in Blasto Vibe shows each provider's cost. Local CLI
   queues read their own config files. Local fleet settings require the admin token.
 
 | Type | Setup |

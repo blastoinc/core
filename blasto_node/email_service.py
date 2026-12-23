@@ -11,7 +11,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 
-from .auth import password_hash
+from .auth import end_sessions, password_hash
 from .contract import DATABASE_OPTIONS, RECOMMENDED_DATABASE, database_choice
 
 outbox = deque(maxlen=100)
@@ -129,6 +129,7 @@ def handle(state, method, path, data, admin, connected, stored, owner_user_id="o
             salt = secrets.token_hex(16)
             owner.update(password=password_hash(data.get("password"), salt), salt=salt, key=secrets.token_hex(32))
             state.pop("gh_flow", None)
+            end_sessions(state, lambda _: True)
             queue(state, "security_alert", "Your password was reset. All browser sessions were signed out.")
         else:
             owner["verified"] = True
