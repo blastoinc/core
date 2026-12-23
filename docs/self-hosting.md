@@ -10,9 +10,15 @@ including the database, so you do not paste keys or edit configuration files.
 The rest of this guide covers `install.sh` and the settings behind it. Use it
 to run Core by hand or to automate an installation.
 
-## Install from a checkout
+## Install the compiled packages
 
-Use a trusted checkout, Bash, OpenSSL, Docker with Compose v2, and credentials
+Start with the [Blasto stack installer](https://github.com/blastoinc/stack-installer).
+It installs the compiled Blasto packages: compiled Docker images on your own
+server, or minified Cloudflare Worker bundles in your Cloudflare account. You
+do not clone a repository or build anything.
+
+To set up Docker by hand, run the `install.sh` that comes with the compiled
+Blasto packages. You need Bash, OpenSSL, Docker with Compose v2, and credentials
 for the private Blasto Inc images. Obtain a license key and the manifest
 public verification key from Blasto Admin. Keep the signing key in Admin.
 

@@ -24,21 +24,11 @@ Blasto Core owns projects, jobs, leases, credentials and review. A Cloudflare Wo
 
 For optional [remote control](remote-control.md), run a separate display worker on a trusted machine. It uses an owner token and can control the local desktop. Configure the vault and worker keys before using credential fill.
 
-Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can collect plans and human input, including a Planning Worksheet. Their Flutter clients connect to their respective services. The arrows describe integration points. This checkout deploys Core only. Connecting a service requires an adapter on that service. A convenient domain layout is `core.blasto.dev`, `bots.blasto.dev` and `vibe.blasto.dev`. Substitute domains you control throughout.
+Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can collect plans and human input, including a Planning Worksheet. Their Flutter clients connect to their respective services. The arrows describe integration points. This guide covers Core only. Connecting a service requires an adapter on that service. A convenient domain layout is `core.blasto.dev`, `bots.blasto.dev` and `vibe.blasto.dev`. Substitute domains you control throughout.
 
 ## 1. Prepare the Blasto Node CLI
 
-Install Git and Python 3.11 or later on Linux or macOS. In a terminal run
-
-```sh
-git clone https://github.com/blastoinc/core.git
-cd core
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install .
-```
-
-Keep this environment active when you change directories. The command and environment variable names below are stable compatibility interfaces.
+Install Git and Python 3.11 or later on Linux or macOS. Use the Blasto Node CLI from the compiled Blasto packages. You do not clone a repository or build anything. The command and environment variable names below are stable compatibility interfaces.
 
 ### Option A · Local dashboard
 
@@ -55,6 +45,8 @@ The `blasto` and `agent-foreman` commands still work. On upgrades, existing `FOR
 Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
 
 ### Option B · Hosted dashboard
+
+Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) to deploy the minified Worker bundle. The steps below are for Blasto developers who deploy Core from source.
 
 1. Install Node.js and npm. Sign in to the Cloudflare account that will own the Worker and Durable Object. From the Core checkout run
 
