@@ -535,9 +535,8 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(format_quota_reset("tomorrow", now), "tomorrow")
 
     def test_dashboard(self):
-        for item in ("Project Switcher", "+ New Project", ".track", ".fill", "% quota remaining",
-                     "formatQuotaReset", "Add Cloudflare Container Worker", "Containers are ephemeral",
-                     "Connections &amp; Secrets", "Custom Secret", "Add Connection", "claude auth login",
-                     'id="github"', "'https://github.com/'+r", "a.target='_blank'"):
+        for item in ("Connections &amp; Secrets", "Custom Secret", "Add Connection", 'id="vibeLink"'):
             self.assertIn(item, HTML)
+        for item in ("Project Switcher", "+ New Project", "formatQuotaReset", "Add Cloudflare Container Worker"):
+            self.assertNotIn(item, HTML)
         self.assertNotIn("'progress'", HTML)

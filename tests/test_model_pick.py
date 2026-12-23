@@ -11,7 +11,6 @@ from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, resolve_pick, task_from
 from blasto_node.models import Project, QueueConfig, Task
 from blasto_node.router import TaskRouter
-from blasto_node.ui import HTML
 
 ECHO = "import pathlib, sys; pathlib.Path('model.txt').write_text(sys.argv[1])"
 
@@ -190,10 +189,6 @@ class PickFleetTests(RepoTestCase):
             worker.runner.router.release("ollama", task.stream)
             worker.api("nodes/n/complete", dict(lease_id=lease["lease_id"], status="review"))
         self.assertIsNone(worker.api("nodes/n/claim", {})["task"])
-
-    def test_dashboard(self):
-        for item in ('id="workPick"', 'id="projectPick"', 'id="createPick"', "Save project model"):
-            self.assertIn(item, HTML)
 
 
 if __name__ == "__main__":

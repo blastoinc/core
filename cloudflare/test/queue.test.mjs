@@ -11,10 +11,9 @@ const script = html.replace("__MESSAGES__", () => JSON.stringify(en)).replace("_
 function dashboard(source = script) {
   const elements = {}
   for (const [, id] of html.matchAll(/ id="(\w+)"/g)) {
-    elements[id] = { value: "", children: [], dataset: {}, append() {}, replaceChildren() {}, querySelector: () => ({ textContent: "" }), setAttribute(k, v) { this[k] = String(v) } }
+    elements[id] = { value: "", children: [], dataset: {}, append() {}, replaceChildren() {}, focus() {}, querySelector: () => ({ textContent: "" }), querySelectorAll: () => [], setAttribute(k, v) { this[k] = String(v) } }
   }
-  const posts = []
-  elements.workPick.children = [elements.taskProvider, elements.taskModel, elements.taskModels]
+  const posts = [], reads = []
   const context = {
     Option: function(text, value) { return { text, value } },
     document: { addEventListener() {},
@@ -25,10 +24,11 @@ function dashboard(source = script) {
     URL, URLSearchParams, location: new URL("https://dashboard.test/"),
     fetch: (url, options) => new Promise(resolve => {
       if (options.method === "POST") posts.push({ path: url.pathname, body: JSON.parse(options.body), resolve })
+      else reads.push(url.pathname)
     }),
   }
   runInNewContext(source, context)
-  return { ...elements, posts, context }
+  return { ...elements, posts, reads, context }
 }
 
 test("OAuth starts with account scope only, even when a token is already entered", async () => {
@@ -53,69 +53,34 @@ test("OAuth starts with account scope only, even when a token is already entered
   await manual
 })
 
-test("Queue work submits once and confirms the accepted task count", async () => {
-  const { spec, kind, send, queueStatus, posts } = dashboard()
-  const tasks = [{ prompt: "First" }, { prompt: "Second" }]
-  spec.value = JSON.stringify(tasks)
-  spec.oninput()
-  const pending = send.onclick()
-  assert.equal(send.disabled, true)
-  assert.equal(send["aria-busy"], "true")
-  assert.match(send.textContent, /Queueing/)
-  assert.ok(spec.readOnly && kind.disabled)
-  await send.onclick()
-  assert.equal(posts.length, 1)
-  assert.deepEqual(posts[0].body.tasks, tasks)
-  posts[0].resolve(Response.json({ task_ids: ["a", "b"] }))
-  await pending
-  assert.match(queueStatus.textContent, /2 tasks queued/)
-  assert.equal(spec.value, "")
-  assert.equal(send.disabled, true)
-  await send.onclick()
-  assert.equal(posts.length, 1)
-  spec.value = "Next"
-  spec.oninput()
-  assert.equal(queueStatus.textContent, "")
-  assert.equal(send.disabled, false)
-})
-
-test("Queue work preserves the draft on failure and allows retry", async () => {
-  const { spec, kind, send, queueStatus, posts } = dashboard()
-  spec.value = "Review this change"
-  spec.oninput()
-  const pending = send.onclick()
-  posts[0].resolve(Response.json({}, { status: 400 }))
-  await pending
-  assert.match(queueStatus.textContent, /Could not queue/)
-  assert.equal(spec.value, "Review this change")
-  assert.ok(!spec.readOnly && !kind.disabled && !send.disabled)
-  const retry = send.onclick()
-  assert.deepEqual(posts[1].body, posts[0].body)
-  posts[1].resolve(Response.json({ task_ids: ["a"] }))
-  await retry
-  assert.match(queueStatus.textContent, /1 task queued/)
-})
-
 const python = readFileSync(new URL("../../blasto_node/ui.py", import.meta.url), "utf8")
   .split("DASHBOARD_TEMPLATE = ")[1].split("<script>")[1].split("</script>")[0]
   .replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").replace("__PRESETS__", "[]")
 
 for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
-  test(runtime + " picker edits cannot submit a pending draft twice", async () => {
-    const { context, spec, taskProvider, taskModel, send, posts } = dashboard(source)
-    context.picker("workPick", "", { provider: "codex", model: "first" })
-    spec.value = "Work"
-    spec.oninput()
-    const pending = send.onclick()
-    taskProvider.value = "model_server"
-    taskProvider.onchange()
-    taskModel.value = "second"
-    taskModel.oninput?.()
-    assert.equal(send.disabled, true)
-    await send.onclick()
-    assert.equal(posts.length, 1)
-    assert.equal(posts[0].body.model, "first")
-    posts[0].resolve(Response.json({ task_ids: ["one"] }))
+  test(runtime + " dashboard opens on system configuration without coding requests", () => {
+    const { posts, reads } = dashboard(source)
+    assert.ok(reads.includes("/api/projects"))
+    for (const path of ["/api/state", "/api/events", "/api/github/repos"]) assert.ok(!reads.includes(path), path)
+    assert.ok(!posts.some(({ path }) => path === "/api/tasks/submit" || path === "/api/control"))
+  })
+
+  test(runtime + " schedule form saves the chosen project once", async () => {
+    const ui = dashboard(source)
+    ui.scheduleNew.onclick()
+    ui.scheduleName.value = "Nightly"
+    ui.schedulePrompt.value = "Run the tests"
+    ui.scheduleSeconds.value = "3600"
+    ui.scheduleProject.value = "store"
+    const pending = ui.scheduleForm.onsubmit({ preventDefault() {} })
+    assert.equal(ui.scheduleSave.disabled, true)
+    const [post, ...others] = ui.posts.filter(({ path }) => path === "/api/v1/schedules")
+    assert.equal(others.length, 0)
+    assert.deepEqual(post.body, { name: "Nightly", task: { prompt: "Run the tests" }, project: "store",
+      trigger: { kind: "interval", every_seconds: 3600 } })
+    post.resolve(Response.json({}, { status: 400 }))
     await pending
+    assert.equal(ui.scheduleError.textContent, en.schedule_invalid)
+    assert.equal(ui.scheduleSave.disabled, false)
   })
 }

@@ -1,6 +1,6 @@
 # Blasto component updates and recovery
 
-Open **Settings → Updates, Migrations & Recovery** as an administrator. **Create Snapshot** saves a version manifest and asks each configured adapter for a durable backup. **Start Safe Rollout** creates its own snapshot before updating. **Rollback / Recover** restores the selected snapshot for one component or the entire rollout. Restoration can discard data written since the snapshot.
+Open **System → Updates, Migrations & Recovery** as an administrator. **Create Snapshot** saves a version manifest and asks each configured adapter for a durable backup. **Start Safe Rollout** creates its own snapshot before updating. **Rollback / Recover** restores the selected snapshot for one component or the entire rollout. Restoration can discard data written since the snapshot.
 
 ## Configure a deployment adapter
 

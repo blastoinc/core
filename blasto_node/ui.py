@@ -801,29 +801,19 @@ DASHBOARD_TEMPLATE = r"""<!doctype html>
 :root{color-scheme:light;--bg:#f7f6f2;--card:#fffefa;--ink:#302d29;--muted:#716e68;--line:#dedbd4;--accent:#ad4828;--blue:#315d99;--good:#10734f;--bad:#bc3438}
 :root.dark{color-scheme:dark;--bg:#1f1e1d;--card:#282725;--ink:#eeeae3;--muted:#b2aba1;--line:#45413d;--accent:#f29a75;--blue:#a0cafa;--good:#70dbab;--bad:#ff9393}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.55 system-ui;overflow-wrap:anywhere}
-header,nav,article,aside,dialog{background:var(--card);color:inherit;border:1px solid var(--line);padding:18px;border-radius:14px;min-width:0}
+header,nav,article,dialog{background:var(--card);color:inherit;border:1px solid var(--line);padding:18px;border-radius:14px;min-width:0}
 header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{border-radius:0;padding:12px 3vw}strong{font-size:19px;margin-right:auto}
 button,input,select,textarea{background:var(--card);color:inherit;border:1px solid var(--line);padding:9px 13px;border-radius:9px;font:inherit;max-width:100%}
 button,summary{cursor:pointer}button:hover,.selected{color:var(--accent);border-color:var(--accent)}.primary{background:#ac4628;color:white;border-color:transparent}.primary:hover{color:white;filter:brightness(1.13)}
-#send{min-width:132px}#send:disabled{cursor:default;filter:none;background:var(--line);color:var(--muted)}
-#send[aria-busy=true]{cursor:progress;background:#ac4628;color:white}
-#send[aria-busy=true]::before{content:"";display:inline-block;width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;margin-right:7px;vertical-align:-.12em}
-@media(prefers-reduced-motion:no-preference){#send[aria-busy=true]::before{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}}
-#queueStatus{font-weight:600}
 textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--muted)}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 .layout{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 3vw}
-nav{align-self:start;padding:10px;position:sticky;top:12px}nav button,aside button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
-#jobs button{font-weight:600}#jobs small,#title small{display:block;font-size:13px;font-weight:400}
-main{display:grid;grid-template-columns:minmax(190px,29%) minmax(0,1fr);gap:14px}article,aside{margin-bottom:14px}
+nav{align-self:start;padding:10px;position:sticky;top:12px}nav button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
+article{margin-bottom:14px}
 pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
-pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus,[data-status=review]{color:var(--good)}.minus,#error,[data-status=blocked]{color:var(--bad)}
-.hunk,[data-status=needs_human],#thinking{color:var(--accent)}.badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--bg)}
-#thinking{animation:pulse 1.5s infinite alternate}@keyframes pulse{to{opacity:.4}}
-dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height:7px;border-radius:12px;background:var(--line);overflow:hidden;margin:6px 0 12px}
-.fill{height:100%;border-radius:inherit;transition:width .35s}.quota{display:block;font-size:22px;margin-top:14px}
-#metrics,#nodes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-#metrics article,#nodes article{margin:0}.badge{font-weight:600;border:1px solid var(--line)}
-#metrics p{margin:14px 0 6px}button,select,input:not([type=checkbox]){min-height:44px}
+pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
+.badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--bg);font-weight:600;border:1px solid var(--line)}
+dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}
+button,select,input:not([type=checkbox]){min-height:44px}
 #helpPanel{width:min(760px,95vw);background:var(--bg);max-height:90vh}
 #helpPanel .row{margin-bottom:14px}#helpSearch{flex:1;min-width:160px}
 #helpList,#helpLog{max-height:36vh;overflow:auto;margin:12px 0}
@@ -834,8 +824,6 @@ dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}.track{height
 #helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
 #helpLog button{border-radius:24px;font-size:13px;margin:3px;color:var(--accent)}
 dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
-#browserDialog{width:min(1000px,94vw)}#browserFrame{display:block;width:100%;border:1px solid var(--line)}
-.caution{border-left:4px solid var(--accent);background:var(--bg);padding:14px;border-radius:8px}
 #vault h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
 #accounts>div{padding:14px 0;border-top:1px solid var(--line)}
 #accounts .identity{flex:1 1 320px;min-width:0}#accounts small{display:block;margin:4px 0 8px}
@@ -844,68 +832,20 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #connectionForm label{gap:4px}#connectionForm .row{display:flex}
 #connectionForm input[type=checkbox]{width:auto}#connectionForm .row:last-child{justify-content:flex-end}
 #credentials{display:grid;gap:10px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
-#repoSettings{margin-bottom:14px}#repoSettings label{min-width:0}
 .head h2{margin:0 auto 0 0}.rows{margin:12px 0}.rows>div{padding:14px 0;border-top:1px solid var(--line)}
 .rows .identity{flex:1 1 320px;min-width:0}.rows small{display:block;margin:4px 0}.rows button{min-height:36px;padding:6px 10px}
 .fields h2,.fields h3,.fields p{margin:0}.fields label{gap:4px}.fields .row{display:flex}.fields input[type=checkbox]{width:auto}
 .fields .row:last-child{justify-content:flex-end}#mfaPolicy{display:grid;gap:12px}
 
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
-#projects{max-width:220px}#settings code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
-#pullRequest:not(:empty){border-left:3px solid var(--line);padding-left:12px;margin:12px 0}
-#pullRequest p{margin:5px 0}#pullRequest input{flex:1;min-width:150px}
-#pullRequest .row:not(:first-child){margin-top:8px}[data-status=open]{color:var(--good)}[data-status=closed]{color:var(--muted)}
-[data-status=merged]{color:#7742ac}.dark [data-status=merged]{color:#cba4ff}
-#submit .row+.row{margin-top:10px}
-@media(max-width:760px){#metrics,#nodes{grid-template-columns:minmax(0,1fr)}}
-#menu,[hidden]{display:none!important}#error{padding:0 3vw}#quick{border-left:4px solid var(--accent)}#quick button{float:right}
+[data-page] code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
+#menu,[hidden]{display:none!important}#error{padding:0 3vw}
 @media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
-@media(max-width:620px){main{display:block}aside{max-height:240px;overflow:auto}header{gap:5px}strong{font-size:16px}button{padding:8px}#version{display:none}}
-.icon{width:17px;height:17px;flex:none;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-#inbox{padding:0 18px 14px}#inbox button,#reviewActions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:550}
-#reviewTabs{gap:2px;flex-wrap:nowrap}#reviewTabs button{border:0;border-bottom:3px solid transparent;border-radius:0;padding:16px 13px;color:var(--muted)}
-#reviewTabs [aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
-#reviewTabs [aria-pressed=true] .badge{background:var(--accent);border-color:var(--accent);color:var(--card)}
-#approveAll{margin:6px 0 6px auto;color:var(--accent)}#reviewFilters{border-top:1px solid var(--line);padding-top:14px}
-#reviewFilters select{flex:1 1 140px;min-width:0}#reviewFilters label{flex:3 1 200px;position:relative}
-#reviewFilters .icon{position:absolute;left:13px;top:14px;color:var(--muted)}#search{padding-left:38px;width:100%}
-#batch{padding-top:14px}#batch strong{font-size:15px}#reviewActions{gap:7px}#reviewActions button{padding:7px 11px}
-#reviewActions .approve{background:var(--good);color:var(--card);border-color:transparent}
-button:disabled{opacity:.55;cursor:default}
-#reviewNotice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:94vw;z-index:1;
-  margin:0;background:var(--ink);color:var(--card);box-shadow:0 4px 18px #0002;border-radius:12px;padding:12px 18px}
-#undo{margin-left:12px;background:transparent;color:inherit;padding:0;min-height:30px;border:0;text-decoration:underline}
-.reviewing{grid-template-columns:minmax(276px,35%) minmax(0,1fr);align-items:start}
-.reviewing aside{padding:0;overflow:hidden;max-height:none}.reviewing #jobs{max-height:72vh;overflow:auto}
-#selection,.reviewRow{display:flex;align-items:center;gap:10px;padding:12px 15px}
-#selection{justify-content:space-between;font-size:14px}#selection label{display:flex;align-items:center;gap:10px;cursor:pointer}
-.reviewing input[type=checkbox]{margin:0;accent-color:var(--accent);width:17px;height:17px;flex:none;cursor:pointer}
-.reviewRow{border-top:1px solid var(--line);align-items:start;padding-block:0}
-.reviewRow input[type=checkbox]{margin-top:16px}.reviewRow button{padding:12px 0;margin:0;min-width:0;border:0;background:none}
-.reviewRow:has([aria-current=true]){box-shadow:inset 3px 0 var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--card))}
-.reviewRow b{font-size:14px}.reviewRow [aria-current=true] b{color:var(--accent)}
-.reviewRow small{margin-left:auto}.snippet{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;margin:3px 0}
-.tags{display:flex;flex-wrap:wrap;gap:5px 8px;align-items:center;font-size:12px;color:var(--muted);margin-top:8px}
-.tags .icon{width:14px;height:14px}.tag{border-radius:5px;padding:1px 7px;color:var(--tag);background:color-mix(in srgb,var(--tag) 10%,var(--card));font-weight:600}
-.reviewing #title{margin:0 auto 0 0}.reviewing #promptText{background:none;padding:0;font:inherit;max-height:22vh}
-#shortcuts{display:block;padding:9px 15px;border-top:1px solid var(--line)}
-#single{margin-bottom:16px}#reviewStatus[data-status=cleared]{color:var(--good)}
-.reviewing #artifact{border-top:1px solid var(--line)}.reviewing #artifact:empty{display:none}
-#emptyReview{text-align:center;padding:48px 16px}#emptyReview p{margin:0;color:var(--muted)}
-#reviewDialog h2,#reviewDialog p{margin:0}#reviewDialog form{gap:16px}#reviewDialog .row{justify-content:flex-end}
-#choices{max-height:35vh;overflow:auto}#choices .row{padding:6px 0;border-top:1px solid var(--line)}
-#choices span{margin-right:auto;flex:1}#choices button{min-height:36px;padding:5px 10px}
-@media(max-width:720px){
-  .reviewing{display:block}.reviewing #jobs{max-height:35vh}#inbox{padding:0 12px 12px}
-  #reviewTabs{width:100%;justify-content:space-between}#reviewTabs button{padding:13px 5px;font-size:14px}
-  #reviewTabs .icon,#shortcuts{display:none}#approveAll{width:100%;margin:0}#reviewFilters label{flex-basis:100%}
-  #reviewFilters select{flex-basis:110px}#reviewActions button{padding:7px;font-size:14px}
-}
+@media(max-width:620px){header{gap:5px}strong{font-size:16px}button{padding:8px}}
 </style>
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
-<select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
-<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button></header>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
 <div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
@@ -924,9 +864,10 @@ button:disabled{opacity:.55;cursor:default}
 
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
-<button class="selected">[[workers]]</button><button>[[needs_your_input]] <span class="badge" id="badge">0</span></button>
-<button>[[ready_for_review]] <span class="badge" id="reviewBadge">0</span></button><button>[[ai_usage_load]]</button><button>[[machines]]</button><button>[[settings]]</button><button>[[schedules]]</button></nav>
-<div>
+<button class="selected" data-open="general">[[settings]]</button><button data-open="access">[[users_access_rbac]]</button>
+<button data-open="connections">[[connections_secrets]]</button><button data-open="system">[[system]]</button><button data-open="schedules">[[schedules]]</button></nav>
+<div><section data-page="general">
+<p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
@@ -938,111 +879,92 @@ button:disabled{opacity:.55;cursor:default}
 <p>[[sso_guide]]</p>
 <p>[[trust_walkthrough]]</p>
 <p>[[schedule_guide]]</p>
-<button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
-<article id="quick"><button id="dismiss">[[dismiss]]</button><h2>[[quick_start]]</h2>
-<ol><li>[[connect_github_in_settings_or]]</li>
-<li>[[click_add_machine_in_machines]]</li>
-<li>[[click_start_if_paused_and]]</li></ol></article>
-<section id="submit"><article><h2>[[new_work]]</h2>
-<textarea id="spec" placeholder="[[paste_markdown_a_spec_url]]"></textarea>
-<div class="row"><label>[[depends_on]] <input id="dependsOn" list="taskIds" placeholder="[[task_ids_comma_separated]]" size="26"></label>
-<datalist id="taskIds"></datalist>
-<label><input type="checkbox" id="serial"> [[run_json_tasks_in_order]]</label></div>
-<div class="row"><select aria-label="[[type_of_work]]" id="kind"><option value="code">[[code_change]]</option><option value="research">[[research_memo]]</option><option value="plan">[[plan]]</option></select>
-<select aria-label="[[work_type_for_routing]]" id="workType"><option value="auto">[[detect_work_type]]</option><option value="ui_ux">[[ui_ux]]</option><option value="backend_code">[[backend_code]]</option><option value="quick_edit">[[quick_edit]]</option><option value="review_analysis">[[review_analysis]]</option><option value="chat">[[chat]]</option><option value="voice">[[voice]]</option></select>
-<span class="row" id="workPick"><select id="taskProvider" aria-label="[[provider]]"></select>
-<input id="taskModel" aria-label="[[model]]" list="taskModels" disabled><datalist id="taskModels"></datalist></span><small id="target">[[current_checkout]]</small><button id="send" class="primary" disabled>[[queue_work]]</button>
-<span id="queueStatus" role="status"></span></div></article></section>
-<section id="schedules" hidden>
-<article><div class="row"><h2>[[schedules]]</h2><button class="primary" id="scheduleNew">[[schedule_new]]</button></div>
-<form id="scheduleForm" hidden>
-<div class="row"><label>[[name]] <input id="scheduleName" required></label><small id="scheduleProject"></small></div>
-<label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
-<div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
-<option value="interval">[[schedule_interval]]</option><option value="daily">[[schedule_daily]]</option>
-<option value="event">[[schedule_event]]</option></select></label>
-<label id="scheduleInterval">[[schedule_seconds]] <input type="number" min="60" step="any" id="scheduleSeconds" required></label>
-<span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
-<label>[[schedule_zone]] <input id="scheduleZone" required></label></span>
-<label id="scheduleEvent">[[schedule_event_type]] <input id="scheduleType" required></label></div>
-<p class="row"><button class="primary" id="scheduleSave">[[save_changes]]</button>
-<button type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
-</form></article><div id="scheduleList" aria-live="polite"></div></section>
-<article id="inbox" hidden>
-<div class="row"><div class="row" id="reviewTabs" role="group" aria-label="[[review_status]]">
-<button data-view="ready" data-icon="inbox" aria-pressed="true">[[ready]] <span class="badge" id="readyCount"></span></button>
-<button data-view="cleared" data-icon="cleared" aria-pressed="false">[[cleared]] <span class="badge" id="clearedCount"></span></button>
-<button data-view="trash" data-icon="trash" aria-pressed="false">[[trash]] <span class="badge" id="trashCount"></span></button>
-</div><button id="approveAll" data-icon="checks" hidden><span></span></button></div>
-<div class="row" id="reviewFilters">
-<label data-icon="search"><input id="search" type="search" aria-label="[[search_work]]" placeholder="[[search_work_ids_or_repos]]"></label>
-<select id="folderFilter" aria-label="[[filter_by_folder]]"></select><select id="labelFilter" aria-label="[[filter_by_label]]"></select>
-<button id="resetFilters" hidden>[[reset_filters]]</button></div>
-<div class="row" id="batch" hidden><strong id="batchCount"></strong><button id="deselect">[[deselect]]</button></div>
-<p id="reviewNotice" role="status" hidden><span></span><button id="undo">[[undo]]</button></p></article>
-<article id="emptyReview" hidden><h2></h2><p></p></article>
-<section id="work"><main id="panes"><aside><h2 id="listTitle">[[workers]]</h2>
-<div id="selection" hidden><label><input type="checkbox" id="selectAll"> [[select_all]]</label><small id="resultCount"></small></div>
-<div id="jobs"></div><small id="shortcuts" hidden>[[j_k_to_navigate_x]]</small></aside>
-<article><div class="row"><h2 id="title">[[select_a_job]]</h2><span class="badge" id="reviewStatus" hidden></span></div>
-<small id="reviewMeta" hidden></small>
-<small id="routing"></small>
-<div class="row" id="actions"></div>
-<div id="thinking" hidden>[[thinking]]</div><div id="pullRequest"></div><pre id="promptText"></pre>
-<div id="single" hidden><div class="row" id="reviewActions">
-<button data-action="approve" data-icon="check" class="approve" title="[[mark_as_cleared_in_this]]">[[approve]]</button>
-<button data-action="reopen" data-icon="restore">[[reopen]]</button>
-<button data-action="restore" data-icon="restore">[[restore]]</button>
-<button data-action="move" data-icon="folder">[[move]]</button>
-<button data-action="labels" data-icon="label">[[labels]]</button>
-<button data-action="trash" data-icon="trash" class="minus">[[trash]]</button>
-</div></div>
-<form id="answerForm" hidden><p id="question"></p><div id="options"></div><input required placeholder="[[your_answer]]"><button>[[answer]]</button></form>
-<form hidden id="appendForm"><textarea id="appendText" required aria-label="[[additional_instructions]]" placeholder="[[add_instructions_before_this_task]]"></textarea><button>[[append_to_task]]</button></form>
-<h3 id="activityTitle">[[live_activity]]</h3><div id="activity"></div><div id="artifact"></div></article></main></section>
-<section hidden id="review"><article><button id="pulls">[[inspect_pull_requests]]</button><div id="prs"></div></article></section>
-<section hidden id="usage"><h2>[[ai_usage_load]]</h2><div id="metrics"></div></section>
-<section hidden id="machines"><article class="row"><strong>[[worker_fleet]]</strong><button class="primary" id="join">[[add_machine]]</button>
-<button id="addServer">[[server_add]]</button>
-<button id="container">[[add_cloudflare_container_worker]]</button></article>
-<article><div class="row"><h2>[[worker_auto_updates]]</h2>
-<button id="workerCheck">[[check_updates]]</button><button id="workerRollout" class="primary">[[roll_out_now]]</button></div>
-<form class="row" id="workerPolicy">
-<label>[[mode]] <select id="workerMode"><option value="manual">[[manual]]</option><option value="auto">[[auto]]</option><option value="pinned">[[pinned]]</option></select></label>
-<label>[[channel]] <select id="workerChannel"><option value="stable">[[stable]]</option><option value="beta">[[beta]]</option><option value="pinned">[[pinned]]</option></select></label>
-<label>[[batch_size]] <input id="workerBatch" type="number" min="1" required></label>
-<label><input id="workerRollback" type="checkbox"> [[auto_rollback]]</label>
-<button>[[save_policy]]</button></form><div id="workerVersions"></div></article>
-<p id="hint" role="status"></p><div id="nodes"></div><h2>[[browser_sessions]]</h2><div id="browsers"></div>
-<h3>[[workspaces]]</h3><div id="workspaces"></div>
-<article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
-<details id="storageOptions"><summary>[[configure_storage]]</summary>
-<div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
-<optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
-<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
-<p>[[for_s3_or_standalone_r2_configure]]</p>
-<div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
-<label>[[region]] <input id="region"></label><label>[[prefix]] <input id="prefix"></label>
-</div><div class="row"><label>[[azure_account]] <input id="azureAccount"></label><label>[[container]] <input id="containerName"></label>
-<label>[[gcs_project]] <input id="project_id"></label></div>
-<details><summary>[[azure_gcs_credential_variable_names_never]]</summary><div class="row">
-<label>[[sas_token_env]] <input id="sas_token_env"></label>
-<label>[[shared_key_env]] <input id="shared_key_env"></label>
-<label>[[credential_env]] <input id="credential_env"></label>
-<label>[[hmac_access_key_env]] <input id="hmac_access_key_env"></label>
-<label>[[hmac_secret_env]] <input id="hmac_secret_env"></label>
-<label>[[service_account_env]] <input id="service_account_env"></label>
-</div></details><div class="row"><button id="testStorage">[[test]]</button><button id="saveStorage">[[save_storage]]</button></div></details>
-<div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></section>
-<section hidden id="settings">
+<article><h2>[[global_ai_config]]</h2><div class="row">
+<label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
+<label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
+<label>[[prefer]] <select id="preferred"></select></label>
+<label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
+<label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
+<label><input type="checkbox" id="autoPick"> [[auto_pick_model_family_by]]</label>
+<label><input type="checkbox" id="autoPr"> [[auto_open_github_prs_auto]]</label></div>
+<p><small>[[auto_pick_ranks_the_providers]]</small></p>
+<details id="catalog"><summary>[[popular_provider_presets]]</summary><div class="row">
+<select id="presetGroup" aria-label="[[preset_category]]"><option value="">[[all]]</option><option value="subscription_cli">[[subscription_cli]]</option><option value="cloud_api">[[cloud_api]]</option><option value="self_hosted">[[self_hosted]]</option></select>
+<input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
+<div class="row"><label>[[provider]] <select id="modelProvider"></select></label>
+<label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
+<button id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
+<details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
+<p><button class="primary" id="save">[[save_settings]]</button> <small id="saved"></small></p></article>
 <article><h2>[[server_ai]]</h2>
 <form class="row" id="workersAi">
 <input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}" aria-label="[[server_account]]" placeholder="[[server_account]]">
 <input required id="aiToken" type="password" autocomplete="off" aria-label="[[server_ai_token]]" placeholder="[[server_api_token]]">
 <button>[[server_connect]]</button><span role="status" id="aiStatus"></span><button type="button" hidden id="aiDisconnect">[[server_disconnect]]</button></form>
 <small>[[server_ai_help]]</small></article>
+<article><div class="row head"><h2>[[voice_ai_models]]</h2><button class="primary" id="newVoice">[[add_voice_model]]</button></div>
+<small>[[connected_apps_read_these_settings_they]]</small>
+<div id="voiceModels" class="rows"></div>
+<div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label>
+<label><input type="checkbox" id="voiceRealtime"> [[realtime_speech]]</label>
+<label><input type="checkbox" id="voiceBargeIn"> [[let_people_interrupt]]</label>
+<label>[[fallback_voice]] <input id="voiceDefault" maxlength="100" placeholder="[[none]]"></label></div>
+<small id="voiceStatus" role="status"></small></article>
+<article><h2>[[cloudflare_email_sending]]</h2>
+<button id="guideOpen">[[reopen_setup_walkthrough]]</button>
+<p id="mailStatus"></p><input type="email" id="testTo" placeholder="[[test_recipient]]" aria-label="[[test_recipient]]">
+<button id="mailTest">[[send_test_email]]</button><p role="status" id="mailResult"></p>
+<h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
+<p>[[security_alerts_and_account_recovery_emails]]</p></article>
+<article id="systemContext">
+<div class="row"><h2>[[system_context]]</h2><label><input type="checkbox" id="ctxAuto"> [[learn_from_successful_jobs]]</label></div>
+<p>[[shared_across_all_projects_pinned_entries]]</p>
+<div class="row"><input type="search" id="ctxSearch" placeholder="[[search_learned_context]]" aria-label="[[search_context]]">
+<select id="ctxFilter" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select></div>
+<div id="ctxList"></div>
+<form class="row" id="ctxForm"><select id="ctxCategory" aria-label="[[new_entry_category]]"></select>
+<input id="ctxContent" required placeholder="[[what_should_we_remember]]" aria-label="[[new_context]]"><button>[[add_entry]]</button></form>
+<details><summary>[[sync_with_other_services]]</summary>
+<p>[[enter_service_base_urls_sync_shares]]</p>
+<div class="row"><label>[[core_url]] <input type="url" id="ctx_core_url"></label>
+<label>[[vibe_url]] <input type="url" id="ctx_vibe_url"></label>
+<label>[[bots_url]] <input type="url" id="ctx_bots_url"></label></div>
+<div class="row"><button id="ctxSave">[[save_urls]]</button><button id="ctxSync">[[sync_now]]</button></div></details>
+<small role="status" id="ctxStatus"></small></article>
+<article><h2>[[source_control]]</h2>
+<div class="row">
+<label>[[product]] <select id="vProduct"><option value="core">[[core]]</option><option value="vibe">[[vibe]]</option><option value="bots">[[bots]]</option><option value="blasto">[[blasto]]</option></select></label>
+<label>[[provider]] <select id="vProvider"><option value="">[[auto_label]]</option><option value="github">[[github]]</option><option value="bitbucket">[[bitbucket]]</option><option value="origin">[[origin_cursor_grok]]</option></select></label>
+<label>[[repository]] <input id="vRepo" placeholder="[[url_or_blastoinc_core]]"></label>
+<button id="vBind">[[save_binding]]</button><button id="vClear">[[unbind]]</button></div>
+<small id="vBound">[[leave_repository_blank_to_use_the]]</small>
+<div class="row"><button id="vPrs">[[pull_requests]]</button><button id="vCreate">[[open_pr]]</button>
+<button id="vRuns">[[actions_pipelines]]</button><button id="vTrigger">[[trigger_run]]</button></div>
+<div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
+<article id="license">
+<h2>[[license_trial]]</h2>
+<p id="licenseStatus" aria-live="polite"></p>
+<div class="row">
+<form id="activateLicense"><input type="password" aria-label="[[license_key]]" placeholder="[[blasto_core_license_key]]" autocomplete="off" required>
+<button>[[activate_license_key]]</button></form>
+<form id="redeemLicense"><input type="password" aria-label="[[blasto_admin_code]]" placeholder="[[invite_trial_or_comp_code]]" autocomplete="off" required>
+<button>[[redeem_code]]</button></form>
+</div><small id="licenseNote" role="status"></small>
+</article></section>
+<section data-page="access" hidden>
+<article class="row"><a href="/security">[[auth_security]]</a><button id="logout">[[sign_out]]</button></article>
+<article><div class="row head"><h2>[[users_access_rbac]]</h2><button class="primary" id="newUser">[[add_user]]</button></div>
+<small>[[only_the_owner_signs_in_here]]</small>
+<div id="users" class="rows"></div><p id="userStatus" role="status"></p>
+<h3>[[two_factor_authentication_2fa]]</h3>
+<form id="mfaPolicy"><label>[[policy]] <select id="mfaMode"><option value="optional">[[optional_label]]</option><option value="required">[[required_for_everyone]]</option><option value="required_for_roles">[[required_for_some_roles]]</option></select></label>
+<div id="mfaRolesRow">[[roles_that_need_2fa]]<div class="row" id="mfaRoles"></div></div>
+<div>[[allowed_methods]]<div class="row" id="mfaAllowed"></div></div>
+<div>[[accept_only_these_when_2fa_is]]<div class="row" id="mfaRequired"></div></div>
+<div class="row"><button>[[save_policy]]</button><small id="policySaved" role="status"></small></div></form></article></section>
+<section data-page="connections" hidden>
 <article id="blastoHub">
 <div class="row"><h2>[[hub_title]]</h2>
 <button id="hubNew">[[hub_new]]</button></div>
@@ -1061,6 +983,34 @@ button:disabled{opacity:.55;cursor:default}
 <p><button class="primary" id="hubSave">[[hub_connect]]</button> <button type="button" id="hubCancel">[[cancel]]</button></p>
 </form></dialog>
 </article>
+<article id="vault">
+<div class="row"><h2>[[connections_secrets]]</h2>
+<button id="newSecret" disabled>[[custom_secret]]</button><button class="primary" id="newConnection" disabled>[[add_connection]]</button></div>
+<small>[[workers_use_the_default_account]]</small>
+<div class="row" id="vaultFilters">
+<select id="category" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
+<input id="connectionSearch" type="search" aria-label="[[search_connections_and_secrets]]" placeholder="[[search_connections_and_secrets]]"></div>
+<div id="accounts"></div><small id="vaultStatus" role="status"></small>
+</article>
+<article>
+<h2>[[blasto_core_secrets]]</h2>
+<form class="row" id="coreVault" autocomplete="off">
+<select id="coreKind" name="kind"><option value="login">[[login]]</option><option value="api_key">[[api_key]]</option><option value="note">[[private_note]]</option></select>
+<input required name="label" placeholder="[[label]]">
+<span class="row" id="coreLogin"><input name="domain" placeholder="[[domain]]"><input name="username" placeholder="[[username]]">
+<input type="password" name="password" autocomplete="new-password" placeholder="[[password]]">
+<input type="password" name="totp_secret" placeholder="[[optional_totp_seed]]"></span>
+<input hidden type="password" name="value" placeholder="[[key_or_note]]">
+<button class="primary">[[save_secret]]</button></form>
+<div id="coreEntries"></div></article>
+<article><h2>[[1password_connector]]</h2>
+<p id="opStatus"></p>
+<form class="row" id="opSetup" autocomplete="off">
+<select name="mode"><option value="connect">[[connect_server]]</option><option value="service_account">[[service_account]]</option></select>
+<input name="connect_url" type="url" placeholder="[[connect_or_adapter_url]]">
+<input required name="token" type="password" autocomplete="new-password" placeholder="[[token]]">
+<button class="primary">[[connect_to_blasto]]</button></form>
+<button id="opRemove">[[disconnect]]</button></article>
 <article>
 <h2>[[blasto_remote]]</h2>
 <p>[[start_a_session_then_connect_the]]</p>
@@ -1083,121 +1033,11 @@ button:disabled{opacity:.55;cursor:default}
 <img draggable="false" referrerpolicy="no-referrer" id="remoteView" alt="[[waiting_for_a_frame_from_the]]" tabindex="0" style="display:block;width:100%;height:auto;touch-action:none;margin:12px 0;border-radius:10px;background:#191919;color:white">
 <form id="remoteType"><input name="text" required placeholder="[[type_on_remote_computer]]"><button>[[send_text]]</button></form>
 <select id="remoteLogin" aria-label="[[saved_login]]"></select><button id="remoteFill">[[fill_login]]</button><button id="remoteOtp">[[fill_code]]</button>
-</div></article>
-<article>
-<h2>[[blasto_core_secrets]]</h2>
-<form class="row" id="coreVault" autocomplete="off">
-<select id="coreKind" name="kind"><option value="login">[[login]]</option><option value="api_key">[[api_key]]</option><option value="note">[[private_note]]</option></select>
-<input required name="label" placeholder="[[label]]">
-<span class="row" id="coreLogin"><input name="domain" placeholder="[[domain]]"><input name="username" placeholder="[[username]]">
-<input type="password" name="password" autocomplete="new-password" placeholder="[[password]]">
-<input type="password" name="totp_secret" placeholder="[[optional_totp_seed]]"></span>
-<input hidden type="password" name="value" placeholder="[[key_or_note]]">
-<button class="primary">[[save_secret]]</button></form>
-<div id="coreEntries"></div></article>
-<article><h2>[[1password_connector]]</h2>
-<p id="opStatus"></p>
-<form class="row" id="opSetup" autocomplete="off">
-<select name="mode"><option value="connect">[[connect_server]]</option><option value="service_account">[[service_account]]</option></select>
-<input name="connect_url" type="url" placeholder="[[connect_or_adapter_url]]">
-<input required name="token" type="password" autocomplete="new-password" placeholder="[[token]]">
-<button class="primary">[[connect_to_blasto]]</button></form>
-<button id="opRemove">[[disconnect]]</button></article>
-
-<article><h2>[[cloudflare_email_sending]]</h2>
-<button id="guideOpen">[[reopen_setup_walkthrough]]</button>
-<p id="mailStatus"></p><input type="email" id="testTo" placeholder="[[test_recipient]]" aria-label="[[test_recipient]]">
-<button id="mailTest">[[send_test_email]]</button><p role="status" id="mailResult"></p>
-<h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
-<p>[[security_alerts_and_account_recovery_emails]]</p></article>
-<article class="row"><a href="/security">[[auth_security]]</a><button id="logout">[[sign_out]]</button></article>
-<article id="systemContext">
-<div class="row"><h2>[[system_context]]</h2><label><input type="checkbox" id="ctxAuto"> [[learn_from_successful_jobs]]</label></div>
-<p>[[shared_across_all_projects_pinned_entries]]</p>
-<div class="row"><input type="search" id="ctxSearch" placeholder="[[search_learned_context]]" aria-label="[[search_context]]">
-<select id="ctxFilter" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select></div>
-<div id="ctxList"></div>
-<form class="row" id="ctxForm"><select id="ctxCategory" aria-label="[[new_entry_category]]"></select>
-<input id="ctxContent" required placeholder="[[what_should_we_remember]]" aria-label="[[new_context]]"><button>[[add_entry]]</button></form>
-<details><summary>[[sync_with_other_services]]</summary>
-<p>[[enter_service_base_urls_sync_shares]]</p>
-<div class="row"><label>[[core_url]] <input type="url" id="ctx_core_url"></label>
-<label>[[vibe_url]] <input type="url" id="ctx_vibe_url"></label>
-<label>[[bots_url]] <input type="url" id="ctx_bots_url"></label></div>
-<div class="row"><button id="ctxSave">[[save_urls]]</button><button id="ctxSync">[[sync_now]]</button></div></details>
-<small role="status" id="ctxStatus"></small></article>
-<article id="license">
-<h2>[[license_trial]]</h2>
-<p id="licenseStatus" aria-live="polite"></p>
-<div class="row">
-<form id="activateLicense"><input type="password" aria-label="[[license_key]]" placeholder="[[blasto_core_license_key]]" autocomplete="off" required>
-<button>[[activate_license_key]]</button></form>
-<form id="redeemLicense"><input type="password" aria-label="[[blasto_admin_code]]" placeholder="[[invite_trial_or_comp_code]]" autocomplete="off" required>
-<button>[[redeem_code]]</button></form>
-</div><small id="licenseNote" role="status"></small>
-</article>
-<article id="vault">
-<div class="row"><h2>[[connections_secrets]]</h2>
-<button id="newSecret" disabled>[[custom_secret]]</button><button class="primary" id="newConnection" disabled>[[add_connection]]</button></div>
-<small>[[workers_use_the_default_account]]</small>
-<div class="row" id="vaultFilters">
-<select id="category" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
-<input id="connectionSearch" type="search" aria-label="[[search_connections_and_secrets]]" placeholder="[[search_connections_and_secrets]]"></div>
-<div id="accounts"></div><small id="vaultStatus" role="status"></small>
-</article>
-<article><h2>[[source_control]]</h2>
-<div class="row">
-<label>[[product]] <select id="vProduct"><option value="core">[[core]]</option><option value="vibe">[[vibe]]</option><option value="bots">[[bots]]</option><option value="blasto">[[blasto]]</option></select></label>
-<label>[[provider]] <select id="vProvider"><option value="">[[auto_label]]</option><option value="github">[[github]]</option><option value="bitbucket">[[bitbucket]]</option><option value="origin">[[origin_cursor_grok]]</option></select></label>
-<label>[[repository]] <input id="vRepo" placeholder="[[url_or_blastoinc_core]]"></label>
-<button id="vBind">[[save_binding]]</button><button id="vClear">[[unbind]]</button></div>
-<small id="vBound">[[leave_repository_blank_to_use_the]]</small>
-<div class="row"><button id="vPrs">[[pull_requests]]</button><button id="vCreate">[[open_pr]]</button>
-<button id="vRuns">[[actions_pipelines]]</button><button id="vTrigger">[[trigger_run]]</button></div>
-<div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
-<article><h2>[[project]]</h2>
-<div class="row" id="repoSettings"><label>[[github_account]] <select id="githubAccount"></select></label>
-<label>[[repository]] <select id="repo"><option value="">[[current_checkout]]</option></select></label>
-<small id="repoStatus" role="status"></small></div>
-<div class="row"><label>[[max_active_tasks]] <input id="projectCap" type="number" min="1" step="1" placeholder="[[no_limit]]"></label>
-<span class="row" id="projectPick"></span>
-<button id="saveProject">[[save_project_model_and_limit]]</button> <small id="projectSaved" role="status"></small></div>
-<p>[[limits_how_many_of_this]]</p>
-<p>[[the_project_model_applies_to]]</p></article>
-<article><h2>[[global_ai_config]]</h2><div class="row">
-<label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
-<label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
-<label>[[prefer]] <select id="preferred"></select></label>
-<label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
-<label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
-<label><input type="checkbox" id="autoPick"> [[auto_pick_model_family_by]]</label>
-<label><input type="checkbox" id="autoPr"> [[auto_open_github_prs_auto]]</label></div>
-<p><small>[[auto_pick_ranks_the_providers]]</small></p>
-<details id="catalog"><summary>[[popular_provider_presets]]</summary><div class="row">
-<select id="presetGroup" aria-label="[[preset_category]]"><option value="">[[all]]</option><option value="subscription_cli">[[subscription_cli]]</option><option value="cloud_api">[[cloud_api]]</option><option value="self_hosted">[[self_hosted]]</option></select>
-<input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
-<div class="row"><label>[[provider]] <select id="modelProvider"></select></label>
-<label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
-<button id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
-<details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">[[save_settings]]</button> <small id="saved"></small></p></article>
-<article><div class="row head"><h2>[[voice_ai_models]]</h2><button class="primary" id="newVoice">[[add_voice_model]]</button></div>
-<small>[[connected_apps_read_these_settings_they]]</small>
-<div id="voiceModels" class="rows"></div>
-<div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label>
-<label><input type="checkbox" id="voiceRealtime"> [[realtime_speech]]</label>
-<label><input type="checkbox" id="voiceBargeIn"> [[let_people_interrupt]]</label>
-<label>[[fallback_voice]] <input id="voiceDefault" maxlength="100" placeholder="[[none]]"></label></div>
-<small id="voiceStatus" role="status"></small></article>
-<article><div class="row head"><h2>[[users_access_rbac]]</h2><button class="primary" id="newUser">[[add_user]]</button></div>
-<small>[[only_the_owner_signs_in_here]]</small>
-<div id="users" class="rows"></div><p id="userStatus" role="status"></p>
-<h3>[[two_factor_authentication_2fa]]</h3>
-<form id="mfaPolicy"><label>[[policy]] <select id="mfaMode"><option value="optional">[[optional_label]]</option><option value="required">[[required_for_everyone]]</option><option value="required_for_roles">[[required_for_some_roles]]</option></select></label>
-<div id="mfaRolesRow">[[roles_that_need_2fa]]<div class="row" id="mfaRoles"></div></div>
-<div>[[allowed_methods]]<div class="row" id="mfaAllowed"></div></div>
-<div>[[accept_only_these_when_2fa_is]]<div class="row" id="mfaRequired"></div></div>
-<div class="row"><button>[[save_policy]]</button><small id="policySaved" role="status"></small></div></form></article>
+</div></article></section>
+<section data-page="system" hidden>
+<article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
+<div class="row"><button id="updateCheck">[[check_for_updates]]</button><button class="primary" id="updateStart" disabled>[[update_control_plane]]</button>
+<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article>
 <article><h2>[[recovery_title]]</h2>
 <p id="watchdog"></p><div id="componentList"></div>
 <details><summary>[[recovery_history]]</summary><div id="migrationList"></div></details>
@@ -1208,9 +1048,48 @@ button:disabled{opacity:.55;cursor:default}
 <button class="primary" id="safeRollout">[[recovery_start]]</button>
 <button id="recover">[[recovery_rollback]]</button></div>
 <p role="status" id="recoveryResult"></p></article>
-<article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
-<div class="row"><button id="updateCheck">[[check_for_updates]]</button><button class="primary" id="updateStart" disabled>[[update_control_plane]]</button>
-<a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article></section>
+<article><div class="row"><h2>[[worker_auto_updates]]</h2>
+<button id="workerCheck">[[check_updates]]</button><button id="workerRollout" class="primary">[[roll_out_now]]</button></div>
+<form class="row" id="workerPolicy">
+<label>[[mode]] <select id="workerMode"><option value="manual">[[manual]]</option><option value="auto">[[auto]]</option><option value="pinned">[[pinned]]</option></select></label>
+<label>[[channel]] <select id="workerChannel"><option value="stable">[[stable]]</option><option value="beta">[[beta]]</option><option value="pinned">[[pinned]]</option></select></label>
+<label>[[batch_size]] <input id="workerBatch" type="number" min="1" required></label>
+<label><input id="workerRollback" type="checkbox"> [[auto_rollback]]</label>
+<button>[[save_policy]]</button></form><div id="workerVersions"></div></article>
+<article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
+<details id="storageOptions"><summary>[[configure_storage]]</summary>
+<div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
+<optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
+<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
+<p>[[for_s3_or_standalone_r2_configure]]</p>
+<div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
+<label>[[region]] <input id="region"></label><label>[[prefix]] <input id="prefix"></label>
+</div><div class="row"><label>[[azure_account]] <input id="azureAccount"></label><label>[[container]] <input id="containerName"></label>
+<label>[[gcs_project]] <input id="project_id"></label></div>
+<details><summary>[[azure_gcs_credential_variable_names_never]]</summary><div class="row">
+<label>[[sas_token_env]] <input id="sas_token_env"></label>
+<label>[[shared_key_env]] <input id="shared_key_env"></label>
+<label>[[credential_env]] <input id="credential_env"></label>
+<label>[[hmac_access_key_env]] <input id="hmac_access_key_env"></label>
+<label>[[hmac_secret_env]] <input id="hmac_secret_env"></label>
+<label>[[service_account_env]] <input id="service_account_env"></label>
+</div></details><div class="row"><button id="testStorage">[[test]]</button><button id="saveStorage">[[save_storage]]</button></div></details>
+<div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></section>
+<section data-page="schedules" hidden>
+<article><div class="row"><h2>[[schedules]]</h2><button class="primary" id="scheduleNew">[[schedule_new]]</button></div>
+<form id="scheduleForm" hidden>
+<div class="row"><label>[[name]] <input id="scheduleName" required></label><label>[[project]] <select id="scheduleProject"></select></label></div>
+<label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
+<div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
+<option value="interval">[[schedule_interval]]</option><option value="daily">[[schedule_daily]]</option>
+<option value="event">[[schedule_event]]</option></select></label>
+<label id="scheduleInterval">[[schedule_seconds]] <input type="number" min="60" step="any" id="scheduleSeconds" required></label>
+<span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
+<label>[[schedule_zone]] <input id="scheduleZone" required></label></span>
+<label id="scheduleEvent">[[schedule_event_type]] <input id="scheduleType" required></label></div>
+<p class="row"><button class="primary" id="scheduleSave">[[save_changes]]</button>
+<button type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
+</form></article><div id="scheduleList" aria-live="polite"></div></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
 <h2 id="connectionTitle">[[add_connection]]</h2>
@@ -1228,50 +1107,6 @@ button:disabled{opacity:.55;cursor:default}
 <p class="minus" role="alert" id="connectionError"></p>
 <div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button>
 <button class="primary" id="saveConnection">[[save_connection]]</button></div>
-</form></dialog>
-<dialog id="modal"><h2>[[add_machine]]</h2>[[install_blasto_open_your_repository]] <pre>codex login</pre>[[or]]<pre>claude auth login</pre>
-[[run_this_once_only_secret]]<pre id="command"></pre><button id="copy">[[copy_command]]</button> <button id="close">[[done]]</button></dialog>
-<dialog id="serverDialog"><h2>[[server_add]]</h2>
-<form id="serverForm">
-<label>[[server_setup]]<select id="serverMode"><option>[[server_cli]]</option><option>[[server_docker]]</option><option value="external">[[server_external]]</option></select></label>
-<small id="serverNote"></small>
-<label>[[server_node]]<input required id="serverId" placeholder="gpu-1" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
-<label>[[server_backend]]<select id="backend"><option value="ollama">[[server_ollama]]</option><option value="vllm">[[server_vllm]]</option>
-<option value="llamacpp">[[server_llamacpp]]</option><option value="openai_compatible">[[server_compat]]</option></select></label>
-<label>[[server_url]]<input required type="url" id="serverEndpoint" placeholder="http://gpu.example.org:11434"></label>
-<label id="externalModels">[[server_models]]<input id="models" required placeholder="qwen2.5-coder:7b, llama3"></label>
-<label>[[server_capacity]]<input required id="serverCapacity" min="1" type="number" value="1"></label>
-<label>[[server_labels]]<input id="serverLabels" placeholder="gpu, local"></label>
-<div class="row"><button class="primary" id="serverAction"></button><button type="button" onclick="this.closest('dialog').close()">[[server_cancel]]</button></div></form>
-<div hidden id="serverPreset"><p>[[server_run]]</p>
-<pre id="serverCommand"></pre>
-<div class="row"><button id="copyPreset">[[server_copy]]</button><button id="copyToken">[[server_token]]</button>
-<button onclick="this.closest('dialog').close()">[[server_done]]</button></div></div></dialog>
-<dialog id="newProject"><h2>[[new_project_alt]]</h2><form id="projectForm">
-<label>[[name]]<input id="projectName" required></label><label>[[project_id]]<input id="pid" required pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"></label>
-<label>[[repositories_primary_first]]<input id="repos" required placeholder="owner/api, owner/web"></label>
-<label>[[tasks_url_optional]]<input id="tasksUrl" type="url"></label>
-<div>[[default_model]]<span class="row" id="createPick"></span></div>
-<label>[[max_active_tasks_optional]]<input id="newProjectCap" type="number" min="1" step="1" placeholder="[[no_limit]]"></label>
-<div class="row"><button class="primary">[[create_project]]</button><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button></div></form></dialog>
-<dialog id="cloud"><h2>[[add_cloudflare_container_worker]]</h2>
-<p class="caution">[[cloudflare_containers_are_ephemeral_and]]</p>
-<form id="cloudForm"><label>[[worker_name]]<input id="nodeName" required placeholder="cloud-1"></label>
-<label>[[parallel_jobs]]<input id="capacity" type="number" min="1" required value="1"></label>
-<label>[[api_providers_from_settings]]<input id="cloudProviders" list="apiProviders" required placeholder="openrouter_free, openai_compatible"></label>
-<datalist id="apiProviders"></datalist>
-<small>[[save_provider_presets_and_add]]</small>
-<label>[[labels]]<input id="nodeLabels" placeholder="linux, cloud"></label>
-<div class="row"><button class="primary">[[add_worker]]</button><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button></div></form></dialog>
-<dialog id="browserDialog" aria-labelledby="browserTitle"><h2 id="browserTitle"></h2><p id="browserStatus" role="status"></p>
-<img id="browserFrame" alt="[[live_browser_view]]">
-<div id="browserInput"><form id="browserForm"><label>[[type_into_the_page]]<input id="browserText" required autocomplete="off"></label>
-<div class="row"><button>[[send_text]]</button><button type="button" id="browserEnter">[[press_enter]]</button></div></form></div>
-<div class="row"><button class="primary" id="takeover"></button><button type="button" onclick="this.closest('dialog').close()">[[close]]</button></div></dialog>
-<dialog id="reviewDialog" aria-labelledby="actionTitle"><form id="reviewForm">
-<h2 id="actionTitle"></h2><p id="actionSummary"></p>
-<div id="choices"></div><label id="nameLabel"><span></span><input id="reviewName" required autocomplete="off"></label>
-<div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="primary" id="applyAction"></button></div>
 </form></dialog>
 <dialog id="voiceDialog" aria-labelledby="voiceTitle"><form id="voiceForm" class="fields" autocomplete="off">
 <h2 id="voiceTitle"></h2>
@@ -1337,34 +1172,14 @@ language.onchange=async()=>{
     document.getElementById('message')?.replaceChildren(t('invalid_request'))
   }
 }
-const $=id=>document.getElementById(id), form=$('answerForm'), input=form.querySelector('input')
+const $=id=>document.getElementById(id)
 const project=new URLSearchParams(location.search).get('project')||'default'
-const repoKey=project==='default'?'repo':'repo:'+project
-let current, providers={}, lastRefresh=0, lastJob='', refreshId=0, inspectId=0
-let selected='', page=0, paused=false, asked='', cfg, repo=localStorage[repoKey]||''
-const nodeLabels={online:t('online'),offline:t('offline'),stale:t('stale')}
-const metricLabels={completed:t('completed'),failed:t('failed'),fallbacks:t('fallbacks'),rate_limits:t('rate_limits')}
-const labels={running:t('working'),waiting:t('queued'),needs_human:t('waiting_for_you'),review:t('ready_for_review'),completed:t('ready_for_review'),blocked:t('blocked'),paused:t('paused'),stopped:t('stopped'),
-  validated:t('pr_validated'),pr:t('pr_active'),merged:t('pr_merged'),closed:t('pr_closed'),pushed:t('pr_pushed')}
-const taskActions={waiting:['pause','stop'],running:['pause','stop'],paused:['resume','stop'],stopped:['resume'],needs_human:['stop']}
-const prLabels={open:t('pr_open'),merged:t('pr_merged'),closed:t('pr_closed')}
-const linkedPull=j=>j.pr||(j.pr_unlinked?null:j.pr_url)
-const prState=j=>j.merge_status||({pr:'open',merged:'merged',closed:'closed'})[j.status]||(j.pr_url&&!j.pr_unlinked?'open':null)
-const parsePull=value=>/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(value)
+let page='general', cfg
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
-const workTypes={ui_ux:t('ui_ux'),backend_code:t('backend_code'),quick_edit:t('quick_edit'),review_analysis:t('review_analysis'),chat:t('chat'),voice:t('voice')}
-const routeText=r=>r?.model?[r.model,r.family,r.speed,workTypes[r.work_type]].filter(Boolean).join(' · '):''
 const detailSeparator=document.documentElement.lang==='es'?' · ':' - '
-function showJobTitle(el,j,...details){
-  const title=j.title||j.task_id
-  el.textContent=title
-  add(el,'small',[title!==j.task_id&&j.task_id,...details].filter(Boolean).join(' · '))
-}
 function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?t('light'):t('dark')}
 theme(localStorage.theme?localStorage.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)
 $('theme').onclick=()=>{theme(!document.documentElement.classList.contains('dark'));localStorage.theme=document.documentElement.className||'light'}
-$('quick').hidden=!!localStorage.dismiss
-$('dismiss').onclick=()=>{localStorage.dismiss='1';$('quick').hidden=true}
 $('menu').onclick=()=>$('nav').classList.toggle('open')
 async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
@@ -1384,12 +1199,10 @@ async function api(path,data,method=data?'POST':'GET'){
     if(error)throw Object.assign(Error(error),{status:r.status})
   }
   if(r.status===409&&path==='update')throw Object.assign(Error(t('already_up_to_date_or')),{status:r.status})
-  if(r.status===409 && path==='review')throw Object.assign(Error(t('work_changed_nothing_was_updated')),{status:r.status})
-  if(r.status===409&&path.startsWith('browser/'))throw Object.assign(Error(t('the_session_is_closed_its_worker')),{status:r.status})
-  if(r.status===409)throw Object.assign(Error(t('not_saved_the_task_already')),{status:r.status})
+  if(r.status===409)throw Object.assign(Error(t('not_saved_conflict')),{status:r.status})
   if(!r.ok)throw Object.assign(Error(t('request_failed',{status:r.status})),{status:r.status})
   $('error').textContent=''
-  return path==='events'?r.body:r.json()
+  return r.json()
 }
 {
   const panel=$('helpPanel'), list=$('helpList'), reader=$('helpArticle'), log=$('helpLog')
@@ -1495,21 +1308,15 @@ async function api(path,data,method=data?'POST':'GET'){
     }
   }
 }
-Array.from($('nav').children).forEach((b,i)=>b.onclick=async()=>{
-  page=i;selected='';lastJob='';$('nav').classList.remove('open')
-  checked.clear();lastList='';shown=[];inspected=null
-  $('quick').hidden=i===2||i>=5||!!localStorage.dismiss
-  $('panes').classList.toggle('reviewing',i===2)
-  $('listTitle').hidden=i===2
-  $('selection').hidden=$('shortcuts').hidden=$('inbox').hidden=i!==2
-  $('emptyReview').hidden=$('single').hidden=$('reviewMeta').hidden=$('reviewStatus').hidden=$('batch').hidden=true
-  if(i===2){view='ready';clearFilters();$('approveAll').hidden=$('reviewNotice').hidden=true}
-  for(const x of $('nav').children)x.classList.toggle('selected',x===b)
-  for(const [key,on] of Object.entries({submit:i===0,work:i<2,review:i===2,usage:i===3,machines:i===4,settings:i===5,schedules:i===6}))$(key).hidden=!on
-  $('listTitle').textContent=[t('workers'),t('needs_your_input'),t('ready_for_review')][i]||''
-  if(i===5)await settings()
-  await refresh()
-})
+for(const button of $('nav').children)button.onclick=()=>{
+  page=button.dataset.open
+  $('nav').classList.remove('open')
+  for(const other of $('nav').children)other.classList.toggle('selected',other===button)
+  for(const section of document.querySelectorAll('[data-page]'))section.hidden=section.dataset.page!==page
+  if(page==='connections')refreshRemote(remoteId).catch(remoteError)
+  return refresh()
+}
+const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
 const schedulesPath='v1/schedules'
 let editingSchedule, scheduleRequest=0, lastSchedules=''
 function scheduleFields(){
@@ -1522,7 +1329,10 @@ function scheduleEditor(record){
   editingSchedule=record
   const trigger=record?.trigger
   $('scheduleName').value=record?.name||''
-  $('scheduleProject').textContent=t('project')+' · '+(record?.project||project)
+  const target=record?.project||project, names=new Map([[target,target],...projectList.map(p=>[p.id,p.name])])
+  $('scheduleProject').replaceChildren(...Array.from(names,([id,name])=>new Option(name,id)))
+  $('scheduleProject').value=target
+  $('scheduleProject').disabled=!!record
   $('schedulePrompt').value=record?.task.prompt||''
   $('scheduleKind').value=trigger?.kind||'interval'
   $('scheduleSeconds').value=trigger?.every_seconds||3600
@@ -1544,8 +1354,7 @@ $('scheduleForm').onsubmit=async event=>{
     kind==='event'?{kind,event_type:$('scheduleType').value,filter:record?.trigger.filter}:
     {kind,every_seconds:Number($('scheduleSeconds').value)}
   const task={...record?.task,prompt:$('schedulePrompt').value}
-  if(!record&&repo)task.repo=repo
-  const body={name:$('scheduleName').value,task,project:record?.project||project}
+  const body={name:$('scheduleName').value,task,project:$('scheduleProject').value}
   if(!record||JSON.stringify(trigger)!==JSON.stringify(record.trigger))body.trigger=trigger
   $('scheduleSave').disabled=true
   try{
@@ -1579,11 +1388,11 @@ async function loadSchedules(){
     add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'—'})+' · '+t('schedule_last',{status}))
     const row=add(card,'div','')
     row.className='row'
-    pullAction(row,t('edit'),()=>scheduleEditor(s))
+    rowAction(row,t('edit'),()=>scheduleEditor(s))
     const action=async name=>{await api(path+'/'+name,{});await loadSchedules()}
-    pullAction(row,active?t('pause'):t('resume'),()=>action(active?'pause':'resume'))
-    pullAction(row,t('schedule_run'),()=>action('run'))
-    pullAction(row,t('delete_alt'),async()=>{
+    rowAction(row,active?t('pause'):t('resume'),()=>action(active?'pause':'resume'))
+    rowAction(row,t('schedule_run'),()=>action('run'))
+    rowAction(row,t('delete_alt'),async()=>{
       if(!confirm(t('schedule_delete',{name:s.name})))return
       await api(path,{},'DELETE')
       if(editingSchedule?.id===s.id)$('scheduleForm').hidden=true
@@ -1591,7 +1400,7 @@ async function loadSchedules(){
     })
   }
 }
-function pullAction(row,label,action){
+function rowAction(row,label,action){
   const button=add(row,'button',label)
   button.onclick=async()=>{
     button.disabled=true
@@ -1604,455 +1413,7 @@ function pullAction(row,label,action){
   }
   return button
 }
-function mergeButton(row,target,number,sha,account=githubSelection()){
-  pullAction(row,t('merge')+number,async()=>{
-    if(!confirm(t('pr_confirm_merge',{repo:target,number,sha:sha.slice(0,8)})))return
-    const result=await api('github/pulls/merge',{repo:target,number,sha,...account})
-    if(result.merged!==true)throw Error(t('pr_unconfirmed'))
-    $('pull-'+target+'#'+number)?.remove()
-    await refresh()
-  })
-}
-function showPull(j){
-  const box=$('pullRequest'), task_id=j.task_id
-  box.replaceChildren()
-  const editable=j.id && (j.kind||'code')==='code' && ['review','completed'].includes(j.status)
-  async function link(repo,number){
-    await api('github/pulls/link',{task_id,repo,number,...githubSelection()})
-    await refresh()
-  }
-  const url=linkedPull(j)
-  if(!url){
-    if(!editable)return
-    const target=j.repo||repo
-    const row=add(box,'div','');row.className='row'
-    const field=add(row,'input','')
-    field.placeholder=target?t('pr_number_or_url',{repo:target}):t('pr_url_hint')
-    field.setAttribute('aria-label',field.placeholder)
-    const button=pullAction(row,t('pr_link'),async()=>{
-      const value=field.value.trim(), match=parsePull(value)
-      const number=Number(match?.[2]||/^#?([1-9]\d*)$/.exec(value)?.[1])
-      if(!Number.isSafeInteger(number)||(!target&&!match))throw Error(t('pr_invalid'))
-      if(match && j.repo && match[1].toLowerCase()!==j.repo.toLowerCase())throw Error(t('pr_wrong_repo',{repo:j.repo}))
-      await link(j.repo||match?.[1]||target,number)
-    })
-    field.onkeydown=e=>{if(e.key==='Enter')button.click()}
-    return
-  }
-  const pr=parsePull(url), state=prState(j)
-  const row=add(box,'div','');row.className='row'
-  const badge=add(row,'span',prLabels[state]||t('pr_unknown'));badge.className='badge';badge.dataset.status=state
-  if(pr){
-    const a=add(row,'a',pr[1]+'#'+pr[2]+' ↗')
-    a.href=pr[0];a.target='_blank';a.rel='noopener noreferrer'
-  }else add(row,'span',url)
-  if(j.pr_title)add(box,'p',j.pr_title)
-  const headLabel=editable?t('pr_head'):t('pr_tested_head')
-  const refs=[j.branch,j.pr_head && headLabel+' '+j.pr_head.slice(0,8),j.merge_commit && t('pr_commit')+' '+j.merge_commit.slice(0,8)]
-  if(refs.some(Boolean))add(box,'small',refs.filter(Boolean).join(' · '))
-  if(!editable||!pr)return
-  const actions=add(box,'div','');actions.className='row'
-  const target=pr[1], number=Number(pr[2])
-  if(state==='open' && j.pr_head)mergeButton(actions,target,number,j.pr_head)
-  if(state!=='merged')pullAction(actions,t('pr_refresh'),()=>link(target,number))
-  pullAction(actions,t('pr_unlink'),async()=>{
-    if(confirm(t('pr_confirm_unlink',{repo:target,number,task:task_id})))await link(target,null)
-  })
-}
-async function control(id,action,status){
-  const warning=action==='delete'?t('confirm_delete',{id}):
-    status==='running'?t('confirm_interrupt',{id}):''
-  if(warning&&!confirm(warning))return
-  await api('jobs/'+id+'/'+action,{})
-  if(action==='delete'&&selected===id)selected=''
-  await refresh()
-}
-async function inspect(id){
-  const request=++inspectId
-  if(id!==selected||!id){
-    inspected=null
-    $('single').hidden=$('reviewMeta').hidden=$('reviewStatus').hidden=true
-    lastJob=''
-    for(const key of ['pullRequest','actions','activity','artifact','promptText'])$(key).replaceChildren()
-    $('title').textContent=id||t('no_jobs_here_yet')
-    form.hidden=$('appendForm').hidden=$('thinking').hidden=$('activityTitle').hidden=true
-  }
-  selected=id
-  if(!id)return
-  const j=await api('jobs/'+id)
-  if(request!==inspectId||selected!==id)return
-  if(page===2 && (!j.review||reviewView(j)!==view))return
-  const serialized=JSON.stringify(j)
-  if(serialized===lastJob)return
-  lastJob=serialized
-  const ran=j.result_provider?[j.result_provider,j.result_model]:[j.provider,j.model]
-  const reviewing=page===2
-  showJobTitle($('title'),j,j.repo,!reviewing&&ran.filter(Boolean).join(" / "),!reviewing&&statusText(j))
-  if(reviewing){
-    inspected=j
-    $('reviewStatus').hidden=false
-    $('reviewStatus').dataset.status=view
-    $('reviewStatus').textContent=view==='trash'?t('from')+(j.review.cleared?t('cleared'):t('ready')):statusText(j)
-    $('reviewMeta').textContent=[j.node_id||j.stream,...ran].filter(Boolean).join(' · ')
-    $('reviewMeta').hidden=!$('reviewMeta').textContent
-    selectionChanged()
-  }
-  showPull(j)
-  const route=routeText(j.resolved)
-  $('routing').textContent=[route&&t('model_alt')+route,j.routing_reason].filter(Boolean).join(detailSeparator)
-  $('actions').replaceChildren()
-  for(const action of [...taskActions[j.status]||[],'delete'])
-    add($('actions'),'button',({pause:t('pause_task'),resume:t('resume_task'),stop:t('stop_task'),delete:t('delete_task')})[action]).onclick=()=>control(id,action,j.status)
-  $('thinking').hidden=j.status!=='running'
-  $('promptText').textContent=(j.depends_on?.length?t('depends_on_alt')+j.depends_on.join(', ')+'\n\n':'')+j.prompt+(j.additions||[]).map(a=>t('added_note')+a.text).join('')
-  $('appendForm').hidden=j.status!=='waiting'
-  if($('appendForm').dataset.job!==id){$('appendForm').dataset.job=id;$('appendText').value=''}
-  const log=$('activity'), open=Array.from(log.children,x=>x.open)
-  log.replaceChildren()
-  for(const [i,e] of (j.events||[]).entries()){
-    if(['thinking','command','tool_call','file_edit'].includes(e.type)){
-      const row=add(log,'details',''), thought=e.type==='thinking'
-      add(row,'summary',thought?t('thinking_alt'):t('tool_command')+String(e.data?.input?.file_path||e.data?.input?.command||e.summary).slice(0,110))
-      add(row,'pre',thought?e.summary:JSON.stringify(e.data,null,2))
-      row.open=open[i]||false
-    }else add(log,'p',e.summary)
-  }
-  if(j.error)add(log,'pre',j.error).className='minus'
-  $('activityTitle').hidden=reviewing&&!log.childElementCount
-  $('activityTitle').textContent=reviewing?t('activity'):t('live_activity')
-  const out=$('artifact');out.replaceChildren()
-  if(reviewing)$('activityTitle').before(out)
-  else log.after(out)
-  if(j.pr_error)add(out,'pre',t('pr_error')).className='minus'
-  if(j.patch){
-    if(reviewing)add(out,'h3',t('patch'))
-    const diff=add(out,'pre','')
-    for(const line of j.patch.split('\n'))add(diff,'span',line+'\n').className=({'+':'plus','-':'minus','@':'hunk'})[line[0]]||''
-  }
-  if(j.report)for(const l of j.report.split('\n'))add(out,/^#/.test(l)?'h3':/^[-*] /.test(l)?'li':'p',l.replace(/^(#+|[-*]) /,''))
-  if(j.tasks){
-    if(reviewing)add(out,'h3',t('plan'))
-    add(out,'pre',j.tasks)
-  }
-  if(reviewing&&!out.childElementCount)add(out,'p',t('no_patch_memo_or_plan'))
-  form.hidden=j.status!=='needs_human'
-  const q=j.human_question||{}
-  if(!form.hidden && asked!==id+q.asked_at){
-    asked=id+q.asked_at;input.value=''
-    $('question').textContent=(q.question||'')+' '+(q.context||'')
-    $('options').replaceChildren()
-    for(const o of q.options||[]){const b=add($('options'),'button',o);b.type='button';b.onclick=()=>input.value=o}
-  }
-}
-// Review decisions are independent of the worker's execution status.
-let view='ready', reviewJobs=[], shown=[], inspected=null, lastList='', saving=false, noticeTimer
-const checked=new Map()
-const reviewView=j=>j.review.trashed?'trash':j.review.cleared?'cleared':'ready'
-const statusText=j=>j.review?.cleared?t('cleared'):labels[j.status]||j.status
-const itemCount=n=>n+(n===1?t('item'):t('items'))
-const icons={
-  inbox:'M3 13l4-9h10l4 9v7H3z M3 13h5l2 3h4l2-3h5',
-  check:'M4 12l5 5L20 6',checks:'M1 12l5 5L17 6 M11 16l2 2L23 8',
-  cleared:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7 12l3 3 7-7',
-  restore:'M3 10a9 9 0 1 1 2 8 M3 4v6h6',
-  folder:'M2 5h8l2 3h10v12H2z',
-  label:'M3 3h9l10 10-9 9L3 12z M8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
-  trash:'M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7',
-  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6'
-}
-function icon(el,name){
-  const ns='http://www.w3.org/2000/svg'
-  const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path')
-  svg.setAttribute('class','icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true')
-  path.setAttribute('d',icons[name]);svg.append(path);el.prepend(svg)
-}
-for(const el of document.querySelectorAll('[data-icon]'))icon(el,el.dataset.icon)
-function reviewNotice(text,undo){
-  clearTimeout(noticeTimer)
-  const el=$('reviewNotice')
-  el.querySelector('span').textContent=text
-  $('undo').hidden=!undo
-  $('undo').onclick=undo||null
-  el.hidden=false
-  noticeTimer=setTimeout(()=>el.hidden=true,8000)
-}
-function clearFilters(){
-  for(const key of ['search','folderFilter','labelFilter'])$(key).value=''
-}
-function refilter(){
-  checked.clear()
-  shown=[]
-  $('jobs').scrollTop=0
-  renderInbox()
-}
-for(const tab of $('reviewTabs').children)tab.onclick=()=>{
-  view=tab.dataset.view
-  $('reviewNotice').hidden=true
-  refilter()
-}
-$('search').oninput=$('folderFilter').onchange=$('labelFilter').onchange=refilter
-$('resetFilters').onclick=()=>{clearFilters();refilter()}
-function filterOptions(select,all,none,values){
-  // Keep an active filter even when the last matching item moves out of it.
-  const current=select.value
-  if(current)values.push(current)
-  const names=[...new Set(values.filter(v=>v.trim()))].sort()
-  const key=JSON.stringify(names)
-  if(select.dataset.options===key)return
-  select.dataset.options=key
-  select.replaceChildren(new Option(all,''),new Option(none,' '),
-    ...names.map(n=>new Option(n===none||n===all?'“'+n+'”':n,n)))
-  select.value=current
-}
-function renderInbox(){
-  for(const tab of $('reviewTabs').children){
-    const key=tab.dataset.view
-    tab.setAttribute('aria-pressed',key===view)
-    $(key+'Count').textContent=reviewJobs.filter(j=>reviewView(j)===key).length
-  }
-  filterOptions($('folderFilter'),t('all_folders'),t('unfiled'),reviewJobs.map(j=>j.review.folder))
-  filterOptions($('labelFilter'),t('all_labels'),t('unlabeled'),reviewJobs.flatMap(j=>j.review.labels))
-  const query=$('search').value.trim().toLowerCase(),folder=$('folderFilter').value,label=$('labelFilter').value
-  const filtered=!!(query||folder||label)
-  $('resetFilters').hidden=!filtered
-  const previous=shown.findIndex(j=>j.task_id===selected)
-  shown=reviewJobs.filter(j=>{
-    const r=j.review
-    if(reviewView(j)!==view||folder&&r.folder!==folder.trim())return false
-    if(label===' '?r.labels.length:label&&!r.labels.includes(label))return false
-    return !query||[j.task_id,j.prompt,j.repo,j.provider,j.result_provider,j.stream,r.folder,...r.labels]
-      .some(v=>v?.toLowerCase().includes(query))
-  })
-  const count=shown.length
-  $('work').hidden=!count
-  $('emptyReview').hidden=!!count
-  if(!count){
-    const [title,description]=filtered?[t('no_matching_work'),t('try_a_different_search_or')]:{
-      ready:[t('all_caught_up'),t('new_patches_memos_and_plans')],
-      cleared:[t('no_cleared_work_yet'),t('approve_work_in_ready_to')],
-      trash:[t('trash_is_empty'),t('work_you_move_to_trash')]
-    }[view]
-    $('emptyReview').querySelector('h2').textContent=title
-    $('emptyReview').querySelector('p').textContent=description
-  }
-  $('resultCount').textContent=itemCount(count)
-  $('approveAll').querySelector('span').textContent=(filtered?t('approve_matches'):t('approve_all'))+' ('+count+')'
-  // A live refresh must never expand a selection or select a replacement result.
-  const versions=new Map(shown.map(j=>[j.task_id,j.review.version]))
-  for(const [id,version] of checked)if(versions.get(id)!==version)checked.delete(id)
-  const key=JSON.stringify([...versions])
-  if(lastList!==key){
-    lastList=key
-    $('jobs').replaceChildren()
-    for(const j of shown)reviewRow(j)
-  }
-  const next=versions.has(selected)?selected:shown[Math.min(Math.max(0,previous),count-1)]?.task_id
-  return openReview(next||'')
-}
-function reviewRow(j){
-  const row=add($('jobs'),'div',''),check=add(row,'input',''),button=add(row,'button','')
-  row.className='reviewRow'
-  check.type='checkbox';check.setAttribute('aria-label',t('select')+j.task_id)
-  check.onchange=()=>{
-    if(check.checked)checked.set(j.task_id,j.review.version)
-    else checked.delete(j.task_id)
-    selectionChanged()
-  }
-  button.onclick=()=>openReview(j.task_id)
-  const heading=add(button,'div','')
-  heading.className='row';add(heading,'b',j.task_id)
-  add(heading,'small',({research:t('memo'),plan:t('plan'),code:t('code')})[j.kind]||j.kind||'')
-  add(button,'span',j.prompt).className='snippet'
-  const {folder,labels}=j.review
-  if(!folder&&!labels.length)return
-  const tags=add(button,'div','');tags.className='tags'
-  if(folder)icon(add(tags,'span',' '+folder),'folder')
-  for(const name of labels){
-    const tag=add(tags,'span',name);tag.className='tag'
-    tag.style.setProperty('--tag',['var(--good)','var(--accent)','var(--blue)'][name.charCodeAt(0)%3])
-  }
-}
-function openReview(id){
-  const changed=selected!==id
-  const pending=inspect(id)
-  selectionChanged()
-  if(changed){
-    const list=$('jobs'),row=list.querySelector('[aria-current=true]')?.parentElement
-    if(row){
-      const bounds=list.getBoundingClientRect(),rect=row.getBoundingClientRect()
-      if(rect.top<bounds.top)list.scrollTop+=rect.top-bounds.top
-      if(rect.bottom>bounds.bottom)list.scrollTop+=rect.bottom-bounds.bottom
-    }
-  }
-  return pending
-}
-function selectionChanged(){
-  const count=checked.size
-  for(const [i,row] of Array.from($('jobs').children).entries()){
-    const id=shown[i].task_id
-    row.firstElementChild.checked=checked.has(id)
-    row.lastElementChild.setAttribute('aria-current',id===selected)
-  }
-  $('selectAll').checked=!!count&&count===shown.length
-  $('selectAll').indeterminate=count>0&&count<shown.length
-  $('approveAll').hidden=view!=='ready'||!shown.length||!!count
-  $('approveAll').disabled=saving
-  $('batch').hidden=!count
-  $('batchCount').textContent=count===1?t('1_selected')+checked.keys().next().value:count+t('selected')
-  $('single').hidden=!!count||!inspected||!shown.some(j=>j.task_id===selected&&j.review.version===inspected.review.version)
-  const actions=$('reviewActions'),target=count?$('batch'):$('single')
-  if(actions.parentElement!==target)target.append(actions)
-  const allowed=view==='trash'?['restore']:[view==='ready'?'approve':'reopen','move','labels','trash']
-  for(const button of actions.children){
-    button.hidden=!allowed.includes(button.dataset.action)
-    button.disabled=saving
-  }
-}
-$('selectAll').onchange=()=>{
-  checked.clear()
-  if($('selectAll').checked)for(const j of shown)checked.set(j.task_id,j.review.version)
-  selectionChanged()
-}
-$('deselect').onclick=()=>{checked.clear();selectionChanged()}
-document.addEventListener('keydown',e=>{
-  if(page!==2||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('input,select,textarea')||document.querySelector('dialog[open]'))return
-  const i=shown.findIndex(j=>j.task_id===selected)
-  if(i<0)return
-  if(e.key==='x')$('jobs').children[i].firstElementChild.click()
-  const next=e.key==='j'?shown[i+1]:e.key==='k'?shown[i-1]:null
-  if(next)openReview(next.task_id)
-})
-// Capture the exact items and versions when an action opens, even during live updates.
-$('approveAll').onclick=()=>reviewAction('approve',shown,true)
-for(const button of $('reviewActions').children)button.onclick=()=>{
-  const targets=checked.size?shown.filter(j=>checked.has(j.task_id)):[inspected]
-  reviewAction(button.dataset.action,targets)
-}
-function reviewAction(action,targets,all=false){
-  if(saving||!targets.length)return
-  const items=targets.map(j=>({task_id:j.task_id,version:j.review.version}))
-  const count=itemCount(items.length)
-  const move=action==='move',labels=action==='labels',naming=move||labels
-  if(!naming&&!all&&items.length===1&&items[0].task_id===selected)return saveReview(action,items)
-
-  const titles={approve:t('approve'),reopen:t('reopen'),restore:t('restore'),trash:t('move_to_trash'),move:t('move_to_folder'),labels:t('manage_labels')}
-  const hints={
-    approve:t('approval_moves_work_to_cleared'),
-    reopen:t('these_items_will_return_to'),
-    restore:t('these_items_will_return_to_alt'),
-    trash:t('you_can_restore_these_items')
-  }
-  const preview=items.slice(0,5).map(i=>i.task_id).join(', ')+(items.length>5?t('more_count',{count:items.length-5}):'')
-  $('actionTitle').textContent=titles[action]+' · '+count
-  $('actionSummary').textContent=(hints[action]||'')+' '+preview
-  $('applyAction').textContent=move?t('create_and_move'):labels?t('add_label'):titles[action]
-  const input=$('reviewName'),choices=$('choices')
-  input.value='';input.disabled=!naming;input.setCustomValidity('')
-  input.oninput=()=>input.setCustomValidity('')
-  $('nameLabel').hidden=!naming
-  $('nameLabel').querySelector('span').textContent=move?t('new_folder'):t('new_label')
-  choices.replaceChildren()
-  if(naming){
-    const names=new Set(reviewJobs.flatMap(j=>move?[j.review.folder]:j.review.labels))
-    if(move)names.add('')
-    for(const name of [...names].sort()){
-      const row=add(choices,'div','')
-      row.className='row'
-      const used=targets.filter(j=>move?j.review.folder===name:j.review.labels.includes(name)).length
-      const caption=move&&name===t('unfiled')?'“'+name+'”':name||t('unfiled')
-      add(row,'span',caption+(used?' · '+used+t('of')+items.length:''))
-      function choice(text,command){
-        const b=add(row,'button',text)
-        b.type='button';b.onclick=()=>saveReview(command,items,name)
-      }
-      if(used<items.length)choice(move?t('move_here'):t('add'),move?'move':'add_label')
-      if(labels&&used)choice(t('remove'),'remove_label')
-    }
-  }
-  choices.hidden=!choices.childElementCount
-  $('reviewForm').onsubmit=e=>{
-    e.preventDefault()
-    const value=input.value.trim()
-    if(naming&&(!value||[...value].length>48||/\p{Cc}/u.test(value))){
-      input.setCustomValidity(t('enter_a_name_of_1'));input.reportValidity();return
-    }
-    saveReview(labels?'add_label':action,items,naming?value:undefined)
-  }
-  $('reviewDialog').showModal()
-  if(naming)input.focus()
-}
-async function saveReview(action,items,value,undoing=false){
-  if(saving)return
-  saving=true
-  $('reviewNotice').hidden=true
-  $('reviewDialog').close()
-  selectionChanged()
-  try{
-    const {items:updated}=await api('review',{action,items,value})
-    // Keep visible checkboxes for a follow-up move or label. Never adopt
-    // a concurrent edit's version for the selection or the Undo button.
-    for(const {task_id,version} of updated)if(checked.has(task_id))checked.set(task_id,version)
-    const inverse={approve:'reopen',reopen:'approve',trash:'restore',restore:'trash'}[action]
-    const result={approve:t('moved_to_cleared'),reopen:t('reopened'),trash:t('moved_to_trash'),restore:t('restored'),
-      move:value?t('moved_to')+value:t('unfiled_result'),add_label:t('labeled')+value,remove_label:t('updated_removed')+value}
-    reviewNotice(itemCount(items.length)+' '+result[action],
-      inverse&&!undoing?()=>saveReview(inverse,updated,undefined,true):null)
-  }catch(e){reviewNotice(e.message)}
-  finally{
-    saving=false
-    await refresh()
-  }
-}
-function formatQuotaReset(value, now=Date.now()){
-  if(!value)return ''
-  if(!/^\d{4}-\d\d-\d\d(?:T| |$)/.test(value))return value
-  const date=new Date(value.length===10?value+'T12:00:00Z':value)
-  if(isNaN(date))return value
-  if(date<=now)return t('reset_due')
-  const minutes=Math.floor((date-now)/60000), hours=Math.floor(minutes/60)
-  const left=hours>=24?Math.floor(hours/24)+'d '+hours%24+'h':hours+'h '+minutes%60+'m'
-  const when=new Intl.DateTimeFormat(locale,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',...(value.length===10?{timeZone:'UTC'}:{})}).format(date)
-  return t('reset',{left,when})
-}
-function meter(parent,pct,color){
-  const track=add(parent,'div',''), fill=add(track,'div','')
-  track.className='track'
-  fill.className='fill'
-  fill.style.width=Math.min(100,Math.max(0,pct))+'%'
-  fill.style.background=color
-}
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
-function optionalNumber(el){
-  if(!el.reportValidity())throw Error(t('enter_a_whole_number_of'))
-  return el.value?Number(el.value):null
-}
-function switchProject(id){
-  location.assign('/?project='+encodeURIComponent(id))
-}
-$('projects').onchange=e=>switchProject(e.target.value)
-$('create').onclick=()=>$('newProject').showModal()
-$('projectForm').onsubmit=async e=>{
-  e.preventDefault()
-  const repos=list($('repos').value)
-  const p=await api('projects',{id:$('pid').value,name:$('projectName').value,repos,primary_repo:repos[0],tasks_url:$('tasksUrl').value||null,
-    ...picked('createPick'),max_active_tasks:optionalNumber($('newProjectCap'))})
-  switchProject(p.id)
-}
-$('container').onclick=async()=>{
-  const {config}=await api('config')
-  const names=Object.keys(config.providers).filter(n=>['openrouter','openai_compatible','workers_ai','model_server'].includes(config.providers[n].type||n))
-  $('apiProviders').replaceChildren(...names.map(n=>new Option(n,n)))
-  $('cloudProviders').value=names[0]||'openrouter'
-  $('cloud').showModal()
-}
-$('cloudForm').onsubmit=async e=>{
-  e.preventDefault()
-  const result=await api('nodes/container',{name:$('nodeName').value,labels:list($('nodeLabels').value),
-    max_concurrency:Number($('capacity').value),providers:list($('cloudProviders').value)})
-  $('cloud').close()
-  $('hint').textContent=result.hint?t('container_hint'):t('starting')+result.node.node_id
-  refresh()
-}
 $('logout').onclick=async()=>{
   await fetch('/auth/logout',{method:'POST'})
   sessionStorage.removeItem('blasto_core')
@@ -2066,67 +1427,6 @@ function modelOptions(options,name,p={}){
   const extra=(p.type||name)==='model_server'?serverModels:p.type==='claude'?['opus','sonnet','haiku']:[]
   const models=[p.model,...extra,...Object.values(p.options?.tier_models||{}),...Object.values(preset?.models||{})]
   options.replaceChildren(...[...new Set(models.filter(Boolean))].map(m=>new Option(m,m)))
-}
-function picker(id,blank,pick={}){
-  const box=$(id)
-  if(id!=='workPick')box.replaceChildren()
-  const [provider,model,options]=id==='workPick'?[$('taskProvider'),$('taskModel'),$('taskModels')]:
-    [add(box,'select',''),add(box,'input',''),add(box,'datalist','')]
-  provider.replaceChildren()
-  provider.setAttribute('aria-label',t('provider'));model.setAttribute('aria-label',t('model'))
-  if(!options.id)options.id=id+'Models'
-  model.setAttribute('list',options.id)
-  const names=Object.keys(providers)
-  if(pick.provider&&!names.includes(pick.provider))names.push(pick.provider)
-  provider.append(new Option(blank,''),...names.map(n=>new Option(n,n)))
-  const update=()=>{
-    const p=providers[provider.value]||{}
-    model.disabled=!provider.value
-    model.placeholder=provider.value?t('model_alt')+(p.model||t('provider_default')):t('model')
-    modelOptions(options,provider.value,p)
-  }
-  provider.value=pick.provider||'';model.value=pick.model||''
-  provider.onchange=()=>{model.value='';update()}
-  model.onfocus=()=>modelOptions(options,provider.value,providers[provider.value])
-  update()
-}
-function picked(id){
-  const [provider,model]=$(id).children||[];if(!provider)return {}
-  return {provider:provider.value||null,model:model.value.trim()||null}
-}
-async function loadPicks(){
-  const result=await api('projects')
-  providers=result.providers
-  current=result.projects.find(p=>p.id===result.active_project)
-  const own=[current.provider,current.model].filter(Boolean).join(' / ')
-  picker('workPick',own?t('project_default')+own:t('automatic'))
-  picker('projectPick',t('automatic'),current)
-  picker('createPick',t('automatic'))
-  return result
-}
-function showRepo(){
-  $('target').textContent=repo||t('current_checkout')
-  const repos=current?.repos.length?current.repos:repo?[repo]:[]
-  $('github').hidden=!repos.length
-  $('github').replaceChildren()
-  for(const r of repos){
-    const a=add($('github'),'a',(repos.length>1?r:'GitHub')+' ↗')
-    a.href='https://github.com/'+r
-    a.target='_blank'
-    a.rel='noopener noreferrer'
-    a.title=t('open_github',{repo:r})
-  }
-}
-async function start(){
-  const {projects,active_project}=await loadPicks()
-  for(const p of projects)$('projects').add(new Option(p.name,p.id))
-  $('projects').value=active_project
-  if(current.repos.length&&!current.repos.includes(repo))repo=current.primary_repo
-  showRepo()
-  if(!draft.value)draft.value=current.tasks_url||''
-  updateQueueButton()
-  if(location.hash==='#settings')$('nav').lastElementChild.click()
-  else checkUpdate().catch(()=>{})
 }
 let release, updating=false
 async function checkUpdate(refresh){
@@ -2166,7 +1466,7 @@ async function updatePanel(){
   await checkUpdate()
   if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
 }
-$('updateHint').onclick=e=>{e.preventDefault();$('nav').lastElementChild.click()}
+$('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 $('updateCheck').onclick=()=>checkUpdate(true)
 $('updateStart').onclick=async()=>{
   if(!confirm(t('confirm_update',{version:release.latest_version})))return
@@ -2256,167 +1556,22 @@ $('saveStorage').onclick=()=>storagePanel('save')
 for(const button of document.querySelectorAll('[data-database]'))button.onclick=async()=>{
   // Load the saved settings first so they cannot replace the choice.
   await storagePanel()
-  $('nav').children[4].click()
+  openPage('system')
   $('storageOptions').open=true
   $('database').value=button.dataset.database
   $('storageOptions').scrollIntoView()
 }
-const gib=bytes=>(bytes/2**30).toFixed(1)+' GiB'
-function showTelemetry(a,{capabilities:c={},telemetry={}}){
-  if(telemetry.disk_total_bytes){
-    const low=telemetry.disk_free_pct<10
-    add(a,'p',(low?t('low_disk'):t('disk'))+gib(telemetry.disk_free_bytes)+t('free_of')+gib(telemetry.disk_total_bytes)).className=low?'minus':''
-    meter(a,100-telemetry.disk_free_pct,low?'var(--bad)':'var(--good)')
-  }
-  const free=telemetry.mem_free_bytes==null?'':gib(telemetry.mem_free_bytes)+t('free_of')
-  add(a,'p',[telemetry.mem_total_bytes&&t('ram')+free+gib(telemetry.mem_total_bytes),telemetry.cpu_count&&telemetry.cpu_count+t('cpus'),
-    telemetry.load_avg&&t('load')+telemetry.load_avg.join(' ')].filter(Boolean).join(' · '))
-  if(!c.features)return
-  const tools=Object.entries(c.toolchains||{}).map(([name,version])=>(name+' '+version).trim())
-  add(a,'small',[c.os,c.arch,...tools,c.features.includes('browser')?t('browser_ready'):t('no_browser'),
-    ...c.features.filter(f=>f!=='browser'&&f!=='docker')].filter(Boolean).join(' · '))
-}
-let watched, frames
-const browserPost=(verb,data)=>api('browser/sessions/'+watched.session_id+'/'+verb,{...data,actor:'human'})
-function watchBrowser(id){
-  frames=new EventSource('/api/browser/sessions/'+id+'/stream?format=sse')
-  frames.onmessage=e=>{
-    watched=JSON.parse(e.data)
-    const human=watched.controller==='human'
-    $('browserTitle').textContent=watched.title||t('browser_label')
-    $('browserStatus').textContent=watched.url+' · '+(human?t('you_have_control_click_the_page'):t('ai_has_control'))
-    if(watched.frame)$('browserFrame').src=watched.frame
-    $('browserInput').hidden=!human
-    $('takeover').textContent=human?t('hand_back_to_ai'):t('take_control')
-    if(!$('browserDialog').open)$('browserDialog').showModal()
-    if(watched.status!=='active')$('browserDialog').close()
-  }
-}
-$('browserDialog').onclose=()=>{frames.close();$('browserText').value='';$('browserFrame').src=''}
-$('takeover').onclick=()=>browserPost('control',{controller:watched.controller==='human'?'ai':'human'})
-$('browserFrame').onclick=async e=>{
-  if(watched.controller!=='human')return
-  const {width,height}=watched.viewport, box=e.target
-  await browserPost('action',{action:'click',x:Math.round(e.offsetX*width/box.clientWidth),y:Math.round(e.offsetY*height/box.clientHeight)})
-}
-$('browserForm').onsubmit=async e=>{
-  e.preventDefault()
-  await browserPost('action',{action:'type',text:$('browserText').value})
-  $('browserText').value=''
-}
-$('browserEnter').onclick=()=>browserPost('action',{action:'key',key:'Enter'})
 async function refresh(){
-  const request=++refreshId, s=await api('state')
-  if(request!==refreshId||(page===2&&saving))return
-  lastRefresh=Date.now()
-  serverModels=(s.nodes||[]).filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
-  paused=s.paused
-  $('version').textContent=t('job_counts',s.counts)
-  $('badge').textContent=s.counts.needs_human
-  reviewJobs=s.jobs.filter(j=>j.review)
-  $('reviewBadge').textContent=reviewJobs.filter(j=>reviewView(j)==='ready').length
-  $('toggle').textContent=paused?t('start'):t('pause')
-  if(page===6)return loadSchedules()
-  if(page===4){
-    const updates=await api('updates/status')
-    if(request!==refreshId)return
-    showWorkerUpdates(updates)
-    if(!$('storageStatus').textContent)storagePanel()
-    api('health/fleet').then(({events})=>{
-      const log=$('recoveries')
-      log.replaceChildren()
-      if(!events.length)add(log,'p',t('no_recoveries_recorded'))
-      for(const e of events.slice(-5).reverse())add(log,'p',new Date(e.at*1000).toLocaleString(locale)+' · '+e.node_id+' · '+e.reason+' · '+e.scopes.length+t('released'))
-    }).catch(()=>{$('recoveries').textContent=t('recovery_history_unavailable')})
-    const {sessions}=await api('browser/sessions?status=active')
-    if(request!==refreshId)return
-    $('browsers').replaceChildren()
-    if(!sessions.length)add($('browsers'),'p',t('no_active_browser_sessions'))
-    for(const b of sessions){
-      const a=add($('browsers'),'article','')
-      add(a,'strong',b.title||b.url)
-      add(a,'p',[b.url,b.worker_id,b.bot_id,b.controller==='human'?t('human_in_control'):t('ai_in_control')].filter(Boolean).join(' · '))
-      add(a,'button',t('watch')).onclick=()=>watchBrowser(b.id)
-    }
-    const {workspaces}=await api('workspaces?project_id='+encodeURIComponent(project))
-    if(request!==refreshId)return
-    $('workspaces').replaceChildren()
-    if(!workspaces.length)add($('workspaces'),'p',t('no_workspaces_for_this_project'))
-    for(const w of workspaces){
-      const row=add($('workspaces'),'article','')
-      add(row,'strong',[w.workspace_id,w.worker_id,w.status].join(' · '))
-      add(row,'button',t('clean_up')).onclick=async()=>{
-        if(confirm(t('delete_this_workspace_and_its_snapshot'))){
-          await api('workspaces/'+w.workspace_id,{},'DELETE')
-          refresh()
-        }
-      }
-    }
-    $('nodes').replaceChildren()
-    for(const n of s.nodes){
-      const a=add($('nodes'),'article','')
-      add(a,'strong',[n.node_id,nodeLabels[n.status]||n.status,n.health!==n.status&&(nodeLabels[n.health]||n.health)].filter(Boolean).join(' · '))
-      if(n.role==='model_server'){
-        add(a,'p',[t('server_pool'),n.backend,n.endpoint_url,...n.labels,...n.models].join(' · '))
-        add(a,'p',t('server_requests',{count:n.active_requests.toLocaleString(locale),max:n.max_concurrency.toLocaleString(locale)}))
-        if(!n.revoked)add(a,'button',t('revoke')).onclick=async()=>{if(confirm(t('release_jobs_and_revoke_this'))){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
-        continue
-      }
-      if(n.disk_free_pct!=null)add(a,'p',Math.round(n.disk_free_pct)+t('disk_free')+Math.round(n.ram_pressure_pct)+t('ram_used')+n.failure_streak+t('failures'))
-      if(!n.revoked)add(a,'button',t('recover')).onclick=async()=>{
-        if(confirm(t('release_active_tasks_for_reassignment'))){await api('workers/'+n.node_id+'/recover',{});refresh()}
-      }
-      add(a,'p',[n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,...n.labels||[],...n.providers||[]].filter(Boolean).join(' · '))
-      if(n.toolchains?.length)add(a,'p',t('toolchains')+n.toolchains.join(', '))
-      const leases=n.active_leases.map(l=>{
-        const path=(l.project||'default')+'/'+l.task_id
-        return l.title&&l.title!==l.task_id?l.title+' ('+path+')':path
-      })
-      add(a,'p',[leases.length+'/'+n.max_concurrency+t('active'),...leases].join(' · '))
-      showTelemetry(a,n)
-      if(!n.revoked)add(a,'button',t('revoke')).onclick=async()=>{if(confirm(t('release_jobs_and_revoke_this'))){await api('nodes/'+n.node_id+'/revoke',{});refresh()}}
-    }
-  }
-  if(page===3){
-    $('metrics').replaceChildren()
-    for(const [name,m] of Object.entries(s.provider_metrics)){
-      const a=add($('metrics'),'article','')
-      const cost={included:t('included'),free:t('free'),paid:t('paid')}[m.cost]||t('included')
-      const head=add(a,'div','');head.className='row'
-      add(head,'strong',name);add(head,'span',cost).className='badge'
-      const pct=m.quota_remaining_pct
-      if(pct!=null){
-        const color=pct>=40?'var(--good)':pct>=15?'#ca8916':'var(--bad)'
-        const q=add(a,'b',pct+t('quota_remaining'));q.className='quota';q.style.color=color
-        meter(a,pct,color)
-      }else add(a,'p',t('quota_unavailable'))
-      add(a,'small',formatQuotaReset(m.quota_reset_at))
-      const active=m.active_jobs||0, max=m.max_concurrency||1
-      add(a,'p',active+' / '+max+t('active'))
-      meter(a,100*active/max,'var(--muted)')
-      add(a,'p',['completed','failed','fallbacks','rate_limits'].map(k=>metricLabels[k]+' '+(m[k]||0)).join(' · '))
-      add(a,'small',(m.policy||'')+t('weight')+(m.weight||1)+t('avg')+(m.avg_duration_s||0)+t('s_cooldown')+Math.ceil(m.cooldown_remaining_s||0)+'s')
-    }
-  }
-  if(page>2)return
-  const fleet=new Map(s.jobs.filter(j=>j.id).map(j=>[j.id,j]))
-  if(!page)$('taskIds').replaceChildren(...Array.from(fleet,([id,j])=>new Option(j.prompt.slice(0,60),id)))
-  if(page===2)return renderInbox()
-  const jobs=s.jobs.filter(j=>!j.review?.trashed&&(!page||j.status==='needs_human'))
-  $('jobs').replaceChildren()
-  if(!jobs.some(j=>j.task_id===selected))selected=jobs[0]?.task_id||''
-  for(const j of jobs){
-    const b=add($('jobs'),'button','')
-    showJobTitle(b,j,j.node_id||j.provider||j.stream,routeText(j.resolved))
-    if(j.task_id===selected)b.className='selected'
-    const badge=add(b,'span',statusText(j));badge.className='badge';badge.dataset.status=j.status
-    if(j.id&&j.status==='waiting'){
-      const unmet=j.depends_on?.filter(id=>!['review','completed'].includes(fleet.get(id)?.status))
-      if(unmet?.length)add(b,'div',t('waiting_for')+unmet.join(', '))
-    }
-    b.onclick=()=>inspect(j.task_id)
-  }
-  await inspect(selected)
+  if(page==='schedules')return loadSchedules()
+  if(page!=='system')return
+  showWorkerUpdates(await api('updates/status'))
+  if(!$('storageStatus').textContent)storagePanel()
+  try{
+    const {events}=await api('health/fleet'), log=$('recoveries')
+    log.replaceChildren()
+    if(!events.length)add(log,'p',t('no_recoveries_recorded'))
+    for(const e of events.slice(-5).reverse())add(log,'p',new Date(e.at*1000).toLocaleString(locale)+' · '+e.node_id+' · '+e.reason+' · '+e.scopes.length+t('released'))
+  }catch{$('recoveries').textContent=t('recovery_history_unavailable')}
 }
 $('emergency').onclick=async()=>{
   try{
@@ -2436,125 +1591,6 @@ $('resumeTrust').onclick=async()=>{
   }catch(error){alert(error.message)}
 }
 api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
-$('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
-form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
-$('appendForm').onsubmit=async e=>{
-  e.preventDefault()
-  const id=$('appendForm').dataset.job, box=$('appendText'), text=box.value
-  box.value=''
-  try{await api('jobs/'+id+'/append',{text})}
-  catch(error){if($('appendForm').dataset.job===id)box.value=text;throw error}
-  refresh()
-}
-const draft=$('spec'), send=$('send'), queueStatus=$('queueStatus')
-function updateQueueButton(){
-  send.disabled=draft.readOnly||!draft.value.trim()
-  send.setAttribute('aria-busy',draft.readOnly)
-  send.textContent=draft.readOnly?t('queueing'):t('queue_work')
-}
-draft.oninput=()=>{queueStatus.textContent='';updateQueueButton()}
-send.onclick=async()=>{
-  const spec=draft.value.trim()
-  if(draft.readOnly||send.disabled||!spec)return
-  const pick=picked('workPick')
-  let body={spec,kind:$('kind').value,work_type:$('workType').value,repo,...pick}
-  if(spec.startsWith('[')||spec.startsWith('{')){
-    try{
-      const v=JSON.parse(spec)
-      body=v.tasks
-        ? {tasks:v.tasks,serial:v.serial,depends_on:v.depends_on,repo,...pick}
-        : {tasks:Array.isArray(v)?v:[v],repo,...pick}
-    }catch{}
-  }
-  const ids=list($('dependsOn').value)
-  if(ids.length){
-    if(body.depends_on!==undefined&&!Array.isArray(body.depends_on))throw Error(t('expected_an_array_of_task'))
-    body.depends_on=[...new Set([...(body.depends_on||[]),...ids])]
-  }
-  if($('serial').checked){
-    if(!body.tasks)throw Error(t('paste_a_json_task_array'))
-    body.serial=true
-  }
-  draft.readOnly=$('kind').disabled=true
-  updateQueueButton()
-  queueStatus.textContent=''
-  try{
-    const {task_ids,routes}=await api('tasks/submit',body)
-    queueStatus.className='plus'
-    queueStatus.textContent=['✓ '+task_ids.length+(task_ids.length===1?t('task_queued'):t('tasks_queued')),
-      routes?.length===1&&routeText(routes[0])].filter(Boolean).join(' · ')
-    draft.value=$('dependsOn').value=''
-    $('serial').checked=false
-  }catch(error){
-    queueStatus.className='minus'
-    const messages={
-      400:t('could_not_queue_work_check'),
-      401:t('could_not_queue_work_check_alt'),
-      409:t('duplicate_task_id_check_workers')
-    }
-    queueStatus.textContent=messages[error.status]||t('could_not_confirm_submission_check')
-    return
-  }finally{
-    draft.readOnly=$('kind').disabled=false
-    updateQueueButton()
-  }
-  refresh()
-}
-function copyButton(id,text){
-  const button=$(id), label=button.textContent
-  button.onclick=async()=>{
-    await navigator.clipboard.writeText(text)
-    button.textContent=t('server_copied')
-    setTimeout(()=>button.textContent=label,1500)
-  }
-}
-$('addServer').onclick=()=>{
-  $('serverForm').reset()
-  $('serverMode').onchange()
-  $('serverDialog').showModal()
-}
-$('serverMode').onchange=()=>{
-  const mode=$('serverMode').value, external=mode==='external'
-  $('externalModels').hidden=$('models').disabled=!external
-  $('serverAction').textContent=external?t('server_register'):t('server_create',{mode})
-  $('serverNote').textContent=external?t('server_external_note'):
-    t('server_agent_note')
-}
-const quote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'"
-$('serverForm').onsubmit=async e=>{
-  e.preventDefault()
-  $('serverDialog').querySelector('.minus')?.remove()
-  const mode=$('serverMode').value
-  let endpoint
-  try{endpoint=new URL($('serverEndpoint').value)}catch{}
-  if(!endpoint||!['http:','https:'].includes(endpoint.protocol)||/[@?#]/.test(endpoint.href)||endpoint.port==='0')
-    throw Error(t('server_invalid'))
-  const node={node_id:$('serverId').value,backend:$('backend').value,endpoint_url:endpoint.href,
-    max_concurrency:Number($('serverCapacity').value),labels:list($('serverLabels').value)}
-  if(mode==='external'){
-    await api('nodes/model-server',{...node,models:list($('models').value)})
-    $('serverDialog').close()
-    return refresh()
-  }
-  const {control_plane,token}=await api('nodes/tokens',{role:'model_server'})
-  if(!$('serverDialog').open)return
-  const command=mode==='CLI'?'blasto model-server':
-    'docker run --rm -e BLASTO_NODE_TOKEN python:3.12-slim sh -c '+
-    quote('pip install -q https://github.com/blastoinc/core/archive/refs/heads/main.zip && exec blasto model-server "$@"')+' sh'
-  $('serverCommand').textContent="(read -rsp " + quote(t('server_prompt')) + " BLASTO_NODE_TOKEN && export BLASTO_NODE_TOKEN && "+
-    command+' --control-plane '+quote(control_plane)+' --node-id '+quote(node.node_id)+' --backend '+node.backend+
-    ' --endpoint-url '+quote(node.endpoint_url)+' --max-concurrency '+node.max_concurrency+' --labels='+quote(node.labels.join(','))+')'
-  copyButton('copyPreset',$('serverCommand').textContent)
-  copyButton('copyToken',token)
-  $('serverForm').hidden=true
-  $('serverPreset').hidden=false
-}
-$('serverDialog').onclose=()=>{
-  $('serverForm').hidden=false
-  $('serverPreset').hidden=true
-  $('copyToken').onclick=null
-  $('serverDialog').querySelector('.minus')?.remove()
-}
 async function aiStatus(){
   const status=await api('workers-ai/status')
   aiConnected=status.connected
@@ -2570,10 +1606,6 @@ $('workersAi').onsubmit=async e=>{
   await aiStatus()
 }
 $('aiDisconnect').onclick=async()=>{await api('workers-ai/disconnect',{});await aiStatus()}
-$('join').onclick=async()=>{$('command').textContent=(await api('nodes/tokens',{})).join_command.replace(/^\S+ /,'blasto ');$('modal').showModal()}
-$('copy').onclick=()=>navigator.clipboard.writeText($('command').textContent)
-$('close').onclick=()=>$('modal').close()
-$('modal').onclose=()=>$('command').textContent=''
 const presets=__PRESETS__
 const presetGroups={subscription_cli:t('subscription_cli'),cloud_api:t('cloud_api'),self_hosted:t('self_hosted')}
 function showPresets(){
@@ -2650,11 +1682,6 @@ $('autoPick').onchange=()=>{
   cfg.router={...cfg.router,auto_model_selection:$('autoPick').checked}
   $('json').value=JSON.stringify(cfg,null,2)
 }
-$('saveProject').onclick=async()=>{
-  await api('projects/'+project,{...picked('projectPick'),max_active_tasks:optionalNumber($('projectCap'))},'PUT')
-  await loadPicks()
-  $('projectSaved').textContent=t('saved')
-}
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
 function renderConnections(){
@@ -2684,25 +1711,15 @@ function renderConnections(){
     t('add_a_service_account_or'))
 }
 $('category').onchange=$('connectionSearch').oninput=renderConnections
-async function reloadConnections(message='',provider='github'){
+async function reloadConnections(message=''){
   connections=(await api('connections')).connections
   renderConnections()
   $('vaultStatus').textContent=message
   $('newConnection').disabled=$('newSecret').disabled=false
-  if(provider!=='github')return
-  const accounts=connections.filter(c=>c.provider==='github'&&(c.projects.includes('*')||c.projects.includes(project)))
-  const selected=accounts.find(a=>a.id===localStorage[accountKey])
-  const automatic=accounts.find(a=>a.is_default)||accounts[0]
-  if(!selected)localStorage.removeItem(accountKey)
-  $('githubAccount').replaceChildren(new Option(automatic?t('automatic_alt')+automatic.account_label:t('no_github_account'),''),
-    ...accounts.map(a=>new Option(a.account_label,a.id)))
-  $('githubAccount').value=selected?.id||''
-  $('githubAccount').disabled=!accounts.length
-  loadRepos()
 }
 async function changeConnection(c,update){
   await api('connections/'+c.id,update,update?'PATCH':'DELETE')
-  await reloadConnections(update?t('default_account_updated'):t('deleted')+c.account_label+'.',c.provider)
+  await reloadConnections(update?t('default_account_updated'):t('deleted')+c.account_label+'.')
 }
 function openConnection(provider,c=null){
   editing=c
@@ -2798,7 +1815,7 @@ async function saveConnection(oauth){
     $('saveConnection').disabled=$('connectionOAuth').disabled=false
   }
   $('connectionSearch').value=$('category').value=''
-  await reloadConnections(provider==='custom'?t('secret_saved'):t('connection_saved'),provider)
+  await reloadConnections(provider==='custom'?t('secret_saved'):t('connection_saved'))
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
@@ -2963,7 +1980,7 @@ async function selectRemote(){
   $('remoteWindow').replaceChildren(new Option(t('focus_window'),''),...session.windows.map(w=>new Option(w.title||w.app_name,w.id||w.window_id)))
   let seq=-1
   async function draw(){
-    if(generation!==remoteGeneration||id!==remoteId||$('settings').hidden)return
+    if(generation!==remoteGeneration||id!==remoteId||page!=='connections')return
     if(document.hidden){remoteTimer=setTimeout(draw,500);return}
     try{
       const {frame}=await remoteCall('/frame?compact=1')
@@ -3098,7 +2115,12 @@ async function contextAction(action,loadPeers=false){
     const result=await action?.()
     contextState=await api(ctxPath)
     $('ctxAuto').checked=contextState.auto_learn
-    if(loadPeers)for(const key of ctxKeys)$('ctx_'+key).value=contextState.peers[key]
+    if(loadPeers){
+      const {vibe_url}=contextState.peers
+      for(const key of ctxKeys)$('ctx_'+key).value=contextState.peers[key]
+      $('vibeLink').hidden=!vibe_url
+      if(vibe_url)$('vibeLink').href=vibe_url+'/vibe/coding.html'
+    }
     drawContext()
     status.textContent=typeof result==='string'?result:action?t('saved_label'):''
   }catch(err){
@@ -3154,8 +2176,6 @@ async function showGuide(change){
     return li
   }))
 }
-$('guideMachines').onclick=()=>$('nav').children[4].click()
-$('guideSettings').onclick=()=>$('nav').children[5].click()
 $('guideDismiss').onclick=()=>showGuide({dismissed:true})
 $('guideOpen').onclick=async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()}
 $('guideRefresh').onclick=()=>showGuide()
@@ -3483,16 +2503,16 @@ function unlock({user_id}){
 async function settings(){
   loadHub().catch(e=>$('hubStatus').textContent=e.message)
   recoveryPanel()
-  Promise.all([refreshRemote(),coreEntries(),opStatus()]).catch(remoteError)
+  Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>$('mailResult').textContent=e.message)
   contextAction(null,true)
   updatePanel()
   const {projects}=await api('projects')
-  current=projects.find(p=>p.id===project)
+  projectList=projects
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
-  $('projectCap').value=current.max_active_tasks??'';$('projectSaved').textContent=''
   const doc=await api('config');cfg=doc.config
+  serverModels=(await api('nodes')).nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
   modelSettings()
   aiConnected=doc.workers_ai_connected
   aiStatus().catch(()=>{$('workersAi').hidden=true})
@@ -3507,7 +2527,6 @@ async function settings(){
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
-  projectList=projects
   showVoice(await api('voice-models'))
   await loadAccess()
   catalog=(await api('connections/catalog')).catalog.map(service=>({
@@ -3533,7 +2552,7 @@ $('save').onclick=async()=>{
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   }
-  await api('config',cfg,'PUT');await loadPicks();settings()
+  await api('config',cfg,'PUT');settings()
 }
 function sourceControl(){
   const results=$('vResults'), detail=$('vDetail')
@@ -3653,53 +2672,6 @@ function sourceControl(){
   api('vcs/bindings').then(bound).catch(e=>detail.textContent=e.message)
 }
 sourceControl()
-const accountKey='githubAccount:'+project
-const githubSelection=()=>localStorage[accountKey]?{account_id:localStorage[accountKey]}:{}
-let repoRequest=0
-async function loadRepos(){
-  const request=++repoRequest
-  $('prs').replaceChildren()
-  $('repoStatus').textContent=''
-  $('repo').replaceChildren(new Option(t('current_checkout'),''))
-  if(current.repos.length)$('repo').replaceChildren(...current.repos.map(r=>new Option(r,r)))
-  else if(!$('githubAccount').disabled){
-    $('repoStatus').textContent=t('loading_repositories')
-    try{
-      const repos=await api('github/repos?'+new URLSearchParams(githubSelection()))
-      if(request!==repoRequest)return
-      for(const r of repos)$('repo').add(new Option(r.full_name,r.full_name))
-      $('repoStatus').textContent=''
-    }catch{
-      if(request===repoRequest)$('repoStatus').textContent=t('could_not_list_repositories_check')
-      return
-    }
-  }
-  $('repo').value=repo
-  if($('repo').selectedIndex<0){
-    repo=localStorage[repoKey]=current.primary_repo||''
-    $('repo').value=repo
-    showRepo()
-  }
-}
-$('githubAccount').onchange=()=>{
-  localStorage[accountKey]=$('githubAccount').value
-  loadRepos()
-}
-showRepo()
-$('repo').onchange=()=>{repo=localStorage[repoKey]=$('repo').value;showRepo();$('prs').replaceChildren()}
-$('pulls').onclick=async()=>{
-  if(!repo)throw Error(t('choose_a_repository_in_settings'))
-  $('prs').replaceChildren()
-  const target={repo,...githubSelection()}, request=repoRequest
-  const pulls=await api('github/pulls?'+new URLSearchParams(target))
-  if(request!==repoRequest||repo!==target.repo)return
-  for(const p of pulls){
-    const a=add($('prs'),'p','')
-    a.id='pull-'+target.repo+'#'+p.number
-    add(a,'a',p.title+' · '+p.head.sha.slice(0,8)+' ').href=p.html_url
-    mergeButton(a,target.repo,p.number,p.head.sha,target)
-  }
-}
 window.onunhandledrejection=e=>{
   $('error').textContent=e.reason
   const dialog=document.querySelector('dialog[open]')
@@ -3708,20 +2680,8 @@ window.onunhandledrejection=e=>{
     error.className='minus';error.textContent=e.reason
   }
 }
-async function live(){
-  try{
-    await refresh()
-    const reader=(await api('events')).pipeThrough(new TextDecoderStream()).getReader()
-    while(true){
-      const {done,value}=await reader.read()
-      if(done)break
-      if(value.includes('data:'))await refresh()
-    }
-  }catch(e){$('error').textContent=e+t('reconnecting')}
-  setTimeout(live,3000)
-}
-setInterval(()=>{if(Date.now()-lastRefresh>5000)refresh()},5000)
-start().finally(live)
+settings()
+setInterval(refresh,5000)
 </script></html>
 """.replace("__PRESETS__", presets.ui_json())
 

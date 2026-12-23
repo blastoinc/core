@@ -6,6 +6,8 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
 
 The rest of this guide is for operators and developers who deploy Core by hand.
 
+Core is overall system configuration and the job engine. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe.
+
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
 ## Follow a task through Blasto
@@ -120,8 +122,8 @@ For real signup mail, complete this section before creating the owner. Otherwise
 ## 4. Connect an execution machine
 
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
-2. In **Machines → Add Machine** copy the generated command. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
-3. Refresh the walkthrough. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands”. Start the queue, watch Workers, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
+2. In Blasto Vibe, open **Coding → Machines → Add Machine** and copy the generated command. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
+3. Refresh the walkthrough in Core. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands” in Blasto Vibe's **Coding** area, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
 
 ## 5. Link services and pair mobile clients
 

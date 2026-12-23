@@ -100,7 +100,7 @@ Earlier data stays in each service's `/data` volume.
 Core applies the choice at startup and saves it once the database works. A
 saved choice, including one from the dashboard, takes priority over
 `BLASTO_DATABASE` and `--database`. To switch Core later, use
-**Machines → Storage & recovery**.
+**System → Storage & recovery**.
 
 Automation such as the stack installer can set these values in the environment
 or `.env` and run `install.sh` without prompts. The names are defined in

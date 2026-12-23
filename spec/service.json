@@ -3,8 +3,8 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 12,
-  "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
+  "revision": 13,
+  "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
     "cloudflare-worker"
@@ -22,6 +22,8 @@
   "architecture": {
     "boundaries": [
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
+      "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
+      "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
       "Python runtime and Cloudflare Worker expose the same behavior for shared routes.",
       "Workers reach the control plane with scoped tokens and never access its durable storage directly."
     ],
@@ -179,6 +181,11 @@
       "id": "sso-identity-isolation",
       "severity": "must",
       "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts or move user data. Local RBAC and MFA still apply."
+    },
+    {
+      "id": "coding-data-copy",
+      "severity": "must",
+      "rule": "Vibe copies projects, jobs, review records, schedules and shares through Core's authenticated read APIs as described in docs/data-migrations.md. Core keeps the source records. A release that copies data never deletes or rewrites them."
     },
     {
       "id": "scheduled-task-admission",
@@ -547,6 +554,252 @@
             }
           },
           "notes": "Implemented. Unwrapped response. 409 on stale version."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response with projects, active_project and providers. Lists only projects the caller can read. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "id": {
+              "type": "string",
+              "required": true,
+              "description": "Stable project id."
+            },
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "Display name."
+            },
+            "repos": {
+              "type": "array",
+              "required": true,
+              "description": "Repositories as owner/name."
+            },
+            "primary_repo": {
+              "type": "string",
+              "required": false,
+              "description": "One of repos; defaults to the first."
+            },
+            "tasks_url": {
+              "type": "string",
+              "required": false,
+              "description": "Optional tasks URL."
+            },
+            "max_active_tasks": {
+              "type": "integer",
+              "required": false,
+              "description": "Cap on running fleet tasks; null for no cap."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "Default provider; null for automatic routing."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Default model; needs a provider."
+            }
+          },
+          "notes": "Implemented. Creates and returns an unwrapped project. 409 when the id exists. Used by Blasto Vibe."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/projects/{id}",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": false,
+              "description": "Display name."
+            },
+            "repos": {
+              "type": "array",
+              "required": false,
+              "description": "Repositories as owner/name."
+            },
+            "primary_repo": {
+              "type": "string",
+              "required": false,
+              "description": "One of repos; defaults to the first."
+            },
+            "tasks_url": {
+              "type": "string",
+              "required": false,
+              "description": "Optional tasks URL."
+            },
+            "max_active_tasks": {
+              "type": "integer",
+              "required": false,
+              "description": "Cap on running fleet tasks; null for no cap."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "Default provider; null for automatic routing."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Default model; needs a provider."
+            }
+          },
+          "notes": "Implemented. Updates the supplied fields and returns the unwrapped project. Requires project:manage. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/pause",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Holds a waiting or running job. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/resume",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/stop",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Cancels a job and keeps its record. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/delete",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Cancels a job and removes its record and artifacts. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/answer",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "answer": {
+              "type": "string",
+              "required": true,
+              "description": "Reply for the agent."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/append",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "text": {
+              "type": "string",
+              "required": true,
+              "description": "Added instructions."
+            }
+          },
+          "notes": "Implemented. Unwrapped response. 409 once the job has started. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connections",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/repos",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          },
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/pulls",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "repo": {
+              "type": "string",
+              "required": false,
+              "description": "Repository as owner/name."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          },
+          "notes": "Implemented. Lists open pull requests for a repository. Used by Blasto Vibe."
         }
       ]
     },
@@ -637,7 +890,7 @@
           "method": "GET",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Lists local users with their project roles. Requires users:manage. Blasto Vibe reads it for the coding data copy."
         },
         {
           "method": "POST",
@@ -1060,6 +1313,107 @@
           "path": "/api/workers-ai/disconnect",
           "auth": "bearer_or_session",
           "notes": "Implemented. Remove saved credentials. Deployment secrets remain available only to owner."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/workspaces/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Deletes a workspace and its snapshot. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/container",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "Worker name."
+            },
+            "providers": {
+              "type": "array",
+              "required": true,
+              "description": "Configured API providers."
+            },
+            "labels": {
+              "type": "array",
+              "required": false,
+              "description": "Worker labels."
+            },
+            "max_concurrency": {
+              "type": "integer",
+              "required": false,
+              "description": "Parallel jobs."
+            }
+          },
+          "notes": "Implemented. Creates a container worker, or returns setup_required and a hint without a container binding. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/revoke",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers/{id}/recover",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Releases a worker's active tasks for reassignment. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/sessions",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "status": {
+              "type": "string",
+              "required": false,
+              "description": "For example active."
+            }
+          },
+          "notes": "Implemented in both runtimes. Lists browser sessions, optionally filtered by status. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/sessions/{id}/stream",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Live event stream. A view token permits only this session. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/sessions/{id}/control",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "controller": {
+              "type": "string",
+              "required": true,
+              "description": "Who controls the session."
+            },
+            "actor": {
+              "type": "string",
+              "required": false,
+              "description": "Who made the change."
+            }
+          },
+          "notes": "Implemented in both runtimes. Switches control between the AI and a person. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/sessions/{id}/action",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "Browser action."
+            },
+            "actor": {
+              "type": "string",
+              "required": false,
+              "description": "Who sent the action."
+            }
+          },
+          "notes": "Implemented in both runtimes. Sends an action to the page. Used by Blasto Vibe."
         }
       ]
     },
