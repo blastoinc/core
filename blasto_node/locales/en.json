@@ -639,7 +639,7 @@
   "database_recommendation": "Choose a database for checkpoints and fleet snapshots. We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is fine for many deployments. Self-hosted servers connect to MySQL directly.",
   "storage_unavailable": "Could not use this storage. Check the bindings or server settings, then test again.",
   "install_database": "Choose a database: hyperdrive_mysql (recommended) or d1 [hyperdrive_mysql]",
-  "install_database_help": "New interactive installs ask for a database. hyperdrive_mysql connects directly to MySQL and starts a bundled server unless you set CORE_MYSQL_URL. d1 needs CF_ACCOUNT_ID, CORE_D1_DATABASE_ID and CF_API_TOKEN. Existing installs keep their database. Settings saved in the dashboard take priority.",
+  "install_database_help": "New interactive installs ask for a database. hyperdrive_mysql connects directly to MySQL and starts a bundled server unless you set CORE_MYSQL_URL. d1 needs CF_ACCOUNT_ID, CORE_D1_DATABASE_ID and CF_API_TOKEN, and applies only to Core. The other services use MySQL. Existing installs keep their database. Settings saved in the dashboard take priority.",
   "objects": "Objects",
   "local": "local",
   "r2": "r2",

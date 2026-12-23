@@ -1,0 +1,90 @@
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPANIONS = {
+    "admin": ("STORAGE_BACKEND", "DATABASE_URL", "admin?allowPublicKeyRetrieval=true"),
+    "bots": ("STORAGE_BACKEND", "DATABASE_URL", "bots?ssl=false"),
+    "pulse": ("STORAGE_BACKEND", "DATABASE_URL", "pulse?sslmode=disable"),
+    "command-center": ("STORAGE_BACKEND", "DATABASE_URL", "command_center?sslmode=disable"),
+    "vibe": ("VIBE_DATABASE", "VIBE_DATABASE_URL", "vibe?allowPublicKeyRetrieval=true"),
+}
+CORE_ONLY = {"BLASTO_DATABASE", "MYSQL_URL", "D1_DATABASE_ID", "CF_ACCOUNT_ID", "CF_API_TOKEN"}
+D1 = "CF_ACCOUNT_ID=account\nCORE_D1_DATABASE_ID=database\nCF_API_TOKEN=placeholder\n"
+
+
+@unittest.skipUnless(shutil.which("docker"), "needs Docker Compose")
+class InstallDatabaseTests(unittest.TestCase):
+    def install(self, *args, env=""):
+        """Runs install.sh with a fake docker, then resolves the real Compose file."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("install.sh", "docker-compose.yml"):
+                shutil.copy(ROOT / name, root)
+            shutil.copytree(ROOT / "docker", root / "docker")
+            shutil.copytree(ROOT / "blasto_node/locales", root / "blasto_node/locales")
+            (root / ".env").write_text(env)
+            fakes = root / "fakes"
+            fakes.mkdir()
+            for name in ("docker", "curl", "xdg-open"):
+                (fakes / name).write_text("#!/bin/sh\n")
+                (fakes / name).chmod(0o755)
+            base = {"HOME": temp, "PATH": os.environ["PATH"]}
+            subprocess.run(["./install.sh", "--local", "--no-worker", *args], cwd=root, check=True,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           env={**base, "PATH": f"{fakes}:{base['PATH']}"})
+            settings = dict(line.split("=", 1) for line in (root / ".env").read_text().splitlines())
+            config = subprocess.check_output(
+                ["docker", "compose", "--profile", "*", "config", "--format", "json"], cwd=root, env=base)
+            services = json.loads(config)["services"]
+        return settings, {name: service.get("environment") or {} for name, service in services.items()}
+
+    def assert_companions_use_mysql(self, settings, services):
+        for name, (backend, url, target) in COMPANIONS.items():
+            with self.subTest(service=name):
+                self.assertEqual(services[name][backend], "mysql")
+                self.assertEqual(services[name][url],
+                                 f"mysql://blasto:{settings['MYSQL_PASSWORD']}@mysql:3306/{target}")
+                self.assertFalse(CORE_ONLY & services[name].keys())
+        self.assertIn("mysql", settings["COMPOSE_PROFILES"].split(","))
+
+    def test_mysql(self):
+        settings, services = self.install("--database", "hyperdrive_mysql")
+        self.assert_companions_use_mysql(settings, services)
+        self.assertEqual(services["core"]["BLASTO_DATABASE"], "hyperdrive_mysql")
+        self.assertEqual(services["core"]["MYSQL_URL"],
+                         f"mysql://blasto:{settings['MYSQL_PASSWORD']}@mysql:3306/core")
+
+    def test_d1_is_only_for_core(self):
+        settings, services = self.install("--database", "d1", env=D1)
+        self.assert_companions_use_mysql(settings, services)
+        self.assertEqual(services["core"]["BLASTO_DATABASE"], "d1")
+        self.assertEqual(services["core"]["D1_DATABASE_ID"], "database")
+        self.assertEqual(services["core"]["MYSQL_URL"], "")
+
+    def test_existing_installs_keep_their_stores(self):
+        existing = "COMPOSE_FILE=docker-compose.yml\n"
+        for args, env in (((), existing), (("--database", "d1"), existing + D1)):
+            with self.subTest(args=args):
+                settings, services = self.install(*args, env=env)
+                for name, (backend, url, _) in COMPANIONS.items():
+                    self.assertEqual((services[name][backend], services[name][url]), ("", ""))
+                self.assertNotIn("mysql", settings["COMPOSE_PROFILES"])
+
+    def test_urls_keep_custom_servers_and_repair_bundled_ones(self):
+        custom = "mysql://user:pass@db.example.com:3306/bots?ssl=true"
+        _, services = self.install(env="BLASTO_DATABASE=hyperdrive_mysql\nMYSQL_PASSWORD=placeholder\n"
+                                   f"BOTS_MYSQL_URL={custom}\n"
+                                   "PULSE_MYSQL_URL=mysql://blasto:placeholder@mysql:3306/pulse\n")
+        self.assertEqual(services["bots"]["DATABASE_URL"], custom)
+        self.assertEqual(services["pulse"]["DATABASE_URL"],
+                         "mysql://blasto:placeholder@mysql:3306/pulse?sslmode=disable")
+
+
+if __name__ == "__main__":
+    unittest.main()

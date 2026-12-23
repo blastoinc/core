@@ -91,6 +91,28 @@ put_setting() {
   mv "$temp" .env
   export "$1=$2"
 }
+use_mysql() {
+  local password service key value options
+  password=$(get_setting MYSQL_PASSWORD)
+  password=${password:-$(openssl rand -hex 32)}
+  put_setting MYSQL_PASSWORD "$password"
+  chmod a+r docker/mysql.sql
+  for service in "$@"; do
+    # The bundled server is reachable only inside the Compose network. Each driver names plain connections differently.
+    case $service in
+      core) options= ;;
+      admin|vibe) options='?allowPublicKeyRetrieval=true' ;;
+      bots) options='?ssl=false' ;;
+      *) options='?sslmode=disable' ;;
+    esac
+    key=$(printf %s "$service" | tr a-z A-Z)_MYSQL_URL
+    value=$(get_setting "$key")
+    case $value in
+      ''|*"@mysql:3306/$service") value="mysql://blasto:$password@mysql:3306/$service$options" ;;
+    esac
+    put_setting "$key" "$value"
+  done
+}
 database=${database:-$(get_setting BLASTO_DATABASE)}
 # COMPOSE_FILE marks a finished install, which keeps its database.
 if [[ -z $database && -t 0 ]] && ! grep -q '^COMPOSE_FILE=' .env; then
@@ -99,16 +121,7 @@ if [[ -z $database && -t 0 ]] && ! grep -q '^COMPOSE_FILE=' .env; then
 fi
 case "$database" in
   '') ;;
-  hyperdrive_mysql)
-    password=$(get_setting MYSQL_PASSWORD)
-    password=${password:-$(openssl rand -hex 32)}
-    put_setting MYSQL_PASSWORD "$password"
-    chmod a+r docker/mysql.sql
-    for service in core admin bots pulse command_center vibe; do
-      key=$(printf %s "$service" | tr a-z A-Z)_MYSQL_URL
-      value=$(get_setting "$key")
-      put_setting "$key" "${value:-mysql://blasto:$password@mysql:3306/$service}"
-    done ;;
+  hyperdrive_mysql) use_mysql core admin bots pulse command_center vibe ;;
   d1)
     for key in CF_ACCOUNT_ID CORE_D1_DATABASE_ID CF_API_TOKEN; do
       value=$(get_setting "$key")
@@ -121,7 +134,9 @@ case "$database" in
         exit 2
       fi
       put_setting "$key" "$value"
-    done ;;
+    done
+    # Only Core can use D1 outside Cloudflare. An existing install keeps the other services' data where it is.
+    if ! grep -q '^COMPOSE_FILE=' .env; then use_mysql admin bots pulse command_center vibe; fi ;;
   *) usage >&2; exit 2 ;;
 esac
 if [[ -n $database ]]; then put_setting BLASTO_DATABASE "$database"; fi
