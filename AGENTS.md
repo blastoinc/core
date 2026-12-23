@@ -55,6 +55,16 @@ node "$BLASTO/spec/contracts.mjs" check spec/service.json ../vibe/spec/service.j
 
 Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
 
+## Core as identity provider
+
+Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/idp.ts` and `blasto_node/idp.py` in sync, and `spec/sso-broker.blastospec` identical to `spec/sso-broker.blasto.json`.
+
+- Resolve the live session, active user, MFA policy and app role on every token, userinfo and introspection request. Never trust a token's role alone.
+- Redirect only to registered URIs. Require S256 and single-use codes. Allow the password grant only to confidential clients.
+- Keep `core_role` and `vibe_role` in sync with `apps.core` and `apps.vibe`. The `admin` app stays operator-only: owners have it, and nobody else without an explicit grant from an owner.
+- End sessions through `endSessions` or `end_sessions`, so that codes, refresh tokens and back-channel logout follow.
+- Never return or log passwords, salts, the signing key, client secrets or tokens. Show a new client secret once.
+
 ## Connectors
 
 Use [the Blasto v5 connector contract](spec/connectors.blasto.json) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.
