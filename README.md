@@ -1,6 +1,6 @@
 # Blasto Core
 
-To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md).
+To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md) (e.g. `./install.sh --local`, which defaults to local HTTPS subdomains such as https://core.localhost).
 
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
@@ -45,6 +45,10 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 | AI Usage & Load | Connected Worker Machines |
 | --- | --- |
 | ![AI Usage & Load tab](docs/screenshots/ai-usage-light.png) | ![Machines tab](docs/screenshots/machines-light.png) |
+
+## Core safety front door
+
+Every Blasto Core deployment runs behind [core-safety](https://github.com/blastoinc/core-safety). Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
 
 ## 60-Second Setup
 
@@ -549,7 +553,7 @@ Add this section to a config with a configured `claude` provider.
 blasto-node ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
-Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
+Point core-safety at `http://127.0.0.1:8765` and open the dashboard through the gateway at `http://127.0.0.1:8787`. Run the queue in a separate
 terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
