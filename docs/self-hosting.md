@@ -61,7 +61,9 @@ docker login
 ./install.sh --local
 ```
 
-Open the gateway at http://localhost:8787 if your browser does not open automatically.
+By default ./install.sh (and ./install.sh --local) now uses the local HTTPS subdomain layout, the same layout as the hosted stack. Open https://core.localhost if your browser does not open automatically. Admin is https://admin.localhost, Bots https://bots.localhost, Pulse https://pulse.localhost, Command Center https://command.localhost and Vibe https://vibe.localhost. Run ./install.sh --trust once so the browser trusts the local Caddy certificate.
+
+Use ./install.sh --local-ports for the older loopback port layout. Then open http://localhost:8787 (gateway) or http://localhost:8765 if your browser does not open automatically.
 Complete owner setup promptly. Admin, Bots, Pulse, Command Center and Vibe
 listen on loopback ports 8081 through 8085 respectively. Set `BLASTO_PORT`
 to change Core's port. Use `--login` to sign in to Docker Hub during setup.
@@ -128,11 +130,11 @@ Earlier data stays in each service's `/data` volume.
 Core applies the choice at startup and saves it once the database works. A
 saved choice, including one from the dashboard, takes priority over
 `BLASTO_DATABASE` and `--database`. To switch Core later, use
-**Machines → Storage & recovery**.
+**System → Storage & recovery**.
 
 Automation such as the stack installer can set these values in the environment
 or `.env` and run `install.sh` without prompts. The names are defined in
-[the database contract](../spec/database.blasto.json).
+[the database contract](../spec/database.blasto.blastospec).
 
 #### Update an install that uses MySQL
 
@@ -157,7 +159,7 @@ Installs that use D1 for Core and have no service URLs do not change.
 ```
 
 The local-https profile uses Caddy's internal CA for https://localhost,
-app.localhost, admin.localhost, bots.localhost, pulse.localhost,
+app.localhost, core.localhost, admin.localhost, bots.localhost, pulse.localhost,
 command.localhost and vibe.localhost. The trust helper copies only the
 public root from the running proxy and adds it to the macOS or Debian-style
 Linux host trust store. Trust only a CA you control. Other browsers may
@@ -230,7 +232,7 @@ a separate cron service.
 
 Missed runs coalesce into one attempt on the next check. Core skips missing
 local times during spring clock changes and runs once at the first occurrence
-of a repeated time. See the [schedules API](../spec/schedules.blasto.json)
+of a repeated time. See the [schedules API](../spec/schedules.blasto.blastospec)
 for trigger formats and history.
 
 ## Cloudflare Workers

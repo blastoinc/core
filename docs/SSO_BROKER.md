@@ -8,7 +8,7 @@ Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-fron
 
 ## Operator checklist
 
-1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.json) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.
+1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.blastospec) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.
 2. Prepare the `BROKER` Durable Object namespace and the v1 SQLite migration in the broker Wrangler configuration. Use a random, high-entropy Worker secret for `ADMIN_TOKEN`. Restrict management paths to operators. Configure rate limits for public starts, callbacks and token requests. Suppress query strings, cookies, authorization headers, form bodies and token responses in request logs.
 3. Register shared apps from the table below. Store the JSON object keyed by provider ID in the Worker secret `APPS`. Each entry needs `client_id` and `client_secret` unless specified otherwise. Use distinct production and test credentials. Confirm issuer, scopes, redirect, consent, privacy disclosures, revocation and app review for each provider before enabling it.
 4. For SAML, prepare the private verification companion described below. Leave SAML disabled until the binding and certificate checks work. Exercise signed fixtures, expired assertions, changed audience, duplicate assertions, rollover and logout against a staging IdP.
@@ -87,6 +87,47 @@ The default policy requires explicit links. The optional `verified_email` mode a
 - The broker also issues an opaque five-minute access token for `/userinfo`. Clients can authenticate at `/introspect` or `/revoke`. A broker policy with `refresh=true` enables rotating refresh grants limited by the original session. Core uses local sessions.
 - Local sign-out is independent. POST `/api/auth/sso/logout` also returns the optional broker logout URL. A same-origin confirmation at the broker clears its session and sends signed, five-minute `logout+jwt` tokens by form POST to the registered logout endpoints. Core validates the logout event and session ID, rejects ID tokens there and invalidates matching sessions and pending handoffs. Delivery failures are audited. A disconnected instance may retain sessions until local logout or expiry.
 - The Durable Object publishes the current and next public keys and retains the previous public key for overlap. Rotation occurs on first use after 30 days or on an operator-authenticated POST to `/admin/rotate`. For compromise send `{"emergency":true}` to drop the old public key and clear RP caches. Core caches JWKS for ten minutes and throttles unknown-key refresh to once per ten seconds. Broker audit entries expire after 90 days. Inspect failed delivery events and Core's bounded denial log without logging tokens or assertions.
+
+## Core as the identity provider for your apps
+
+Core signs people in to the rest of the stack: Vibe, Bots, Pulse, Command Center, Admin and their desktop and mobile apps. They sign in once with Core and open every app they have a role in. This works with or without the broker described above. With the broker enabled, the Core sign-in page also links to it. The contract is `identity_provider` in [sso-broker.blastospec](../spec/sso-broker.blastospec), with an identical copy in `sso-broker.blasto.blastospec`.
+
+### Register an app
+
+An owner or administrator sends JSON to `POST /api/admin/sso/clients`.
+
+```json
+{
+  "client_id": "vibe-web",
+  "app": "vibe",
+  "name": "Blasto Vibe",
+  "redirect_uris": ["https://vibe.customer.example/auth/callback"],
+  "post_logout_redirect_uris": ["https://vibe.customer.example/"],
+  "backchannel_logout_uri": "https://vibe.customer.example/auth/backchannel-logout"
+}
+```
+
+Core returns `client_secret` once and stores only its digest. Send the same `client_id` again to change the client, with `"rotate_secret": true` for a new secret. Desktop and mobile apps set `"public": true`, have no secret and can register `http://127.0.0.1:*/auth/callback`, `http://localhost:*/auth/callback` or `blasto-<name>://auth/callback`. All other redirect addresses must match exactly. Deployments can also supply clients as a JSON array in the secret `SSO_APP_CLIENTS`, with `client_secret` or a hex SHA-256 `secret_hash`. A client saved in Core replaces one with the same ID there. On Python set `BLASTO_PUBLIC_URL`, because its origin is the token issuer.
+
+### Sign in
+
+1. Send the browser to `/authorize` with `response_type=code`, `client_id`, `redirect_uri`, `state`, `code_challenge` and `code_challenge_method=S256`. Add `prompt=none` for a silent check.
+2. Exchange the code at `/token` within 60 seconds with `code_verifier` and the client secret, if the app has one. ID and access tokens last five minutes. Each refresh returns a new refresh token, valid for seven days.
+3. Call `/introspect` or `/userinfo` when an app needs the current role. Both check the session, the user, the 2FA policy and the app role again. A role that was removed stops working there at once and in unexpired tokens within five minutes.
+
+A confidential server app can use `grant_type=password` for its own sign-in form. It returns 403 `mfa_required` when the 2FA policy needs an `mfa_code`. The grant is refused while `sso_only` is on.
+
+### Roles by app
+
+Open **Users & Access** and find **Identity & App Permissions**. Give each person a password and a role for each app. Extra permissions can be allowed or denied, and any app ID that matches `^[a-z][a-z0-9_-]{0,31}$` works for your own apps.
+
+Core owners have every Blasto app. Everyone else has only the apps they have a role in. **Admin is for operators**: only owners have it, and only an owner can grant it. Managers cannot grant Core permissions they do not have.
+
+For Command Center, set `tenant_id`, `store_ids`, `team_ids`, `product_scopes`, `surface` or `manifest` in the `scopes` of `apps.command_center` through the users API. Its `manager` role is sent as `store_manager`. Command Center currently refuses `*` as a store or team ID, so list the IDs for managers, operators and viewers. Owners and administrators need none.
+
+### Sign out everywhere
+
+`/logout` ends the Core session and every app session that came from it. `/revoke` does the same for a token or session ID. Core then posts a signed `logout+jwt` to each registered `backchannel_logout_uri`. Delivery is best effort, so apps must also check sessions with Core. Changing a password, deactivating or deleting a user, or revoking a session under **Active sessions** has the same effect.
 
 ## SAML verification companion
 

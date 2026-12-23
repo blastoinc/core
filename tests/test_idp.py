@@ -1,0 +1,337 @@
+import json
+import os
+import queue
+import secrets
+import tempfile
+import unittest
+from contextlib import closing
+from http.client import HTTPConnection
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from test_runner import RepoTestCase, agent
+from test_ui import serve
+
+from blasto_node import auth, idp, rbac, sso
+from blasto_node.fleet import Denied, Fleet
+from blasto_node.ui import server
+
+BASE = "https://core.example.org"
+EVENT = "http://schemas.openid.net/event/backchannel-logout"
+
+
+def callback(app):
+    return f"https://{app}.example.org/auth/callback"
+
+
+def claims(token):
+    return json.loads(auth.decode(token.split(".")[1]))
+
+
+def person(**fields):
+    return {"id": "a", "email": None, "username": "a", "display_name": None, "core_role": "member", "vibe_role": "none",
+            "projects": {}, "active": True, "created_at": None, "updated_at": None, "mfa": [], **fields}
+
+
+class AppAccessTests(unittest.TestCase):
+    def test_resolution(self):
+        none = {"allowed": False, "role": "none", "permissions": [], "scopes": {}}
+        self.assertEqual(rbac.app_access(None, "vibe"), none)
+        self.assertEqual(rbac.app_access(person(core_role="owner", active=False), "vibe"), none)
+        owner = person(core_role="owner", apps={
+            "admin": {"role": "none", "deny": ["admin:admin"]}, "pulse": {"role": "none"},
+            "bots": {"role": "viewer", "deny": ["bots:admin"]}})
+        for app in ("core", "vibe", "command_center", "admin"):
+            top = next(iter(rbac.APP_ROLES[app].values()))
+            self.assertEqual(rbac.app_access(owner, app)["permissions"], list(top))
+        self.assertFalse(rbac.app_access(owner, "pulse")["allowed"])
+        self.assertEqual(rbac.app_access(owner, "bots")["permissions"], ["bots:read", "bots:chat", "bots:manage"])
+        self.assertFalse(rbac.app_access(person(core_role="admin"), "admin")["allowed"])
+        custom = person(apps={"kiosk": {"role": "none", "allow": ["kiosk:open"], "scopes": {"store": 1}}})
+        self.assertEqual(rbac.app_access(custom, "kiosk"),
+                         {"allowed": True, "role": "none", "permissions": ["kiosk:open"], "scopes": {"store": 1}})
+
+    def test_role_sync(self):
+        users = {}
+
+        def save(**data):
+            return rbac.save_user(users, "a", data, {}, "now")
+
+        self.assertEqual(save(username="a", vibe_role="viewer")["apps"]["vibe"]["role"], "viewer")
+        self.assertEqual(save(apps={"vibe": {"role": "developer"}})["vibe_role"], "developer")
+        self.assertEqual(save(core_role="viewer")["apps"]["core"]["role"], "viewer")
+        self.assertEqual(save(apps=users["a"]["apps"], vibe_role="admin")["apps"]["vibe"]["role"], "admin")
+        for apps in ({"Bad App": {"role": "none"}}, {"pulse": {"role": "king"}}, {"pulse": {"role": "viewer", "x": 1}},
+                     {"pulse": {"role": "viewer", "allow": ["a b"]}}, []):
+            with self.subTest(apps=apps), self.assertRaises(ValueError):
+                save(apps=apps)
+
+
+class IdentityProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test"}, clear=True))
+        self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ended = queue.Queue()
+        self.enterContext(patch("blasto_node.idp.notify_logout", side_effect=lambda s, base, ended: self.ended.put(ended)))
+        self.owner = {"username": "boss", "password": secrets.token_hex()}
+        self.sam = {"username": "sam", "password": secrets.token_hex()}
+        self.call("/auth/setup", {**self.owner, "invite_code": "TEST", "setup_token": "offline-test"})
+        self.api("users", {"id": "sam", "email": "sam@example.org", "vibe_role": "developer", **self.sam})
+        self.secrets = {app: self.api("admin/sso/clients", {
+            "client_id": app, "app": app, "redirect_uris": [callback(app)],
+            "post_logout_redirect_uris": [f"https://{app}.example.org/"],
+        })["client_secret"] for app in ("vibe", "pulse", "admin")}
+
+    def call(self, path, data=None, cookie="", method=None, bearer="", origin=BASE):
+        return self.fleet.handle(method or ("GET" if data is None else "POST"), path, data or {},
+                                 "Bearer " + bearer if bearer else "", BASE, cookie, origin=origin)
+
+    def api(self, path, data=None, method=None):
+        return self.call("/api/" + path, data, method=method, bearer="offline-test")
+
+    def login(self, who):
+        return self.call("/auth/login", who)[2].split(";")[0]
+
+    def authorize(self, app, cookie="", **extra):
+        self.verifier = secrets.token_urlsafe(32)
+        self.query = {"response_type": "code", "client_id": app, "redirect_uri": callback(app), "state": "state-1",
+                      "nonce": "nonce-1", "code_challenge": auth.challenge(self.verifier), "code_challenge_method": "S256",
+                      **extra}
+        return self.call("/authorize?" + urlencode(self.query), cookie=cookie)
+
+    def token(self, app, **fields):
+        return self.call("/token", {"client_id": app, "client_secret": self.secrets[app], **fields})
+
+    def introspect(self, app, token):
+        return self.call("/introspect", {"client_id": app, "client_secret": self.secrets[app], "token": token})
+
+    def exchange(self, app, url):
+        return self.token(app, grant_type="authorization_code", code=parse_qs(urlsplit(url).query)["code"][0],
+                          redirect_uri=callback(app), code_verifier=self.verifier)
+
+    def enter(self, app, cookie):
+        return self.exchange(app, self.authorize(app, cookie)[1])
+
+    def error(self, answer):
+        self.assertEqual(answer[0], 302)
+        return parse_qs(urlsplit(answer[1]).query)["error"][0]
+
+    def test_discovery(self):
+        found = self.call(idp.CONFIGURATION)
+        self.assertEqual((found["issuer"], found["jwks_uri"]), (BASE, BASE + "/.well-known/jwks.json"))
+        keys = self.call(idp.JWKS)["keys"]
+        self.assertEqual(sorted(keys[0]), ["alg", "e", "kid", "kty", "n", "use"])
+        self.assertEqual(self.call(idp.JWKS)["keys"], keys)
+
+    def test_code_flow(self):
+        code, page, _ = self.authorize("vibe")
+        self.assertEqual(code, 200)
+        self.assertIsInstance(page, idp.Page)
+        self.assertEqual(self.error(self.authorize("vibe", prompt="none")), "login_required")
+        form = {**self.query, **self.sam}
+        form.pop("prompt")
+        self.assertEqual(self.call("/authorize", {**form, "password": "wrong"})[0], 401)
+        self.assertEqual(self.call("/authorize", form, origin="https://other.example.org")[0], 403)
+        code, url, cookies = self.call("/authorize", {**form, "username": "SAM@example.org"})
+        self.assertEqual(code, 302)
+        self.assertRegex(cookies[0], r"^blasto_core=[\w-]+\.\d+\.[0-9a-f]+;")
+        issued = self.exchange("vibe", url)
+        found = claims(issued["id_token"])
+        self.assertEqual({k: found[k] for k in ("iss", "sub", "aud", "nonce", "app_role", "apps")}, {
+            "iss": BASE, "sub": "sam", "aud": "vibe", "nonce": "nonce-1", "app_role": "developer",
+            "apps": {"core": "member", "vibe": "developer"}})
+        self.assertEqual(self.exchange("vibe", url)[0], 400)  # single use
+        self.assertEqual(self.call("/userinfo", bearer=issued["access_token"])["app_role"], "developer")
+        self.assertEqual(self.call("/userinfo", bearer=issued["id_token"])[0], 401)
+        self.assertEqual(self.token("pulse", grant_type="refresh_token", refresh_token=issued["refresh_token"])[0], 400)
+        renewed = self.token("vibe", grant_type="refresh_token", refresh_token=issued["refresh_token"])
+        self.assertEqual(claims(renewed["id_token"])["sid"], found["sid"])
+        self.assertEqual(self.token("vibe", grant_type="refresh_token", refresh_token=issued["refresh_token"])[0], 400)
+
+    def test_refused_requests(self):
+        cookie = self.login(self.sam)
+        for extra in ({"redirect_uri": "https://evil.example.org/auth/callback"}, {"client_id": "nobody"}, {"state": ""}):
+            self.assertEqual(self.authorize("vibe", cookie, **extra)[0], 400)
+        self.assertEqual(self.error(self.authorize("vibe", cookie, code_challenge_method="plain")), "invalid_request")
+        url = self.authorize("vibe", cookie)[1]
+        good, self.verifier = self.verifier, secrets.token_urlsafe(32)
+        self.assertEqual(self.exchange("vibe", url)[0], 400)
+        self.verifier = good
+        self.assertEqual(self.exchange("vibe", url)[0], 400)  # the failed attempt spent it
+        patterns = ["http://127.0.0.1:*/auth/callback"]
+        self.assertTrue(idp.registered(patterns, "http://127.0.0.1:45678/auth/callback"))
+        for uri in (patterns[0], "http://127.0.0.1:99999/auth/callback", "http://127.0.0.1.evil.test:1/auth/callback",
+                    "http://127.0.0.1:1/auth/callback/x", "http://127.0.0.1:1/auth/callback\n", None):
+            self.assertFalse(idp.registered(patterns, uri), uri)
+
+    def test_roles_by_app(self):
+        cookie = self.login(self.sam)
+        issued = self.enter("vibe", cookie)
+        for app in ("pulse", "admin"):
+            self.assertEqual(self.authorize(app, cookie)[0], 403)
+            self.assertEqual(self.error(self.authorize(app, cookie, prompt="none")), "access_denied")
+            self.assertEqual(self.introspect(app, issued["access_token"]), {"active": False})
+        self.assertIn("access_token", self.enter("admin", self.login(self.owner)))
+        self.api("users", {"id": "ann", "username": "ann", "core_role": "admin"})
+        ann = self.api("users/ann/token", {})["token"]
+        with self.assertRaises(rbac.Refused):
+            self.call("/api/users/sam", {"apps": {"admin": {"role": "operator"}}}, method="PATCH", bearer=ann)
+        self.call("/api/users/sam", {"apps": {"pulse": {"role": "analyst"}}}, method="PATCH", bearer=ann)
+        self.assertEqual(self.introspect("pulse", self.enter("pulse", cookie)["access_token"])["app_role"], "analyst")
+        self.api("users/sam", {"vibe_role": "none"}, "PATCH")
+        self.assertEqual(self.introspect("vibe", issued["access_token"]), {"active": False})
+        self.assertTrue(self.api("rbac/check", {"user_id": "sam", "app": "pulse", "permission": "pulse:research"})["allowed"])
+        self.assertEqual(list(self.api("rbac/roles")["apps"]), list(rbac.APP_ROLES))
+
+    def test_global_sign_out(self):
+        def enter():
+            cookie = self.login(self.owner)
+            return cookie, {app: self.enter(app, cookie) for app in ("vibe", "pulse")}
+
+        def check_ended(cookie, issued):
+            for app, tokens in issued.items():
+                self.assertEqual(self.introspect(app, tokens["access_token"]), {"active": False})
+                self.assertEqual(self.token(app, grant_type="refresh_token", refresh_token=tokens["refresh_token"])[0], 400)
+            with self.assertRaises(Denied):
+                self.call("/api/auth/me", cookie=cookie)
+            self.assertEqual([item["sid"] for item in self.ended.get(timeout=5)], [claims(issued["vibe"]["id_token"])["sid"]])
+
+        cookie, issued = enter()
+        self.assertEqual(claims(issued["vibe"]["id_token"])["sid"], claims(issued["pulse"]["id_token"])["sid"])
+        code, url, cookies = self.call("/logout?" + urlencode({"post_logout_redirect_uri": "https://vibe.example.org/",
+                                                               "state": "bye"}), cookie=cookie)
+        self.assertEqual((code, url), (302, "https://vibe.example.org/?state=bye"))
+        self.assertTrue(cookies[0].startswith("blasto_core=;"))
+        check_ended(cookie, issued)
+        self.assertEqual(self.call("/logout?post_logout_redirect_uri=https://evil.example.org/")[1], BASE + "/")
+
+        cookie, issued = enter()
+        self.assertEqual(self.call("/revoke", {"token": issued["pulse"]["refresh_token"]}), {"ok": True})
+        check_ended(cookie, issued)
+
+        cookie, issued = enter()
+        [active] = self.api("admin/sso/sessions")["sessions"]
+        self.assertNotEqual(active["id"], claims(issued["vibe"]["id_token"])["sid"])
+        self.api("admin/sso/sessions/" + active["id"], method="DELETE")
+        check_ended(cookie, issued)
+
+    def test_password_grant(self):
+        grant = {"grant_type": "password", **self.sam}
+        self.assertEqual(self.call("/token", {"client_id": "vibe", **grant})[0], 401)
+        self.assertEqual(self.token("vibe", **{**grant, "password": "wrong"})[0], 400)
+        self.assertEqual(self.token("pulse", **grant)[:2], (403, {"error": "access_denied"}))
+        issued = self.token("vibe", **grant)
+        self.assertEqual((issued["app"], issued["role"], issued["user"]["id"]), ("vibe", "developer", "sam"))
+        self.assertTrue(self.introspect("vibe", issued["sid"])["active"])
+        self.assertEqual(self.call("/introspect", {"token": issued["sid"]})[0], 401)
+        self.api("mfa/policy", {"mode": "required"}, "PUT")
+        self.assertEqual(self.token("vibe", **grant)[1], {"error": "mfa_required"})
+        self.assertFalse(self.introspect("vibe", issued["access_token"])["active"])
+
+    def test_user_passwords(self):
+        user = next(u for u in self.api("users")["users"] if u["id"] == "sam")
+        self.assertTrue(user["has_password"])
+        self.assertFalse({"password", "salt"} & user.keys())
+        cookie = self.login({**self.sam, "username": "sam@example.org"})
+        me = self.call("/api/auth/me", cookie=cookie)
+        self.assertEqual((me["authenticated"], me["login"], me["user"]["apps"]),
+                         (True, "sam", {"core": "member", "vibe": "developer"}))
+        with self.assertRaises(rbac.Refused):
+            self.call("/api/admin/sso/sessions", cookie=cookie)
+        change = {"password": secrets.token_hex()}
+        with self.assertRaises(rbac.Refused):
+            self.call("/api/users/sam/password", change, cookie)
+        renewed = self.call("/api/users/sam/password", {**change, "current_password": self.sam["password"]}, cookie)[2]
+        with self.assertRaises(Denied):
+            self.call("/api/auth/me", cookie=cookie)
+        self.assertTrue(self.call("/api/auth/me", cookie=renewed.split(";")[0])["authenticated"])
+        self.api("users/sam", {"active": False}, "PATCH")
+        with self.assertRaises(Denied):
+            self.call("/api/auth/me", cookie=renewed.split(";")[0])
+        with self.assertRaises(Denied):
+            self.login({"username": "sam", **change})
+
+    def test_clients(self):
+        secret = secrets.token_hex()
+        preset = {"bots": {"app": "bots", "redirect_uris": [callback("bots")], "client_secret": secret}}
+        with patch.dict(os.environ, SSO_APP_CLIENTS=json.dumps(preset)):
+            listed = self.api("admin/sso/clients")
+            self.assertEqual(sorted(c["client_id"] for c in listed["clients"]), ["admin", "bots", "pulse", "vibe"])
+            self.assertNotIn("secret_hash", json.dumps(listed))
+            with self.assertRaises(rbac.Refused):
+                self.api("admin/sso/clients/bots", method="DELETE")
+        self.assertNotIn("client_secret", self.api("admin/sso/clients", {"client_id": "vibe", "name": "Vibe"}))
+        rotated = self.api("admin/sso/clients", {"client_id": "vibe", "rotate_secret": True})["client_secret"]
+        self.assertNotEqual(rotated, self.secrets["vibe"])
+        for uri in ("https://*.example.org/", "http://vibe.example.org/", "https://a@vibe.example.org/", "javascript:alert(1)"):
+            with self.subTest(uri=uri), self.assertRaises(ValueError):
+                self.api("admin/sso/clients", {"client_id": "bad", "app": "vibe", "redirect_uris": [uri]})
+
+    def test_broker_returns_to_the_app(self):
+        state = {"sso": dict(sso.DEFAULTS, client_id="alpha", client_secret="test", instance_id="one", org_id="org",
+                             providers=["google"], sso_broker_enabled=True)}
+        for target, kept in (("/authorize?client_id=vibe", True), ("https://evil.example.org/", False),
+                             ("//evil.example.org/", False), ("/authorize?a\r\nSet-Cookie: x=y", False)):
+            with patch("blasto_node.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER + "/authorize"}):
+                url = sso.route(state, "GET", sso.PREFIX + "start", urlencode({"next": target}), BASE, "", None, {})[1]
+            flow = state["sso_flows"][parse_qs(urlsplit(url).query)["state"][0]]
+            self.assertEqual(flow["next"], target if kept else None)
+
+
+class LogoutTokenTests(unittest.TestCase):
+    def test_backchannel_token(self):
+        state = {"idp_clients": {
+            "vibe": {"client_id": "vibe", "backchannel_logout_uri": "https://vibe.example.org/logout"},
+            "pulse": {"client_id": "pulse", "backchannel_logout_uri": None}}}
+        with patch.dict(os.environ, SSO_APP_CLIENTS=""), patch("urllib.request.build_opener") as opener:
+            idp.notify_logout(state, BASE, [{"sid": "one", "user_id": "sam"}])
+        [sent] = opener.return_value.open.call_args_list
+        self.assertEqual(sent.args[0].full_url, "https://vibe.example.org/logout")
+        token = parse_qs(sent.args[0].data.decode())["logout_token"][0]
+        self.assertEqual(json.loads(auth.decode(token.split(".")[0]))["typ"], "logout+jwt")
+        found = claims(token)
+        self.assertEqual((found["aud"], found["sid"], found["sub"], found["events"]), ("vibe", "one", "sam", {EVENT: {}}))
+
+
+class HttpTests(RepoTestCase):
+    def test_form_sign_in(self):
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test", BLASTO_INVITE_CODES="TEST"))
+        url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
+        boss = {"username": "boss", "password": secrets.token_hex()}
+
+        def request(method, path, data=None, kind="application/json", **headers):
+            with closing(HTTPConnection(urlsplit(url).netloc, timeout=5)) as conn:
+                body = data and (json.dumps(data) if kind == "application/json" else urlencode(data))
+                conn.request(method, path, body, {"Origin": url, **({"Content-Type": kind} if data else {}), **headers})
+                response = conn.getresponse()
+                return response.status, response.headers, response.read().decode()
+
+        form, service = "application/x-www-form-urlencoded", {"Authorization": "Bearer offline-test"}
+        self.assertEqual(request("POST", "/auth/setup", {**boss, "invite_code": "TEST", "setup_token": "offline-test"})[0], 200)
+        client = {"client_id": "vibe", "app": "vibe", "redirect_uris": [callback("vibe")]}
+        secret = json.loads(request("POST", "/api/admin/sso/clients", client, **service)[2])["client_secret"]
+        verifier = secrets.token_urlsafe(32)
+        query = {"response_type": "code", "client_id": "vibe", "redirect_uri": callback("vibe"), "state": "one",
+                 "code_challenge": auth.challenge(verifier), "code_challenge_method": "S256"}
+        status, headers, body = request("GET", "/authorize?" + urlencode(query))
+        self.assertEqual((status, headers.get_content_type()), (200, "text/html"))
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertIn('name="password"', body)
+        status, headers, _ = request("POST", "/authorize", {**query, **boss}, form)
+        self.assertEqual(status, 302)
+        cookie, code = headers["Set-Cookie"].split(";")[0], parse_qs(urlsplit(headers["Location"]).query)["code"][0]
+        grant = {"grant_type": "authorization_code", "client_id": "vibe", "code": code,
+                 "redirect_uri": callback("vibe"), "code_verifier": verifier}
+        status, headers, _ = request("POST", "/token", {**grant, "client_secret": "wrong"}, form)
+        self.assertEqual((status, headers["WWW-Authenticate"]), (401, 'Basic realm="Blasto Core"'))
+        status, headers, body = request("POST", "/token", {**grant, "client_secret": secret}, form)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+        self.assertEqual(json.loads(body)["token_type"], "Bearer")
+        status, headers, _ = request("POST", "/logout", {"state": "x"}, form, Cookie=cookie)
+        self.assertEqual((status, headers["Location"]), (302, url + "/"))
+        self.assertEqual(sum(value.startswith("blasto_core") for value in headers.get_all("Set-Cookie")), 2)
+        self.assertEqual(request("GET", "/api/auth/me", Cookie=cookie)[0], 401)
+
+
+if __name__ == "__main__":
+    unittest.main()

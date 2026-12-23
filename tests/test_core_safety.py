@@ -81,6 +81,20 @@ class SafetyTests(RepoTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)["providers"], [])
 
+    def test_signed_oidc_form(self):
+        def post(body, token):
+            headers = {"Content-Type": "application/x-www-form-urlencoded", "X-Core-Safety-Attestation": token}
+            try:
+                with urlopen(Request(self.url + "/token", body, headers), timeout=5) as response:
+                    return response.status, json.loads(response.read())
+            except HTTPError as error:
+                return error.code, json.loads(error.read())
+        body = b"grant_type=authorization_code&client_id=missing&code=x"
+        status, result = post(body, self.sign(body, method="POST", path="/token"))
+        self.assertEqual((status, result["error"]), (401, "invalid_client"))
+        status, result = post(body + b"y", self.sign(body, method="POST", path="/token"))
+        self.assertEqual((status, result["code"]), (403, "safety_attestation_required"))
+
     def test_formats_and_replay(self):
         for key in (self.key, self.pem, json.dumps(dict(kty="OKP", crv="Ed25519", x=self.key))):
             os.environ["BLASTO_CORE_SAFETY_PUBLIC_KEY"] = key

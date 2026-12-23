@@ -1,11 +1,11 @@
 // Who is calling, what they may do, and their second factor. Keep in sync with blasto_node/access.py.
-import { hash, setCookie, type Owner } from "./auth"
+import { credentials, endSessions, equal, hash, passwordHash, setCookie, startSession } from "./auth"
 import type { Fleet } from "./fleet"
 import { tenantRoute } from "./tenants"
 import * as mfa from "./mfa"
 import {
-  CORE_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, VIBE_ROLES, check, deleteUser, hasPermission, permissions,
-  requirePermission, saveUser, type User, type Users,
+  APP_ID, APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, check, deleteUser,
+  hasPermission, permissions, requirePermission, saveUser, usersOf, type User, type Users,
 } from "./rbac"
 
 type Data = Record<string, any>
@@ -39,8 +39,39 @@ const json = (data: unknown, status = 200, header = "") => Response.json(data, {
 const missing = () => json({ error: "Not found" }, 404)
 
 const publicMethod = ({ secret, public_key, last_counter, ...method }: mfa.Method) => method
-const publicUser = ({ mfa: methods, token, token_surface, failures, ...user }: User) =>
-  ({ ...user, has_token: !!token, mfa_methods: methods.map(publicMethod) })
+const publicUser = ({ mfa: methods, token, token_surface, failures, password, salt, ...user }: User) =>
+  ({ ...user, apps: appGrants(user as User), has_token: !!token, has_password: user.id === OWNER_ID || !!password,
+    mfa_methods: methods.map(publicMethod) })
+
+/** Who a user is and the role they have in each app they may open. */
+export function profile(fleet: Fleet, user: User) {
+  const apps: Record<string, string> = {}
+  for (const app of Object.keys({ ...APP_ROLES, ...user.apps })) {
+    const access = appAccess(user, app)
+    if (access.allowed) apps[app] = access.role
+  }
+  const email: string | null = user.email ?? (user.id === OWNER_ID ? fleet.get("owner")?.email : null) ?? null
+  return { id: user.id, username: user.username, email, display_name: user.display_name, core_role: user.core_role, apps,
+    permissions: permissions(user) }
+}
+
+// Managers who are not owners may not hand out or take over access they do not have themselves.
+function guard(caller: User, before: User | undefined, after: User) {
+  if (caller.core_role === "owner") return
+  const held = permissions(caller)
+  const operator = (user?: User) => JSON.stringify(appAccess(user && { ...user, active: true }, "admin"))
+  const core = (user?: User) => appAccess(user && { ...user, active: true }, "core").permissions
+  if (after.core_role === "owner" || operator(before) !== operator(after))
+    throw new Refused("Only an owner can change this access")
+  if (core(after).some((p) => PERMISSIONS.includes(p) && !held.includes(p) && !core(before).includes(p)))
+    throw new Refused("You cannot grant a permission you do not have")
+}
+function protect(caller: User, target: User) {
+  if (caller.core_role === "owner" || caller.id === target.id) return
+  const held = permissions(caller), core = appAccess({ ...target, active: true }, "core").permissions
+  if (appAccess({ ...target, active: true }, "admin").allowed || core.some((p) => PERMISSIONS.includes(p) && !held.includes(p)))
+    throw new Refused("Only an owner can change this user's credentials")
+}
 
 function label(value: unknown) {
   check(typeof value === "string" && value.trim() && value.trim().length <= 100 && !/\p{Cc}/u.test(value), "Invalid label")
@@ -53,6 +84,7 @@ function needs(method: string, path: string, pid: string): [string, string[] | n
   const tasks = read ? ["tasks:read", "project:read"] : ["tasks:write", "project:write"]
   if (area === "v1" && key === "schedules") return [pid, tasks.slice(0, 1)] // Project checked per schedule.
   if (area === "trust" || path.startsWith("/api/v1/core-safety/bundles/")) return [pid, ["fleet:manage"]]
+  if (area === "admin" && key === "sso" && ["clients", "sessions"].includes(action)) return [pid, ["settings:write"]]
   if (["rbac/roles", "rbac/check", "auth/me"].includes(route)) return [pid, []]
   if (route === "mfa/policy") return [pid, read ? [] : ["mfa:policy"]]
   if (route === "connections/context" && read) return [pid, tasks]
@@ -72,15 +104,8 @@ function needs(method: string, path: string, pid: string): [string, string[] | n
 export class Access {
   constructor(private fleet: Fleet) {}
 
-  /** Users by ID. The account that signs in is always listed, as an active owner. */
   users(): Users {
-    const users: Users = this.fleet.get("users") ?? {}, owner: Owner | null = this.fleet.get("owner")
-    const saved: Partial<User> | undefined = users[OWNER_ID]
-    users[OWNER_ID] = {
-      id: OWNER_ID, email: null, display_name: null, projects: {}, created_at: null, updated_at: null, mfa: [],
-      ...saved, username: owner?.username ?? OWNER_ID, core_role: "owner", vibe_role: "admin", active: true,
-    }
-    return users
+    return usersOf(this.fleet)
   }
 
   private save(users: Users) {
@@ -100,7 +125,7 @@ export class Access {
   }
 
   /** Apply the policy to a user and the digest of the MFA session token they sent. */
-  private status(user: User, verified: string) {
+  status(user: User, verified: string) {
     const sessions: Sessions = this.fleet.get("mfa_sessions") ?? {}
     const found = verified && Object.hasOwn(sessions, verified) ? sessions[verified] : null
     const method = found && found.user === user.id && found.expires > seconds() &&
@@ -124,17 +149,26 @@ export class Access {
     for (const permission of needed ?? []) requirePermission(user, permission, project)
   }
 
-  static handles = (path: string) => /^\/api\/(?:users(?:\/.*)?|rbac\/(?:roles|check)|mfa\/policy)$/.test(path)
+  static handles = (path: string) => /^\/api\/(?:users(?:\/.*)?|rbac\/(?:roles|check)|mfa\/policy|auth\/me)$/.test(path)
 
   /** Serve the users, RBAC and MFA endpoints. */
   async handle(caller: Caller, method: string, path: string, d: Data, origin: string, verified: string) {
     const { user } = caller
+    if (method === "GET" && path === "/api/auth/me")
+      return json({ authenticated: true, login: caller.kind === "session" ? user.username : null,
+        user: profile(this.fleet, user) })
     if (method === "GET" && path === "/api/rbac/roles")
-      return json({ core: CORE_ROLES, vibe: VIBE_ROLES, project: PROJECT_ROLES, permissions: PERMISSIONS })
+      return json({ ...APP_ROLES, apps: APP_ROLES, project: PROJECT_ROLES, permissions: PERMISSIONS })
     if (method === "POST" && path === "/api/rbac/check") {
-      const user_id: string = d.user_id || user.id, { permission, project = null } = d
+      const user_id: string = d.user_id || user.id, { app, permission, project = null } = d
       if (user_id !== user.id) requirePermission(user, "users:manage")
       const users = this.users(), target = Object.hasOwn(users, user_id) ? users[user_id] : undefined
+      if (app !== undefined) {
+        check(typeof app === "string" && APP_ID.test(app) && ["string", "undefined"].includes(typeof permission), "Invalid app")
+        const { allowed, role, permissions, scopes } = appAccess(target, app)
+        return json({ allowed: permission === undefined ? allowed : permissions.includes(permission), user_id, app,
+          permission: permission ?? null, project, role, permissions, scopes })
+      }
       return json({ allowed: hasPermission(target, permission, project), user_id, permission, project,
         permissions: permissions(target, project) })
     }
@@ -146,16 +180,24 @@ export class Access {
       : missing()
   }
 
-  private async manage(caller: Caller, method: string, parts: string[], d: Data, origin: string, verified: string) {
-    const users = this.users(), manage = hasPermission(caller.user, "users:manage")
+  private async manage(caller: Caller, method: string, parts: string[], data: Data, origin: string, verified: string) {
+    const { password, current_password, ...d } = data, manage = hasPermission(caller.user, "users:manage")
     const id: string = parts.length ? parts[0] : d.id || crypto.randomUUID(), rest = parts.slice(1)
+    const editing = ["POST", "PUT", "PATCH"].includes(method) && (!rest.length || rest[0] === "password")
+    // Hash before loading users, so that no await splits a read from its write.
+    const secret = editing && password !== undefined && (manage || id === caller.user.id) ? await credentials(password) : null
+    if (secret && id === OWNER_ID) throw new Refused("Change the sign-in owner's password under Auth & Security", 409)
+    const known = this.fleet.get("users")?.[id]
+    const proof = secret && !manage && known?.password && typeof current_password === "string" && current_password &&
+      equal(await passwordHash(current_password, known.salt), known.password) ? known.password : null
+    const users = this.users()
     const own = id === caller.user.id, target = Object.hasOwn(users, id) ? users[id] : undefined
     if (!parts.length) {
       requirePermission(caller.user, "users:manage")
       if (method === "GET") return json({ users: Object.values(users).map(publicUser) })
       if (method !== "POST") return missing()
     }
-    if (!manage && !(own && (method === "GET" || rest[0] === "mfa")))
+    if (!manage && !(own && (method === "GET" || ["mfa", "password"].includes(rest[0]))))
       throw new Refused("Missing permission users:manage", 403, { permission: "users:manage" })
     if (method === "GET" && rest.length === 1 && rest[0] === "workspaces")
       return tenantRoute({}, method, "/api/users/" + id + "/workspaces", d, caller.user.id)!
@@ -165,20 +207,26 @@ export class Access {
     if (!parts.length) {
       if (target) throw new Refused("That user ID is taken", 409)
       const user = saveUser(users, id, d, this.fleet.projects(), timestamp())
-      this.save(users)
-      return json(publicUser(user))
+      guard(caller.user, undefined, user)
+      this.save({ ...users, [id]: { ...user, ...secret } })
+      return json(publicUser({ ...user, ...secret }))
     }
     if (!target) return missing()
     if (!rest.length) {
       if (method === "GET") return json(publicUser(target))
       if (method === "PUT" || method === "PATCH") {
-        saveUser(users, id, d, this.fleet.projects(), timestamp())
+        const user = saveUser(users, id, d, this.fleet.projects(), timestamp())
+        guard(caller.user, target, user)
+        if (secret) protect(caller.user, target)
+        Object.assign(user, secret)
         this.save(users)
+        if (secret || !user.active) endSessions(this.fleet, (s) => s.user_id === id)
         return json(publicUser(this.users()[id]))
       }
       if (method === "DELETE") {
         deleteUser(users, id)
         this.save(users)
+        endSessions(this.fleet, (s) => s.user_id === id)
         for (const name of ["mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"]) {
           const items: Record<string, { user: string }> = this.fleet.get(name) ?? {}
           this.fleet.put(name, Object.fromEntries(Object.entries(items).filter(([, v]) => v.user !== id)))
@@ -186,8 +234,19 @@ export class Access {
         return json({ ok: true })
       }
     }
+    if (method === "POST" && rest.length === 1 && rest[0] === "password") {
+      check(secret, "A password is required")
+      if (!manage && (!proof || proof !== target.password)) throw new Refused("Enter your current password")
+      protect(caller.user, target)
+      Object.assign(target, secret, { updated_at: timestamp() })
+      this.save(users)
+      endSessions(this.fleet, (s) => s.user_id === id)
+      const renewed = own && caller.kind === "session" ? (await startSession(this.fleet, id, ["pwd"])).cookie : ""
+      return json({ ok: true, has_password: !!target.password }, 200, renewed)
+    }
     if (method === "POST" && rest.length === 1 && rest[0] === "token") {
       if (id === OWNER_ID) throw new Refused("Manage the sign-in owner's token under Auth & Security", 409)
+      protect(caller.user, target)
       const token = d.revoke ? null : mfa.random(32), digest = token && await hash(token)
       const latest = this.users()
       check(Object.hasOwn(latest, id))

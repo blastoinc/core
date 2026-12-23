@@ -1,6 +1,6 @@
 # Blasto Core connectors
 
-Open **Settings → Connectors & Custom Connections**. Search for a provider, choose OAuth or the manual option, give the account a distinct label, and select **Test Connection**. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.json) describes the JSON routes.
+Open **Connections & Secrets → Connectors & Custom Connections**. Search for a provider, choose OAuth or the manual option, give the account a distinct label, and select **Test Connection**. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
 
 Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. The original project credential picker remains separate so adding a mailbox never grants a coding worker access to it.
 
@@ -39,7 +39,7 @@ curl -fsS https://oauth.blasto.dev/providers
 
 4. The checked-in custom domain route provisions DNS and TLS. Verify the hostname in Workers & Pages → blasto-oauth-broker → Settings → Domains & Routes and confirm the managed record in DNS. See [Cloudflare custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
 5. The broker accepts HTTP loopback origins on localhost and 127.0.0.1, and HTTPS subdomains of blasto.dev. Add approved external HTTPS origins as comma-separated `ALLOWED_RETURN_ORIGINS` with `npx wrangler secret put ALLOWED_RETURN_ORIGINS`. Use exact origins without paths or trailing slashes. Only allow trusted deployments. Keep request query strings out of logs.
-6. Start OAuth from Core. The broker redirects with a signed ten-minute envelope, validates the signature, provider, expiry and return origin, and returns the authorization code and original state. Core consumes its encrypted pending verifier once. The broker has no user token store. Visit Settings again after the callback returns account metadata.
+6. Start OAuth from Core. The broker redirects with a signed ten-minute envelope, validates the signature, provider, expiry and return origin, and returns the authorization code and original state. Core consumes its encrypted pending verifier once. The broker has no user token store. Visit Connections & Secrets again after the callback returns account metadata.
 
 ## Email and productivity
 

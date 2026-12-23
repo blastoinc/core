@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "contract": "core.sso.v1",
+  "issuer": "https://auth.blasto.dev",
+  "discovery": "/.well-known/openid-configuration",
+  "jwks_uri": "/.well-known/jwks.json",
+  "authorization": {
+    "method": "GET",
+    "path": "/authorize",
+    "response_type": "code",
+    "scope": "openid profile email",
+    "required": ["client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method"],
+    "optional": ["idp", "prompt", "login_hint", "ui_locales"],
+    "prompt": ["login", "none"],
+    "code_challenge_method": "S256",
+    "redirect_policy": "Exact registered URI on a verified HTTPS origin, or explicitly registered http://127.0.0.1:*/auth/callback with a numeric port",
+    "success_query": ["code", "state"],
+    "silent_error": "login_required",
+    "code_ttl_seconds": 60,
+    "single_use": true
+  },
+  "token": {
+    "method": "POST",
+    "path": "/token",
+    "content_type": "application/x-www-form-urlencoded",
+    "authentication": "client_secret_post",
+    "grant_type": "authorization_code",
+    "required": ["client_id", "client_secret", "grant_type", "code", "redirect_uri", "code_verifier"],
+    "response": ["id_token", "access_token", "token_type", "expires_in"],
+    "optional": ["refresh_token"],
+    "refresh_grant": "refresh_token",
+    "id_token_ttl_seconds": 300,
+    "signing_alg": "RS256",
+    "rp_allowed_algorithms": ["RS256", "EdDSA"],
+    "subject": "pairwise per organization and upstream identity",
+    "claims": ["iss", "sub", "aud", "azp", "instance_id", "org_id", "idp", "upstream_iss", "upstream_sub", "email", "email_verified", "email_authoritative", "domain", "groups", "amr", "sid", "nonce", "auth_time", "iat", "exp"],
+    "optional_claims": ["hd"],
+    "jwks_cache_seconds": 600,
+    "minimum_refresh_interval_seconds": 10
+  },
+  "session": {
+    "cookie": "__Host-blasto",
+    "host_only": true,
+    "ttl_seconds": 86400,
+    "logout": "/logout",
+    "backchannel": "/api/auth/sso/backchannel-logout",
+    "logout_token_type": "logout+jwt",
+    "event": "http://schemas.openid.net/event/backchannel-logout"
+  },
+  "resources": ["GET /userinfo", "POST /introspect", "POST /revoke"],
+  "management": ["POST /admin/register", "POST /verify", "POST /policy", "POST /admin/rotate"],
+  "upstream": {
+    "providers": ["google", "microsoft", "apple", "facebook", "linkedin", "github", "gitlab", "bitbucket", "slack", "discord", "x", "instagram", "tiktok", "oidc", "saml"],
+    "unsupported": ["origin"],
+    "callback": "/callback/{provider}",
+    "saml_acs": "/saml/{client_id}.{connection}/acs",
+    "saml_entity_id": "/saml/{client_id}.{connection}/metadata"
+  },
+  "core": {
+    "callback": "/api/auth/sso/callback",
+    "admin": "/api/admin/sso/config",
+    "native_handoff": "/api/auth/sso/handoff",
+    "handoff_ttl_seconds": 60,
+    "defaults": {
+      "sso_broker_enabled": false,
+      "sso_only": false,
+      "require_mfa": false,
+      "matching": "strict_link_only",
+      "provisioning": "invited_only",
+      "default_role": "viewer"
+    }
+  },
+  "identity_provider": {
+    "purpose": "Core is the OpenID Connect provider of its own stack: Vibe, Bots, Pulse, Command Center, Admin and their desktop and mobile apps. The broker above stays optional and signs people in to Core. Apps trust Core only.",
+    "issuer": "The public origin of this Core, for example https://core.dev.blasto.dev",
+    "discovery": "/.well-known/openid-configuration",
+    "jwks_uri": "/.well-known/jwks.json",
+    "signing_key": "RS256, 2048 bits, created on first use and kept in Core state",
+    "client": {
+      "sources": ["POST /api/admin/sso/clients", "SSO_APP_CLIENTS, a JSON array or a map by client ID"],
+      "fields": ["client_id", "app", "name", "redirect_uris", "post_logout_redirect_uris", "backchannel_logout_uri", "public", "client_secret"],
+      "secret": "SHA-256 digest at rest. Returned once, on creation or with rotate_secret.",
+      "redirect_policy": "Exact registered URI. https, loopback http or blasto-<name>://auth/callback. http://127.0.0.1:*/auth/callback and http://localhost:*/auth/callback accept any port when registered."
+    },
+    "authorization": {
+      "methods": ["GET", "POST"],
+      "path": "/authorize",
+      "response_type": "code",
+      "required": ["client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method"],
+      "optional": ["scope", "nonce", "prompt", "surface"],
+      "prompt": ["login", "none"],
+      "code_challenge_method": "S256",
+      "silent_errors": ["login_required", "access_denied", "interaction_required"],
+      "code_ttl_seconds": 60,
+      "single_use": true
+    },
+    "token": {
+      "method": "POST",
+      "path": "/token",
+      "content_types": ["application/x-www-form-urlencoded", "application/json"],
+      "authentication": ["client_secret_basic", "client_secret_post", "none"],
+      "grant_types": ["authorization_code", "refresh_token", "password"],
+      "password_grant": "Confidential clients with their client_secret or the installation bearer. Accepts username or email, password and mfa_code. Also returns sid, user, app, role and permissions. Errors: access_denied and mfa_required with 403.",
+      "response": ["access_token", "id_token", "refresh_token", "token_type", "expires_in", "scope"],
+      "id_token_ttl_seconds": 300,
+      "access_token_ttl_seconds": 300,
+      "refresh_token_ttl_seconds": 604800,
+      "refresh_rotation": true,
+      "subject": "Core user ID",
+      "claims": ["iss", "sub", "aud", "azp", "sid", "iat", "exp", "auth_time", "amr", "token_use", "preferred_username", "name", "core_role", "app", "app_role", "permissions", "apps"],
+      "optional_claims": ["nonce", "email", "email_verified"],
+      "command_center_claims": ["tenant_id", "role", "store_ids", "team_ids", "product_scopes", "surface", "manifest"]
+    },
+    "app_access": {
+      "grant": {"role": "string", "allow": "string[]", "deny": "string[]", "scopes": "object"},
+      "resolution": "Permissions of the role, plus allow, minus deny. Access needs a role other than none or at least one permission.",
+      "roles": {
+        "core": ["owner", "admin", "member", "viewer", "none"],
+        "vibe": ["admin", "developer", "viewer", "none"],
+        "bots": ["admin", "member", "viewer", "none"],
+        "pulse": ["admin", "analyst", "viewer", "none"],
+        "command_center": ["owner", "admin", "manager", "operator", "viewer", "none"],
+        "admin": ["admin", "operator", "none"]
+      },
+      "owner": "Core owners hold the top role of every app above. A role of none or a deny list narrows any app except core and admin.",
+      "operator_only": ["admin"],
+      "custom_app": "^[a-z][a-z0-9_-]{0,31}$",
+      "sync": {"core_role": "apps.core.role", "vibe_role": "apps.vibe.role"}
+    },
+    "session": {
+      "cookie": "blasto_core",
+      "ttl_seconds": 86400,
+      "app_ttl_seconds": 604800,
+      "live_checks": ["session", "active user", "MFA policy", "app role"],
+      "checked_by": ["POST /token", "GET /userinfo", "POST /introspect"]
+    },
+    "sign_out": {
+      "logout": "/logout",
+      "revoke": "/revoke",
+      "also_ended_by": ["POST /auth/logout", "DELETE /api/admin/sso/sessions/{sid}", "password change", "user deactivation or deletion", "broker back-channel logout"],
+      "scope": "The Core session, its codes and refresh tokens, and every app session made from it",
+      "backchannel": "Best-effort form POST of logout_token to each backchannel_logout_uri",
+      "logout_token_type": "logout+jwt",
+      "event": "http://schemas.openid.net/event/backchannel-logout"
+    },
+    "resources": ["GET /userinfo", "POST /introspect", "POST /revoke"],
+    "management": ["GET /api/admin/sso/clients", "POST /api/admin/sso/clients", "DELETE /api/admin/sso/clients/{id}", "GET /api/admin/sso/sessions", "DELETE /api/admin/sso/sessions/{sid}"]
+  }
+}

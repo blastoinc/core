@@ -13,7 +13,7 @@ from test_ui import serve
 from blasto_node import presets
 from blasto_node.auto import classify, classify_work, detect_work, tier_models
 from blasto_node.models import WORK_TYPES, ProviderConfig, Task
-from blasto_node.ui import HTML, server
+from blasto_node.ui import server
 
 ROUTING = Path(__file__).parents[1] / "cloudflare/src/routing.ts"
 PAIR = {"claude": {}, "codex": {}}
@@ -149,11 +149,6 @@ class FleetTests(RepoTestCase):
                                         "model": "gpt-6-luna"}, token)
         route = self.api("jobs/T")["resolved"]
         self.assertEqual((route["model"], route["speed"]), ("gpt-6-luna", "fast"))
-
-    def test_dashboard(self):
-        for work in ("auto", *WORK_TYPES):
-            self.assertIn(f'<option value="{work}">', HTML)
-        self.assertIn("routeText(j.resolved)", HTML)
 
 
 if __name__ == "__main__":

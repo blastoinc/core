@@ -39,6 +39,97 @@ def password_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 210000).hex()
 
 
+SESSION_S = 86400
+
+
+def sessions(s):
+    """Return the live sign-in sessions by ID. Every app session belongs to one, so ending it signs the user out."""
+    now = time.time()
+    return {k: v for k, v in s.get("idp_sessions", {}).items() if v["expires"] > now and not v.get("revoked")}
+
+
+def live_session(s, sid):
+    """Return the session with this ID, if it is still good and its user is active."""
+    from .access import users_of
+
+    found = sessions(s).get(sid) if isinstance(sid, str) else None
+    if not found or not (users_of(s).get(found["user_id"]) or {}).get("active"):
+        return None
+    parent = s.get("sso_sessions", {}).get(found["sso"]) if found.get("sso") else None
+    return None if found.get("sso") and not (parent and parent["expires"] > time.time()) else found
+
+
+def cookie_session(s, cookies):
+    """Return the session of a "<sid>.<expires>.<signature>" cookie."""
+    owner, value = s.get("owner"), session_cookie(cookies)
+    sid, _, rest = value.partition(".")
+    expires = rest.partition(".")[0]
+    if not owner or value.count(".") != 2 or not re.fullmatch(r"[0-9]{1,12}", expires) or int(expires) <= time.time():
+        return None
+    signed = hmac.compare_digest(value.encode(), sign_session(owner, sid + "." + expires).encode())
+    return live_session(s, sid) if signed else None
+
+
+def start_session(s, user_id, amr, old=None, sso=None):
+    """Start a session and return it with its cookie. The same user signing in again keeps the old session."""
+    kept = old if old and old["user_id"] == user_id else None
+    if old and not kept:
+        end_sessions(s, lambda item: item["sid"] == old["sid"])
+    now = int(time.time())
+    sid, expires = kept["sid"] if kept else secrets.token_urlsafe(32), now + SESSION_S
+    found = {"sid": sid, "user_id": user_id, "auth_time": now, "expires": max(expires, kept["expires"] if kept else 0),
+             "amr": amr, **({"sso": sso} if sso else {})}
+    s["idp_sessions"] = {**sessions(s), sid: found}
+    return found, cookie(SESSION_COOKIE, sign_session(s["owner"], f"{sid}.{expires}"), SESSION_S)
+
+
+def end_sessions(s, match):
+    """End the matching sessions with everything issued from them. Apps are told after the fleet lock is released."""
+    live = sessions(s)
+    ended = {k: v for k, v in live.items() if match(v)}
+    if not ended:
+        return
+    parents = {v.get("sso") for v in ended.values()}
+    s["idp_sessions"] = {k: v for k, v in live.items() if k not in ended}
+    for name in ("idp_codes", "idp_refresh"):
+        s[name] = {k: v for k, v in s.get(name, {}).items() if v["sid"] not in ended}
+    if "sso_sessions" in s:
+        s["sso_sessions"] = {k: v for k, v in s["sso_sessions"].items() if k not in parents}
+    s.setdefault("_logout", []).extend(ended.values())
+
+
+def credentials(password):
+    """Return the stored fields for a new user password. None removes it."""
+    if password is None:
+        return {"password": None, "salt": None}
+    if not isinstance(password, str) or not 8 <= len(password) <= 1024:
+        raise ValueError("use 8 to 1024 characters")
+    salt = secrets.token_hex(16)
+    return {"password": password_hash(password, salt), "salt": salt}
+
+
+def authenticate(s, login, password):
+    """Return the active user with this username or email and password. The sign-in owner wins a tie."""
+    from .access import users_of
+
+    owner = s.get("owner")
+    if not owner or not isinstance(login, str) or not login.strip() or not isinstance(password, str) or not password:
+        return None
+    name, users = login.strip().lower(), users_of(s)
+
+    def named(user):
+        return name in ((user.get(field) or "").strip().lower() for field in ("username", "email"))
+
+    if named(owner):
+        user, saved = users["owner"], owner
+    else:
+        user = saved = next((u for u in users.values() if u["id"] != "owner" and u["active"] and u.get("password")
+                             and u.get("salt") and named(u)), None)
+    # Unknown names cost the same as wrong passwords.
+    hashed = password_hash(password, saved["salt"] if saved else secrets.token_hex(16))
+    return user if saved and hmac.compare_digest(hashed, saved["password"]) else None
+
+
 def sign_session(owner, expires=None):
     value = str(int(time.time() + 86400) if expires is None else expires)
     return value + "." + hmac.digest(bytes.fromhex(owner["key"]), value.encode(), "sha256").hex()
@@ -108,14 +199,12 @@ def providers(data, owner):
     return dict(github=github, access=access)
 
 
-def account(s, method, path, data, signed, privileged, lang="en"):
+def account(s, method, path, data, signed, privileged, lang="en", current=None):
     from .fleet import Denied, digest
     from .email_service import address, issue, queue
     from .signup import failure as signup_failure, redeem
 
     owner = s.get("owner")
-    if method == "GET" and path == "/api/auth/me" and privileged:
-        return {"authenticated": True, "login": owner["username"] if signed else None}
     if method == "GET" and path == "/api/auth/settings" and signed:
         gh = owner["github"]
         return dict(username=owner["username"], github=gh and dict(id=gh["id"], user=gh["user"]),
@@ -123,6 +212,8 @@ def account(s, method, path, data, signed, privileged, lang="en"):
     if method != "POST":
         raise Denied()
     if path == "/auth/logout":
+        if current:
+            end_sessions(s, lambda item: item["sid"] == current["sid"])
         return 200, {"ok": True}, cookie(SESSION_COOKIE, "", 0)
     if path == "/auth/setup":
         if owner:
@@ -138,11 +229,12 @@ def account(s, method, path, data, signed, privileged, lang="en"):
             return (*signup_failure(400, "INVITE_REQUIRED", lang, "signup_required"), "")
         owner = providers(data, {})
     elif path == "/auth/login":
-        if not owner or data.get("username") != owner["username"] or not hmac.compare_digest(
-                password_hash(data["password"], owner["salt"]), owner["password"]):
+        user = authenticate(s, data.get("username") or data.get("email"), data.get("password"))
+        if not user:
             raise Denied()
-        queue(s, "security_alert", "New password login to Blasto Core.")
-        return 200, {}, cookie(SESSION_COOKIE, sign_session(owner), 86400)
+        if user["id"] == "owner":
+            queue(s, "security_alert", "New password login to Blasto Core.")
+        return 200, {}, start_session(s, user["id"], ["pwd"], current)[1]
     elif not signed:
         raise Denied()
     elif path == "/api/auth/providers":
@@ -175,6 +267,8 @@ def account(s, method, path, data, signed, privileged, lang="en"):
             owner["email"] = address(data["email"])
             issue(s, "email_verification")
         owner.pop("password_reset", None)
+        # The new key already voids every cookie. This also ends the app sessions behind them.
+        end_sessions(s, lambda _: True)
         queue(s, "security_alert", "Your Blasto Core password changed.")
     s.pop("gh_flow", None)
     return 200, {}, cookie(SESSION_COOKIE, sign_session(owner), 86400)
@@ -229,13 +323,13 @@ def finish(s, flow, query, cookies):
     return pending, params["code"][0]
 
 
-def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en"):
+def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en", current=None):
     from .fleet import Denied, request_json
 
     get = method == "GET"
     base = base.rstrip("/")
     if path.startswith("/api/auth/") or path in ("/auth/setup", "/auth/login", "/auth/logout"):
-        return account(s, method, path, data, signed, privileged, lang)
+        return account(s, method, path, data, signed, privileged, lang, current)
     client = s.get("owner", {}).get("github")
     github = path.startswith("/auth/github/")
     prefix = "/auth/github/" if github else "/api/openrouter/oauth/"
@@ -284,7 +378,7 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data, lan
             return 403, {}, ""
         from .email_service import queue
         queue(s, "security_alert", "New GitHub login to Blasto Core.")
-        return 302, "/", cookie(SESSION_COOKIE, sign_session(s["owner"]), 86400)
+        return 302, "/", start_session(s, "owner", ["fed"], current)[1]
     key = exchange(OPENROUTER_KEYS, dict(
         code=code, code_verifier=pending["verifier"], code_challenge_method="S256",
     ))["key"]

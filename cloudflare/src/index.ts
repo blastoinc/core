@@ -45,6 +45,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv {
   CLOUDFLARE_ACCOUNT_ID?: string
   CLOUDFLARE_API_TOKEN?: string
   FOREMAN_PUBLIC_URL?: string
+  SSO_APP_CLIENTS?: string
   [name: `FOREMAN_OAUTH_${string}`]: string | undefined
   [name: `BLASTO_${string}`]: string | undefined
   MAIL_ADAPTER?: Fetcher
@@ -95,7 +96,7 @@ export default {
       headers.append("Vary", "Origin")
       headers.set("Access-Control-Allow-Origin", origin)
       headers.set("Access-Control-Allow-Credentials", "true")
-      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
       headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
     }
     if (url.protocol === "http:") {

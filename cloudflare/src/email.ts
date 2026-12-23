@@ -1,4 +1,4 @@
-import { hash, passwordHash, random, type Owner } from "./auth"
+import { endSessions, hash, passwordHash, random, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
 import { databaseChoice, metadata } from "./contract"
 
@@ -123,6 +123,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     if (!save()) return fail()
     if (reset) {
       fleet.put("gh_flow", null)
+      endSessions(fleet, () => true)
       notify(owner, "security_alert", "Your password was reset. All browser sessions were signed out.")
     }
     return ok()

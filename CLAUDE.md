@@ -2,11 +2,11 @@
 
 @AGENTS.md
 
-Read [`spec/service.json`](spec/service.json) before making any change; it is the service and cross-repo contract.
+Read [`spec/service.blastospec`](spec/service.blastospec) before making any change; it is the service and cross-repo contract.
 
 Tenancy, bot scope, email and guided setup changes must keep the [product invariants](AGENTS.md#product-invariants).
 
-For both runtimes and the OAuth broker, follow the [connector rules](AGENTS.md#connectors) and [Blasto v5 connector contract](spec/connectors.blasto.json).
+For both runtimes and the OAuth broker, follow the [connector rules](AGENTS.md#connectors) and [Blasto v5 connector contract](spec/connectors.blasto.blastospec).
 
 ## Tenant isolation
 
@@ -16,14 +16,24 @@ Keep connectors, custom connections, OAuth state and tokens, Apple snapshots, va
 
 ## Blasto localization
 
-- Follow `spec/i18n.json` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.
+- Follow `spec/i18n.blastospec` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.
 - Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Keep Python and Worker templates synchronized.
 - Use `agent_foreman.i18n` or the Worker date/time helpers and locale-aware Intl formatting. Never display raw ISO timestamps or hardcode English month names, clocks or locales in UI code.
 - Run `python -m unittest discover -s tests` and `cd cloudflare && npm run check:i18n`. Both must pass.
 
 ## Blasto SSO
 
-Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
+Keep [the broker contract](spec/sso-broker.blasto.blastospec), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
+
+## Core as identity provider
+
+Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/idp.ts` and `blasto_node/idp.py` in sync, and `spec/sso-broker.blastospec` identical to `spec/sso-broker.blasto.blastospec`.
+
+- Resolve the live session, active user, MFA policy and app role on every token, userinfo and introspection request. Never trust a token's role alone.
+- Redirect only to registered URIs. Require S256 and single-use codes. Allow the password grant only to confidential clients.
+- Keep `core_role` and `vibe_role` in sync with `apps.core` and `apps.vibe`. The `admin` app stays operator-only: owners have it, and nobody else without an explicit grant from an owner.
+- End sessions through `endSessions` or `end_sessions`, so that codes, refresh tokens and back-channel logout follow.
+- Never return or log passwords, salts, the signing key, client secrets or tokens. Show a new client secret once.
 
 ## Help & Docs
 
@@ -37,9 +47,13 @@ Every deployment enforces signed entitlements and payment status.
 
 Follow [the distribution rules](AGENTS.md#compiled-only-distribution). Customer packages and images contain only compiled or minified output, never source, source maps, tests or specs. Keep `scripts/verify_compiled_distribution.mjs` and its CI steps in force.
 
+## Context window ceiling
+
+Follow [the ceiling rules](AGENTS.md#context-window-ceiling) in both runtimes. Clients such as Blasto Bots manage their own conversation context, while Core rejects prompts above the model ceiling with HTTP 413 `CONTEXT_LIMIT_EXCEEDED`. Keep job attachments optional and bounded.
+
 ## Scheduled tasks
 
-Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
+Follow the [Blasto v5 schedules contract](spec/schedules.blasto.blastospec) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
 
 ## Core safety
 
@@ -49,7 +63,7 @@ Keep signed bundle sync and air-gap import aligned across runtimes. Require `fle
 
 ## Trust & Guardrails
 
-Read [the v5 trust contract](spec/trust-guardrails.blasto.json) and follow [the trust rules](AGENTS.md#trust--guardrails) in both runtimes. Cover risk tiers and hard approvals, daily and monthly caps, append-only audit and undo, scoped connector leases and secret redaction, emergency stops, and dry runs with automatic circuit breakers. Keep authenticated identity, CarPlay restrictions, queue state and usage reservations under server control. Add tests for live dispatch as well as the policy API.
+Read [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and follow [the trust rules](AGENTS.md#trust--guardrails) in both runtimes. Cover risk tiers and hard approvals, daily and monthly caps, append-only audit and undo, scoped connector leases and secret redaction, emergency stops, and dry runs with automatic circuit breakers. Keep authenticated identity, CarPlay restrictions, queue state and usage reservations under server control. Add tests for live dispatch as well as the policy API.
 
 ## Signup and waitlist
 
