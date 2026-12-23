@@ -10,7 +10,8 @@ const tiers = Object.keys(registry.actions)
 const scopes = new Set(Object.values(registry.actions).flat().map(a => a.replace(".", ":")))
 const columns = "id at tenant actor surface bot_id task_id action risk_tier decision inputs outputs undo".split(" ")
 const status = { invalid_request: 400, forbidden: 403, carplay_forbidden: 403, invalid_lease: 403, not_found: 404,
-  approval_required: 409, approval_invalid: 409, paused: 409, breaker_open: 409, undo_unavailable: 409, cap_exceeded: 429 }
+  approval_required: 409, approval_invalid: 409, paused: 409, breaker_open: 409, undo_unavailable: 409,
+  CONTEXT_LIMIT_EXCEEDED: 413, cap_exceeded: 429 }
 type Code = keyof typeof status
 export class Reject extends Error {
   constructor(public code: Code = "invalid_request", public details: Data = {}) { super(code) }

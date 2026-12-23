@@ -2,6 +2,10 @@
 
 The Python dashboard and Cloudflare deployment expose the same authenticated API. Check `GET /api/capabilities` for version `2026-12-22`. The dashboard uses the signed owner session. Programmatic clients use an owner bearer token. Ordinary node tokens cannot administer the vault or control a display.
 
+## Gateway access
+
+Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-front-door). Core verifies attestations by default. Use the gateway address for remote commands, worker reports and session streams. The gateway signs fast-path streams and upgrades. Keep the session-specific view token and normal permissions. A `safety_blocked` response cannot be cleared by approving the action.
+
 ## Before storing credentials
 
 - Set a high-entropy `BLASTO_MASTER_KEY` in the server environment or Worker secrets. Both servers also accept `CORE_SECRET_KEY`. Without either key, development stores derive a key from the local store path or Durable Object ID. Anyone who knows that identifier can derive the development key.

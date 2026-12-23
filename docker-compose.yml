@@ -13,6 +13,7 @@ services:
   core:
     image: blastoinc/core:${BLASTO_TAG:-latest}
     restart: unless-stopped
+    # Production traffic must reach Core only through core-safety.
     ports: ["127.0.0.1:${BLASTO_PORT:-8765}:8765"]
     volumes: [core-data:/data]
     environment:
@@ -23,6 +24,9 @@ services:
       CF_API_TOKEN: ${CF_API_TOKEN:-}
       BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
       BLASTO_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-${FOREMAN_PUBLIC_URL:-http://localhost:8765}}
+      # Core verifies signatures by default.
+      BLASTO_CORE_SAFETY_PUBLIC_KEY: ${BLASTO_CORE_SAFETY_PUBLIC_KEY:-${CORE_SAFETY_PUBLIC_KEY:-}}
+      BLASTO_CORE_SAFETY_REQUIRED: ${BLASTO_CORE_SAFETY_REQUIRED:-${CORE_SAFETY_REQUIRED:-true}}
       CORE_API_TOKEN: ${CORE_API_TOKEN:-${FOREMAN_API_TOKEN:-}}
       CORE_SECRET_KEY: ${CORE_SECRET_KEY:-${FOREMAN_SECRET_KEY:?Run install.sh}}
       SSO_APP_CLIENTS: ${SSO_APP_CLIENTS:-}

@@ -4,7 +4,7 @@ Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applie
 
 ## Rules
 
-1. **Read `spec/service.json` before any change.**
+1. **Read `spec/service.blastospec` before any change.**
 2. **Keep contracts backward compatible.** Preserve every `provides`/`consumes` entry. Add only optional or additive fields with sensible defaults. Never remove or break an endpoint or response shape: un-updated Flutter apps must keep working.
 3. **Update the spec in the same PR** as any API, contract, capability, storage-rule or invariant change, then validate it (below). Endpoints noted `Planned:` do not exist yet; update the note when you ship one.
 4. **Keep mobile in sync.** When features or APIs change, `blastoinc/vibe-mobile` and `blastoinc/bots-mobile` must match `blastoinc/vibe` and `blastoinc/bots`.
@@ -17,7 +17,7 @@ Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applie
 
 ## Product invariants
 
-Contracts: `core.tenants.v1`, `core.email.v1`, `core.onboarding.v1` in `spec/service.json`.
+Contracts: `core.tenants.v1`, `core.email.v1`, `core.onboarding.v1` in `spec/service.blastospec`.
 
 - **Tenant isolation:** every user gets their own tenant in Blasto Bots and Blasto Vibe. Cross-user access needs an explicit project share or space membership, enforced server-side by RBAC.
 - **User identity** comes from authentication in both runtimes. Only service or installation API bearers can select a validated `X-Blasto-User-Id`. Ignore delegation on personal tokens and sessions. Legacy data belongs only to `owner`.
@@ -34,30 +34,30 @@ Contracts: `core.tenants.v1`, `core.email.v1`, `core.onboarding.v1` in `spec/ser
 
 ```sh
 # Schema
-node "$BLASTO/spec/contracts.mjs" check spec/service.json
+node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec
 
 # Compatibility with main (exit 3 = breaking change); skip if main has no spec yet
-base=$(mktemp) && git show origin/main:spec/service.json > "$base" &&
-  node "$BLASTO/spec/contracts.mjs" check spec/service.json --against "$base"
+base=$(mktemp) && git show origin/main:spec/service.blastospec > "$base" &&
+  node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec --against "$base"
 
 # Cross-repo (exit 4 = mismatch); list the specs of the services that call or are called
-node "$BLASTO/spec/contracts.mjs" check spec/service.json ../vibe/spec/service.json ../bots/spec/service.json
+node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec ../vibe/spec/service.blastospec ../bots/spec/service.blastospec
 ```
 
 ## Blasto localization
 
-- Follow `spec/i18n.json` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.
+- Follow `spec/i18n.blastospec` on every PR. Put all user-visible copy, including validation and notifications, in both `agent_foreman/locales/{en,es}.json` catalogs with identical keys and placeholders.
 - Honor the saved preference, then Accept-Language or device locale, then English. Keep API fields additive. Keep Python and Worker templates synchronized.
 - Use `agent_foreman.i18n` or the Worker date/time helpers and locale-aware Intl formatting. Never display raw ISO timestamps or hardcode English month names, clocks or locales in UI code.
 - Run `python -m unittest discover -s tests` and `cd cloudflare && npm run check:i18n`. Both must pass.
 
 ## Blasto SSO
 
-Keep [the broker contract](spec/sso-broker.blasto.json), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
+Keep [the broker contract](spec/sso-broker.blasto.blastospec), [operator guide](docs/SSO_BROKER.md) and both Core relying parties synchronized. Keep authentication on `auth.blasto.dev` separate from connector OAuth. Preserve disabled defaults, verified redirects, PKCE, local RBAC and explicit identity links. Never log credentials or raw grants. The broker uses the parent Cloudflare toolchain and has no npm dependencies. CI checks both runtimes and both language catalogs.
 
 ## Core as identity provider
 
-Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/idp.ts` and `blasto_node/idp.py` in sync, and `spec/sso-broker.blastospec` identical to `spec/sso-broker.blasto.json`.
+Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/idp.ts` and `blasto_node/idp.py` in sync, and `spec/sso-broker.blastospec` identical to `spec/sso-broker.blasto.blastospec`.
 
 - Resolve the live session, active user, MFA policy and app role on every token, userinfo and introspection request. Never trust a token's role alone.
 - Redirect only to registered URIs. Require S256 and single-use codes. Allow the password grant only to confidential clients.
@@ -67,7 +67,7 @@ Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/
 
 ## Connectors
 
-Use [the Blasto v5 connector contract](spec/connectors.blasto.json) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.
+Use [the Blasto v5 connector contract](spec/connectors.blasto.blastospec) and the shared catalog for both runtimes and the broker. Use Blasto, Blasto Core, blasto.dev and oauth.blasto.dev in new copy. Keep legacy routes and catalog projections compatible. Extend versioned JSON responses additively.
 
 Encrypt credentials, redact errors and responses, validate destinations at configuration and dispatch, and require literal boolean send confirmation. Keep OAuth verifier and token exchange in Core. Run Python discovery and both Cloudflare packages' checks and tests before delivery.
 
@@ -90,13 +90,26 @@ Ship only compiled or minified production output in customer packages and images
 - Keep `"minify": true` and `"upload_source_maps": false` in every `wrangler.jsonc` and `--minify` in every deploy script.
 - Keep `scripts/verify_compiled_distribution.mjs` passing in CI. It covers every tracked Dockerfile and Wrangler configuration.
 
+## Context window ceiling
+
+Keep `blasto_node/context_limit.py` and `cloudflare/src/context_limit.ts` in sync with each other and with the windows and token estimate in Blasto Bots.
+
+- Clients such as Blasto Bots manage their own conversation context. Core enforces the model ceiling when a job is submitted.
+- Reserve the reply budget, then reject a longer prompt with HTTP 413 `CONTEXT_LIMIT_EXCEEDED` and its limits. Never shorten or drop prompt text, and queue nothing from a rejected request.
+- Let a provider's `options.context_window` or `options.max_context_tokens` override the built-in window.
+- Keep `attachments` optional, bounded metadata on the job and its lease. Report left out items in `attachments_omitted`. Never store inline file data.
+
 ## Scheduled tasks
 
-Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
+Follow the [Blasto v5 schedules contract](spec/schedules.blasto.blastospec) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
+
+## Core safety
+
+Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
 
 ## Trust & Guardrails
 
-Follow [the v5 trust contract](spec/trust-guardrails.blasto.json) and keep the shared action registry, both runtimes, discovery and integration tests synchronized.
+Follow [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and keep the shared action registry, both runtimes, discovery and integration tests synchronized.
 
 - Classify risk on the server. Bind each high-risk approval to the exact action and inputs. Preserve CarPlay restrictions on the credential, request, lease and approval.
 - Reserve daily and monthly usage under the fleet lock or Durable Object transaction before dispatch. Reject unpriced AI work under a configured cap unless the deployment supplies a provider-enforced upper bound.

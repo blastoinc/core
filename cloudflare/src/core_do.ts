@@ -729,6 +729,7 @@ export class ForemanState extends DurableObject<Env> {
           caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
           current, owner?.username,
           lang,
+          request.headers.get("X-Blasto-Surface") ?? "",
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)

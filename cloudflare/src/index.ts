@@ -1,3 +1,4 @@
+import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
 import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
@@ -5,7 +6,7 @@ import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
 export { ForemanState }
 
-export interface Env extends MailEnv, SignupEnv {
+export interface Env extends MailEnv, SignupEnv, SafetyEnv {
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
   LICENSE_TENANT_ID?: string
@@ -69,6 +70,8 @@ export class ContainerWorker extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env) {
+    const failure = await safetyFailure(request, env)
+    if (failure) return failure
     if (["POST", "OPTIONS"].includes(request.method) && ["/api/v1/waitlist", "/api/waitlist"].includes(new URL(request.url).pathname))
       return waitlist(request, env)
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
@@ -92,7 +95,7 @@ export default {
       headers.append("Vary", "Origin")
       headers.set("Access-Control-Allow-Origin", origin)
       headers.set("Access-Control-Allow-Credentials", "true")
-      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
       headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
     }
     if (url.protocol === "http:") {

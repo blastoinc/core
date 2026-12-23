@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human, idp, presets, reviews, signup, trust
+from . import __version__, auth, core_safety, human, idp, presets, reviews, signup, trust
 from .redaction import scrub
 from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
 from .browser import BrowserSessions
@@ -132,9 +132,36 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def log_message(self, *args):
             pass  # the live inspector polls frequently
 
-        def language(self, *, public=False):
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            self.verified_body = None
+            key = core_safety.required_key()
+            if key is None:
+                return True
+            tokens = self.headers.get_all("X-Core-Safety-Attestation", [])
+            lengths = self.headers.get_all("Content-Length", ["0"])
+            if (key and len(tokens) == 1 and "Transfer-Encoding" not in self.headers
+                    and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,8}", lengths[0])):
+                size = int(lengths[0])
+                if size <= 16000000:
+                    body = self.rfile.read(size)
+                    if len(body) == size and core_safety.verify(key, tokens[0], self.command, self.path, body):
+                        self.verified_body = body
+                        return True
+            self.close_connection = True
+            self.send(dict(ok=False, api_version="v1", code="safety_attestation_required",
+                           error=t("safety_attestation_required", self.language(unauthenticated=True))), code=403)
+            return False
+
+        def read_body(self, size):
+            return self.verified_body if self.verified_body is not None else self.rfile.read(size)
+
+        def language(self, *, public=False, unauthenticated=False):
             cookie = re.search(r"(?:^|;\s*)blasto_language=([^;]+)", self.headers.get("Cookie", ""))
             browser = normalize_language(cookie[1] if cookie else None)
+            if unauthenticated:
+                return resolve_language(browser, self.headers.get("Accept-Language"))
             workspace = normalize_language(user_language(fleet.peek(), getattr(self, "current", "owner")))
             preferred = (browser or workspace) if public else (workspace or browser)
             return resolve_language(preferred, self.headers.get("Accept-Language"))
@@ -151,7 +178,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 return origin
 
         def send(self, body, mime="application/json", code=200, cookie=""):
-            if code >= 400 and code != 402 and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/")):
+            if (code >= 400 and code != 402
+                    and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/"))
+                    and body.get("code") != "safety_attestation_required"):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -166,7 +195,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
             for cookie in filter(None, [cookie] if isinstance(cookie, str) else cookie):
                 if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):
@@ -448,20 +477,20 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if (path in ("/auth/setup", "/api/auth/password") and 0 < size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qsl
-                    return self.route(dict(parse_qsl(self.rfile.read(size).decode(), keep_blank_values=True)))
+                    return self.route(dict(parse_qsl(self.read_body(size).decode(), keep_blank_values=True)))
                 if (self.command == "POST" and idp.handles(path) and 0 <= size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
-                    return self.route(idp.parse_form(self.rfile.read(size).decode()))
+                    return self.route(idp.parse_form(self.read_body(size).decode()))
                 if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qs
-                    form = parse_qs(self.rfile.read(size).decode())
+                    form = parse_qs(self.read_body(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
                 if not 0 <= size <= 16000000 or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
                     raise ValueError("expected JSON")
-                data = json.loads(self.rfile.read(size) or b"{}")
+                data = json.loads(self.read_body(size) or b"{}")
                 if not isinstance(data, dict):
                     raise TypeError("expected an object")
                 if public:
