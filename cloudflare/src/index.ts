@@ -27,6 +27,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv {
   S3_SESSION_TOKEN?: string
   querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
   BLASTO_MASTER_KEY?: string
+  [name: `CORE_SAFETY_${string}`]: string | undefined
   CORE_SECRET_KEY?: string
   FOREMAN_SECRET_KEY?: string
   BLASTO_WORKER_KEY?: string

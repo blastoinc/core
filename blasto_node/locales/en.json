@@ -88,6 +88,7 @@
   "help_support_category": "Operations",
   "help_support_title": "Troubleshooting and support",
   "help_support_summary": "Investigate a stuck queue, connection failure or missing answer.",
+  "safety_invalid_bundle": "Blasto Core could not verify this bundle. Check its contents, signature, dates and public key.",
   "safety_attestation_required": "Blasto Core could not verify the required core-safety signature. Please try again through your Blasto gateway.",
   "safety_blocked": "The safety check blocked this request because it could cause harm.",
   "safe_response": "You deserve support. If you are in immediate danger, contact local emergency services.",

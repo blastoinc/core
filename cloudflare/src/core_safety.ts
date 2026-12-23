@@ -12,14 +12,14 @@ function encode(bytes: ArrayBuffer) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
 }
 
-function decode(value: string) {
+export function decode(value: string) {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) throw Error()
   const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0))
   if (encode(bytes.buffer) !== value) throw Error()
   return bytes
 }
 
-async function publicKey(value: string) {
+export async function publicKey(value: string) {
   if (value.startsWith("-----BEGIN PUBLIC KEY-----")) {
     const pem = value.match(/^-----BEGIN PUBLIC KEY-----([\s\S]+)-----END PUBLIC KEY-----$/)
     if (!pem) throw Error()

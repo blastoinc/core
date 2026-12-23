@@ -10,6 +10,29 @@
     "formats": ["Ed25519 SPKI PEM", "base64url raw 32 bytes", "public OKP Ed25519 JWK JSON"],
     "rule": "First nonempty value wins for each setting. Enforce verification by default. Reject requests when the public key is missing or invalid. Only an explicit false or 0 disables verification for local development and tests."
   },
+  "bundles": {
+    "configuration": {
+      "aliases": "Every setting also accepts the name without BLASTO_.",
+      "BLASTO_CORE_SAFETY_BUNDLE_PUBLIC_KEY": "Ed25519 public key in any supported format. Defaults to the attestation public key.",
+      "BLASTO_CORE_SAFETY_BUNDLE_DIR": "Python only. Defaults to core-safety under the Core data directory.",
+      "BLASTO_CORE_SAFETY_HASH_FEED_URL": "Optional signed hash-index feed.",
+      "BLASTO_CORE_SAFETY_RULEPACK_FEED_URL": "Optional signed rulepack and helpline feed.",
+      "BLASTO_CORE_SAFETY_FEED_TOKEN": "Optional bearer secret for configured feeds only.",
+      "BLASTO_CORE_SAFETY_SYNC_INTERVAL_SECONDS": "Default 21600, minimum 60.",
+      "BLASTO_CORE_SAFETY_GATEWAY_URL": "Optional gateway origin for GET /v1/bundles/status."
+    },
+    "envelope": "Exactly payload and signature. Verify unpadded base64url Ed25519 over UTF-8 JSON.stringify(payload) in received key order. Limit each bundle to 16000000 bytes.",
+    "payload": "Require kind, version, UTC issued_at and optional future expires_at. Validate the gateway schema for hash-index (provider and entries) or rulepack (rules and helplines). Reject future issuance, older replacements and feed kind mismatch.",
+    "storage": "Atomically replace each verified bundle. Python writes gateway-compatible bundles.json with records and SHA-256 integrity plus separate sync.json attempts. Durable Object SQLite stores payload chunks and metadata in a transaction. Keep the last verified copy on any failed refresh.",
+    "schedule": "Python server and shared Durable Object alarm refresh configured feeds on first use and at the interval. No feeds disables polling. HTTPS only except loopback HTTP. Reject redirects and never accept request URL overrides.",
+    "auth": "Require normal gateway attestation and fleet:manage with MFA and same-origin session writes or authenticated bearer.",
+    "routes": {
+      "GET /api/v1/core-safety/bundles/status": "Return local status and optional gateway status.",
+      "POST /api/v1/core-safety/bundles/sync": "Refresh configured feeds now. Return status including any per-feed errors.",
+      "POST /api/v1/core-safety/bundles/import": "Receive one signed envelope directly. Return status or HTTP 400 invalid_bundle."
+    },
+    "status": "ok, api_version v1, hash_index, rulepack, offline_ready (both verified and unexpired), last_sync_error, schedule (enabled, feeds, interval_seconds, next_sync_at), optional gateway (null on probe failure). Each local record includes loaded, offline_ready, version, issued_at, expires_at, last_verified_at, source (online-sync or airgap-import), last_sync_attempt_at, last_sync_error and provider/hash_count or rule_count/helpline_count."
+  },
   "ingress": "Route every request in every Blasto Core deployment through core-safety. Strip all client X-Core-Safety-* headers at the gateway. Verify before routing, including signed fast paths for health, discovery, sign-in, OIDC/SSO and streams (screened=false, path_type=fast). Preserve Core authentication and authorization.",
   "headers": {
     "X-Core-Safety-Attestation": "Compact JWT signed by the gateway",

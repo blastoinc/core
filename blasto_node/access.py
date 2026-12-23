@@ -117,7 +117,7 @@ def _needs(method, path, pid):
     match path.split("/")[2:]:
         case ["v1", "schedules", *_]:
             return pid, tasks[:1]  # Check each stored project inside the schedule route.
-        case ["trust", *_]:
+        case ["trust", *_] | ["v1", "core-safety", "bundles", *_]:
             return pid, ("fleet:manage",)
         case ["admin", "sso", "clients" | "sessions", *_]:
             return pid, ("settings:write",)

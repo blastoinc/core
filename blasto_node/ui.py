@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, core_safety, human, idp, presets, reviews, signup, trust
+from . import __version__, auth, core_safety, human, idp, presets, reviews, safety_bundles, signup, trust
 from .redaction import scrub
 from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
 from .browser import BrowserSessions
@@ -118,6 +118,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
     license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
+    bundles = safety_bundles.Bundles(runner.state.root)
     sessions = BrowserSessions(runner.state.root, browser_driver)
     workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
 
@@ -255,7 +256,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
-                if path.startswith(("/api/trust/", "/api/v1/schedules")):
+                if path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_forbidden", self.language()),
                                    code="forbidden"), code=403)
                 else:
@@ -339,6 +340,30 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         self.send(body, code=code)
                     else:
                         self.stream(json.dumps(versioned(frame)) for frame in body)
+                    return True
+                if path.startswith(safety_bundles.BASE):
+                    fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers), uid)
+                    if self.command != "GET":
+                        if not authorization.startswith("Bearer ") and origin != base:
+                            raise trust.Reject("forbidden")
+                        caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
+                        if (caller.kind == "token" and caller.user.get("token_surface")
+                                or trust.surface(self.headers.get("X-Blasto-Surface"), params.get("surface"),
+                                                 (data or {}).get("surface")) == "carplay"):
+                            raise trust.Reject("carplay_forbidden")
+                    action = path.removeprefix(safety_bundles.BASE)
+                    if self.command == "POST" and action == "import":
+                        try:
+                            bundles.install(data)
+                        except ValueError:
+                            self.send(dict(ok=False, api_version="v1", code="invalid_bundle",
+                                           error=t("safety_invalid_bundle", self.language())), code=400)
+                            return True
+                    elif self.command == "POST" and action == "sync":
+                        bundles.sync()
+                    elif self.command != "GET" or action != "status":
+                        raise trust.Reject("not_found")
+                    self.send(bundles.status())
                     return True
                 if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
                     current = fleet.authorize(
@@ -425,15 +450,18 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 code, body, _ = exc.response(self.language())
                 self.send(body, code=code)
             except Denied:
-                self.send({}, code=401)
+                if path.startswith(safety_bundles.BASE):
+                    self.send(dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", self.language())), code=401)
+                else:
+                    self.send({}, code=401)
             except Refused as exc:
-                if path.startswith(("/api/trust/", "/api/v1/schedules")):
+                if path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
                     exc.body.update(ok=False, api_version="v1", code="forbidden", error=t("trust_forbidden", self.language()))
                 self.send(exc.body, code=exc.code)
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                if path.startswith(("/api/trust/", "/api/v1/schedules")):
+                if path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                    code="invalid_request"), code=400)
                     return True
@@ -515,7 +543,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             except human.NotQueued as exc:
                 self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
-                if self.path.startswith(("/api/trust/", "/api/v1/schedules")):
+                if self.path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
                     return self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                           code="invalid_request"), code=400)
                 if public:
@@ -545,6 +573,17 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     logging.exception("Core scheduler tick failed")
                 stopped.wait(5)
 
+        def sync_bundles():
+            # Keep network waits off the task scheduler and fleet lock.
+            while not stopped.is_set():
+                try:
+                    bundles.sync(scheduled=True)
+                except Exception:
+                    logging.warning("Core safety bundle storage unavailable")
+                stopped.wait(5)
+
+        if bundles.feeds:
+            threading.Thread(target=sync_bundles, daemon=True).start()
         thread = threading.Thread(target=scheduler, daemon=True)
         thread.start()
         try:
@@ -1433,7 +1472,7 @@ async function loadSchedules(){
     const source=Object.hasOwn(sources,s.source.kind)?sources[s.source.kind]:s.source.kind
     add(card,'small',[s.project,triggerSummary(s.trigger),t('schedule_source',{source}),s.source.bot_id].filter(Boolean).join(' · '))
     const status=!s.last_run?t('schedule_never'):s.last_run.status==='submitted'?t('schedule_submitted'):t('failed')
-    add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'—'})+' · '+t('schedule_last',{status}))
+    add(card,'p',t('schedule_next',{time:s.next_run_at?when.format(new Date(s.next_run_at)):'–'})+' · '+t('schedule_last',{status}))
     const row=add(card,'div','')
     row.className='row'
     rowAction(row,t('edit'),()=>scheduleEditor(s))

@@ -25,6 +25,19 @@ Configure the gateway to fail closed for content checks and public response scre
 
 **Local development and tests only.** Set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0` explicitly to test an isolated Core directly. Local mode alone keeps verification on. Remove the override and restart to restore enforcement. For deployment failures, restore the trusted gateway and matching public key.
 
+## Signed safety bundles
+
+Pin the publisher’s Ed25519 public key in `BLASTO_CORE_SAFETY_BUNDLE_PUBLIC_KEY`. Core accepts the same formats as the gateway attestation key and uses that key if the bundle key is omitted. Each setting below also accepts the name without `BLASTO_`.
+
+- Set `BLASTO_CORE_SAFETY_HASH_FEED_URL` and/or `BLASTO_CORE_SAFETY_RULEPACK_FEED_URL` to trusted HTTPS endpoints serving signed JSON. Core sends the optional `BLASTO_CORE_SAFETY_FEED_TOKEN` as a bearer only to those feeds. Redirects are rejected.
+- Python starts checking on server startup. The Worker arms its shared alarm when the Core Durable Object starts. Set `BLASTO_CORE_SAFETY_SYNC_INTERVAL_SECONDS` to change the six-hour interval (minimum 60 seconds). A failed feed leaves its verified copy in place.
+- For an air-gapped installation, omit both feeds. Through the gateway, post each publisher file unchanged as JSON to `/api/v1/core-safety/bundles/import`. Import the hash index and the rulepack with helplines separately. Each request accepts up to 16,000,000 bytes. Keep object keys in their signed order.
+- Use an owner or admin bearer, or a same-origin session with MFA as required. Under `/api/v1/core-safety/bundles/`, use `POST sync` with `{}` to refresh configured feeds and `GET status` to see counts, versions, deadlines and errors. Both bundles must be verified and unexpired for `offline_ready`. Replace expiring bundles before disconnecting.
+
+Python writes `bundles.json` under `BLASTO_CORE_SAFETY_BUNDLE_DIR` (default `core-safety` inside the data directory). Give Core exclusive write access. Mount this directory read-only at the gateway, set its `CORE_SAFETY_BUNDLE_DIR` and matching `CORE_SAFETY_BUNDLE_PUBLIC_KEY` (raw base64url or public JWK), and restart the gateway to load the new snapshot. On Cloudflare the Core Durable Object keeps its own copy. Provision the separate gateway independently.
+
+To compare live versions, set `BLASTO_CORE_SAFETY_GATEWAY_URL` to the gateway origin. Core queries `GET /v1/bundles/status` without the feed token. A null `gateway` means the probe failed. Local readiness is independent of that probe. Keep gateway attestation verification enabled even offline.
+
 ## Install the compiled packages
 
 Start with the [Blasto stack installer](https://github.com/blastoinc/stack-installer).

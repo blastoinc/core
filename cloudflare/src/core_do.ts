@@ -1,3 +1,4 @@
+import { SafetyBundles, bundleBase } from "./safety_bundles"
 import { control, prepare, Reject, surface, tier } from "./trust"
 import { base as scheduleBase } from "./schedules"
 import { scrub } from "./redaction"
@@ -88,12 +89,15 @@ export class ForemanState extends DurableObject<Env> {
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   private synced = new Map<string, Record<string, unknown>>()
   private access: Access
+  private bundles = new SafetyBundles(this.ctx.storage, this.env)
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    const next = this.bundles.deadline()
+    if (Number.isFinite(next)) ctx.waitUntil(this.scheduleAlarm(next))
     this.fleet = new Fleet(this.sql, env, ctx)
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
@@ -117,7 +121,7 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   private async wakeSchedules() {
-    let first = Infinity
+    let first = this.bundles.deadline()
     for (const record of this.fleet.schedules())
       if (record.status === "active" && record.next_run_at) first = Math.min(first, Date.parse(record.next_run_at))
     if (Number.isFinite(first)) await this.scheduleAlarm(first)
@@ -383,6 +387,7 @@ export class ForemanState extends DurableObject<Env> {
         await this.fleet.schedule(url, "POST", {}, record.owner_user_id, undefined, !!blocked)
         this.broadcast(record.project)
       }
+      await this.bundles.sync(true)
     } finally {
       await this.wakeSchedules()
     }
@@ -409,9 +414,10 @@ export class ForemanState extends DurableObject<Env> {
     const browser = normalizeLanguage(cookie(request, "blasto_language"))
     let lang = resolveLanguage(browser, request.headers.get("Accept-Language"))
     const trust = path.startsWith("/api/trust/")
+    const bundles = path.startsWith(bundleBase)
     const schedules = path === scheduleBase || path.startsWith(scheduleBase + "/")
     const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
-    const refuse = (status: number) => trust || schedules ? Response.json({ ok: false, api_version: "v1",
+    const refuse = (status: number) => trust || schedules || bundles ? Response.json({ ok: false, api_version: "v1",
       code: status === 401 ? "unauthorized" : "forbidden", error: t("rejected", lang) }, { status }) : contract ? reply({}, status) : failure(status, t("rejected", lang))
     try {
       const digest = await hash(token)
@@ -505,7 +511,7 @@ export class ForemanState extends DurableObject<Env> {
         throw new TypeError()
       const readOnly = get && path !== "/api/updates/status"
       if (!readOnly && path !== "/api/trust/dry-run") this.initialize()
-      if ((trust || schedules) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
+      if ((trust || schedules || bundles) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
       const pid = url.searchParams.get("project") || body.project || "default"
       const bound = caller?.kind === "token" ? caller.user.token_surface : undefined
       const source = surface(bound, request.headers.get("X-Blasto-Surface"), url.searchParams.get("surface"), body.surface)
@@ -519,6 +525,20 @@ export class ForemanState extends DurableObject<Env> {
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
         if (bound && !get && !trust) throw new Reject("carplay_forbidden")
+        if (bundles) {
+          if (!get && source === "carplay") throw new Reject("carplay_forbidden")
+          const action = path.slice(bundleBase.length)
+          if (post && action === "import") {
+            try {
+              await this.bundles.install(body)
+            } catch {
+              return Response.json({ ok: false, api_version: "v1", code: "invalid_bundle",
+                error: t("safety_invalid_bundle", lang) }, { status: 400, headers: { "Cache-Control": "no-store" } })
+            }
+          } else if (post && action === "sync") await this.bundles.sync()
+          else if (!get || action !== "status") throw new Reject("not_found")
+          return Response.json(await this.bundles.status(), { headers: { "Cache-Control": "no-store" } })
+        }
         if (schedules) {
           if (!get && source === "carplay") throw new Reject("carplay_forbidden")
           const result = await this.fleet.schedule(url, request.method,
@@ -765,7 +785,7 @@ export class ForemanState extends DurableObject<Env> {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (e instanceof Reject) return e.response(lang)
-      if (trust || schedules) {
+      if (trust || schedules || bundles) {
         if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",
           error: t("trust_forbidden", lang) }, { status: e.status })
         return new Reject().response(lang)
