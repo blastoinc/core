@@ -33,6 +33,10 @@ Follow [Self-hosting](docs/self-hosting.md) for commercial deployments. Keep
 the installer, Compose profiles, Cloudflare settings and license tests aligned.
 Every deployment enforces signed entitlements and payment status.
 
+## Scheduled tasks
+
+Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
+
 ## Trust & Guardrails
 
 Read [the v5 trust contract](spec/trust-guardrails.blasto.json) and follow [the trust rules](AGENTS.md#trust--guardrails) in both runtimes. Cover risk tiers and hard approvals, daily and monthly caps, append-only audit and undo, scoped connector leases and secret redaction, emergency stops, and dry runs with automatic circuit breakers. Keep authenticated identity, CarPlay restrictions, queue state and usage reservations under server control. Add tests for live dispatch as well as the policy API.

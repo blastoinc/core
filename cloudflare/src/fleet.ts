@@ -1,4 +1,6 @@
-import { Trust, Reject, context, surface } from "./trust"
+import * as schedules from "./schedules"
+import { hasPermission, type User } from "./rbac"
+import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
@@ -879,7 +881,57 @@ export class Fleet {
   snapshot() {
     const { s } = this.read()
     this.restore(s)
-    return { state: { projects: s.projects, queues: s.queues }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+    const { projects, queues, schedules, schedule_runs } = s
+    return { state: { projects, queues, schedules, schedule_runs }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+  }
+
+  schedules() {
+    return Object.values<Data>(this.read().s.schedules ?? {})
+  }
+
+  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
+    const automatic = !user
+    const id = url.pathname.split("/")[4]
+    const prior: Data | undefined = method === "POST" && url.pathname.endsWith("/run")
+      ? this.read().s.schedules?.[id] : undefined
+    const endpoint = new URL("/api/tasks/submit", url)
+    const body = prior && schedules.submission(prior)
+    const command = body && control(endpoint, "POST", body)
+    const prepared = command && await prepare(command)
+    // Reload after hashing. Never submit a stale task or overwrite intervening queue changes.
+    const execute = () => {
+      const { s } = this.read()
+      this.restore(s)
+      const now = Date.now(), users = this.get("users") ?? {}
+      const submit = (record: Data) => {
+        const uid = record.owner_user_id
+        const owner = Object.hasOwn(users, uid) ? users[uid] : undefined
+        if (blocked) return null
+        if ((owner?.created_at ?? null) !== record.owner_created_at || uid !== "owner" && owner &&
+            (!hasPermission(owner, "tasks:write") || !hasPermission(owner, "project:write", record.project)))
+          throw new Reject("forbidden")
+        if (!prior || !body || !command || !prepared || JSON.stringify(record.task) !== JSON.stringify(prior.task))
+          throw new Reject()
+        const vault = this.connections("", uid)
+        new Trust(s, uid, now / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
+        const jobId = body.tasks[0].id
+        try {
+          const result = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, "en", uid)
+          if (!result?.ok) throw new Reject()
+          return jobId
+        } catch (error) {
+          delete s.queues[record.project][jobId]
+          throw error
+        }
+      }
+      const response = automatic
+        ? Response.json({ run: schedules.fire(s, s.schedules?.[id], now, false, submit) })
+        : schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
+          method, url, data, now, submit)
+      if (method !== "GET") this.write(JSON.stringify(s))
+      return response
+    }
+    return method === "GET" ? execute() : this.ctx.storage.transactionSync(execute)
   }
 
   tenantEmail(current: string) {

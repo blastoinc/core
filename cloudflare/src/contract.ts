@@ -3,6 +3,7 @@ import trust from "../../blasto_node/trust.json"
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,
   capabilities: {
+    schedules: true, schedules_api_version: "v1",
     trust_guardrails: trust.capabilities,
     db_backends: ["durable_object", "d1", "hyperdrive"],
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],

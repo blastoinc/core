@@ -72,6 +72,10 @@ pairing, or licensing. Keep Ed25519 verification, Admin check-ins, suspension
 and recovery consistent across runtimes. Never grant access based on deployment
 mode. Keep signing keys outside Core and worker credentials out of task processes.
 
+## Scheduled tasks
+
+Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
+
 ## Trust & Guardrails
 
 Follow [the v5 trust contract](spec/trust-guardrails.blasto.json) and keep the shared action registry, both runtimes, discovery and integration tests synchronized.

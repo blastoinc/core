@@ -38,6 +38,8 @@ class Checkpoint(TypedDict, total=False):
 
 
 class Capabilities(TypedDict):
+    schedules: bool
+    schedules_api_version: str
     trust_guardrails: dict
     db_backends: list[Database]
     object_backends: list[Objects]
@@ -86,6 +88,7 @@ class Metadata(TypedDict):
 
 def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        schedules=True, schedules_api_version="v1",
         trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
