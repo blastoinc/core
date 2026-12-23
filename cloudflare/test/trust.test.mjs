@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "miniflare"
+import { Miniflare } from "./licensed.mjs"
 
 const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm",
   external: ["cloudflare:workers"], write: false }).outputFiles[0].text

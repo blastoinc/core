@@ -38,7 +38,12 @@ def agent(code, **kwargs):
 
 
 class RepoTestCase(unittest.TestCase):
+    mock_license = True
+
     def setUp(self):
+        if self.mock_license:
+            self.enterContext(mock.patch("agent_foreman.licensing.LicenseManager.status",
+                                         return_value={"valid": True}))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()

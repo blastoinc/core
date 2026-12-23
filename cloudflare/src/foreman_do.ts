@@ -418,6 +418,12 @@ export class ForemanState extends DurableObject<Env> {
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
+      if ((!get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
+          !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
+            "/api/auth/sso/backchannel-logout"].includes(path)) {
+        const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate()
+        if (blocked) return blocked
+      }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get ? {} : form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))

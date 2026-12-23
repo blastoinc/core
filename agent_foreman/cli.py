@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     server.add_argument("--backend", choices=BACKENDS, default="ollama")
     server.add_argument("--max-concurrency", type=_positive_int, default=1)
     server.add_argument("--poll-interval", type=_positive_float, default=10)
-    worker.add_argument("--token", required=True)
+    worker.add_argument("--token", default=token, required=not token)
     worker.add_argument("--local-config")
     worker.add_argument("--update-adapter", help="local executable for inventory and worker update directives")
     worker.add_argument("--poll-interval", type=_positive_float, default=5)

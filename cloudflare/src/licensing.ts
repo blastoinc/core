@@ -13,69 +13,73 @@ interface State {
   trial_days_remaining: number | null
   expires_at: string | number | null
   entitlements: Record<string, unknown>
+  renewUrl?: string
   grace_until: string | null
 }
 
-type Claims = Partial<State> & { exp?: number }
-type Result = Claims & { license?: Claims, license_key?: string, key?: string }
-type RecordData = { scope: string, activated?: string, state: State }
+type Result = { ok?: boolean, valid?: boolean, signed?: string, license_key?: string, key?: string }
+type RecordData = { scope: string, activated?: string, checked?: number, signed?: string }
 
 function state(mode: string, status: string, valid = false): State {
   return { ok: valid, api_version: "1", mode, valid, status, plan: null, is_comped: false,
     is_trial: false, trial_days_remaining: null, expires_at: null, entitlements: {}, grace_until: null }
 }
 
-function timestamp(value: number | string) {
-  const ms = typeof value === "number" ? value * 1000 : Date.parse(value)
-  if (!Number.isFinite(ms)) throw Error("invalid date")
-  return ms
-}
-
-function verified(data: Result, mode: string, now: number): State {
-  const c = data.license ?? data
-  const status = c.status ?? "active"
-  const active = ["active", "trial", "trialing", "comped"].includes(status)
-  const confirmed = data.valid ?? c.valid ?? (mode === "offline")
-  const valid = active && (data.ok ?? true) === true && confirmed === true && (c.valid ?? true) === true
-  const expires_at = c.expires_at ?? c.exp ?? null
-  const result = { ...state(mode, active && !valid ? "invalid" : status, valid), expires_at,
-    plan: c.plan ?? null, is_comped: c.is_comped ?? false, is_trial: c.is_trial ?? false,
-    trial_days_remaining: c.trial_days_remaining ?? null, entitlements: c.entitlements ?? {} }
-  if (expires_at !== null) {
-    const left = timestamp(expires_at) - now
-    if (result.is_trial) result.trial_days_remaining = Math.max(0, Math.ceil(left / 86400000))
-    if (left <= 0) Object.assign(result, { valid: false, ok: false, status: "expired" })
-  }
-  return result
+function timestamp(value: unknown) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) throw Error("invalid date")
+  return Date.parse(value)
 }
 
 function decode(value: string) {
   return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0))
 }
 
-async function offline(key: string, secret: string): Promise<Result> {
-  const [payload, sig] = key.slice(7).split(".")
-  if (!sig || key.split(".").length !== 2) throw Error("invalid key")
-  const encoder = new TextEncoder()
-  const hmac = await crypto.subtle.importKey("raw", encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
-  const signature = /^[a-f0-9]{64}$/i.test(sig)
-    ? Uint8Array.from(sig.match(/../g)!, pair => parseInt(pair, 16)) : decode(sig)
-  if (!await crypto.subtle.verify("HMAC", hmac, signature, encoder.encode(payload))) throw Error("invalid signature")
-  const claims = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(decode(payload)))
-  if (!claims || typeof claims !== "object" || Array.isArray(claims)) throw Error("invalid claims")
-  return claims
+async function manifest(signed: string, publicKey: string, tenant: string, now: number, denied: boolean) {
+  if (!/^[\w-]+[.][\w-]+$/.test(signed)) throw Error("invalid manifest")
+  const [payload, sig] = signed.split(".")
+  const verifier = await crypto.subtle.importKey("spki", decode(publicKey), "Ed25519", false, ["verify"])
+  const signature = decode(sig)
+  if (signature.length !== 64) throw Error("invalid signature")
+  const canonical = btoa(String.fromCharCode(...signature)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+  if (canonical !== sig || !await crypto.subtle.verify("Ed25519", verifier, signature, new TextEncoder().encode(payload)))
+    throw Error("invalid signature")
+  const bytes = decode(payload)
+  const json = new TextDecoder().decode(bytes)
+  const encoded = new TextEncoder().encode(json)
+  if (encoded.length !== bytes.length || bytes.some((byte, i) => byte !== encoded[i]))
+    throw Error("invalid manifest encoding")
+  const c = JSON.parse(json)
+  const products = c.entitlements?.products
+  if ((tenant && c.tenant_id !== tenant) || !Array.isArray(products) ||
+      !(products.includes("core") || products.includes("*")) ||
+      !Number.isFinite(c.offlineGraceHours) || c.offlineGraceHours < 0)
+    throw Error("invalid manifest")
+  const due = timestamp(c.nextCheckInAt)
+  const expiry = c.expires_at === null ? Infinity : timestamp(c.expires_at)
+  const limit = Math.min(expiry, due + c.offlineGraceHours * 3600000)
+  const valid = !denied && c.access === "active" && ["active", "grace"].includes(c.state) &&
+    timestamp(c.issuedAt) <= now && now < limit
+  const status = valid ? (now < due ? "active" : "grace") : "suspended_unpaid"
+  const result: State = { ...state("online", status, valid), expires_at: c.expires_at,
+    plan: c.plan ?? null, is_comped: c.is_comped ?? false, is_trial: c.is_trial ?? false,
+    trial_days_remaining: c.trial_days_remaining ?? null, entitlements: c.entitlements, renewUrl: c.renewUrl }
+  if (result.is_trial && c.expires_at !== null)
+    result.trial_days_remaining = Math.max(0, Math.ceil((expiry - now) / 86400000))
+  return { result, limit }
 }
 
 async function post(url: string, action: string, body: object): Promise<Result | null> {
   let response: Response
   try {
-    response = await fetch(url + "/api/licenses/" + action, { method: "POST", redirect: "manual",
+    const path = action === "checkin" ? "/api/v1/licenses/checkin" : "/api/licenses/" + action
+    response = await fetch(url + path, { method: "POST", redirect: "manual",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })
   } catch {
     return null
   }
   if (response.status >= 500) return null
+  if (response.status === 402 && action === "checkin")
+    return { ok: false, signed: (await response.json<Result>()).signed }
   if (!response.ok) return { valid: false }
   return await response.json<Result>() ?? { valid: false }
 }
@@ -84,10 +88,25 @@ export class Licensing {
   private pending = Promise.resolve()
   constructor(private env: Env, private storage: DurableObjectStorage) {}
 
+  private get url() {
+    return (this.env.ADMIN_PUBLIC_URL || this.env.BLASTO_ADMIN_URL || "https://admin.blasto.dev").replace(/\/+$/, "")
+  }
+
+  private suspended(result: State) {
+    return { ...result, status: "suspended_unpaid", code: "LICENSE_SUSPENDED", renewUrl: result.renewUrl || this.url + "/renew" }
+  }
+
+  async gate() {
+    const check = this.pending.then(() => this.check(this.url, undefined, true))
+    this.pending = check.then(() => {}, () => {})
+    const result = await check
+    if (!result.valid) return Response.json(this.suspended(result), { status: 402 })
+  }
+
   handle(method: string, path: string, body: Record<string, unknown>) {
     // Serialize only license requests so a slow refresh cannot overwrite activation.
     const response = this.pending.then(async () => {
-      const url = (this.env.BLASTO_ADMIN_URL || "").replace(/\/+$/, "")
+      const url = this.url
       let result: State
       if (method === "GET" && path === "/api/license/status") result = await this.check(url)
       else if (method === "POST" && path === "/api/license/activate")
@@ -95,7 +114,7 @@ export class Licensing {
       else if (method === "POST" && path === "/api/license/redeem")
         result = await this.redeem(url, body?.code)
       else return new Response(null, { status: 404 })
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } })
+      return Response.json(method === "GET" && !result.valid ? this.suspended(result) : result, { headers: { "Cache-Control": "no-store" } })
     })
     this.pending = response.then(() => {}, () => {})
     return response
@@ -107,7 +126,7 @@ export class Licensing {
   }
 
   private async redeem(url: string, code: unknown) {
-    if (!url) return state("online", "admin_not_configured")
+    if (!url.startsWith("https://")) return state("online", "admin_not_configured")
     if (typeof code !== "string" || !code.trim()) return state("online", "missing_code")
     const data = await post(url, "redeem", { code: code.trim() }).catch(() => ({ valid: false } as Result))
     if (!data) return state("online", "unavailable")
@@ -116,44 +135,42 @@ export class Licensing {
     return this.activate(url, key)
   }
 
-  private async check(url: string, candidate?: string) {
+  private async check(url: string, candidate?: string, periodic = false) {
     const configured = this.env.BLASTO_LICENSE_KEY?.trim() || ""
-    const scope = await hash(JSON.stringify([url, configured]))
+    const publicKey = this.env.LICENSE_ED25519_PUBLIC_KEY || ""
+    const hours = this.env.LICENSE_OFFLINE_GRACE_HOURS ?? this.env.BLASTO_LICENSE_GRACE_HOURS ?? "72"
+    const tenant = this.env.LICENSE_TENANT_ID?.trim() || ""
+    const scope = await hash(JSON.stringify([url, configured, publicKey, hours, tenant]))
     const stored = await this.storage.get<RecordData>("blasto-license")
     const saved = stored?.scope === scope ? stored : undefined
     const activated = candidate || saved?.activated
     const key = activated || configured
-    if (!key) {
-      if (url) return state("online", "missing_key")
-      return { ...state("self_hosted", "active", true), plan: "self_hosted", entitlements: {
-        products: ["core", "vibe", "bots", "pulse"], max_users: 0, max_workers: 0, max_bots: 0,
-        max_projects: 0, storage_gb: 0, shared_spaces: true, ai_features: true } }
-    }
-    const secret = this.env.BLASTO_LICENSE_SIGNING_SECRET
-    const mode = secret && key.startsWith("BLASTO-") ? "offline" : "online"
-    if (mode === "online" && !url) return state("offline", "unconfigured")
     const now = Date.now()
-    let result: State
+    let invalid = state("online", "invalid")
     try {
-      const data = mode === "offline" ? await offline(key, secret!) : await post(url, "verify", { license_key: key })
-      if (data === null) {
-        const cached = saved?.state
-        if (!candidate && mode === "online" && cached?.valid && cached.grace_until && now < timestamp(cached.grace_until))
-          return { ...verified(cached, "grace", now), grace_until: cached.grace_until }
-        return state(mode, "unavailable")
+      if (!key || !publicKey || !url.startsWith("https://") || !/^\d+$/.test(hours)) return invalid
+      const checked = saved?.checked ?? 0
+      const window = Number(hours) * 3600000
+      const cached = !candidate && checked <= now && now < checked + window && saved?.signed
+      const recent = cached && periodic && now - checked < 60000
+      const data = recent ? null : await post(url, "checkin", { license_key: key, tenant_id: tenant || undefined })
+      const current = Date.now()
+      if (!data && (!cached || current < checked || current >= checked + window)) return invalid
+      const signed = data ? data.signed : saved?.signed
+      if (!signed) throw Error("missing manifest")
+      const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.ok === false)
+      if (!result.valid) {
+        invalid = this.suspended(result)
+        throw Error("denied")
       }
-      result = verified(data, mode, now)
-      if (mode === "online" && result.valid) {
-        const hours = this.env.BLASTO_LICENSE_GRACE_HOURS || ""
-        let until = now + (/^\d+$/.test(hours) ? Number(hours) : 168) * 3600000
-        if (data.grace_until != null) until = Math.min(until, timestamp(data.grace_until))
-        result.grace_until = new Date(until).toISOString()
-      }
+      const until = Math.min(limit, (data ? current : checked) + window)
+      result.grace_until = new Date(until).toISOString()
+      if (data) await this.storage.put("blasto-license", { scope, activated, checked: current, signed })
+      else if (!recent) result.mode = "grace"
+      return result
     } catch {
-      result = state(mode, "invalid")
+      if (saved?.checked && (!candidate || candidate === (saved.activated || configured))) await this.storage.put("blasto-license", { scope, activated })
+      return invalid
     }
-    if ((result.valid || !candidate) && (mode === "online" || candidate))
-      await this.storage.put("blasto-license", { scope, activated, state: result })
-    return result
   }
 }

@@ -114,7 +114,7 @@ def artifacts(directory, limit=-1):
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=None, workspace_dispatch=None):
     from .control_plane import browser_api, component_request, workspace_request  # imports this module
 
-    license_request = license_routes(runner.state.root)
+    license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
     sessions = BrowserSessions(runner.state.root, browser_driver)
     workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
@@ -137,8 +137,22 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             preferred = (browser or workspace) if public else (workspace or browser)
             return resolve_language(preferred, self.headers.get("Accept-Language"))
 
+        def local(self):
+            return (os.getenv("BLASTO_LOCAL_MODE") == "true" and
+                    re.fullmatch(r"(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)(?::[0-9]+)?",
+                                 self.headers.get("Host", "").lower()))
+
+        def local_origin(self):
+            origin = self.headers.get("Origin", "")
+            if self.local() and re.fullmatch(
+                    r"https?://(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)(?::[0-9]+)?", origin):
+                return origin
+
+        def do_OPTIONS(self):
+            self.send({}, code=200 if self.local_origin() else 403)
+
         def send(self, body, mime="application/json", code=200, cookie=""):
-            if code >= 400 and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/")):
+            if code >= 400 and code != 402 and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/")):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -149,7 +163,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if origin := self.local_origin():
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Credentials", "true")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Foreman-MFA")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
             if cookie:
+                if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):
+                    cookie = cookie.replace("; Secure", "")
                 self.send_header("Set-Cookie", cookie)
             if code == 302:
                 self.send_header("Location", body)
@@ -188,8 +210,16 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
         def route(self, data=None):
             path = self.path.split("?")[0]
+            worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
+            if (self.command != "GET" or worker_action) and path not in (
+                    "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
+                    "/api/auth/sso/backchannel-logout"):
+                state = license_request("CHECK", path, {})
+                if not state["valid"]:
+                    self.send(state, code=402)
+                    return True
             cookies = self.headers.get("Cookie", "")
-            if self.command != "GET" and cookies and self.headers.get("Sec-Fetch-Site") == "cross-site":
+            if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
                 if path.startswith("/api/trust/"):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_forbidden", self.language()),
                                    code="forbidden"), code=403)
@@ -204,6 +234,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             else:
                 base = "http://" + self.headers.get("Host", "")
             try:
+                origin = base if self.local_origin() else self.headers.get("Origin")
                 uid = self.headers.get("X-Blasto-User-Id", "")
                 if "X-Blasto-User-Id" in self.headers and not uid:
                     uid = None  # distinguish an invalid empty header from an omitted argument
@@ -253,7 +284,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 if path.startswith("/api/license/"):
                     fleet.authorize(authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""))
-                    if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
+                    if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         self.send({}, code=403)
                         return True
                     state = license_request(self.command, path, data)
@@ -265,7 +296,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if path.startswith("/api/browser/"):
                     code, body = browser_api(
                         fleet, sessions, self.command, self.path, data or {}, authorization,
-                        base, cookies, assertion, self.headers.get("Origin"),
+                        base, cookies, assertion, origin,
                         self.headers.get("X-Foreman-MFA", ""), uid,
                     )
                     if isinstance(body, dict):
@@ -277,7 +308,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     current = fleet.authorize(
                         authorization, cookies, assertion, self.command, path, self.headers.get("X-Foreman-MFA", ""), uid,
                     )
-                    if self.command != "GET" and not authorization.startswith("Bearer ") and self.headers.get("Origin") != base:
+                    if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         self.send({}, code=403)
                         return True
                     code, body = workspace_request(workspaces, self.command, self.path, data or {}, current)
@@ -298,7 +329,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.path,
                     data or {},
                     authorization,
-                    base, cookies, assertion, self.headers.get("Origin"),
+                    base, cookies, assertion, origin,
                     self.headers.get("X-Foreman-MFA", ""),
                     uid,
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
@@ -3021,6 +3052,11 @@ async function licensePanel(action='status',data){
   note.textContent=t('checking_license')
   try{
     const s=await api('license/'+action,data)
+    if(s.code==='LICENSE_SUSPENDED'){
+      $('licenseStatus').textContent=t('license_suspended')
+      note.textContent=''
+      return
+    }
     if(action!=='status'&&!s.valid){
       note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
       return

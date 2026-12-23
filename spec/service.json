@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 7,
+  "revision": 8,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -66,7 +66,7 @@
         "Trust approvals and leases are bound to authenticated principals and may only narrow their permissions.",
         "API routes require authentication unless declared auth none.",
         "Worker tokens are limited to worker routes, stored hashed and revocable.",
-        "Cookie-authenticated writes require a same-origin request.",
+        "Cookie-authenticated writes require a same-origin request or explicit loopback CORS in local mode.",
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
         "Secrets are redacted from responses and never logged.",
@@ -87,6 +87,11 @@
     }
   },
   "invariants": [
+    {
+      "id": "commercial-license",
+      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "severity": "must"
+    },
     {
       "id": "trust-guardrails",
       "severity": "must",
@@ -643,7 +648,7 @@
           "method": "GET",
           "path": "/api/license/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns license and trial status. Self-hosted mode is the default. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. Returns unwrapped license state including mode, valid and status."
         },
         {
           "method": "POST",

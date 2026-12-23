@@ -65,6 +65,13 @@ Encrypt credentials, redact errors and responses, validate destinations at confi
 
 Keep the six article IDs and both translations in the shared catalogs in sync with the shipped features. Match the Worker help version to the Python package on release. Keep retrieval, validation and dashboard behavior aligned. Use only the authenticated help scope for provider lookup and session history. Never mix product corpora or fall back to fleet credentials.
 
+## Commercial deployments
+
+Read [Self-hosting](docs/self-hosting.md) before changing packaging, worker
+pairing, or licensing. Keep Ed25519 verification, Admin check-ins, suspension
+and recovery consistent across runtimes. Never grant access based on deployment
+mode. Keep signing keys outside Core and worker credentials out of task processes.
+
 ## Trust & Guardrails
 
 Follow [the v5 trust contract](spec/trust-guardrails.blasto.json) and keep the shared action registry, both runtimes, discovery and integration tests synchronized.

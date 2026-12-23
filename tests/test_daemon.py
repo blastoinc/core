@@ -472,7 +472,11 @@ class StopTests(DaemonTestCase):
         for signum, command in ((signal.SIGTERM, ["watch"]), (signal.SIGINT, ["run", "--continuous"])):
             with self.subTest(signum):
                 proc = subprocess.Popen(
-                    [sys.executable, "-m", "agent_foreman", *command, "--execute", "-c", str(config),
+                    [sys.executable, "-c",
+                     "from unittest.mock import patch; from agent_foreman.cli import main\n"
+                     "with patch('agent_foreman.licensing.LicenseManager.status', return_value={'valid': True}):\n"
+                     "    raise SystemExit(main())",
+                     *command, "--execute", "-c", str(config),
                      "-t", str(self.source), "--pid-file", str(pid_file)],
                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 )

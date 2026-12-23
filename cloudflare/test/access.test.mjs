@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare } from "miniflare"
+import { Miniflare } from "./licensed.mjs"
 
 const build = (entry, options = {}) =>
   buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, ...options }).outputFiles[0].text

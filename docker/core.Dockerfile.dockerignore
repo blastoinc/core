@@ -1,0 +1,8 @@
+**
+!agent_foreman/
+!agent_foreman/**
+!LICENSE
+!pyproject.toml
+!README.md
+**/__pycache__/
+**/*.pyc

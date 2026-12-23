@@ -1,0 +1,111 @@
+name: blasto
+x-app: &app
+  restart: unless-stopped
+  depends_on: [core]
+  environment:
+    PORT: "8080"
+    CORE_URL: http://core:8765
+    CORE_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-http://localhost:8765}
+    BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
+    BLASTO_DOMAIN: ${BLASTO_DOMAIN:-localhost}
+    ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-https://admin.blasto.dev}
+services:
+  core:
+    image: blastoinc/core:${BLASTO_TAG:-latest}
+    restart: unless-stopped
+    ports: ["127.0.0.1:${BLASTO_PORT:-8765}:8765"]
+    volumes: [core-data:/data]
+    environment:
+      BLASTO_LOCAL_MODE: ${BLASTO_LOCAL_MODE:-true}
+      BLASTO_PUBLIC_URL: ${BLASTO_PUBLIC_URL:-http://localhost:8765}
+      FOREMAN_API_TOKEN: ${FOREMAN_API_TOKEN:-}
+      FOREMAN_SECRET_KEY: ${FOREMAN_SECRET_KEY:?Run install.sh}
+      FOREMAN_NODE_TOKEN: ${FOREMAN_NODE_TOKEN:-}
+      BLASTO_ENABLE_LOCAL_WORKER: ${BLASTO_ENABLE_LOCAL_WORKER:-true}
+      ADMIN_PUBLIC_URL: ${ADMIN_PUBLIC_URL:-https://admin.blasto.dev}
+      BLASTO_LICENSE_KEY: ${BLASTO_LICENSE_KEY:-}
+      LICENSE_ED25519_PUBLIC_KEY: ${LICENSE_ED25519_PUBLIC_KEY:-}
+      LICENSE_TENANT_ID: ${LICENSE_TENANT_ID:-}
+      LICENSE_OFFLINE_GRACE_HOURS: ${LICENSE_OFFLINE_GRACE_HOURS:-72}
+  worker:
+    image: blastoinc/core-worker:${BLASTO_TAG:-latest}
+    profiles: [worker]
+    network_mode: service:core
+    depends_on: [core]
+    restart: unless-stopped
+    command: [worker, --control-plane, "http://127.0.0.1:8765", --node-id, local, --execute]
+    volumes: [worker-data:/data]
+    environment:
+      BLASTO_LOCAL_MODE: "true"
+      FOREMAN_NODE_TOKEN: ${FOREMAN_NODE_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
+      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  admin:
+    <<: *app
+    image: blastoinc/admin:${BLASTO_TAG:-latest}
+    ports: ["127.0.0.1:8081:8080"]
+    volumes: [admin-data:/data]
+  bots:
+    <<: *app
+    image: blastoinc/bots:${BLASTO_TAG:-latest}
+    ports: ["127.0.0.1:8082:8080"]
+    volumes: [bots-data:/data]
+  pulse:
+    <<: *app
+    image: blastoinc/pulse:${BLASTO_TAG:-latest}
+    ports: ["127.0.0.1:8083:8080"]
+    volumes: [pulse-data:/data]
+  command-center:
+    <<: *app
+    image: blastoinc/command-center:${BLASTO_TAG:-latest}
+    ports: ["127.0.0.1:8084:8080"]
+    volumes: [command-center-data:/data]
+  vibe:
+    <<: *app
+    image: blastoinc/vibe:${BLASTO_TAG:-latest}
+    ports: ["127.0.0.1:8085:8080"]
+    volumes: [vibe-data:/data]
+  caddy:
+    image: caddy:2
+    profiles: [local-https, public]
+    restart: unless-stopped
+    ports: ["${CADDY_BIND:-127.0.0.1}:80:80", "${CADDY_BIND:-127.0.0.1}:443:443"]
+    environment:
+      BLASTO_DOMAIN: ${BLASTO_DOMAIN:-localhost}
+      TLS_POLICY: ${TLS_POLICY:-local}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", caddy-data:/data]
+  postgres:
+    image: postgres:17
+    profiles: [postgres]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+  minio:
+    image: minio/minio
+    profiles: [minio]
+    command: server /data
+    environment:
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+    volumes: [minio-data:/data]
+volumes:
+  core-data:
+  worker-data:
+  admin-data:
+  bots-data:
+  pulse-data:
+  command-center-data:
+  vibe-data:
+  caddy-data:
+  postgres-data:
+  minio-data:

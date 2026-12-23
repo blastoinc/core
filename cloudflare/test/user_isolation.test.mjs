@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { Miniflare } from "miniflare"
+import { Miniflare } from "./licensed.mjs"
 import { buildSync } from "esbuild"
 
 const script = buildSync({

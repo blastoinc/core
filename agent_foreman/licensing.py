@@ -1,14 +1,20 @@
-"""Optional Blasto Admin verification. No task scheduling or enforcement."""
+"""Signed Blasto entitlements and online payment checks."""
 import base64
 import hashlib
-import hmac
 import json
+import math
 import os
+import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives.serialization import load_der_public_key
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 def _state(mode, status, valid=False, **fields):
@@ -19,61 +25,74 @@ def _state(mode, status, valid=False, **fields):
     }, **fields)
 
 
-def _self_hosted():
-    return _state("self_hosted", "active", True, plan="self_hosted", entitlements={
-        "products": ["core", "vibe", "bots", "pulse"], "max_users": 0, "max_workers": 0,
-        "max_bots": 0, "max_projects": 0, "storage_gb": 0, "shared_spaces": True, "ai_features": True,
-    })
+def admin_url():
+    return (os.getenv("ADMIN_PUBLIC_URL") or os.getenv("BLASTO_ADMIN_URL") or "https://admin.blasto.dev").rstrip("/")
+
+
+def suspended(state):
+    return dict(state, status="suspended_unpaid", code="LICENSE_SUSPENDED", renewUrl=state.get("renewUrl") or admin_url() + "/renew")
 
 
 def _timestamp(value):
-    if type(value) in (int, float):
-        return value
-    date = datetime.fromisoformat(value)
+    date = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return (date if date.tzinfo else date.replace(tzinfo=timezone.utc)).timestamp()
-
-
-def _verified(data, mode, now):
-    claims = data.get("license", data)
-    status = claims.get("status", "active")
-    active = status in ("active", "trial", "trialing", "comped")
-    confirmed = data.get("valid", claims.get("valid", mode == "offline"))
-    valid = active and data.get("ok", True) is True and confirmed is True and claims.get("valid", True) is True
-    state = _state(mode, "invalid" if active and not valid else status, valid)
-    for field in ("plan", "is_comped", "is_trial", "trial_days_remaining", "entitlements", "expires_at"):
-        if field in claims:
-            state[field] = claims[field]
-    expiry = claims.get("expires_at", claims.get("exp"))
-    state["expires_at"] = expiry
-    if expiry is not None:
-        left = _timestamp(expiry) - now
-        if state["is_trial"]:
-            state["trial_days_remaining"] = max(0, -int(-left // 86400))
-        if left <= 0:
-            state.update(valid=False, ok=False, status="expired")
-    return state
 
 
 def _decode(s):
     return base64.b64decode(s + "=" * (-len(s) % 4), altchars=b"-_", validate=True)
 
 
-def _offline(key, secret):
-    payload, signature = key.removeprefix("BLASTO-").split(".")
-    expected = hmac.digest(secret.encode(), payload.encode("ascii"), "sha256")
-    actual = bytes.fromhex(signature) if len(signature) == 64 else _decode(signature)
-    if not hmac.compare_digest(expected, actual):
-        raise ValueError("invalid signature")
-    return json.loads(_decode(payload))
+def _manifest(signed, public, tenant, now, denied=False):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+", signed):
+        raise ValueError()
+    payload, signature = signed.split(".")
+    verifier = load_der_public_key(_decode(public))
+    if not isinstance(verifier, Ed25519PublicKey):
+        raise ValueError()
+    sig = _decode(signature)
+    if base64.urlsafe_b64encode(sig).rstrip(b"=") != signature.encode():
+        raise ValueError()
+    verifier.verify(sig, payload.encode())
+    claims = json.loads(_decode(payload).decode())
+    products = claims.get("entitlements", {}).get("products")
+    hours = claims.get("offlineGraceHours")
+    if ((tenant and claims.get("tenant_id") != tenant) or
+            not isinstance(products, list) or not ("core" in products or "*" in products) or
+            type(hours) not in (int, float) or not math.isfinite(hours) or hours < 0):
+        raise ValueError()
+    due = _timestamp(claims["nextCheckInAt"])
+    expiry = claims["expires_at"]
+    limit = due + hours * 3600
+    if expiry is not None:
+        limit = min(limit, _timestamp(expiry))
+    valid = (not denied and claims.get("access") == "active" and
+             claims.get("state") in ("active", "grace") and _timestamp(claims["issuedAt"]) <= now < limit)
+    status = ("active" if now < due else "grace") if valid else "suspended_unpaid"
+    state = _state("online", status, valid, expires_at=expiry)
+    for field in ("plan", "is_comped", "is_trial", "trial_days_remaining", "entitlements", "renewUrl"):
+        if field in claims:
+            state[field] = claims[field]
+    if state["is_trial"] and expiry is not None:
+        state["trial_days_remaining"] = max(0, math.ceil((_timestamp(expiry) - now) / 86400))
+    return state, limit
 
 
 def _post(url, action, body):
-    request = urllib.request.Request(url + "/api/licenses/" + action, json.dumps(body).encode(),
+    from .fleet import NoRedirect
+    if not url.startswith("https://"):
+        raise ValueError()
+    path = "/api/v1/licenses/checkin" if action == "checkin" else "/api/licenses/" + action
+    request = urllib.request.Request(url + path, json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=5) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
+        if exc.code == 402 and action == "checkin":
+            try:
+                return {"ok": False, "signed": json.loads(exc.read()).get("signed")}
+            except OSError:
+                return {"valid": False}
         if exc.code < 500:
             return {"valid": False}
         raise
@@ -83,6 +102,7 @@ class LicenseManager:
     def __init__(self, state_dir=None):
         self.path = Path(state_dir) / "license.json" if state_dir else None
         self.cache = {}
+        self.lock = threading.RLock()
         if self.path:
             try:
                 saved = json.loads(self.path.read_text())
@@ -107,16 +127,19 @@ class LicenseManager:
                 except OSError:
                     pass
 
-    def status(self):
-        return self._check()
+    def status(self, *, periodic=False):
+        with self.lock:
+            state = self._check(periodic=periodic)
+            return state if state["valid"] else suspended(state)
 
     def activate(self, key):
         if not isinstance(key, str) or not key.strip():
             return _state("online", "missing_key")
-        return self._check(key.strip())
+        with self.lock:
+            return self._check(key.strip())
 
     def redeem(self, code):
-        url = os.getenv("BLASTO_ADMIN_URL", "").rstrip("/")
+        url = admin_url()
         if not url or not isinstance(code, str) or not code.strip():
             return _state("online", "missing_code" if url else "admin_not_configured")
         try:
@@ -131,47 +154,54 @@ class LicenseManager:
             pass
         return _state("online", "invalid_code")
 
-    def _check(self, candidate=None):
-        url = os.getenv("BLASTO_ADMIN_URL", "").rstrip("/")
+    def _check(self, candidate=None, periodic=False):
+        url = admin_url()
         configured = os.getenv("BLASTO_LICENSE_KEY", "").strip()
-        secret = os.getenv("BLASTO_LICENSE_SIGNING_SECRET")
-        scope = hashlib.sha256(json.dumps([url, configured]).encode()).hexdigest()
+        public = os.getenv("LICENSE_ED25519_PUBLIC_KEY", "")
+        hours = os.getenv("LICENSE_OFFLINE_GRACE_HOURS", os.getenv("BLASTO_LICENSE_GRACE_HOURS", "72"))
+        tenant = os.getenv("LICENSE_TENANT_ID", "").strip()
+        scope = hashlib.sha256(json.dumps([url, configured, public, hours, tenant]).encode()).hexdigest()
         saved = self.cache if self.cache.get("scope") == scope else {}
         key = candidate or saved.get("activated") or configured
-        if not key:
-            return _state("online", "missing_key") if url else _self_hosted()
-        mode = "offline" if secret and key.startswith("BLASTO-") else "online"
-        if mode == "online" and not url:
-            return _state("offline", "unconfigured")
         now = time.time()
-        record = {"scope": scope, "activated": candidate or saved.get("activated")}
+        invalid = _state("online", "invalid")
         try:
-            data = _offline(key, secret) if mode == "offline" else _post(url, "verify", {"license_key": key})
-        except OSError:
-            return self._grace(saved.get("state"), now) if not candidate else _state(mode, "unavailable")
-        except (ValueError, TypeError):
-            data = {"valid": False}
-
-        try:
-            state = _verified(data, mode, now)
-            if mode == "online" and state["valid"]:
-                hours = os.getenv("BLASTO_LICENSE_GRACE_HOURS", "168")
-                until = now + 3600 * (int(hours) if hours.isdecimal() else 168)
-                if data.get("grace_until") is not None:
-                    until = min(until, _timestamp(data["grace_until"]))
-                state["grace_until"] = datetime.fromtimestamp(until, timezone.utc).isoformat()
-        except (ValueError, TypeError, AttributeError, OverflowError, OSError):
-            state = _state(mode, "invalid")
-        # A failed replacement never displaces a working key. A denial on refresh clears grace.
-        if (state["valid"] or not candidate) and (mode == "online" or candidate):
-            self._save(dict(record, state=state))
-        return state
-
-    @staticmethod
-    def _grace(cached, now):
-        try:
-            if cached and cached.get("valid") and now < _timestamp(cached["grace_until"]):
-                return dict(_verified(cached, "grace", now), grace_until=cached["grace_until"])
-        except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
-            pass
-        return _state("online", "unavailable")
+            if not key or not public or not url.startswith("https://") or not hours.isdecimal():
+                return invalid
+            checked = saved.get("checked", 0)
+            until = checked + int(hours) * 3600
+            cached = not candidate and checked <= now < until and saved.get("signed")
+            mode = "online"
+            data = None
+            if not (cached and periodic and now - checked < 60):
+                body = {"license_key": key}
+                if tenant:
+                    body["tenant_id"] = tenant
+                try:
+                    data = _post(url, "checkin", body) or {}
+                except OSError:
+                    mode = "grace"
+            now = time.time()
+            if data is None:
+                if not cached or not checked <= now < until:
+                    return invalid
+                state, limit = _manifest(saved["signed"], public, tenant, now)
+                if not state["valid"]:
+                    return invalid
+                state["mode"] = mode
+            else:
+                state, limit = _manifest(data["signed"], public, tenant, now, data.get("ok") is False)
+                if not state["valid"]:
+                    invalid = suspended(state)
+                    raise ValueError()
+                until = now + int(hours) * 3600
+            deadline = datetime.fromtimestamp(min(until, limit), timezone.utc).isoformat()
+            if data is not None:
+                self._save(dict(scope=scope, activated=candidate or saved.get("activated"),
+                                checked=now, signed=data["signed"]))
+            return dict(state, grace_until=deadline)
+        except (InvalidSignature, UnsupportedAlgorithm, KeyError, ValueError, AttributeError,
+                TypeError, OverflowError, OSError):
+            if saved.get("checked") and (not candidate or candidate == (saved.get("activated") or configured)):
+                self._save(dict(scope=scope, activated=saved.get("activated")))
+            return invalid

@@ -1,8 +1,10 @@
 # Blasto Core
 
+[Install locally or self-host](docs/self-hosting.md) with `./install.sh --local`.
+
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
-**An open-source, automation-first control plane and worker fleet for running coding agents across your repositories.**
+**A commercial, automation-first control plane and worker fleet for running coding agents across your repositories.**
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -666,37 +668,9 @@ on their next sync.
 
 ## Blasto Core licenses and trials
 
-Blasto Core defaults to self-hosted mode with all features enabled. License
-checks report status only and leave scheduling unchanged. Open **Settings →
-License & Trial** to activate a key or redeem an invite, trial or comp code.
-The dashboard and Worker accept the same optional environment settings.
-
-- `BLASTO_ADMIN_URL` is the trusted Blasto Admin base URL. Use HTTPS.
-- `BLASTO_LICENSE_KEY` supplies a license at startup.
-- `BLASTO_LICENSE_SIGNING_SECRET` enables local verification of signed keys.
-  Install it only on trusted servers, since anyone with this secret can issue keys.
-- `BLASTO_LICENSE_GRACE_HOURS` limits offline use of a successful online
-  verification to 168 hours by default. Set it to 0 to disable grace.
-  An earlier Admin deadline or license expiry takes precedence.
-
-The admin API exposes `GET /api/license/status`, `POST /api/license/activate`
-with `{"license_key":"…"}` and `POST /api/license/redeem` with `{"code":"…"}`.
-Check the returned `valid` and `status` fields. Activated keys override the
-startup key for the same Admin URL and startup key configuration. Protect
-the state directory and its backups. Activated keys and verification state
-are stored in `license.json` (mode 0600) or in Durable Object storage.
-
-Blasto Admin receives the same JSON fields at `/api/licenses/verify` and
-`/api/licenses/redeem`, respectively. Redemption should return `license_key`.
-Verification should return `valid` and license fields such as `plan`, `status`,
-`is_trial`, `expires_at`, `entitlements` and optionally `grace_until`. Use UTC
-ISO 8601 timestamps or Unix seconds. Only connectivity failures and server
-errors allow cached grace. An explicit rejection clears it on refresh.
-
-For offline verification use `BLASTO-<payload>.<signature>`. The payload is
-base64url-encoded UTF-8 JSON containing license fields. Sign the encoded
-payload alone using HMAC-SHA256 with the UTF-8 signing secret. Encode the
-digest as unpadded base64url or hex.
+All deployments require a signed license and online verification. See the
+[self-hosting guide](docs/self-hosting.md) for activation, grace periods,
+renewal, and migration from shared-secret licenses.
 
 ## Updates
 
@@ -1210,7 +1184,7 @@ registry to `QueueRunner`.
 python -m unittest discover -s tests -v
 ```
 
-The tests are offline and use fake agents. Licensed under [MIT](LICENSE).
+The tests are offline and use fake agents. See the [commercial license](LICENSE).
 
 ### Help & Docs
 

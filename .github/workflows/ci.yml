@@ -58,3 +58,23 @@ jobs:
         run: |
           ./node_modules/.bin/tsc --noEmit -p sso-broker/tsconfig.json
           node --test test/sso.test.mjs sso-broker/test/sso_broker.test.mjs
+
+  self-hosting:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Compose profiles
+        env:
+          FOREMAN_SECRET_KEY: ci-placeholder
+        run: docker compose --profile '*' config --quiet
+      - name: Validate Caddy policies
+        run: |
+          for policy in local public; do
+            docker run --rm -e TLS_POLICY="$policy" -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy adapt --config /etc/caddy/Caddyfile > /dev/null
+          done
+      - name: Build release targets
+        run: |
+          docker build -f docker/core.Dockerfile --target core -t blasto-core-ci .
+          docker run --rm blasto-core-ci --help
+          docker build -f docker/core.Dockerfile --target worker -t blasto-worker-ci .
+          docker run --rm blasto-worker-ci worker --help

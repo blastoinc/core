@@ -26,14 +26,16 @@ _HOOK_TIMEOUT_S = 300
 _MAX_BACKOFF_S = 300
 
 
-def license_routes(root):
+def license_routes(root, manager=None):
     """Serialize license changes independently of the queue and fleet locks."""
-    manager = LicenseManager(root)
+    manager = manager or LicenseManager(root)
     lock = threading.Lock()
 
     def dispatch(method, path, body):
         with lock:
             match method, path:
+                case "CHECK", _:
+                    return manager.status(periodic=True)
                 case "GET", "/api/license/status":
                     return manager.status()
                 case "POST", "/api/license/activate":
@@ -145,7 +147,7 @@ class Daemon:
 
     def _cycle(self) -> bool:
         """Return whether any task finished (reached review or blocked)."""
-        if (self.root / "STOP").exists():
+        if not self.runner.licensed() or (self.root / "STOP").exists():
             return False
         synced = self._refresh_base()
         self._refresh_tasks()

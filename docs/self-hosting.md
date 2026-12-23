@@ -1,0 +1,136 @@
+# Self-hosting Blasto Core
+
+## One-click local machine install
+
+Use a trusted checkout, Bash, OpenSSL, Docker with Compose v2, and credentials
+for the private Blasto Inc images. Obtain a license key and the manifest
+public verification key from Blasto Admin. Keep the signing key in Admin.
+
+Run `./install.sh` for interactive setup. For unattended setup, authenticate
+with Docker Hub beforehand and supply `LICENSE_ED25519_PUBLIC_KEY` and
+`BLASTO_LICENSE_KEY` in the environment or a private `.env` file. Use
+`.env.example` for the available settings. The installer preserves generated
+secrets on subsequent runs. An empty key leaves Core suspended.
+
+```sh
+docker login
+./install.sh --local
+```
+
+Open http://localhost:8765 if your browser does not open automatically.
+Complete owner setup promptly. Admin, Bots, Pulse, Command Center and Vibe
+listen on loopback ports 8081 through 8085 respectively. Set `BLASTO_PORT`
+to change Core's port. Use `--login` to sign in to Docker Hub during setup.
+The installer pulls images and runs `docker compose up -d`.
+
+Only use local mode on a trusted machine. It accepts credentialed browser
+requests from localhost, 127.0.0.1 and subdomains of localhost. Every local
+web server on those hosts is inside that trust boundary. HTTP relaxes Secure
+cookies only on those hosts. Keep public traffic behind TLS.
+
+### Local HTTPS
+
+```sh
+./install.sh --local-https
+./install.sh --trust
+```
+
+The local-https profile uses Caddy's internal CA for https://localhost,
+app.localhost, admin.localhost, bots.localhost, pulse.localhost,
+command.localhost and vibe.localhost. The trust helper copies only the
+public root from the running proxy and adds it to the macOS or Debian-style
+Linux host trust store. Trust only a CA you control. Other browsers may
+require importing that certificate separately. With a native Caddy instance
+run `caddy trust` on the host. Trust inside a container affects only that
+container. Preserve the Caddy volume to retain the CA.
+
+### Blasto Node
+
+The installer registers a worker named `local` using a dedicated node token.
+It uses the worker profile unless it detects Claude, Codex or Grok locally.
+Use `--host-worker` to run under your own account with existing CLI sign-ins,
+keychain, Git configuration and environment. Install the current Blasto CLI
+or provide Python 3.11+ with venv support for the installer's private environment.
+Set `BLASTO_WORKER_REPO` to your trusted checkout or use the empty default at `~/.blasto/checkout`. The host process logs to `.blasto-worker.log`. Rerun the installer after reboot.
+Use only trusted jobs on a host with private CLI sessions.
+
+Use `--docker-worker` for the container runner. It shares Core's network
+namespace and connects over loopback. Explicit Docker mode grants the worker
+read access to existing Claude, Codex and GitHub CLI configuration directories.
+File-based credentials must be readable by UID 1000. Native keychains and
+interactive token refresh may require host mode. Use a checkout matching the
+job repository. The default container starts with an empty Git repository.
+
+Export API keys before installation. Host mode inherits the shell environment.
+Compose forwards configured keys including `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, `XAI_API_KEY` for Grok, and `GEMINI_API_KEY` to the worker.
+Check the advertised providers in Workers. Use `--no-worker` or
+`BLASTO_ENABLE_LOCAL_WORKER=false` to disable local registration. Rerun
+with an explicit worker flag to enable it again.
+
+## Docker, Node services, VPS and AWS
+
+Point the apex and all six subdomains above at the server, including any IPv6
+records. Allow inbound TCP 80 and 443 in the firewall and AWS security group.
+Restrict initial access until the owner is set up. Run
+`./install.sh --domain example.org --docker-worker` with your real domain
+or set `BLASTO_DOMAIN` and run non-interactively. Caddy requests Let's Encrypt
+certificates and renews them automatically. Use the generated `FOREMAN_API_TOKEN` in `.env` for initial owner setup on public deployments. Keep the Caddy admin API private.
+
+Core runs Python in Docker. Companion images under `blastoinc/` must support
+port 8080, `CORE_URL`, `CORE_PUBLIC_URL` and persistent storage under `/data`.
+Use matching release tags with `BLASTO_TAG`. Configure Node services with the
+same public URL and send all Core mutations through its authenticated API.
+The bundled Admin service is separate from the trusted license issuer.
+Configure the companion services' own database and authentication settings
+according to their release documentation.
+
+Enable optional infrastructure with
+`docker compose --profile postgres --profile minio up -d`. Configure clients
+to use postgres:5432 and minio:9000 on the internal network. Enabling a profile
+does not migrate data. Back up volumes and secrets before updates. Keep
+`.env` private. Run `docker compose down` without volume removal to stop
+containers. Disable a host worker separately with the installer.
+
+For Kubernetes, run one Python Core replica with persistent storage at
+`/data`, a Secret for credentials, internal Services for the companion
+applications and TLS ingress for the same hosts. Run workers with scoped
+tokens and persistent checkouts. Use HTTPS between pods. Only a sidecar
+sharing Core's loopback can use the local worker HTTP configuration.
+
+## Cloudflare Workers
+
+Deploy the Worker with its Durable Object binding and migrations. Configure
+the license key as a Worker secret, the verification key and issuer URL as
+trusted bindings, and leave local mode disabled. Source map uploads are
+disabled. Publish the `core` and `worker` targets as `blastoinc/core` and `blastoinc/core-worker` with the same tag. The Docker release uses `docker/core.Dockerfile` and ships Core
+bytecode. Bytecode and bundled JavaScript can still be inspected.
+
+## License and renewal protocol
+
+Core sends the Admin-issued HMAC license key as `license_key` in a JSON
+POST to `/api/v1/licenses/checkin` at `ADMIN_PUBLIC_URL` (default
+https://admin.blasto.dev). Set `LICENSE_TENANT_ID` to send `tenant_id`
+and require the signed tenant to match.
+
+Set `LICENSE_ED25519_PUBLIC_KEY` to the base64url-encoded SPKI DER public
+key. Core verifies Admin's `signed` manifest using the UTF-8 bytes of the
+base64url payload segment. The manifest must grant `core` or `*` and
+permit active access. A null `expires_at` means no fixed expiry.
+Keep time synchronized.
+
+Active writes and worker heartbeats refresh payment at least once per
+minute during use.
+Owner status requests force a refresh. A network outage or 5xx permits
+only a previously confirmed license until the earliest of signed expiry,
+`nextCheckInAt` plus `offlineGraceHours` or `LICENSE_OFFLINE_GRACE_HOURS` since confirmation
+(default 72). Explicit denial cancels grace.
+
+Suspension returns HTTP 402 with `status: suspended_unpaid`,
+`code: LICENSE_SUSPENDED` and `renewUrl`. New work stops and connected
+workers cancel active jobs when they receive the denial. Disconnected
+workers stop at lease expiry. Customer volumes remain intact. Renew through
+Admin and refresh `GET /api/license/status`. Owners can also use
+`POST /api/license/activate` with a replacement `license_key` or
+`POST /api/license/redeem` with a `code`. Admin redemption must return a
+license key for check-in. No data restore is required.

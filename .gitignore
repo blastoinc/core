@@ -6,3 +6,6 @@ dist/
 .venv/
 .env
 .agent-foreman/
+
+.blasto-worker.*
+.env.??????
