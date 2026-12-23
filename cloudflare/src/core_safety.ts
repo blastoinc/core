@@ -75,7 +75,7 @@ async function verify(request: Request, key: string, token: string) {
 export async function safetyFailure(request: Request, env: SafetyEnv) {
   const key = (env.BLASTO_CORE_SAFETY_PUBLIC_KEY || env.CORE_SAFETY_PUBLIC_KEY || "").trim()
   const flag = (env.BLASTO_CORE_SAFETY_REQUIRED || env.CORE_SAFETY_REQUIRED || "").trim().toLowerCase()
-  if (["false", "0"].includes(flag) || (!key && !["true", "1"].includes(flag))) return
+  if (["false", "0"].includes(flag)) return
   const token = request.headers.get("X-Core-Safety-Attestation")
   try {
     if (key && token && await verify(request, key, token)) return

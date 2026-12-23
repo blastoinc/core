@@ -4,7 +4,7 @@ The Python dashboard and Cloudflare deployment expose the same authenticated API
 
 ## Gateway access
 
-Use the [gateway address](self-hosting.md#core-safety-front-door) for remote commands, worker reports and session streams. The gateway signs fast-path streams and upgrades. Keep the session-specific view token and normal permissions. A `safety_blocked` response cannot be cleared by approving the action.
+Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-front-door). Core verifies attestations by default. Use the gateway address for remote commands, worker reports and session streams. The gateway signs fast-path streams and upgrades. Keep the session-specific view token and normal permissions. A `safety_blocked` response cannot be cleared by approving the action.
 
 ## Before storing credentials
 

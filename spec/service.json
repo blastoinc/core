@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 13,
+  "revision": 14,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -103,7 +103,7 @@
     {
       "id": "core-safety",
       "severity": "must",
-      "rule": "When enabled, verify signed Ed25519 requests per spec/core-safety.blasto.json before dispatch in both runtimes. Preserve existing defaults and authorization. Distinguish Core 403 safety_attestation_required from gateway 403 safety_blocked."
+      "rule": "Route every Blasto Core deployment through core-safety. Both runtimes enforce Ed25519 attestations by default before dispatch, including fast paths. Reject requests without a configured public key. Only local development and tests may explicitly disable verification per spec/core-safety.blasto.json. Preserve Core authorization. Distinguish Core 403 safety_attestation_required from gateway 403 safety_blocked."
     },
     {
       "id": "trust-guardrails",
@@ -1618,7 +1618,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Public trust_guardrails discovery uses the signed fast path when core-safety verification is enabled. Clients need no new credentials."
+          "notes": "Public trust_guardrails discovery uses the signed core-safety fast path. Clients need no new credentials."
         },
         {
           "method": "POST",

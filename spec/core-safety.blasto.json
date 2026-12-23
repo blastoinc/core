@@ -8,9 +8,9 @@
     "public_key": ["BLASTO_CORE_SAFETY_PUBLIC_KEY", "CORE_SAFETY_PUBLIC_KEY"],
     "required": ["BLASTO_CORE_SAFETY_REQUIRED", "CORE_SAFETY_REQUIRED"],
     "formats": ["Ed25519 SPKI PEM", "base64url raw 32 bytes", "public OKP Ed25519 JWK JSON"],
-    "rule": "First nonempty value wins for each setting. Disabled by default. A key enables verification unless required is false or 0. True or 1 requires verification even if the key is missing."
+    "rule": "First nonempty value wins for each setting. Enforce verification by default. Reject requests when the public key is missing or invalid. Only an explicit false or 0 disables verification for local development and tests."
   },
-  "ingress": "Route every request through core-safety in protected deployments. Strip all client X-Core-Safety-* headers at the gateway. Verify before routing, including signed fast paths for health, discovery, sign-in and streams. Preserve Core authentication and authorization.",
+  "ingress": "Route every request in every Blasto Core deployment through core-safety. Strip all client X-Core-Safety-* headers at the gateway. Verify before routing, including signed fast paths for health, discovery, sign-in, OIDC/SSO and streams (screened=false, path_type=fast). Preserve Core authentication and authorization.",
   "headers": {
     "X-Core-Safety-Attestation": "Compact JWT signed by the gateway",
     "X-Core-Safety-Decision": "Informational decision",

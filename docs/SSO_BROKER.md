@@ -4,7 +4,7 @@ This opt-in integration connects Blasto Core on a customer domain to the identit
 
 ## Gateway routing
 
-With [core-safety](self-hosting.md#core-safety-front-door), sign-in under `/auth/*` and OIDC/SSO discovery, authorization, token, user info, introspection, revocation and logout routes use the fast path. Keep credentials and grants out of content inspection and logs. Requests forwarded to Core still require signatures when enabled. Preserve registered redirect URLs, PKCE and local session checks.
+Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-front-door). Sign-in under `/auth/*`, `/api/auth/sso/*` and OIDC/SSO discovery, authorization, token, user info, introspection, revocation and logout routes use the fast path. Keep credentials and grants out of content inspection and logs. Core enforces attestation verification by default and accepts signed fast paths with `screened=false` and `path_type=fast`. Preserve registered redirect URLs, PKCE and local session checks.
 
 ## Operator checklist
 

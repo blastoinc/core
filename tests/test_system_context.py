@@ -20,7 +20,7 @@ class SystemContextTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = SystemContextStore(self.root)
         self.token = token_hex()
-        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN=self.token))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN=self.token, BLASTO_CORE_SAFETY_REQUIRED="false"))
         self.runner = SimpleNamespace(state=StateStore(self.root), license=Mock())
         self.runner.license.status.return_value = {"valid": True}
         with patch("blasto_node.ui.ThreadingHTTPServer") as http:

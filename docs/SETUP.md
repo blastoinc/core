@@ -8,15 +8,17 @@ The rest of this guide is for operators and developers who deploy Core by hand.
 
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
-## Optional safety checks
+## Configure core-safety
 
-For a protected installation, [configure the gateway](self-hosting.md#core-safety-front-door) before enabling verification. Use its address for the dashboard, API and workers. If you see `safety_blocked`, read the reason or supportive message. If a safe task was misunderstood, clarify its purpose. A verification error instead calls for checking the gateway address and signing configuration.
+Every Blasto Core deployment requires [core-safety](self-hosting.md#core-safety-front-door). Core verifies attestations by default, so configure the gateway public key before owner setup. Use its address for the dashboard, API and workers. If you see `safety_blocked`, read the reason or supportive message. If a safe task was misunderstood, clarify its purpose. A verification error instead calls for checking the gateway address and signing configuration.
 
 ## Follow a task through Blasto
 
 ```text
 vibe-mobile (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-mobile (Flutter)
                          ↕              ↕
+                    core-safety gateway
+                         ↕
                     Blasto Core API and dashboard
                          ↕              ↘ Cloudflare Email Sending
                 queue and leases
@@ -46,7 +48,7 @@ blasto-node ui --host 127.0.0.1 --port 8765
 
 The `blasto` and `agent-foreman` commands still work. On upgrades, existing `FOREMAN_*` and `AGENT_FOREMAN_*` settings remain valid. Set the new names to override them.
 
-Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
+Inspect the starter task before executing anything. Keep the terminal running. Point core-safety at `http://127.0.0.1:8765` and open `http://localhost:8787`. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
 
 ### Option B · Hosted dashboard
 

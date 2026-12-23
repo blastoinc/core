@@ -86,7 +86,7 @@ Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both ru
 
 ## Core safety
 
-In protected deployments all requests enter through [core-safety](spec/core-safety.blasto.json), including fast paths. Never trust client-sent `X-Core-Safety-*` headers. Verify the signed request before dispatch in both runtimes. Keep verification optional and backward compatible, preserve Core authorization and never override `safety_blocked` with an approval.
+Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
 
 ## Trust & Guardrails
 

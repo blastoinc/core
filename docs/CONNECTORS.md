@@ -6,7 +6,7 @@ Each Core owner workspace has one hub vault. Administrator bearers share that wo
 
 ## Safety checks
 
-Send connector requests through the [Core gateway](self-hosting.md#core-safety-front-door). A `safety_blocked` request stops before dispatch. Keep OAuth exchange, scoped leases and send confirmation in Core. Never forward attestation headers to providers.
+Every Blasto Core deployment routes connector requests through [core-safety](self-hosting.md#core-safety-front-door). Core verifies gateway attestations by default before dispatch. A `safety_blocked` request stops before dispatch. Keep OAuth exchange, scoped leases and send confirmation in Core. Never forward attestation headers to providers.
 
 ## Configure Core
 

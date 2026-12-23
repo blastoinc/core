@@ -22,7 +22,7 @@ function token(changes = {}, body = "", header = {}) {
 }
 
 function worker(t, bindings, outboundService) {
-  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings, outboundService,
+  const mf = new Miniflare({ verifySafety: true, script, modules: true, compatibilityDate: "2026-01-01", bindings, outboundService,
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (jwt, target = path, body) => {
@@ -56,6 +56,11 @@ test("Core verifies gateway attestations before public routes and consumes each 
   assert.deepEqual(responses.map(([status]) => status).sort(), [200, 403])
   assert.equal((await request(null, "/api/health"))[1].code, "safety_attestation_required")
   assert.notEqual((await request(token({ path: "/api/health" }), "/api/health"))[1].code, "safety_attestation_required")
+  const providers = "/api/auth/sso/providers"
+  assert.equal((await request(null, providers))[0], 403)
+  const [status, result] = await request(token({ path: providers }), providers)
+  assert.equal(status, 200)
+  assert.deepEqual(result.providers, [])
   const body = ' { "email": "test@example.org", "name": "Test" }\n'
   const post = token({ method: "POST", path: "/api/waitlist", screened: true, path_type: "screened" }, body)
   assert.equal((await request(post, "/api/waitlist", body.trim()))[0], 403)
@@ -70,7 +75,13 @@ test("Core supports public key formats, aliases and opt-out", async t => {
     assert.equal((await request())[0], 403)
     assert.equal((await request(token()))[0], 200)
   }
-  for (const bindings of [{}, { CORE_SAFETY_REQUIRED: "0", CORE_SAFETY_PUBLIC_KEY: jwk.x },
+  const unconfigured = worker(t, {})
+  for (const jwt of [undefined, token()]) {
+    const [status, result] = await unconfigured(jwt)
+    assert.equal(status, 403)
+    assert.equal(result.code, "safety_attestation_required")
+  }
+  for (const bindings of [{ CORE_SAFETY_REQUIRED: "0" },
     { BLASTO_CORE_SAFETY_REQUIRED: "false", BLASTO_CORE_SAFETY_PUBLIC_KEY: jwk.x }])
     assert.equal((await worker(t, bindings)())[0], 200)
   assert.equal((await worker(t, { CORE_SAFETY_REQUIRED: "true" })(token()))[0], 403)

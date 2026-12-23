@@ -1,4 +1,4 @@
-"""Optional verification at the HTTP boundary, before authentication or routing."""
+"""Verify core-safety attestations at the HTTP boundary, before authentication or routing."""
 
 import base64
 import hashlib
@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 def required_key():
     key = (os.getenv("BLASTO_CORE_SAFETY_PUBLIC_KEY") or os.getenv("CORE_SAFETY_PUBLIC_KEY", "")).strip()
     flag = (os.getenv("BLASTO_CORE_SAFETY_REQUIRED") or os.getenv("CORE_SAFETY_REQUIRED", "")).strip().lower()
-    if flag in ("false", "0") or (not key and flag not in ("true", "1")):
+    if flag in ("false", "0"):
         return None
     return key
 

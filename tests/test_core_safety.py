@@ -33,7 +33,7 @@ class SafetyTests(RepoTestCase):
         self.pem = public.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
         self.enterContext(patch.dict(os.environ, BLASTO_CORE_SAFETY_PUBLIC_KEY=self.key,
                                      CORE_SAFETY_PUBLIC_KEY="", CORE_SAFETY_REQUIRED="", BLASTO_CORE_SAFETY_REQUIRED=""))
-        self.url = serve(self, server(self.runner({"a": agent("pass")}), port=0))
+        self.url = serve(self, server(self.runner({"a": agent("pass")}), port=0), verify_safety=True)
 
     def sign(self, body=b"", header=None, **changes):
         now = int(time.time())
@@ -63,8 +63,9 @@ class SafetyTests(RepoTestCase):
 
     def test_configuration(self):
         os.environ.pop("BLASTO_CORE_SAFETY_PUBLIC_KEY")
-        self.assertEqual(self.request()[0], 200)
-        os.environ["CORE_SAFETY_REQUIRED"] = "true"
+        self.denied()
+        self.denied(self.sign())
+        os.environ["CORE_SAFETY_REQUIRED"] = "invalid"
         self.denied()
         os.environ["CORE_SAFETY_PUBLIC_KEY"] = self.key
         self.denied()
@@ -72,6 +73,13 @@ class SafetyTests(RepoTestCase):
         for flag in ("false", "0"):
             os.environ["BLASTO_CORE_SAFETY_REQUIRED"] = flag
             self.assertEqual(self.request("bad")[0], 200)
+
+    def test_signed_sso_fast_path(self):
+        path = "/api/auth/sso/providers"
+        self.denied(path=path)
+        status, raw = self.request(self.sign(path=path), path)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["providers"], [])
 
     def test_formats_and_replay(self):
         for key in (self.key, self.pem, json.dumps(dict(kty="OKP", crv="Ed25519", x=self.key))):
