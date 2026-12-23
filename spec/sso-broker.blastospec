@@ -77,7 +77,19 @@
     "jwks_uri": "/.well-known/jwks.json",
     "signing_key": "RS256, 2048 bits, created on first use and kept in Core state",
     "client": {
-      "sources": ["POST /api/admin/sso/clients", "SSO_APP_CLIENTS, a JSON array or a map by client ID"],
+      "sources": ["POST /api/admin/sso/clients", "SSO_APP_CLIENTS, a JSON array or a map by client ID", "Built-in native clients"],
+      "precedence": "A client saved in Core replaces one with the same ID in SSO_APP_CLIENTS, and both replace a built-in one as a whole.",
+      "builtin": [
+        {"client_id": "vibe-desktop", "app": "vibe", "name": "Blasto Vibe Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback", "blasto-vibe://auth/callback"], "post_logout_redirect_uris": []},
+        {"client_id": "vibe-mobile", "app": "vibe", "name": "Blasto Vibe Mobile", "public": true, "redirect_uris": ["blasto-vibe://auth/callback"], "post_logout_redirect_uris": ["blasto-vibe://auth/callback"]},
+        {"client_id": "bots-desktop", "app": "bots", "name": "Blasto Bots Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback", "blasto-bots://auth/callback"], "post_logout_redirect_uris": []},
+        {"client_id": "bots-mobile", "app": "bots", "name": "Blasto Bots Mobile", "public": true, "redirect_uris": ["blasto-bots://auth/callback"], "post_logout_redirect_uris": ["blasto-bots://auth/callback"]},
+        {"client_id": "pulse-desktop", "app": "pulse", "name": "Blasto Pulse Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback", "blasto-pulse://auth/callback"], "post_logout_redirect_uris": []},
+        {"client_id": "pulse-mobile", "app": "pulse", "name": "Blasto Pulse Mobile", "public": true, "redirect_uris": ["blasto-pulse://auth/callback"], "post_logout_redirect_uris": ["blasto-pulse://auth/callback"]},
+        {"client_id": "command-center-desktop", "app": "command_center", "name": "Command Center Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback"], "post_logout_redirect_uris": []},
+        {"client_id": "command-center-mobile", "app": "command_center", "name": "Command Center Mobile", "public": true, "redirect_uris": ["blasto-command-center://auth/callback"], "post_logout_redirect_uris": ["blasto-command-center://auth/callback"]}
+      ],
+      "listing": "configured is true for an ID in SSO_APP_CLIENTS. builtin is true while the built-in definition is in effect.",
       "fields": ["client_id", "app", "name", "redirect_uris", "post_logout_redirect_uris", "backchannel_logout_uri", "public", "client_secret"],
       "secret": "SHA-256 digest at rest. Returned once, on creation or with rotate_secret.",
       "redirect_policy": "Exact registered URI. https, loopback http or blasto-<name>://auth/callback. http://127.0.0.1:*/auth/callback and http://localhost:*/auth/callback accept any port when registered."

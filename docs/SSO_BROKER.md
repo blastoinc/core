@@ -109,6 +109,25 @@ An owner or administrator sends JSON to `POST /api/admin/sso/clients`.
 
 Core returns `client_secret` once and stores only its digest. Send the same `client_id` again to change the client, with `"rotate_secret": true` for a new secret. Desktop and mobile apps set `"public": true`, have no secret and can register `http://127.0.0.1:*/auth/callback`, `http://localhost:*/auth/callback` or `blasto-<name>://auth/callback`. All other redirect addresses must match exactly. Deployments can also supply clients as a JSON array in the secret `SSO_APP_CLIENTS`, with `client_secret` or a hex SHA-256 `secret_hash`. A client saved in Core replaces one with the same ID there. On Python set `BLASTO_PUBLIC_URL`, because its origin is the token issuer.
 
+### Built-in desktop and mobile clients
+
+Every Core already has the public clients of the Blasto desktop and mobile apps. There is nothing to register.
+
+| Client ID | App | Redirect addresses |
+| --- | --- | --- |
+| `vibe-desktop` | `vibe` | `http://127.0.0.1:*/auth/callback`, `blasto-vibe://auth/callback` |
+| `vibe-mobile` | `vibe` | `blasto-vibe://auth/callback` |
+| `bots-desktop` | `bots` | `http://127.0.0.1:*/auth/callback`, `blasto-bots://auth/callback` |
+| `bots-mobile` | `bots` | `blasto-bots://auth/callback` |
+| `pulse-desktop` | `pulse` | `http://127.0.0.1:*/auth/callback`, `blasto-pulse://auth/callback` |
+| `pulse-mobile` | `pulse` | `blasto-pulse://auth/callback` |
+| `command-center-desktop` | `command_center` | `http://127.0.0.1:*/auth/callback` |
+| `command-center-mobile` | `command_center` | `blasto-command-center://auth/callback` |
+
+Mobile clients also return to their address after sign-out. These clients have no secret, need PKCE with S256 and cannot use the password grant. People still need a role in the app.
+
+A client with the same ID in `SSO_APP_CLIENTS` replaces a built-in one, and a client saved in Core replaces both. Send every field, including `"public": true`, because nothing is copied from the built-in client. `GET /api/admin/sso/clients` marks a built-in client with `"builtin": true` until it is replaced. Deleting one returns 409. Deleting a saved replacement restores the client it replaced.
+
 ### Sign in
 
 1. Send the browser to `/authorize` with `response_type=code`, `client_id`, `redirect_uri`, `state`, `code_challenge` and `code_challenge_method=S256`. Add `prompt=none` for a silent check.

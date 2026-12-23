@@ -166,9 +166,27 @@ async function configured(env: Env) {
   }
   return found
 }
-/** Registered clients by ID. One saved in Core replaces the configured one. */
+
+function native(client_id: string, app: string, name: string, scheme: string | null, loopback = false): Client {
+  const link = scheme ? [scheme + "://auth/callback"] : []
+  return { client_id, app, name, redirect_uris: loopback ? [LOOPBACK[0], ...link] : link,
+    post_logout_redirect_uris: loopback ? [] : link, backchannel_logout_uri: null, public: true }
+}
+// The public clients of the Blasto desktop and mobile apps, which every Core has.
+const BUILTIN: Record<string, Client> = Object.fromEntries([
+  native("vibe-desktop", "vibe", "Blasto Vibe Desktop", "blasto-vibe", true),
+  native("vibe-mobile", "vibe", "Blasto Vibe Mobile", "blasto-vibe"),
+  native("bots-desktop", "bots", "Blasto Bots Desktop", "blasto-bots", true),
+  native("bots-mobile", "bots", "Blasto Bots Mobile", "blasto-bots"),
+  native("pulse-desktop", "pulse", "Blasto Pulse Desktop", "blasto-pulse", true),
+  native("pulse-mobile", "pulse", "Blasto Pulse Mobile", "blasto-pulse"),
+  native("command-center-desktop", "command_center", "Command Center Desktop", null, true),
+  native("command-center-mobile", "command_center", "Command Center Mobile", "blasto-command-center"),
+].map((client) => [client.client_id, client]))
+
+/** Registered clients by ID. One saved in Core replaces the configured one, and both replace a built-in one. */
 const clients = async (fleet: Fleet, env: Env): Promise<Record<string, Client>> =>
-  ({ ...await configured(env), ...fleet.get("idp_clients") })
+  ({ ...BUILTIN, ...await configured(env), ...fleet.get("idp_clients") })
 
 /** The calling client and whether it proved a secret. Null means wrong credentials. */
 async function callingClient(c: Context, request: Request, data: Data) {
@@ -545,16 +563,20 @@ export async function manage(c: Context, method: string, path: string, data: Dat
     return json({ ok: true })
   }
   const preset = await configured(c.env)
-  const view = ({ secret_hash, ...client }: Client) =>
-    ({ ...client, has_secret: !!secret_hash, configured: Object.hasOwn(preset, client.client_id) })
+  const view = (item: Client) => {
+    const { secret_hash, ...client } = item
+    return { ...client, has_secret: !!secret_hash, configured: Object.hasOwn(preset, client.client_id),
+      builtin: item === BUILTIN[client.client_id] }
+  }
   const saved: Record<string, Client> = fleet.get("idp_clients") ?? {}, all: Record<string, Client> = { ...preset, ...saved }
   const guard = (app?: string) => {
     if (app === "admin" && c.caller?.user.core_role !== "owner") throw new Refused("Only an owner can change this client")
   }
-  if (method === "GET" && !id) return json({ clients: Object.values(all).map(view) })
+  if (method === "GET" && !id) return json({ clients: Object.values({ ...BUILTIN, ...all }).map(view) })
   if (method === "POST" && !id) {
     const { rotate_secret = false, ...fields } = data
     check(typeof fields.client_id === "string" && typeof rotate_secret === "boolean", "Invalid client ID")
+    // A built-in client is replaced as a whole, never merged.
     const old = Object.hasOwn(all, fields.client_id) ? all[fields.client_id] : undefined
     const known = ["client_id", "app", "name", "redirect_uris", "post_logout_redirect_uris", "backchannel_logout_uri", "public",
       "client_secret"]
@@ -575,6 +597,7 @@ export async function manage(c: Context, method: string, path: string, data: Dat
     fleet.put("idp_clients", saved)
     return json({ ok: true })
   }
+  if (method === "DELETE" && id && Object.hasOwn(BUILTIN, id)) throw new Refused("This client is built in to Core", 409)
   return json({ error: "Not found" }, 404)
 }
 

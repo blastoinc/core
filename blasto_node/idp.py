@@ -178,9 +178,28 @@ def _configured():
     return found
 
 
+def _native(key, app, name, scheme=None, loopback=False):
+    link = [scheme + "://auth/callback"] if scheme else []
+    return {"client_id": key, "app": app, "name": name, "redirect_uris": [*_LOOPBACK[:1], *link] if loopback else link,
+            "post_logout_redirect_uris": [] if loopback else link, "backchannel_logout_uri": None, "public": True}
+
+
+# The public clients of the Blasto desktop and mobile apps, which every Core has.
+BUILTIN = {client["client_id"]: client for client in (
+    _native("vibe-desktop", "vibe", "Blasto Vibe Desktop", "blasto-vibe", loopback=True),
+    _native("vibe-mobile", "vibe", "Blasto Vibe Mobile", "blasto-vibe"),
+    _native("bots-desktop", "bots", "Blasto Bots Desktop", "blasto-bots", loopback=True),
+    _native("bots-mobile", "bots", "Blasto Bots Mobile", "blasto-bots"),
+    _native("pulse-desktop", "pulse", "Blasto Pulse Desktop", "blasto-pulse", loopback=True),
+    _native("pulse-mobile", "pulse", "Blasto Pulse Mobile", "blasto-pulse"),
+    _native("command-center-desktop", "command_center", "Command Center Desktop", loopback=True),
+    _native("command-center-mobile", "command_center", "Command Center Mobile", "blasto-command-center"),
+)}
+
+
 def clients(s):
-    """Return registered clients by ID. One saved in Core replaces the configured one."""
-    return {**_configured(), **s.get("idp_clients", {})}
+    """Return registered clients by ID. One saved in Core replaces the configured one, and both replace a built-in one."""
+    return {**BUILTIN, **_configured(), **s.get("idp_clients", {})}
 
 
 def _calling_client(c, authorization, data):
@@ -599,18 +618,18 @@ def manage(s, caller, method, path, data, session):
 
     def view(client):
         return {**{k: v for k, v in client.items() if k != "secret_hash"}, "has_secret": "secret_hash" in client,
-                "configured": client["client_id"] in preset}
+                "configured": client["client_id"] in preset, "builtin": client is BUILTIN.get(client["client_id"])}
 
     def guard(app):
         if app == "admin" and caller.user["core_role"] != "owner":
             raise Refused("Only an owner can change this client")
 
     if method == "GET" and not key:
-        return {"clients": [view(client) for client in known.values()]}
+        return {"clients": [view(client) for client in {**BUILTIN, **known}.values()]}
     if method == "POST" and not key:
         rotate, name = data.get("rotate_secret", False), data.get("client_id")
         check(isinstance(name, str) and type(rotate) is bool, "invalid client ID")
-        old = known.get(name, {})
+        old = known.get(name, {})  # a built-in client is replaced as a whole, never merged
         fields = ("client_id", "app", "name", "redirect_uris", "post_logout_redirect_uris", "backchannel_logout_uri",
                   "public", "client_secret")
         client = {**old, **{k: data[k] for k in fields if k in data}}
@@ -629,6 +648,8 @@ def manage(s, caller, method, path, data, session):
             raise Refused("This client is set in SSO_APP_CLIENTS", 409)
         s["idp_clients"] = {k: v for k, v in saved.items() if k != key}
         return {"ok": True}
+    if method == "DELETE" and key in BUILTIN:
+        raise Refused("This client is built in to Core", 409)
     return missing
 
 

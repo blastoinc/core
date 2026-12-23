@@ -17,6 +17,17 @@ from blasto_node.fleet import Denied, Fleet
 from blasto_node.ui import server
 
 BASE = "https://core.example.org"
+LOOPBACK = "http://127.0.0.1:*/auth/callback"
+NATIVE = {  # client ID: app and redirect URIs
+    "vibe-desktop": ("vibe", [LOOPBACK, "blasto-vibe://auth/callback"]),
+    "vibe-mobile": ("vibe", ["blasto-vibe://auth/callback"]),
+    "bots-desktop": ("bots", [LOOPBACK, "blasto-bots://auth/callback"]),
+    "bots-mobile": ("bots", ["blasto-bots://auth/callback"]),
+    "pulse-desktop": ("pulse", [LOOPBACK, "blasto-pulse://auth/callback"]),
+    "pulse-mobile": ("pulse", ["blasto-pulse://auth/callback"]),
+    "command-center-desktop": ("command_center", [LOOPBACK]),
+    "command-center-mobile": ("command_center", ["blasto-command-center://auth/callback"]),
+}
 EVENT = "http://schemas.openid.net/event/backchannel-logout"
 
 
@@ -256,7 +267,8 @@ class IdentityProviderTests(unittest.TestCase):
         preset = {"bots": {"app": "bots", "redirect_uris": [callback("bots")], "client_secret": secret}}
         with patch.dict(os.environ, SSO_APP_CLIENTS=json.dumps(preset)):
             listed = self.api("admin/sso/clients")
-            self.assertEqual(sorted(c["client_id"] for c in listed["clients"]), ["admin", "bots", "pulse", "vibe"])
+            self.assertEqual(sorted(c["client_id"] for c in listed["clients"] if not c["builtin"]),
+                             ["admin", "bots", "pulse", "vibe"])
             self.assertNotIn("secret_hash", json.dumps(listed))
             with self.assertRaises(rbac.Refused):
                 self.api("admin/sso/clients/bots", method="DELETE")
@@ -266,6 +278,61 @@ class IdentityProviderTests(unittest.TestCase):
         for uri in ("https://*.example.org/", "http://vibe.example.org/", "https://a@vibe.example.org/", "javascript:alert(1)"):
             with self.subTest(uri=uri), self.assertRaises(ValueError):
                 self.api("admin/sso/clients", {"client_id": "bad", "app": "vibe", "redirect_uris": [uri]})
+
+    def native(self):
+        return {c["client_id"]: c for c in self.api("admin/sso/clients")["clients"] if c["client_id"] in NATIVE}
+
+    def test_native_clients_are_built_in(self):
+        self.assertEqual(self.native(), {key: {
+            "client_id": key, "app": app, "name": idp.BUILTIN[key]["name"], "redirect_uris": uris,
+            "post_logout_redirect_uris": uris if key.endswith("-mobile") else [], "backchannel_logout_uri": None,
+            "public": True, "has_secret": False, "configured": False, "builtin": True,
+        } for key, (app, uris) in NATIVE.items()})
+        for client in idp.BUILTIN.values():
+            self.assertEqual(idp._client(client), client)
+        cookie = self.login(self.owner)
+        for key, (app, uris) in NATIVE.items():
+            for uri in [u.replace("*", port) for u in uris for port in (("1024", "65535") if "*" in u else ("",))]:
+                with self.subTest(client=key, uri=uri):
+                    code, url, _ = self.authorize(key, cookie, redirect_uri=uri)
+                    self.assertEqual((code, url.split("?")[0]), (302, uri))
+                    form = {"client_id": key, "grant_type": "authorization_code", "redirect_uri": uri,
+                            "code": parse_qs(urlsplit(url).query)["code"][0], "code_verifier": self.verifier}
+                    self.assertEqual(claims(self.call("/token", form)["access_token"])["app"], app)
+            with self.subTest(client=key):
+                self.assertEqual(self.authorize(key, cookie, redirect_uri="https://evil.example.org/auth/callback")[0], 400)
+                self.assertEqual(self.error(self.authorize(key, cookie, redirect_uri=uri, code_challenge_method="plain")),
+                                 "invalid_request")
+                refused = self.call("/token", {"client_id": key, "grant_type": "password", **self.owner})
+                self.assertEqual(refused[:2], (400, {"error": "unauthorized_client"}))
+                with self.assertRaises(rbac.Refused) as raised:
+                    self.api("admin/sso/clients/" + key, method="DELETE")
+                self.assertEqual(raised.exception.code, 409)
+
+    def test_native_clients_can_be_replaced(self):
+        def found():
+            client = self.native()["vibe-desktop"]
+            return client["redirect_uris"], client["public"], client["configured"], client["builtin"]
+
+        builtin = NATIVE["vibe-desktop"][1], True, False, True
+        configured, saved = "https://configured.example.org/callback", "https://saved.example.org/callback"
+        preset = [{"client_id": "vibe-desktop", "app": "vibe", "public": True, "redirect_uris": [configured]}]
+        cookie = self.login(self.owner)
+        with patch.dict(os.environ, SSO_APP_CLIENTS=json.dumps(preset)):
+            self.assertEqual(found(), ([configured], True, True, False))
+            self.assertEqual(self.authorize("vibe-desktop", cookie, redirect_uri=configured)[0], 302)
+            self.assertEqual(self.authorize("vibe-desktop", cookie, redirect_uri="blasto-vibe://auth/callback")[0], 400)
+            self.api("admin/sso/clients", {**preset[0], "redirect_uris": [saved]})
+            self.assertEqual(found(), ([saved], True, True, False))
+            self.assertEqual(self.authorize("vibe-desktop", cookie, redirect_uri=saved)[0], 302)
+            self.assertEqual(self.authorize("vibe-desktop", cookie, redirect_uri=configured)[0], 400)
+        self.assertEqual(found(), ([saved], True, False, False))
+        self.api("admin/sso/clients/vibe-desktop", method="DELETE")
+        self.assertEqual(found(), builtin)
+        # Nothing is copied from the built-in client, so a request without public still makes a confidential one.
+        self.assertIn("client_secret", self.api("admin/sso/clients", {
+            "client_id": "vibe-desktop", "app": "vibe", "redirect_uris": [saved]}))
+        self.assertEqual(found(), ([saved], False, False, False))
 
     def test_broker_returns_to_the_app(self):
         state = {"sso": dict(sso.DEFAULTS, client_id="alpha", client_secret="test", instance_id="one", org_id="org",

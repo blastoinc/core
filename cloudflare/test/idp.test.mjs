@@ -12,6 +12,17 @@ const rbac = await import("data:text/javascript;base64," + Buffer.from(build("rb
 
 const origin = "https://core.test"
 const callback = app => "https://" + app.replace("_", "-") + ".test/auth/callback"
+const loopback = "http://127.0.0.1:*/auth/callback"
+const native = { // client ID: app, name and redirect URIs
+  "vibe-desktop": ["vibe", "Blasto Vibe Desktop", [loopback, "blasto-vibe://auth/callback"]],
+  "vibe-mobile": ["vibe", "Blasto Vibe Mobile", ["blasto-vibe://auth/callback"]],
+  "bots-desktop": ["bots", "Blasto Bots Desktop", [loopback, "blasto-bots://auth/callback"]],
+  "bots-mobile": ["bots", "Blasto Bots Mobile", ["blasto-bots://auth/callback"]],
+  "pulse-desktop": ["pulse", "Blasto Pulse Desktop", [loopback, "blasto-pulse://auth/callback"]],
+  "pulse-mobile": ["pulse", "Blasto Pulse Mobile", ["blasto-pulse://auth/callback"]],
+  "command-center-desktop": ["command_center", "Command Center Desktop", [loopback]],
+  "command-center-mobile": ["command_center", "Command Center Mobile", ["blasto-command-center://auth/callback"]],
+}
 const challenge = verifier => createHash("sha256").update(verifier).digest("base64url")
 const decode = part => JSON.parse(Buffer.from(part, "base64url"))
 const service = { Authorization: "Bearer admin" }
@@ -338,7 +349,7 @@ test("Clients keep their secret private and can come from the environment", asyn
   const { request, api, secrets } = await start(t, { SSO_APP_CLIENTS: JSON.stringify([
     { client_id: "bots", app: "bots", redirect_uris: [callback("bots")], client_secret: secret }]) })
   const { clients } = await api("admin/sso/clients")
-  assert.deepEqual(clients.map(client => client.client_id).sort(), ["admin", "bots", "command_center", "pulse", "vibe"])
+  assert.deepEqual(clients.filter(client => !client.builtin).map(client => client.client_id).sort(), ["admin", "bots", "command_center", "pulse", "vibe"])
   assert.ok(!JSON.stringify(clients).includes("secret_hash"))
   await api("admin/sso/clients/bots", undefined, "DELETE", 409)
   const kept = await api("admin/sso/clients", { client_id: "vibe", name: "Vibe" })
@@ -349,4 +360,55 @@ test("Clients keep their secret private and can come from the environment", asyn
     await api("admin/sso/clients", { client_id: "bad", app: "vibe", redirect_uris }, "POST", 400)
   await api("admin/sso/clients/vibe", undefined, "DELETE")
   await request("/introspect", { form: { client_id: "vibe", client_secret: rotated.client_secret, token: "x" }, status: 401 })
+})
+
+test("The Blasto desktop and mobile apps are built-in public clients", async t => {
+  const { request, api, authorize, login, owner } = await start(t), cookie = await login(owner)
+  const { clients } = await api("admin/sso/clients")
+  assert.deepEqual(Object.fromEntries(clients.filter(client => client.builtin).map(client => [client.client_id, client])),
+    Object.fromEntries(Object.entries(native).map(([client_id, [app, name, redirect_uris]]) => [client_id, { client_id, app, name,
+      redirect_uris, post_logout_redirect_uris: client_id.endsWith("-mobile") ? redirect_uris : [], backchannel_logout_uri: null,
+      public: true, has_secret: false, configured: false, builtin: true }])))
+  for (const [client_id, [app, , uris]] of Object.entries(native)) {
+    for (const redirect_uri of uris.flatMap(uri => uri === loopback ? ["1024", "65535"].map(port => uri.replace("*", port)) : uri)) {
+      const verifier = randomBytes(32).toString("base64url")
+      const { location } = await authorize(app, { cookie, verifier, extra: { client_id, redirect_uri } })
+      assert.equal(location.split("?")[0], redirect_uri)
+      const { body } = await request("/token", { form: { grant_type: "authorization_code", client_id, redirect_uri,
+        code_verifier: verifier, code: new URL(location).searchParams.get("code") } })
+      assert.equal(decode(body.access_token.split(".")[1]).app, app)
+      const plain = await authorize(app, { cookie, extra: { client_id, redirect_uri, code_challenge_method: "plain" } })
+      assert.equal(errorOf(plain.location), "invalid_request")
+    }
+    await authorize(app, { cookie, extra: { client_id, redirect_uri: "https://evil.test/auth/callback" }, status: 400 })
+    const refused = await request("/token", { form: { grant_type: "password", client_id, ...owner }, status: 400 })
+    assert.equal(refused.body.error, "unauthorized_client")
+    await api("admin/sso/clients/" + client_id, undefined, "DELETE", 409)
+  }
+})
+
+test("Configured and saved clients replace a built-in one with the same ID", async t => {
+  const configured = "https://configured.test/callback", saved = "https://saved.test/callback"
+  const client = { client_id: "vibe-desktop", app: "vibe", public: true, redirect_uris: [configured] }
+  const { api, authorize, login, owner } = await start(t, { SSO_APP_CLIENTS: JSON.stringify([client]) })
+  const cookie = await login(owner)
+  const open = (client_id, redirect_uri, status) => authorize("vibe", { cookie, extra: { client_id, redirect_uri }, status })
+  const found = async id => {
+    const { clients } = await api("admin/sso/clients")
+    const { redirect_uris, public: open, configured, builtin } = clients.find(item => item.client_id === id)
+    return [redirect_uris, open, configured, builtin]
+  }
+  assert.deepEqual(await found("vibe-desktop"), [[configured], true, true, false])
+  await open("vibe-desktop", configured)
+  await open("vibe-desktop", "blasto-vibe://auth/callback", 400)
+  await api("admin/sso/clients", { ...client, redirect_uris: [saved] })
+  assert.deepEqual(await found("vibe-desktop"), [[saved], true, true, false])
+  await open("vibe-desktop", saved)
+  await open("vibe-desktop", configured, 400)
+
+  // Nothing is copied from the built-in client, so a request without public still makes a confidential one.
+  assert.ok((await api("admin/sso/clients", { client_id: "vibe-mobile", app: "vibe", redirect_uris: [saved] })).client_secret)
+  assert.deepEqual(await found("vibe-mobile"), [[saved], false, false, false])
+  await api("admin/sso/clients/vibe-mobile", undefined, "DELETE")
+  assert.deepEqual(await found("vibe-mobile"), [native["vibe-mobile"][2], true, false, true])
 })

@@ -206,7 +206,8 @@ Use matching release tags with `BLASTO_TAG`. Configure Node services with the
 same public URL and send all Core mutations through its authenticated API.
 The bundled Admin service is separate from the trusted license issuer.
 Configure the companion services' own authentication settings according to
-their release documentation.
+their release documentation. Blasto desktop and mobile apps need no client
+registration, because Core has [built-in clients](SSO_BROKER.md#built-in-desktop-and-mobile-clients) for them.
 
 Enable optional infrastructure with
 `docker compose --profile postgres --profile minio up -d`. Configure clients
