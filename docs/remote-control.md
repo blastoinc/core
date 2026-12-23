@@ -2,9 +2,13 @@
 
 The Python dashboard and Cloudflare deployment expose the same authenticated API. Check `GET /api/capabilities` for version `2026-12-22`. The dashboard uses the signed owner session. Programmatic clients use an owner bearer token. Ordinary node tokens cannot administer the vault or control a display.
 
+## Gateway access
+
+Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-front-door). Core verifies attestations by default. Use the gateway address for remote commands, worker reports and session streams. The gateway signs fast-path streams and upgrades. Keep the session-specific view token and normal permissions. A `safety_blocked` response cannot be cleared by approving the action.
+
 ## Before storing credentials
 
-- Set a high-entropy `BLASTO_MASTER_KEY` in the server environment or Worker secrets. Both servers also accept `FOREMAN_SECRET_KEY`. Without either key, development stores derive a key from the local store path or Durable Object ID. Anyone who knows that identifier can derive the development key.
+- Set a high-entropy `BLASTO_MASTER_KEY` in the server environment or Worker secrets. Both servers also accept `CORE_SECRET_KEY`. Without either key, development stores derive a key from the local store path or Durable Object ID. Anyone who knows that identifier can derive the development key.
 - Set a separate high-entropy `BLASTO_WORKER_KEY` on the server and trusted display worker for encrypted credential delivery. Keep both keys out of command arguments, job configuration and source control.
 - Records are scoped to the owner username and workspace. A workspace defaults to the selected project, then to `default`. Keep the owner name, master key and workspace stable. Changing the name selects a different namespace and changing the key makes earlier records unreadable.
 - In Settings, add a login with the intended domain or configure 1Password. Choose Connect Server for a Connect URL and token. Python can run a locally installed `op` with the service account token in its environment. On Cloudflare, set `ONEPASSWORD_ADAPTER_URL` or supply a trusted adapter URL in Settings. The adapter must accept the service account bearer token and implement the Connect vault, item list and item detail GET routes under `/v1/vaults`. Use HTTPS. The offline `mock` mode accepts fixture arrays named `vaults` and `items`.
@@ -12,7 +16,7 @@ The Python dashboard and Cloudflare deployment expose the same authenticated API
 
 ## Connect a display
 
-Install the optional display dependencies on a trusted worker with a local graphical session for desktop use. The command needs the owner bearer token in `FOREMAN_API_TOKEN`. It grants administrative access, so use a machine you trust with that access.
+Install the optional display dependencies on a trusted worker with a local graphical session for desktop use. The command needs the owner bearer token in `CORE_API_TOKEN`. It grants administrative access, so use a machine you trust with that access.
 
 ```sh
 python3 -m pip install '.[remote]'

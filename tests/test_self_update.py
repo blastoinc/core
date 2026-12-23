@@ -18,8 +18,8 @@ from test_runner import agent
 from test_sources import ServerTestCase
 from test_ui import serve
 
-from agent_foreman import __version__, auth, cli, updater
-from agent_foreman.ui import HTML, server
+from blasto_node import __version__, auth, cli, updater
+from blasto_node.ui import HTML, server
 
 SECRET = "offline-secret"
 CLOUDFLARE = Path(__file__).parents[1] / "cloudflare/src"
@@ -28,7 +28,7 @@ CLOUDFLARE = Path(__file__).parents[1] / "cloudflare/src"
 class SelfUpdateTests(ServerTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN="offline-test", GITHUB_TOKEN=SECRET))
+        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="offline-test", GITHUB_TOKEN=SECRET))
         self.enterContext(patch.object(updater, "API", self.url))
         self.enterContext(patch.object(updater, "repository", return_value="team/project"))
         # Nothing here may reach the real pip or git.
@@ -100,7 +100,7 @@ class SelfUpdateTests(ServerTestCase):
         self.install.assert_called_once()
 
     def test_signed_out_dashboard_cannot_update(self):
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN=""))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN=""))
         self.rejected(401, "update/check", token="")
         self.rejected(401, "update", {}, token="")
         self.install.assert_not_called()
@@ -117,7 +117,7 @@ class InstallTests(ServerTestCase):
         super().setUp()
         self.enterContext(patch.object(updater, "ROOT", self.tmp))
         self.enterContext(patch.object(updater, "repository", return_value="team/project"))
-        self.command = self.enterContext(patch("agent_foreman.updater.subprocess.run"))
+        self.command = self.enterContext(patch("blasto_node.updater.subprocess.run"))
         self.command.return_value = SimpleNamespace(stdout="999.0.0\n")
         self.marker = self.tmp / "update-state/updated"
         self.installed = MagicMock()
@@ -168,11 +168,11 @@ class RestartTests(ServerTestCase):
         self.assertEqual(httpd.fileno(), -1)  # the port is free for the new process
 
     def test_restart_keeps_arguments(self):
-        with patch("agent_foreman.updater.os.execv") as execv, \
-                patch.object(sys, "orig_argv", ["python", "-m", "agent_foreman", "ui", "--port", "9"]):
+        with patch("blasto_node.updater.os.execv") as execv, \
+                patch.object(sys, "orig_argv", ["python", "-m", "blasto_node", "ui", "--port", "9"]):
             updater.restart()
         execv.assert_called_once_with(
-            sys.executable, [sys.executable, "-m", "agent_foreman", "ui", "--port", "9"])
+            sys.executable, [sys.executable, "-m", "blasto_node", "ui", "--port", "9"])
 
 
 class VersionTests(unittest.TestCase):

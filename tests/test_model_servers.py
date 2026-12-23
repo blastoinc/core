@@ -9,11 +9,11 @@ from unittest.mock import patch
 
 from test_runner import RepoTestCase
 
-from agent_foreman.cli import build_parser
-from agent_foreman.fleet import Conflict, Denied, Fleet, ModelServer, Worker
-from agent_foreman.model_servers import probe_backend
+from blasto_node.cli import build_parser
+from blasto_node.fleet import Conflict, Denied, Fleet, ModelServer, Worker
+from blasto_node.model_servers import probe_backend
 
-PLANE = "https://foreman.example.org"
+PLANE = "https://core.example.org"
 SERVER = dict(role="model_server", endpoint_url="http://backend:11434", backend="ollama",
               models=["coder"], labels=["gpu"], max_concurrency=2, active_requests=1)
 
@@ -25,7 +25,7 @@ def response(data):
 class ModelServerTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="admin", FOREMAN_PROVIDERS="",
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="admin", FOREMAN_PROVIDERS="",
                                      CLOUDFLARE_ACCOUNT_ID="", CLOUDFLARE_API_TOKEN=""))
         self.fleet = Fleet(self.tmp / "state")
 
@@ -76,7 +76,7 @@ class ModelServerTests(RepoTestCase):
         with self.assertRaises(Conflict):
             self.api("nodes/model-server", external)
         self.register("local", **SERVER)
-        with patch("agent_foreman.fleet.time.time", return_value=time.time() + 300):
+        with patch("blasto_node.fleet.time.time", return_value=time.time() + 300):
             remote, local = self.api("nodes")["nodes"]
             self.assertEqual((remote["status"], local["status"]), ("online", "offline"))
         self.api("nodes/remote/revoke", {})
@@ -114,7 +114,7 @@ class ModelServerTests(RepoTestCase):
         self.api("nodes/model-route", {"model": "coder"}, token)  # older client
         now = time.time()
         for elapsed, available in [(590, False), (700, True)]:
-            with patch("agent_foreman.fleet.time.time", return_value=now + elapsed):
+            with patch("blasto_node.fleet.time.time", return_value=now + elapsed):
                 self.api("nodes/worker/heartbeat", {}, token)
                 route = self.api("nodes/model-route", {"model": "coder"}, token)
                 self.assertEqual(bool(route["server"]), available)
@@ -190,7 +190,7 @@ class ModelServerTests(RepoTestCase):
         self.assertTrue(self.api("config")["workers_ai_connected"])
         self.assertNotIn(token, (self.tmp / "state" / "fleet.json").read_text())
         model = "@cf/custom"
-        with patch("agent_foreman.fleet.request_json", return_value={"choices": [{"message": {"content": "Report"}}]}) as send:
+        with patch("blasto_node.fleet.request_json", return_value={"choices": [{"message": {"content": "Report"}}]}) as send:
             self.execute("workers_ai", model)
         url, key, payload = send.call_args.args
         self.assertEqual(url, "https://api.cloudflare.com/client/v4/accounts/demo/ai/v1/chat/completions")
@@ -209,7 +209,7 @@ class ModelServerTests(RepoTestCase):
         payload = {"model": "@cf/test", "messages": [{"role": "user", "content": "prompt"}]}
         worker = self.register("cpu", providers=["workers_ai"])
         server = self.register("gpu", **SERVER)
-        with patch("agent_foreman.fleet.request_json") as send:
+        with patch("blasto_node.fleet.request_json") as send:
             with self.assertRaises(Denied):
                 self.api("workers-ai/status", token=worker)
             for denied in (server, self.register("other", providers=["codex"])):

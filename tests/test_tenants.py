@@ -3,13 +3,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_foreman.fleet import Denied, Fleet
+from blasto_node.fleet import Denied, Fleet
 
 
 class TenantTests(unittest.TestCase):
     def setUp(self):
         self.root = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="test"))
 
     def api(self, path, data=None, user="", method=None, auth="Bearer test"):
         return Fleet(self.root).handle(method or ("GET" if data is None else "POST"),
@@ -23,7 +23,7 @@ class TenantTests(unittest.TestCase):
             self.assertIs(info["capabilities"][key], True)
         with self.assertRaises(Denied):
             self.api("tenants/me", user="alice", auth="")
-        with patch.dict(os.environ, FOREMAN_API_TOKEN="", GITHUB_CLIENT_ID=""):
+        with patch.dict(os.environ, CORE_API_TOKEN="", GITHUB_CLIENT_ID=""):
             me = self.api("tenants/me", auth="")
             self.assertEqual(me["claims"]["sub"], "owner")
             self.assertEqual(me["capabilities"], info["capabilities"])

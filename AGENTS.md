@@ -7,7 +7,7 @@ Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applie
 1. **Read `spec/service.json` before any change.**
 2. **Keep contracts backward compatible.** Preserve every `provides`/`consumes` entry. Add only optional or additive fields with sensible defaults. Never remove or break an endpoint or response shape: un-updated Flutter apps must keep working.
 3. **Update the spec in the same PR** as any API, contract, capability, storage-rule or invariant change, then validate it (below). Endpoints noted `Planned:` do not exist yet; update the note when you ship one.
-4. **Keep mobile in sync.** When features or APIs change, `blastoinc/vibe-app` and `blastoinc/bots-app` must match `blastoinc/vibe` and `blastoinc/bots`.
+4. **Keep mobile in sync.** When features or APIs change, `blastoinc/vibe-mobile` and `blastoinc/bots-mobile` must match `blastoinc/vibe` and `blastoinc/bots`.
 5. **Brand as Blasto:** Blasto, Blasto Core, Blasto Vibe, Blasto Bots, Blasto Inc, `blastoinc`, `blasto.dev`. Never personal GitHub handles or legacy foreman branding in user-facing surfaces, UIs, docs, specs or agent guides. Existing code identifiers (`agent_foreman`, `agent-foreman`, `FOREMAN_*`) are compatibility surface: do not rename them unasked.
 6. **Standing rules:**
    - Write clean, minimal code; no bloat or unrequested refactoring.
@@ -71,6 +71,22 @@ Read [Self-hosting](docs/self-hosting.md) before changing packaging, worker
 pairing, or licensing. Keep Ed25519 verification, Admin check-ins, suspension
 and recovery consistent across runtimes. Never grant access based on deployment
 mode. Keep signing keys outside Core and worker credentials out of task processes.
+
+## Compiled-only distribution
+
+Ship only compiled or minified production output in customer packages and images. Never include Blasto source, source maps, tests or specs.
+
+- Build Python images in stages. Compile into `/opt/blasto`, delete the `.py`, `.pyi` and `.pyx` files, and copy only `/opt/blasto/` into the runtime stage.
+- Keep `"minify": true` and `"upload_source_maps": false` in every `wrangler.jsonc` and `--minify` in every deploy script.
+- Keep `scripts/verify_compiled_distribution.mjs` passing in CI. It covers every tracked Dockerfile and Wrangler configuration.
+
+## Scheduled tasks
+
+Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
+
+## Core safety
+
+Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
 
 ## Trust & Guardrails
 

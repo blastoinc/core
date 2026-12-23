@@ -6,12 +6,12 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import test_fleet
-from agent_foreman import worker_updates as updates
+from blasto_node import worker_updates as updates
 from test_runner import RepoTestCase, agent
 from test_ui import serve
-from agent_foreman.ui import server
-from agent_foreman.fleet import Worker
-from agent_foreman.cli import build_parser
+from blasto_node.ui import server
+from blasto_node.fleet import Worker
+from blasto_node.cli import build_parser
 
 
 class UpdateTests(unittest.TestCase):
@@ -107,7 +107,7 @@ class UpdateTests(unittest.TestCase):
 class UpdateHTTPTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        env = patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test")
+        env = patch.dict(os.environ, CORE_API_TOKEN="offline-test")
         env.start()
         self.addCleanup(env.stop)
         self.url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))

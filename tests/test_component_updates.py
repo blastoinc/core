@@ -3,7 +3,7 @@ import tempfile
 import threading
 import unittest
 
-from agent_foreman.component_updates import API, ORDER, Busy, ComponentUpdates
+from blasto_node.component_updates import API, ORDER, Busy, ComponentUpdates
 
 
 def migration(**changes):
@@ -143,13 +143,13 @@ class ComponentTests(unittest.TestCase):
         import json
         from pathlib import Path
         from unittest.mock import Mock, patch
-        from agent_foreman.ui import server
+        from blasto_node.ui import server
 
         runner = Mock()
         runner.license.status.return_value = {"valid": True}
         runner.state.root = Path(self.root)
-        self.enterContext(patch.dict("os.environ", FOREMAN_API_TOKEN="test", BLASTO_UPDATE_ADAPTERS="{}"))
-        with patch("agent_foreman.ui.ThreadingHTTPServer") as http:
+        self.enterContext(patch.dict("os.environ", CORE_API_TOKEN="test", BLASTO_UPDATE_ADAPTERS="{}"))
+        with patch("blasto_node.ui.ThreadingHTTPServer") as http:
             server(runner)
             handler = http.call_args.args[1]
 

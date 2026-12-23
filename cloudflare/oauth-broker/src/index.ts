@@ -1,6 +1,6 @@
 import { t } from "../../src/i18n"
 import { resolveLanguage } from "../../src/languages"
-import catalog from "../../../agent_foreman/catalog.json"
+import catalog from "../../../blasto_node/catalog.json"
 
 const providers = catalog.filter((p) => p.oauth)
 const meta = { api_version: "2026-12-22", capabilities: ["S256"] }

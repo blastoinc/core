@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-foreman"
+name = "blasto-node"
 version = "0.2.4"
 description = "Route coding tasks across agent CLIs and collect reviewable patches"
 readme = "README.md"
@@ -14,19 +14,21 @@ authors = [{ name = "Blasto Inc" }]
 dependencies = ["cryptography>=41"]
 
 [project.optional-dependencies]
+mysql = ["sqlalchemy>=2", "pymysql"]
 storage = ["boto3", "sqlalchemy>=2", "psycopg[binary]", "pymysql", "azure-storage-blob", "google-auth[requests]"]
 remote = ["playwright", "Pillow", "PyAutoGUI", "PyWinCtl"]
 
 [project.scripts]
-blasto-display = "agent_foreman.control_plane:remote_worker"
-blasto = "agent_foreman.cli:main"
-agent-foreman = "agent_foreman.cli:main"
+blasto-display = "blasto_node.control_plane:remote_worker"
+blasto = "blasto_node.cli:main"
+blasto-node = "blasto_node.cli:main"
+agent-foreman = "blasto_node.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_foreman*"]
+include = ["blasto_node*", "agent_foreman*"]
 
 [project.urls]
 Repository = "https://github.com/blastoinc/core"
 
 [tool.setuptools.package-data]
-agent_foreman = ["catalog.json", "trust.json", "toolchains.json", "locales/*.json"]
+blasto_node = ["catalog.json", "trust.json", "toolchains.json", "locales/*.json"]

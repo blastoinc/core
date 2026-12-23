@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 8,
+  "revision": 14,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -42,7 +42,8 @@
         "Worker local disk and memory are scratch only and may vanish at any time.",
         "Jobs, reviews, users and other state that must survive a restart live in a durable backend.",
         "Artifacts that must outlive a worker go to a blob backend.",
-        "Durable and blob backends are selected independently."
+        "Durable and blob backends are selected independently.",
+        "Setup offers hyperdrive_mysql (recommended) and d1. Other backends stay supported. See spec/database.blasto.json."
       ]
     },
     "auth": {
@@ -66,6 +67,7 @@
         "Trust approvals and leases are bound to authenticated principals and may only narrow their permissions.",
         "API routes require authentication unless declared auth none.",
         "Worker tokens are limited to worker routes, stored hashed and revocable.",
+        "Issue blasto_core and blasto_core_mfa cookies. Accept existing foreman and foreman_mfa cookies and both X-Blasto-MFA and X-Foreman-MFA headers.",
         "Cookie-authenticated writes require a same-origin request or explicit loopback CORS in local mode.",
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
@@ -79,10 +81,11 @@
       "origin"
     ],
     "client_parity": {
-      "counterpart_repo": "blastoinc/vibe-app",
+      "counterpart_repo": "blastoinc/vibe-mobile",
       "rules": [
-        "Flutter apps blastoinc/vibe-app and blastoinc/bots-app stay in sync with blastoinc/vibe and blastoinc/bots.",
-        "Un-updated mobile apps keep working against newer Core versions."
+        "Flutter apps blastoinc/vibe-mobile and blastoinc/bots-mobile stay in sync with blastoinc/vibe and blastoinc/bots.",
+        "Un-updated mobile apps keep working against newer Core versions.",
+        "Walkthrough clients and system context source_service accept bots-mobile and vibe-mobile alongside the legacy IDs bots-app and vibe-app."
       ]
     }
   },
@@ -91,6 +94,16 @@
       "id": "commercial-license",
       "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
       "severity": "must"
+    },
+    {
+      "id": "compiled-only-distribution",
+      "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
+      "severity": "must"
+    },
+    {
+      "id": "core-safety",
+      "severity": "must",
+      "rule": "Route every Blasto Core deployment through core-safety. Both runtimes enforce Ed25519 attestations by default before dispatch, including fast paths. Reject requests without a configured public key. Only local development and tests may explicitly disable verification per spec/core-safety.blasto.json. Preserve Core authorization. Distinguish Core 403 safety_attestation_required from gateway 403 safety_blocked."
     },
     {
       "id": "trust-guardrails",
@@ -171,6 +184,11 @@
       "id": "sso-identity-isolation",
       "severity": "must",
       "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts or move user data. Local RBAC and MFA still apply."
+    },
+    {
+      "id": "scheduled-task-admission",
+      "severity": "must",
+      "rule": "Core owns schedules and run history per spec/schedules.blasto.json. Require authenticated ownership or explicit project access and matching RBAC. Advance a due deadline atomically with ordinary task submission under the saved owner and project. Add schedule_id, schedule_run_id and source_context to scheduled jobs."
     }
   ],
   "provides": [
@@ -266,7 +284,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
         },
         {
           "method": "GET",
@@ -1057,7 +1075,9 @@
       "capabilities": [
         "independent_durable_backends",
         "independent_blob_backends",
-        "storage_health"
+        "storage_health",
+        "database_options",
+        "recommended_database"
       ],
       "envelope": {
         "success_fields": [
@@ -1082,7 +1102,19 @@
           "method": "GET",
           "path": "/api/storage/config",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Owner only. Returns the active config and storage policy."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/storage/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Tests and saves a complete config. See spec/database.blasto.json for the standard database choices."
+        },
+        {
+          "method": "POST",
+          "path": "/api/storage/test",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Tests a config without saving it."
         },
         {
           "method": "GET",
@@ -1455,7 +1487,7 @@
           "method": "GET",
           "path": "/api/setup/walkthrough",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns setup steps, storage backend and saved progress."
+          "notes": "Implemented. Owner only. Returns setup steps, storage backend, saved progress, the active database, database_options and recommended_database."
         },
         {
           "method": "POST",
@@ -1582,6 +1614,12 @@
         "min_supported_version": "v1"
       },
       "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/capabilities",
+          "auth": "none",
+          "notes": "Public trust_guardrails discovery uses the signed core-safety fast path. Clients need no new credentials."
+        },
         {
           "method": "POST",
           "path": "/api/trust/evaluate",
@@ -1731,6 +1769,88 @@
           "path": "/api/trust/breakers/{id}/reset",
           "auth": "bearer_or_session",
           "notes": "reason -> rule. Resume explicitly after closing."
+        }
+      ]
+    },
+    {
+      "id": "core.schedules.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "schedules",
+        "schedules_api_version"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules",
+          "auth": "bearer_or_session",
+          "notes": "Filter schedules by project, source_kind, bot_id, conversation_id, vibe_project_id and status. Returns schedules."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules",
+          "auth": "bearer_or_session",
+          "notes": "Input -> 201 schedule. Core derives ownership."
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Returns schedule."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Replace supplied name, task, source or trigger. Project and owner are fixed. Returns schedule."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Remove schedule and its history. Returns deleted true and id."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/pause",
+          "auth": "bearer_or_session",
+          "notes": "Clear the next deadline. Returns schedule."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/resume",
+          "auth": "bearer_or_session",
+          "notes": "Compute the next deadline from resume time. Returns schedule."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/run",
+          "auth": "bearer_or_session",
+          "notes": "Submit once, including while paused, without changing the next deadline. Returns schedule and run."
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules/{id}/runs",
+          "auth": "bearer_or_session",
+          "notes": "Returns runs, newest first, up to the latest 100 attempts."
         }
       ]
     }

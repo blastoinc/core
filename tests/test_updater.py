@@ -8,7 +8,7 @@ class UpdateTests(ServerTestCase):
         self.pages["/repos/team/project/commits/main"] = '{"sha":"abcdef"}'
         self.pages["/repos/team/project/contents/pyproject.toml"] = '[project]\nversion="1.0.0"'
         args = ["update", "--repo", "team/project"]
-        with patch("agent_foreman.updater.API", self.url), patch("subprocess.run") as run:
+        with patch("blasto_node.updater.API", self.url), patch("subprocess.run") as run:
             self.assertIn("1.0.0", self.cli(*args, "--check")[1])
             self.assertIn("pip install", self.cli(*args, "--dry-run")[1])
             run.assert_not_called()

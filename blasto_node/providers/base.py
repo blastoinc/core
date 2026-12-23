@@ -1,0 +1,230 @@
+"""Provider interface and the shared subprocess runner."""
+
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from abc import ABC, abstractmethod
+from copy import copy
+from pathlib import Path
+from typing import ClassVar
+
+from ..connections import make_redactor
+from ..environment import CREDENTIAL_NAMES
+from ..events import current_sink, parse_line
+from ..redaction import scrub
+from ..models import ProviderConfig, ProviderResult
+
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
+
+_QUOTA = re.compile(
+    r"insufficient[_ ]quota|quota[ _](?:has been )?(?:exceeded|exhausted|reached)"
+    r"|exceeded your (?:current |monthly )?quota|usage[ _]limit"
+    r"|(?:hit|reached) your (?:[\w-]+ )?limit|(?:hour|daily|weekly|session) limit reached"
+    r"|credit balance is too low|out of credits",
+    re.IGNORECASE,
+)
+_RATE = re.compile(
+    r"rate[ _-]?limit|too many requests|(?:http|status|code|error)[^a-z]{0,8}\b429\b",
+    re.IGNORECASE,
+)
+# Agents echo their whole session, so only the end of a failed run is evidence.
+_TAIL_CHARS = 2000
+
+
+def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
+    """Return (quota_exceeded, rate_limited) for the output of a failed run."""
+    text = f"{stdout[-_TAIL_CHARS:]}\n{stderr[-_TAIL_CHARS:]}"
+    quota = bool(_QUOTA.search(text))
+    return quota, not quota and bool(_RATE.search(text))
+
+
+def execution_env(env, control_token_env=None):
+    """Never forward vault, browser-session or control-plane credentials to a child."""
+    private = {
+        "BLASTO_UPDATE_ADAPTERS", "BLASTO_ALERT_HOOK",
+        "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
+        *CREDENTIAL_NAMES, control_token_env, "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET", "HYPERDRIVE_URL", "MYSQL_URL", "CF_API_TOKEN",
+    }
+    return {k: v for k, v in env.items() if k not in private and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
+
+
+def credential_values(env):
+    return {v for k, v in env.items() if k.endswith(("_KEY", "_TOKEN", "_PASSWORD", "_SECRET"))}
+
+
+class TaskSecrets:
+    """A single task's credentials, never part of its persisted task or provider config."""
+
+    lease_id = None
+    isolated = False
+
+    def __init__(self, env, prompt_snippet="", known=()):
+        self.env = dict(env)
+        if token := self.env.get("GITHUB_TOKEN"):
+            self.env["GH_TOKEN"] = token  # gh prefers this alias over GITHUB_TOKEN
+        self.prompt_snippet = prompt_snippet
+        from ..connections import NON_SECRET_FIELDS
+        sensitive = {v for k, v in self.env.items() if k not in NON_SECRET_FIELDS}
+        self.values = set(known) | sensitive | credential_values(os.environ)
+        # A PEM file or pretty-printed JSON may arrive over multiple stdout events.
+        self.values |= {line for v in self.values if "\n" in v for line in v.splitlines()}
+        clean = make_redactor(self.values, keys=False)
+        self.clean = lambda value: scrub(clean(value))
+
+
+class CodingProvider(ABC):
+    """Runs one coding agent CLI. Subclasses usually only define build_command()."""
+
+    control_token_env = "BLASTO_NODE_TOKEN"
+    api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
+    option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
+    secrets: TaskSecrets | None = None
+
+    def __init__(self, config: ProviderConfig) -> None:
+        self.config = config
+        if self.option_names is not None and (
+            unknown := config.options.keys() - self.option_names - {"tier_models"}  # read by the router
+        ):
+            raise ValueError(
+                f"provider {config.name}: unknown options: {', '.join(sorted(unknown))}"
+            )
+
+    @abstractmethod
+    def build_command(self, prompt: str) -> list[str]:
+        """Return the argv that runs prompt in the current directory."""
+
+    def with_secrets(self, secrets: TaskSecrets):
+        """Keep concurrent leases isolated even when they use the same provider."""
+        provider = copy(self)
+        provider.secrets = secrets
+        return provider
+
+    def build_env(self) -> dict[str, str]:
+        config = self.config
+        explicit = {**config.env, **(self.secrets.env if self.secrets else {})}
+        inherited = os.environ
+        if self.secrets and self.secrets.isolated:
+            from ..workspaces import sanitize_env
+
+            inherited = sanitize_env(os.environ)
+            explicit = self.secrets.env
+        env = {**inherited, **explicit}
+        # CLIs disagree on proxy variable case, so export both. Explicit config wins.
+        sources = [explicit, inherited] if config.proxy_passthrough else [explicit]
+        for name in PROXY_VARS:
+            keys = (name, name.lower())
+            value = next((src[k] for src in sources for k in keys if k in src), None)
+            for key in keys:
+                env.pop(key, None)
+                if value is not None:
+                    env[key] = value
+
+        if config.included_only:
+            for key in self.api_key_vars:
+                env.pop(key, None)
+        return execution_env(env, self.control_token_env)
+
+    def check_available(self) -> bool:
+        return shutil.which(self.build_command("")[0], path=self.build_env().get("PATH")) is not None
+
+    def run_task(self, kind, prompt, cwd, **kwargs):
+        return self.run(prompt, cwd, **kwargs)
+
+    classify_failure = staticmethod(classify_failure)
+
+    def run(
+        self,
+        prompt: str,
+        cwd: str | Path,
+        timeout: float | None = None,
+        cancel: threading.Event | None = None,
+        event_sink=None,
+    ) -> ProviderResult:
+        env = self.build_env()
+        if self.secrets and self.secrets.isolated:
+            with tempfile.TemporaryDirectory() as home:
+                env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config",
+                           XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+                return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+        return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+
+    def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
+        start = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                self.build_command(prompt),
+                cwd=cwd,
+                env={**env, "PWD": str(cwd)},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,  # lets us kill the agent's children too
+            )
+        except OSError as exc:
+            return ProviderResult(ok=False, error=f"could not start: {exc}")
+
+        emit = event_sink or current_sink.get()
+        output = {"stdout": [], "stderr": []}
+
+        secrets = self.secrets or TaskSecrets({}, known=credential_values(self.config.env))
+
+        def drain(channel):
+            with getattr(proc, channel) as pipe:
+                for line in pipe:
+                    line = secrets.clean(line)
+                    output[channel].append(line)
+                    if emit:
+                        text = line.rstrip("\n")
+                        if channel == "stdout" and self.config.options.get("stream_json"):
+                            for event in parse_line(text):
+                                emit(*event)
+                        else:
+                            emit(channel, text)
+
+        readers = [threading.Thread(target=drain, args=(key,)) for key in output]
+        for reader in readers:
+            reader.start()
+        error = None
+        while proc.poll() is None or any(r.is_alive() for r in readers):
+            if cancel is not None and cancel.is_set():
+                error = "cancelled"
+            elif timeout is not None and time.monotonic() - start >= timeout:
+                error = f"timed out after {timeout:g}s"
+            if error:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                for reader in readers:
+                    reader.join()
+                break
+            for reader in readers:
+                reader.join(0.05)
+            if proc.poll() is None and not any(r.is_alive() for r in readers):
+                time.sleep(0.01)
+        stdout, stderr = ("".join(lines) for lines in output.values())
+
+        ok = error is None and proc.returncode == 0
+        quota, rate = (False, False) if ok else self.classify_failure(stdout, stderr)
+        if not ok and error is None:
+            detail = (stderr.strip() or stdout.strip())[-500:]
+            error = f"exit code {proc.returncode}" + (f": {detail}" if detail else "")
+        return ProviderResult(
+            ok=ok,
+            exit_code=proc.returncode,
+            stdout=stdout,
+            stderr=stderr,
+            quota_exceeded=quota,
+            rate_limited=rate,
+            duration_s=round(time.monotonic() - start, 3),
+            error=error,
+        )

@@ -13,11 +13,11 @@ from pathlib import Path
 
 from test_runner import EXAMPLES, RepoTestCase, agent
 
-from agent_foreman.cli import main
-from agent_foreman.daemon import Daemon
-from agent_foreman.models import ProviderResult, QueueConfig, load_config, load_tasks
-from agent_foreman.providers import CodingProvider, ProviderRegistry
-from agent_foreman.runner import QueueRunner
+from blasto_node.cli import main
+from blasto_node.daemon import Daemon
+from blasto_node.models import ProviderResult, QueueConfig, load_config, load_tasks
+from blasto_node.providers import CodingProvider, ProviderRegistry
+from blasto_node.runner import QueueRunner
 
 ROOT = Path(__file__).parent.parent
 WAIT_S = 20  # upper bound for anything a test waits for
@@ -27,7 +27,7 @@ class DaemonTestCase(RepoTestCase):
     def setUp(self):
         super().setUp()
         self.source = self.tmp / "tasks.json"
-        self.state = self.repo / ".agent-foreman"
+        self.state = self.repo / ".blasto-node"
         self.log = self.tmp / "daemon.log"
         self.calls = []  # (task prompt, commit) of every attempt
 
@@ -98,7 +98,7 @@ class DaemonTestCase(RepoTestCase):
         return records
 
     def archives(self):
-        return sorted(self.repo.glob(".agent-foreman-archive-*"))
+        return sorted(self.repo.glob(".blasto-node-archive-*"))
 
     def prompts(self):
         return [prompt for prompt, _ in self.calls]
@@ -368,7 +368,7 @@ class RolloverTests(DaemonTestCase):
 
         self.run_until(self.daemon(behave, pid_file=pid_file), finished)
         [archive] = self.archives()
-        self.assertRegex(archive.name, r"^\.agent-foreman-archive-\d{8}T\d+Z$")
+        self.assertRegex(archive.name, r"^\.blasto-node-archive-\d{8}T\d+Z$")
         self.assertEqual(self.status(archive), {"T1": "review", "bad": "blocked"})
         self.assertTrue((archive / "jobs/T1/change.patch").exists())
         self.assertIn("T3: review", self.log.read_text())  # the live log was not archived
@@ -473,8 +473,8 @@ class StopTests(DaemonTestCase):
             with self.subTest(signum):
                 proc = subprocess.Popen(
                     [sys.executable, "-c",
-                     "from unittest.mock import patch; from agent_foreman.cli import main\n"
-                     "with patch('agent_foreman.licensing.LicenseManager.status', return_value={'valid': True}):\n"
+                     "from unittest.mock import patch; from blasto_node.cli import main\n"
+                     "with patch('blasto_node.licensing.LicenseManager.status', return_value={'valid': True}):\n"
                      "    raise SystemExit(main())",
                      *command, "--execute", "-c", str(config),
                      "-t", str(self.source), "--pid-file", str(pid_file)],

@@ -9,14 +9,14 @@ from unittest.mock import patch
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import Daemon, Task
-from agent_foreman.cli import build_parser
-from agent_foreman.connections import SecretStore
-from agent_foreman.control_plane import ControlPlane
-from agent_foreman.events import current_sink, recent
-from agent_foreman.fleet import Worker, request_json
-from agent_foreman.providers.base import TaskSecrets
-from agent_foreman.ui import server
+from blasto_node import Daemon, Task
+from blasto_node.cli import build_parser
+from blasto_node.connections import SecretStore
+from blasto_node.control_plane import ControlPlane
+from blasto_node.events import current_sink, recent
+from blasto_node.fleet import Worker, request_json
+from blasto_node.providers.base import TaskSecrets
+from blasto_node.ui import server
 
 
 class WorkerSecretsTests(RepoTestCase):
@@ -105,7 +105,7 @@ assert os.environ["DEPLOY_VALUE"] == "private-" + sys.argv[1].splitlines()[0]
         Daemon(runner, "tasks.json")._archive()
         self.assertEqual(SecretStore(root).resolve(), {"DEPLOY_VALUE": "machine-value"})
         self.assertTrue((root / "fleet.json").exists())
-        [archive] = self.repo.glob(".agent-foreman-archive-*")
+        [archive] = self.repo.glob(".blasto-node-archive-*")
         self.assertFalse((archive / "secrets.json").exists())
 
     def test_http_provider_can_claim_only_after_vault_key_is_available(self):
@@ -132,7 +132,7 @@ assert os.environ["DEPLOY_VALUE"] == "private-" + sys.argv[1].splitlines()[0]
         admin("connections", {"provider": "openrouter", "account_label": "Dev", "env": {"OPENROUTER_API_KEY": key}})
         task = worker.api("nodes/node/claim", {})["task"]
         self.assertNotIn(key, json.dumps(task))
-        with patch("agent_foreman.providers.http.urllib.request.urlopen") as chat:
+        with patch("blasto_node.providers.http.urllib.request.urlopen") as chat:
             response = chat.return_value.__enter__.return_value
             response.read.return_value = json.dumps({"choices": [{"message": {"content": '{"files":{}}'}}]})
             worker.licensed_until = float("inf")  # Direct execution skips the Core heartbeat.

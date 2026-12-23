@@ -2,11 +2,12 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { fileURLToPath } from "node:url"
+import { alias } from "./fixtures/sql.mjs"
 
 const bundle = buildSync({
   stdin: { resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
     contents: 'export * from "./vcs"; export { Fleet } from "./fleet"' },
-  bundle: true, write: false, format: "esm",
+  bundle: true, write: false, format: "esm", alias,
 })
 const { repository, execute, providers, products, Fleet } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))
@@ -133,7 +134,7 @@ test("dashboard filters by provider and requires confirmation before merging", a
   const controls = path => readFileSync(new URL(path, import.meta.url), "utf8")
     .split("function sourceControl(){")[1].split("\nsourceControl()")[0]
   const script = controls("../src/ui.ts")
-  assert.equal(script, controls("../../agent_foreman/ui.py"))
+  assert.equal(script, controls("../../blasto_node/ui.py"))
   const elements = new Map(), calls = []
   const element = id => {
     if (!elements.has(id)) elements.set(id, { value: "", replaceChildren() {}, setAttribute() {} })
@@ -145,7 +146,7 @@ test("dashboard filters by provider and requires confirmation before merging", a
     confirm: () => confirmed,
     t: ((messages) => (key, vars = {}) =>
       (messages[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name]))(
-      JSON.parse(readFileSync(new URL("../../agent_foreman/locales/en.json", import.meta.url), "utf8"))),
+      JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url), "utf8"))),
     api: async (path, body) => {
       calls.push({ path, body })
       if (path.startsWith("vcs/prs?")) return [{ number: 7, title: "Change", head: { sha: "abc" } }]

@@ -6,8 +6,8 @@ import test_fleet
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import __version__, help_docs
-from agent_foreman.ui import server
+from blasto_node import __version__, help_docs
+from blasto_node.ui import server
 
 
 class HelpTests(RepoTestCase):
@@ -16,7 +16,7 @@ class HelpTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         self.url = serve(self, server(self.local, port=0))
 
@@ -41,7 +41,7 @@ class HelpTests(RepoTestCase):
         for messages in ([], [question] * 25, [dict(question, content=" ")], [dict(question, content="x" * 4001)],
                          [dict(question, role="assistant")], [dict(question, role="system")]):
             self.rejected(400, "help/ask", {"messages": messages})
-        with patch("agent_foreman.help_docs.complete", side_effect=OSError("sensitive")):
+        with patch("blasto_node.help_docs.complete", side_effect=OSError("sensitive")):
             result = self.api("help/ask", {"language": "es", "messages": [question]})
         self.assertFalse(result["ai_configured"])
         self.assertEqual(result["citations"][0]["id"], "vault")

@@ -3,7 +3,7 @@
   "supported_languages": ["en", "es"],
   "default_language": "en",
   "intl_locales": { "en": "en-US", "es": "es-ES" },
-  "catalogs": "agent_foreman/locales/{language}.json",
+  "catalogs": "blasto_node/locales/{language}.json",
   "invariants": [
     "Bundle matching help article IDs with translated titles, summaries, categories, bodies and assistant fallback copy. Resolve saved language before the help request language and Accept-Language.",
     "Localize every user-facing string in both languages. No hardcoded UI copy.",

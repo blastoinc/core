@@ -8,12 +8,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from agent_foreman.fleet import Fleet, Denied
-from agent_foreman.health import evaluate_fleet_health, heartbeat
-from agent_foreman.presets import ui_json
-from agent_foreman.state_sync import save_checkpoint, latest_checkpoint
-from agent_foreman.storage import Storage, validate_config
-from agent_foreman.storage_policy import WORKER_STORAGE_RULES, classify_storage_target, check_worker_storage_policy
+from blasto_node.fleet import Fleet, Denied
+from blasto_node.health import evaluate_fleet_health, heartbeat
+from blasto_node.presets import ui_json
+from blasto_node.state_sync import save_checkpoint, latest_checkpoint
+from blasto_node.storage import Storage, validate_config
+from blasto_node.storage_policy import WORKER_STORAGE_RULES, classify_storage_target, check_worker_storage_policy
 
 AZURE = dict(objects="azure_blob", account="example", container="backup", sas_token_env="SAS")
 GCS = dict(objects="gcs", bucket="backup", project_id="example", credential_env="TOKEN")
@@ -24,7 +24,7 @@ class ResilienceTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.fleet = Fleet(self.root)
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="admin-token"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="admin-token"))
 
     def api(self, path, body=None, token="admin-token", method=None):
         return self.fleet.handle(method or ("GET" if body is None else "POST"), "/api/" + path,
@@ -77,7 +77,7 @@ class ResilienceTests(unittest.TestCase):
         token = self.node("a")
         self.api("tasks/submit", dict(id="late", prompt="work"))
         lease = self.api("nodes/a/claim", {}, token)
-        with patch("agent_foreman.fleet.time.time", return_value=lease["lease_expires_at"] + 1):
+        with patch("blasto_node.fleet.time.time", return_value=lease["lease_expires_at"] + 1):
             result = self.api("nodes/a/heartbeat", dict(lease_ids=[lease["lease_id"]]), token)
         self.assertEqual(result["lease_ids"], [])
         self.assertEqual(self.fleet.peek()["recoveries"][-1]["scopes"], ["default:late"])
@@ -95,7 +95,7 @@ class ResilienceTests(unittest.TestCase):
 
     def test_timeout(self):
         self.node("a")
-        with patch("agent_foreman.fleet.time.time", return_value=10**10):
+        with patch("blasto_node.fleet.time.time", return_value=10**10):
             result = self.api("health/fleet")
             self.assertEqual(result["workers"][0]["health"], "offline")
             self.assertEqual(result["events"][0]["reason"], "offline")

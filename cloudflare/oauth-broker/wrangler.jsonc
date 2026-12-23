@@ -1,5 +1,7 @@
 {
   "name":"blasto-oauth-broker",
+  "upload_source_maps":false,
+  "minify":true,
   "main":"src/index.ts",
   "compatibility_date":"2026-01-01",
   "workers_dev":false,

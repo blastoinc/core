@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 
 const source = buildSync({ stdin: { contents: 'export * from "./src/email";export * from "./src/auth"', resolveDir: process.cwd() },
   bundle: true, format: "esm", write: false }).outputFiles[0].text
@@ -25,6 +26,16 @@ test("owner codes expire, are rate limited and single use, and reset signs out o
     false, false, undefined, false, notify, { BLASTO_INVITE_CODES: "TEST" })
   const request = new Request("https://core.example.org", { headers: { Cookie: result.headers.get("Set-Cookie") } })
   assert.ok(await signedIn(fleet.get("owner"), request))
+  const session = request.headers.get("Cookie").split(";")[0]
+  assert.match(session, /^blasto_core=/)
+  const legacy = session.replace("blasto_core=", "foreman=")
+  request.headers.set("Cookie", legacy)
+  assert.ok(await signedIn(fleet.get("owner"), request))
+  request.headers.set("Cookie", legacy + "; blasto_core=invalid")
+  assert.equal(await signedIn(fleet.get("owner"), request), false)
+  request.headers.set("Cookie", session)
+  const logout = await account(fleet, fleet.get("owner"), "/auth/logout", "POST", {}, true, true)
+  assert.deepEqual(logout.headers.getSetCookie().map(value => value.split("=")[0]), ["blasto_core", "foreman"])
   assert.deepEqual(outbox.map(m => m.kind), ["welcome_signup", "email_verification"])
   const verify = "auth/verify-email/confirm", token = outbox.at(-1).text.split(" ").at(-1)
   assert.ok((await call(verify, { token })).ok)
@@ -57,6 +68,10 @@ test("walkthrough, preferences, test delivery and binding format", async () => {
   const result = await (await call(guide)).json()
   assert.equal(result.progress.dismissed, true)
   assert.deepEqual(result.steps.map(s => s.status), ["complete","complete","pending","complete","optional","complete"])
+  for (const client of ["bots-mobile", "vibe-mobile", "bots-app"]) {
+    const progress = await (await call(guide + "/progress", { client })).json()
+    assert.ok(progress.progress.clients.includes(client))
+  }
   const prefs = "notifications/email/preferences"
   await call(prefs, { activity: false, security: false }, "PUT")
   assert.equal((await (await call(prefs)).json()).activity, false)
@@ -71,14 +86,14 @@ test("walkthrough, preferences, test delivery and binding format", async () => {
 })
 
 test("Worker router protects administrative mail operations and permits public recovery", async () => {
-  const script = buildSync({ entryPoints: ["src/foreman_do.ts"], bundle: true, format: "esm",
-    external: ["cloudflare:workers"], write: false }).outputFiles[0].text
+  const script = buildSync({ entryPoints: ["src/core_do.ts"], bundle: true, format: "esm",
+    alias, external: ["cloudflare:workers"], write: false }).outputFiles[0].text
     .replace('import { DurableObject } from "cloudflare:workers";', "class DurableObject {}")
   const { ForemanState } = await import("data:text/javascript;base64," + Buffer.from(script).toString("base64"))
   const { fleet } = workspace()
   fleet.put("owner", { email: "owner@example.org" })
   const state = Object.assign(Object.create(ForemanState.prototype), {
-    env: { FOREMAN_API_TOKEN: "test-admin", ...licenseEnv }, ctx: { storage: licenseStorage() }, fleet, initialize() {},
+    env: { CORE_API_TOKEN: "test-admin", ...licenseEnv }, ctx: { storage: licenseStorage() }, fleet, initialize() {},
     access: { identify: (digest, bearer) => bearer ? { user: { id: "owner" }, kind: "service" } : null, authorize() {} },
   })
   const call = (path, method, token) => state.fetch(new Request("https://core.example.org/api/" + path, {
@@ -86,6 +101,10 @@ test("Worker router protects administrative mail operations and permits public r
   }))
   assert.equal((await call("email/status", "GET")).status, 401)
   assert.equal((await call("email/test", "POST", "node-token")).status, 401)
+  state.env.FOREMAN_API_TOKEN = "legacy-admin"
+  assert.equal((await call("email/test", "POST", "legacy-admin")).status, 401)
   assert.equal((await call("email/test", "POST", "test-admin")).status, 200)
+  delete state.env.CORE_API_TOKEN
+  assert.equal((await call("email/test", "POST", "legacy-admin")).status, 200)
   assert.deepEqual(await (await call("auth/forgot-password", "POST")).json(), { ok: true })
 })

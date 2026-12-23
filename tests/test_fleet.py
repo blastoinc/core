@@ -10,15 +10,15 @@ from urllib.request import Request, urlopen
 from test_runner import EDIT, RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman.cli import build_parser
-from agent_foreman.fleet import Worker, merge_config
-from agent_foreman.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, server
+from blasto_node.cli import build_parser
+from blasto_node.fleet import Worker, merge_config
+from blasto_node.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, server
 
 
 class FleetTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        env = patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test")
+        env = patch.dict(os.environ, CORE_API_TOKEN="offline-test")
         env.start()
         self.addCleanup(env.stop)
         self.local = self.runner({"fake": agent("pass")})
@@ -159,10 +159,10 @@ class FleetTests(RepoTestCase):
         finish("needs_human", human_question={"question": "What?"})
         self.api("jobs/ask/answer", {"answer": "Yes"})
         old = self.api("nodes/a/claim", {}, a)
-        with patch("agent_foreman.fleet.time.time", return_value=old["lease_expires_at"] - 10):
+        with patch("blasto_node.fleet.time.time", return_value=old["lease_expires_at"] - 10):
             self.api("nodes/a/heartbeat", {"lease_id": old["lease_id"]}, a)
             self.assertGreater(self.api("jobs/ask")["lease_expires_at"], old["lease_expires_at"])
-        with patch("agent_foreman.fleet.time.time", return_value=old["lease_expires_at"] + 130):
+        with patch("blasto_node.fleet.time.time", return_value=old["lease_expires_at"] + 130):
             self.assertEqual("waiting", self.api("jobs/ask")["status"])
             new = self.api("nodes/b/claim", {}, b)
             self.assertEqual("Yes", new["task"]["human_answer"]["answer"])

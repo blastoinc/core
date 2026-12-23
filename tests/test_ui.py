@@ -9,12 +9,15 @@ from urllib.error import HTTPError
 
 from test_runner import RepoTestCase, agent
 
-from agent_foreman import JobRecord
-from agent_foreman.ui import HTML, LOGIN, server
+from blasto_node import JobRecord
+from blasto_node.ui import HTML, LOGIN, server
 
 
-def serve(case, httpd):
-    env = patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"})
+def serve(case, httpd, *, verify_safety=False):
+    settings = {"NO_PROXY": "*", "no_proxy": "*"}
+    if not verify_safety:
+        settings["BLASTO_CORE_SAFETY_REQUIRED"] = "false"
+    env = patch.dict(os.environ, settings)
     env.start()
     case.addCleanup(env.stop)
     thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
@@ -64,7 +67,7 @@ class DashboardTests(RepoTestCase):
         self.assertIn('<input type="checkbox" id="serial"> Run JSON tasks in order', HTML)
 
     def test_dashboard(self):
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         runner = self.runner({"a": agent("pass")})
         url = serve(self, server(runner, port=0))
         prompt = "# Fix signup\nAdd a regression test."

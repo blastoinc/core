@@ -1,4 +1,4 @@
-// Voice AI models for downstream apps. Keep in sync with agent_foreman/voice.py.
+// Voice AI models for downstream apps. Keep in sync with blasto_node/voice.py.
 import { SPEEDS, family, speed } from "./routing"
 
 type Data = Record<string, any>

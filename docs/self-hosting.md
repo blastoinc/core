@@ -1,8 +1,39 @@
 # Self-hosting Blasto Core
 
-## One-click local machine install
+## Choose how to install
 
-Use a trusted checkout, Bash, OpenSSL, Docker with Compose v2, and credentials
+Most people should use the [Blasto stack installer](https://github.com/blastoinc/stack-installer).
+It installs the whole Blasto stack from a graphical or command-line interface.
+You need at most your domain name. The installer handles the technical setup,
+including the database, so you do not paste keys or edit configuration files.
+
+The rest of this guide covers `install.sh` and the settings behind it. Use it
+to run Core by hand or to automate an installation.
+
+## Core safety front door
+
+Every Blasto Core deployment runs behind core-safety. Python and Cloudflare verify Ed25519 attestations by default before routing any request. Configure the gateway and key before starting or upgrading Core.
+
+1. Place [core-safety](https://github.com/blastoinc/core-safety) between your public reverse proxy and Core. For Compose, deploy the gateway separately as `core-safety:8787` on the Blasto network with `UPSTREAM_CORE_URL=http://core:8765`. Caddy, apps and the container worker use that gateway. Publish its port on loopback at `127.0.0.1:8787` for the installer and host worker. Keep Core’s own port private. For a single host, bind Core to loopback on a separate internal port. On Cloudflare, give the gateway the public route and use a service binding to a private Core Worker. Disable direct public access.
+2. Route every caller through the gateway, including internal apps, workers and probes. Replace direct Core URLs in your deployment overrides. Preserve the public origin, cookies, authorization, query string and body bytes. The gateway strips incoming `X-Core-Safety-*` headers and signs each request. Use a stable signing key held only by the gateway. Synchronize clocks.
+3. Set `BLASTO_CORE_SAFETY_PUBLIC_KEY` (alias `CORE_SAFETY_PUBLIC_KEY`) in the Core process or Worker bindings. Use a PEM public key, unpadded base64url raw Ed25519 key or one public JWK as JSON. Pin the key from a trusted deployment. For Compose, pass the settings into the core service environment.
+4. Keep `BLASTO_CORE_SAFETY_REQUIRED` (alias `CORE_SAFETY_REQUIRED`) at its default of `true` and restart or redeploy Core. The first nonempty setting with the Blasto prefix takes precedence over its alias. Check that `/api/capabilities` works through the gateway and returns 403 directly. Probe `/api/health` through the signed fast path with the usual owner credentials.
+
+**Failure modes.** Core rejects requests if the public key is missing or invalid. Missing, invalid, expired or replayed attestations also return HTTP 403 with `safety_attestation_required`. Request a fresh signature on each retry. The 60-second replay cache holds 65,536 live nonces per Python process or Worker isolate and rejects new entries at capacity. It does not span replicas or restarts.
+
+Configure the gateway to fail closed for content checks and public response screening. Keep S1 checks closed on failure. Fast paths can skip content checks but still need signatures. A gateway policy block returns `safety_blocked` and cannot be overridden by a Core approval.
+
+**Local development and tests only.** Set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0` explicitly to test an isolated Core directly. Local mode alone keeps verification on. Remove the override and restart to restore enforcement. For deployment failures, restore the trusted gateway and matching public key.
+
+## Install the compiled packages
+
+Start with the [Blasto stack installer](https://github.com/blastoinc/stack-installer).
+It installs the compiled Blasto packages: compiled Docker images on your own
+server, or minified Cloudflare Worker bundles in your Cloudflare account. You
+do not clone a repository or build anything.
+
+To set up Docker by hand, run the `install.sh` that comes with the compiled
+Blasto packages. You need Bash, OpenSSL, Docker with Compose v2, and credentials
 for the private Blasto Inc images. Obtain a license key and the manifest
 public verification key from Blasto Admin. Keep the signing key in Admin.
 
@@ -19,7 +50,7 @@ docker login
 
 By default ./install.sh (and ./install.sh --local) now uses the local HTTPS subdomain layout, the same layout as the hosted stack. Open https://core.localhost if your browser does not open automatically. Admin is https://admin.localhost, Bots https://bots.localhost, Pulse https://pulse.localhost, Command Center https://command.localhost and Vibe https://vibe.localhost. Run ./install.sh --trust once so the browser trusts the local Caddy certificate.
 
-Use ./install.sh --local-ports for the older loopback port layout. Then open http://localhost:8765 if your browser does not open automatically.
+Use ./install.sh --local-ports for the older loopback port layout. Then open http://localhost:8787 (gateway) or http://localhost:8765 if your browser does not open automatically.
 Complete owner setup promptly. Admin, Bots, Pulse, Command Center and Vibe
 listen on loopback ports 8081 through 8085 respectively. Set `BLASTO_PORT`
 to change Core's port. Use `--login` to sign in to Docker Hub during setup.
@@ -29,6 +60,83 @@ Only use local mode on a trusted machine. It accepts credentialed browser
 requests from localhost, 127.0.0.1 and subdomains of localhost. Every local
 web server on those hosts is inside that trust boundary. HTTP relaxes Secure
 cookies only on those hosts. Keep public traffic behind TLS.
+
+### Database
+
+| Choice | Setting | What it needs |
+| --- | --- | --- |
+| Hyperdrive with MySQL (recommended) | `hyperdrive_mysql` | Nothing. The installer creates the server, databases and password. |
+| D1 (Core only) | `d1` | A Cloudflare account ID, a D1 database ID and an API token |
+
+We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
+fine for many deployments.
+
+Interactive setup asks new installs for a database and recommends
+`hyperdrive_mysql`. For unattended setup, pass `--database hyperdrive_mysql`
+or `--database d1`, or set `BLASTO_DATABASE`. An existing install without a
+choice keeps its storage until you make one. For an install that already uses
+MySQL, read [Update an install that uses MySQL](#update-an-install-that-uses-mysql).
+
+* **`hyperdrive_mysql`** - Hyperdrive runs only on Cloudflare, so self-hosted
+  services connect to MySQL directly. The installer starts a bundled MySQL
+  server with one database per service. To use your own server, set
+  `CORE_MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core` and the matching
+  `ADMIN_`, `BOTS_`, `PULSE_`, `COMMAND_CENTER_` and `VIBE_MYSQL_URL` values
+  before installation, with the options below. The installer uses the bundled
+  server for every URL you leave empty. Back up the `mysql-data` volume.
+* **`d1`** - Set `CF_ACCOUNT_ID`, `CF_API_TOKEN` and `CORE_D1_DATABASE_ID`.
+  Without a terminal, `install.sh` exits with status 2 if one is missing.
+  Outside Cloudflare only Core can use D1. A new install runs the other
+  services on the bundled MySQL server unless you set their URLs. In an
+  existing install, services without a URL keep their current storage.
+
+Compose passes each service the settings it reads:
+
+| Service | Settings in the container | Your own server with verified TLS | Your own server without TLS |
+| --- | --- | --- | --- |
+| Core | `BLASTO_DATABASE`, `MYSQL_URL` (for D1 `CF_ACCOUNT_ID`, `D1_DATABASE_ID`, `CF_API_TOKEN`) | `?ssl_ca=/etc/ssl/certs/ca-certificates.crt` | No options |
+| Admin | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` | `?allowPublicKeyRetrieval=true` |
+| Bots | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=true` | `?ssl=false` |
+| Pulse, Command Center | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?sslmode=verify-full` | `?sslmode=disable` |
+| Vibe | `VIBE_DATABASE=mysql`, `VIBE_DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` | `?allowPublicKeyRetrieval=true` |
+
+On your own server, create the databases named in the URLs first.
+Percent-encode special characters in the user name and password, for example
+`%24` for `$`. Use a host name that containers can reach, not `localhost`.
+Verified TLS needs a certificate for that host name from a public certificate
+authority, because this Compose file does not mount a private one. The
+[stack installer](https://github.com/blastoinc/stack-installer) also supports
+Amazon RDS certificates. Connect without TLS only on a private network.
+
+A service without a `<SERVICE>_MYSQL_URL` keeps its storage under `/data`.
+The installer does not move existing data. When Vibe first starts with an empty
+MySQL database, it copies its workspace from `/data`. For the other services,
+expect an empty database unless their release documentation describes an import.
+Earlier data stays in each service's `/data` volume.
+
+Core applies the choice at startup and saves it once the database works. A
+saved choice, including one from the dashboard, takes priority over
+`BLASTO_DATABASE` and `--database`. To switch Core later, use
+**Machines → Storage & recovery**.
+
+Automation such as the stack installer can set these values in the environment
+or `.env` and run `install.sh` without prompts. The names are defined in
+[the database contract](../spec/database.blasto.json).
+
+#### Update an install that uses MySQL
+
+Earlier versions of this Compose file passed the MySQL URLs to Admin, Bots,
+Pulse, Command Center and Vibe under names that those services did not read, so
+they kept their data in `/data`. With this version, each service that has a
+`<SERVICE>_MYSQL_URL` in `.env` switches to MySQL at the next start.
+
+1. Back up the volumes and `.env`.
+2. If you use your own server, add the options from the table to its URLs in
+   `.env`. The installer does not change URLs for your own server.
+3. Run `./install.sh` with your usual options instead of only
+   `docker compose up -d`. It adds the options to the bundled server's URLs.
+
+Installs that use D1 for Core and have no service URLs do not change.
 
 ### Local HTTPS
 
@@ -77,15 +185,15 @@ records. Allow inbound TCP 80 and 443 in the firewall and AWS security group.
 Restrict initial access until the owner is set up. Run
 `./install.sh --domain example.org --docker-worker` with your real domain
 or set `BLASTO_DOMAIN` and run non-interactively. Caddy requests Let's Encrypt
-certificates and renews them automatically. Use the generated `FOREMAN_API_TOKEN` in `.env` for initial owner setup on public deployments. Keep the Caddy admin API private.
+certificates and renews them automatically. Use the generated `CORE_API_TOKEN` in `.env` for initial owner setup on public deployments. Keep the Caddy admin API private.
 
 Core runs Python in Docker. Companion images under `blastoinc/` must support
 port 8080, `CORE_URL`, `CORE_PUBLIC_URL` and persistent storage under `/data`.
 Use matching release tags with `BLASTO_TAG`. Configure Node services with the
 same public URL and send all Core mutations through its authenticated API.
 The bundled Admin service is separate from the trusted license issuer.
-Configure the companion services' own database and authentication settings
-according to their release documentation.
+Configure the companion services' own authentication settings according to
+their release documentation.
 
 Enable optional infrastructure with
 `docker compose --profile postgres --profile minio up -d`. Configure clients
@@ -100,13 +208,27 @@ applications and TLS ingress for the same hosts. Run workers with scoped
 tokens and persistent checkouts. Use HTTPS between pods. Only a sidecar
 sharing Core's loopback can use the local worker HTTP configuration.
 
+## Scheduled tasks
+
+Open **Schedules** in Blasto Core to save a task for the current project.
+The Python server checks for due tasks every five seconds while running.
+Keep the server running and its state directory persistent. Daily schedules
+use the system IANA time zone database. The Core image includes `tzdata`.
+Cloudflare uses the existing Durable Object alarm. Neither deployment needs
+a separate cron service.
+
+Missed runs coalesce into one attempt on the next check. Core skips missing
+local times during spring clock changes and runs once at the first occurrence
+of a repeated time. See the [schedules API](../spec/schedules.blasto.json)
+for trigger formats and history.
+
 ## Cloudflare Workers
 
 Deploy the Worker with its Durable Object binding and migrations. Configure
 the license key as a Worker secret, the verification key and issuer URL as
-trusted bindings, and leave local mode disabled. Source map uploads are
-disabled. Publish the `core` and `worker` targets as `blastoinc/core` and `blastoinc/core-worker` with the same tag. The Docker release uses `docker/core.Dockerfile` and ships Core
-bytecode. Bytecode and bundled JavaScript can still be inspected.
+trusted bindings, and leave local mode disabled. Bundles are minified and
+source map uploads are disabled. Publish the `core` and `worker` targets as `blastoinc/core` and `blastoinc/core-worker` with the same tag. The Docker release uses `docker/core.Dockerfile`. All Python images ship
+bytecode without source files. Bytecode and bundled JavaScript can still be inspected.
 
 ## License and renewal protocol
 

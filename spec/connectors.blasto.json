@@ -2,7 +2,7 @@
   "spec_version": 5,
   "name": "Blasto Core connectors",
   "api_version": "2026-12-22",
-  "registry": "../agent_foreman/catalog.json",
+  "registry": "../blasto_node/catalog.json",
   "base": "/api/connectors",
   "authentication": "Core workspace owner session with same-origin writes or administrator bearer",
   "execution_leases": "See spec/trust-guardrails.blasto.json. An optional short-lived bearer authorizes only listed connector operations with exact scopes for its user, bot and task. Preserve send confirmation and hard approval gates. Keep credentials in Core.",

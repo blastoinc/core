@@ -1,4 +1,6 @@
-import { Trust, Reject, context, surface } from "./trust"
+import * as schedules from "./schedules"
+import { hasPermission, type User } from "./rbac"
+import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
@@ -16,7 +18,7 @@ import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
-import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } from "./auth"
+import { equal, hash, cookie, SESSION_COOKIE, session, setCookie, legacyGithub, type Owner } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
@@ -314,7 +316,7 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
 async function githubApi(path: string, token: string, body?: Data) {
   const result = await fetch("https://api.github.com/" + path, {
     method: body ? "PUT" : "GET", redirect: "manual",
-    headers: { Authorization: "Bearer " + token, "User-Agent": "agent-foreman", "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + token, "User-Agent": "blasto-node", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   })
   valid(result.ok)
@@ -459,7 +461,10 @@ export class Fleet {
 
   connections(nodeToken = "", current = "owner") {
     const values = Object.entries(this.env).filter(([name, value]) =>
-      typeof value === "string" && (name.endsWith("_SECRET") || name === "FOREMAN_API_TOKEN" || name === "BLASTO_CONNECTOR_KEY")).map(([, value]) => value)
+      typeof value === "string" && (name.endsWith("_SECRET") || [
+        "CORE_API_TOKEN", "FOREMAN_API_TOKEN", "CORE_SECRET_KEY", "FOREMAN_SECRET_KEY", "BLASTO_CONNECTOR_KEY",
+        "CORE_DEPLOY_HOOK_URL", "FOREMAN_DEPLOY_HOOK_URL",
+      ].includes(name))).map(([, value]) => value)
     // Worker reports can contain output from concurrent leases across users.
     if (nodeToken) {
       for (const account of this.cached) values.push(...secretValues(account))
@@ -573,12 +578,14 @@ export class Fleet {
     return json(result)
   }
 
+  get containerBinding() { return this.env.CORE_CONTAINER ?? this.env.FOREMAN_CONTAINER }
+
   async launch(node: Data, url: URL, token: string) {
-    const binding = this.env.FOREMAN_CONTAINER!
+    const binding = this.containerBinding!
     await binding.get(binding.idFromName(node.node_id)).launch({
-      FOREMAN_CONTROL_PLANE_URL: url.origin, FOREMAN_WORKER_TOKEN: token, FOREMAN_NODE_ID: node.node_id,
-      FOREMAN_LABELS: node.labels.join(","), FOREMAN_PROVIDERS: node.providers.join(","),
-      FOREMAN_MAX_JOBS: String(node.max_concurrency), FOREMAN_REPO: node.repo || "",
+      CORE_URL: url.origin, BLASTO_NODE_WORKER_TOKEN: token, BLASTO_NODE_ID: node.node_id,
+      BLASTO_NODE_LABELS: node.labels.join(","), CORE_PROVIDERS: node.providers.join(","),
+      BLASTO_NODE_MAX_JOBS: String(node.max_concurrency), BLASTO_NODE_REPO: node.repo || "",
     })
   }
 
@@ -699,7 +706,7 @@ export class Fleet {
           if (!owner || !app || login.toLowerCase() !== app.user.toLowerCase() ||
               JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return fail(403)
           notify?.(owner, "security_alert", "New GitHub login to Blasto Core.")
-          return redirect("/", setCookie("foreman", await session(owner), 86400))
+          return redirect("/", setCookie(SESSION_COOKIE, await session(owner), 86400))
         }
       }
       return fail(403)
@@ -874,7 +881,57 @@ export class Fleet {
   snapshot() {
     const { s } = this.read()
     this.restore(s)
-    return { state: { projects: s.projects, queues: s.queues }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+    const { projects, queues, schedules, schedule_runs } = s
+    return { state: { projects, queues, schedules, schedule_runs }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+  }
+
+  schedules() {
+    return Object.values<Data>(this.read().s.schedules ?? {})
+  }
+
+  async schedule(url: URL, method: string, data: Data, current: string, user?: User, blocked = false) {
+    const automatic = !user
+    const id = url.pathname.split("/")[4]
+    const prior: Data | undefined = method === "POST" && url.pathname.endsWith("/run")
+      ? this.read().s.schedules?.[id] : undefined
+    const endpoint = new URL("/api/tasks/submit", url)
+    const body = prior && schedules.submission(prior)
+    const command = body && control(endpoint, "POST", body)
+    const prepared = command && await prepare(command)
+    // Reload after hashing. Never submit a stale task or overwrite intervening queue changes.
+    const execute = () => {
+      const { s } = this.read()
+      this.restore(s)
+      const now = Date.now(), users = this.get("users") ?? {}
+      const submit = (record: Data) => {
+        const uid = record.owner_user_id
+        const owner = Object.hasOwn(users, uid) ? users[uid] : undefined
+        if (blocked) return null
+        if ((owner?.created_at ?? null) !== record.owner_created_at || uid !== "owner" && owner &&
+            (!hasPermission(owner, "tasks:write") || !hasPermission(owner, "project:write", record.project)))
+          throw new Reject("forbidden")
+        if (!prior || !body || !command || !prepared || JSON.stringify(record.task) !== JSON.stringify(prior.task))
+          throw new Reject()
+        const vault = this.connections("", uid)
+        new Trust(s, uid, now / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
+        const jobId = body.tasks[0].id
+        try {
+          const result = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, "en", uid)
+          if (!result?.ok) throw new Reject()
+          return jobId
+        } catch (error) {
+          delete s.queues[record.project][jobId]
+          throw error
+        }
+      }
+      const response = automatic
+        ? Response.json({ run: schedules.fire(s, s.schedules?.[id], now, false, submit) })
+        : schedules.route(s, user, current, Object.hasOwn(users, current) ? users[current].created_at : null,
+          method, url, data, now, submit)
+      if (method !== "GET") this.write(JSON.stringify(s))
+      return response
+    }
+    return method === "GET" ? execute() : this.ctx.storage.transactionSync(execute)
   }
 
   tenantEmail(current: string) {
@@ -1284,7 +1341,7 @@ export class Fleet {
       if (nodes[name]) return fail(409)
       const node = nodes[name] = { node_id: name, role: "worker", managed: true, kind: "container", max_concurrency,
         labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
-      if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
+      if (!this.containerBinding) return json({ node, status: "setup_required",
         hint: t("container_hint", lang) })
       tokens[d.tid] = { owner_user_id: current, hash: d.hash, node_id: name }
       return json({ node, status: "starting" })

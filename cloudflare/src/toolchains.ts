@@ -1,4 +1,4 @@
-import profiles from "../../agent_foreman/toolchains.json"
+import profiles from "../../blasto_node/toolchains.json"
 
 type Profile = typeof profiles[number]
 type Data = Record<string, any>
