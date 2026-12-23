@@ -50,8 +50,9 @@ fine for many deployments.
 
 Interactive setup asks new installs for a database and recommends
 `hyperdrive_mysql`. For unattended setup, pass `--database hyperdrive_mysql`
-or `--database d1`, or set `BLASTO_DATABASE`. Existing installs keep their
-database unless you pass the option.
+or `--database d1`, or set `BLASTO_DATABASE`. An existing install without a
+choice keeps its storage until you make one. For an install that already uses
+MySQL, read [Update an install that uses MySQL](#update-an-install-that-uses-mysql).
 
 * **`hyperdrive_mysql`** - Hyperdrive runs only on Cloudflare, so self-hosted
   services connect to MySQL directly. The installer starts a bundled MySQL
@@ -85,15 +86,34 @@ authority, because this Compose file does not mount a private one. The
 Amazon RDS certificates. Connect without TLS only on a private network.
 
 A service without a `<SERVICE>_MYSQL_URL` keeps its storage under `/data`.
-Choosing a database does not move existing data. A service that switches to
-MySQL starts empty, and its earlier data stays in its `/data` volume.
+The installer does not move existing data. When Vibe first starts with an empty
+MySQL database, it copies its workspace from `/data`. For the other services,
+expect an empty database unless their release documentation describes an import.
+Earlier data stays in each service's `/data` volume.
 
-Core applies the choice at startup unless you saved storage settings in the
-dashboard. Change it later under **Machines → Storage & recovery**.
+Core applies the choice at startup and saves it once the database works. A
+saved choice, including one from the dashboard, takes priority over
+`BLASTO_DATABASE` and `--database`. To switch Core later, use
+**Machines → Storage & recovery**.
 
 Automation such as the stack installer can set these values in the environment
 or `.env` and run `install.sh` without prompts. The names are defined in
 [the database contract](../spec/database.blasto.json).
+
+#### Update an install that uses MySQL
+
+Earlier versions of this Compose file passed the MySQL URLs to Admin, Bots,
+Pulse, Command Center and Vibe under names that those services did not read, so
+they kept their data in `/data`. With this version, each service that has a
+`<SERVICE>_MYSQL_URL` in `.env` switches to MySQL at the next start.
+
+1. Back up the volumes and `.env`.
+2. If you use your own server, add the options from the table to its URLs in
+   `.env`. The installer does not change URLs for your own server.
+3. Run `./install.sh` with your usual options instead of only
+   `docker compose up -d`. It adds the options to the bundled server's URLs.
+
+Installs that use D1 for Core and have no service URLs do not change.
 
 ### Local HTTPS
 
