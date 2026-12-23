@@ -41,7 +41,7 @@ base=$(mktemp) && git show origin/main:spec/service.json > "$base" &&
   node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec --against "$base"
 
 # Cross-repo (exit 4 = mismatch); list the specs of the services that call or are called
-node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec ../vibe/spec/service.json ../bots/spec/service.json
+node "$BLASTO/spec/contracts.mjs" check spec/service.blastospec ../vibe/spec/service.blastospec ../bots/spec/service.blastospec
 ```
 
 ## Blasto localization
