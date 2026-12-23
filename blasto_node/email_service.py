@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from html import escape
 
 from .auth import password_hash
+from .contract import DATABASE_OPTIONS, RECOMMENDED_DATABASE, database_choice
 
 outbox = deque(maxlen=100)
 _delivery = ThreadPoolExecutor(max_workers=3)
@@ -190,7 +191,8 @@ def handle(state, method, path, data, admin, connected, stored, owner_user_id="o
         clients = set(progress["clients"])
         checks = dict(owner=bool(state.get("owner")), storage=stored, email=configured() and owner.get("tested"),
                       worker=connected(), services={"bots", "vibe"} <= clients, mobile=not clients.isdisjoint(mobile_clients))
-        return dict(features, progress=progress, backend="fleet.json", steps=[
+        return dict(features, progress=progress, backend="fleet.json", database=database_choice(state.get("storage", {})),
+                    database_options=list(DATABASE_OPTIONS), recommended_database=RECOMMENDED_DATABASE, steps=[
             dict(id=k, title=v, status="complete" if checks[k] else "optional" if k in ("services", "mobile") else "pending")
             for k, v in steps.items()])
     raise Denied()

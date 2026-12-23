@@ -14,6 +14,7 @@ authors = [{ name = "Blasto Inc" }]
 dependencies = ["cryptography>=41"]
 
 [project.optional-dependencies]
+mysql = ["sqlalchemy>=2", "pymysql"]
 storage = ["boto3", "sqlalchemy>=2", "psycopg[binary]", "pymysql", "azure-storage-blob", "google-auth[requests]"]
 remote = ["playwright", "Pillow", "PyAutoGUI", "PyWinCtl"]
 

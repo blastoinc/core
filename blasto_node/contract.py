@@ -5,6 +5,12 @@ from typing import Literal, Required, TypedDict
 from .trust import CAPABILITIES as TRUST
 
 Database = Literal["durable_object", "d1", "hyperdrive"]
+# Setup choices shared by every Blasto service. Other db_backends stay supported.
+DATABASE_OPTIONS = {
+    "hyperdrive_mysql": {"database": "hyperdrive", "dialect": "mysql"},
+    "d1": {"database": "d1"},
+}
+RECOMMENDED_DATABASE = "hyperdrive_mysql"
 Objects = Literal["local", "r2", "s3", "azure_blob", "gcs"]
 
 
@@ -40,6 +46,8 @@ class Checkpoint(TypedDict, total=False):
 class Capabilities(TypedDict):
     trust_guardrails: dict
     db_backends: list[Database]
+    database_options: list[str]
+    recommended_database: str
     object_backends: list[Objects]
     component_auto_updates: bool
     versioned_migrations: bool
@@ -84,10 +92,18 @@ class Metadata(TypedDict):
     ok: bool
 
 
+def database_choice(config):
+    """Return the standard setup choice for a configuration, or its backend name."""
+    if config.get("database") == "hyperdrive" and config.get("dialect") == "mysql":
+        return "hyperdrive_mysql"
+    return config.get("database", "durable_object")
+
+
 def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
         trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],
+        database_options=list(DATABASE_OPTIONS), recommended_database=RECOMMENDED_DATABASE,
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
         component_auto_updates=True, versioned_migrations=True, crash_recovery_rollback=True,
         health_recovery=True, state_sync=True, storage_policy=True,

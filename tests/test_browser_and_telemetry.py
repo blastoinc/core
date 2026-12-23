@@ -235,6 +235,7 @@ class ContractTests(ServerTests):
                     "kill_switch": True, "dry_run": True, "circuit_breakers": True,
                 },
                 "db_backends": ["durable_object", "d1", "hyperdrive"],
+                "database_options": ["hyperdrive_mysql", "d1"], "recommended_database": "hyperdrive_mysql",
                 "object_backends": ["local", "r2", "s3", "azure_blob", "gcs"],
                 "component_auto_updates": True, "versioned_migrations": True, "crash_recovery_rollback": True,
                 "health_recovery": True, "state_sync": True, "storage_policy": True,
