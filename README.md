@@ -48,8 +48,8 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ## 60-Second Setup
 
-1. Deploy with the button above. Protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
    blasto-node worker --control-plane https://blasto.example.org --token <node-token> --execute
@@ -347,7 +347,7 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
-Install the `blasto-node` Python distribution from this checkout with `python -m pip install .`.
+Use the `blasto-node` command from the compiled Blasto packages. The licensed Blasto Docker image includes it.
 The `blasto` and `agent-foreman` commands remain aliases. Existing Python scripts
 can still import `agent_foreman` or run `python -m agent_foreman`.
 
@@ -385,11 +385,8 @@ or GitHub operations you choose.
 
 ## Quickstart
 
-Install from a checkout, along with whichever agent CLIs you want to use, logged in:
-
-```sh
-pip install .
-```
+Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer) or use the
+compiled Blasto packages. Install and log in to whichever agent CLIs you want to use.
 
 From the repository you want to change, with a `queue.json` and `tasks.json` (copy the
 [examples](examples)):
@@ -588,8 +585,8 @@ fine for many deployments. Both work with the default Worker entry.
 
 The default `durable_object` stores state in the Worker’s Durable Object or the
 standalone fleet file. The `local` object fallback uses Durable Object storage
-or the standalone control plane’s objects directory. For external adapters on
-standalone, install `pip install '.[storage]'`.
+or the standalone control plane’s objects directory. External adapters on
+standalone need the `storage` extra. The Docker image does not include it.
 
 Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
 Uncomment the bindings you use and substitute your resource IDs.
@@ -609,7 +606,7 @@ Uncomment the bindings you use and substitute your resource IDs.
   after saving it. If you maintain your own `wrangler.jsonc`, add the
   `nodejs_compat` compatibility flag before upgrading, whichever database you use.
 * **Self-hosted MySQL** - Hyperdrive runs only on Cloudflare, so the standalone
-  server connects directly. Install `pip install '.[mysql]'` and set
+  server connects directly. Set
   `MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core`. The Docker image includes
   the driver. `HYPERDRIVE_URL` still works and takes priority.
 * **Hyperdrive with PostgreSQL** - Existing setups keep working. Standalone reads
