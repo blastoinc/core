@@ -2260,19 +2260,19 @@
           "method": "GET",
           "path": "/api/admin/sso/clients",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Lists app clients without secrets. Requires settings:write."
+          "notes": "Implemented. Lists app clients without secrets, including the built-in desktop and mobile clients, which have builtin set to true. Requires settings:write."
         },
         {
           "method": "POST",
           "path": "/api/admin/sso/clients",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Creates or changes a client. Returns client_secret only when it is created or rotated. Requires settings:write, and an owner for admin app clients."
+          "notes": "Implemented. Creates or changes a client. A client with the ID of a built-in one replaces it as a whole. Returns client_secret only when it is created or rotated. Requires settings:write, and an owner for admin app clients."
         },
         {
           "method": "DELETE",
           "path": "/api/admin/sso/clients/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Removes a saved client. Clients from SSO_APP_CLIENTS answer 409."
+          "notes": "Implemented. Removes a saved client. Clients from SSO_APP_CLIENTS and built-in clients answer 409. Removing a saved client restores the one it replaced."
         },
         {
           "method": "GET",
