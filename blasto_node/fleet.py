@@ -725,6 +725,11 @@ class Fleet:
 
     def tick_schedules(self, licensed=None):
         """Check a cheap snapshot first, then recheck due times under the fleet lock."""
+        try:
+            from . import spec_review
+            spec_review.maybe_daily(self.root)
+        except Exception:
+            pass
         path = self.root / "fleet.json"
         if not path.exists():
             return []

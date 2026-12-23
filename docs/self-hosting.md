@@ -104,7 +104,7 @@ saved choice, including one from the dashboard, takes priority over
 
 Automation such as the stack installer can set these values in the environment
 or `.env` and run `install.sh` without prompts. The names are defined in
-[the database contract](../spec/database.blasto.json).
+[the database contract](../spec/database.blasto.blastospec).
 
 #### Update an install that uses MySQL
 
@@ -202,7 +202,7 @@ a separate cron service.
 
 Missed runs coalesce into one attempt on the next check. Core skips missing
 local times during spring clock changes and runs once at the first occurrence
-of a repeated time. See the [schedules API](../spec/schedules.blasto.json)
+of a repeated time. See the [schedules API](../spec/schedules.blasto.blastospec)
 for trigger formats and history.
 
 ## Cloudflare Workers

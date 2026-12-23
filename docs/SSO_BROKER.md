@@ -4,7 +4,7 @@ This opt-in integration connects Blasto Core on a customer domain to the identit
 
 ## Operator checklist
 
-1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.json) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.
+1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.blastospec) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.
 2. Prepare the `BROKER` Durable Object namespace and the v1 SQLite migration in the broker Wrangler configuration. Use a random, high-entropy Worker secret for `ADMIN_TOKEN`. Restrict management paths to operators. Configure rate limits for public starts, callbacks and token requests. Suppress query strings, cookies, authorization headers, form bodies and token responses in request logs.
 3. Register shared apps from the table below. Store the JSON object keyed by provider ID in the Worker secret `APPS`. Each entry needs `client_id` and `client_secret` unless specified otherwise. Use distinct production and test credentials. Confirm issuer, scopes, redirect, consent, privacy disclosures, revocation and app review for each provider before enabling it.
 4. For SAML, prepare the private verification companion described below. Leave SAML disabled until the binding and certificate checks work. Exercise signed fixtures, expired assertions, changed audience, duplicate assertions, rollover and logout against a staging IdP.

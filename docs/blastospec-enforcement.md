@@ -33,3 +33,7 @@ A repository variable with the same name in capitals overrides the file:
 - Origin: if the repository has no variables, change the committed file.
 
 Variable names: `BLASTOSPEC_COVERAGE_CHECK`, `BLASTOSPEC_REQUIRE_SPEC`, `BLASTOSPEC_CROSS_REPO`, `BLASTOSPEC_SCHEDULED_REVIEW`, `BLASTOSPEC_PR_REMINDER`.
+
+## Daily Core spec review
+
+The Core scheduler tick calls `blasto_node.spec_review.maybe_daily` and runs the review once per UTC day in the background. It does nothing until `BLASTOSPEC_REVIEW_REPOS` lists repository checkouts as JSON, for example `[{"path": "/checkouts/vibe", "repo": "blastoinc/vibe", "provider": "github"}]`. Each repository's `scheduled_review` setting can turn its review off. When drift is found, the review opens a pull request with `docs/blastospec-drift.md` on GitHub, Bitbucket or Origin, using `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN`. It never merges. This runs in the Node runtime. The Cloudflare Worker cannot check out repositories.

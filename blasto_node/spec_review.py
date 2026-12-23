@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PROMPT = (
@@ -67,6 +68,29 @@ def schedule_input(project="default"):
     """Daily Core schedule that asks a worker to review the specs."""
     return {"name": "Daily BlastoSpec review", "project": project,
             "task": {"prompt": PROMPT}, "trigger": {"kind": "daily", "time": "06:00", "timezone": "UTC"}}
+
+
+def maybe_daily(state_dir, now=None):
+    """Run the daily review once per UTC day from the Core scheduler tick.
+
+    Does nothing unless BLASTOSPEC_REVIEW_REPOS lists repository checkouts.
+    Runs in the background so the scheduler tick is never blocked.
+    """
+    import datetime
+    import threading
+    if not os.environ.get("BLASTOSPEC_REVIEW_REPOS", "").strip():
+        return False
+    today = datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc).date().isoformat()
+    marker = Path(state_dir) / "blastospec-review.day"
+    try:
+        if marker.read_text().strip() == today:
+            return False
+    except OSError:
+        pass
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(today + "\n")
+    threading.Thread(target=review, daemon=True).start()
+    return True
 
 
 if __name__ == "__main__":
