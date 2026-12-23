@@ -1,5 +1,11 @@
 # Set up Blasto Core
 
+## Install without technical setup
+
+Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) to install Blasto. It has a graphical and a command-line version and handles the technical setup, including the database. You need at most the domain name you want to use, and you do not paste keys. Keep **Hyperdrive with MySQL**, the recommended database, or choose **D1**. Then create your owner account and continue with [Connect an execution machine](#4-connect-an-execution-machine).
+
+The rest of this guide is for operators and developers who deploy Core by hand.
+
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
 ## Follow a task through Blasto
@@ -74,13 +80,26 @@ Create the owner with an invite code, a unique password and a recovery email. Re
 
 **Tenant boundary** - Each deployment has one owner. Projects organize repositories and queues within that trust boundary. Use separate Workers, Durable Object namespaces, credentials and storage for independent tenants, or separate Python processes with distinct private state directories. A programmatic owner token has administrative access. Issue individual machine tokens and revoke unused ones.
 
-Open **Setup Walkthrough**. Refresh to check the current backend and worker heartbeat. Checkboxes record your own progress independently of detected status. Dismiss the panel and reopen it in Settings. The storage check identifies the native backend that served the request. It does not test backup integrity.
+Open **Setup Walkthrough**. Refresh to check the current backend and worker heartbeat. Checkboxes record your own progress independently of detected status. Dismiss the panel and reopen it in Settings. The storage check shows the selected database, or the built-in backend when none is selected. It does not test backup integrity.
+
+### Choose a database
+
+Setup offers **Hyperdrive with MySQL** (`hyperdrive_mysql`) and **D1** (`d1`). We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is fine for many deployments. Core keeps queues, leases, settings and accounts in its built-in store and uses the database for checkpoints and fleet snapshots.
+
+If you used the stack installer, the database is already set up and you can skip these steps. To configure it by hand:
+
+1. For Hyperdrive with MySQL, create an empty MySQL database and a dedicated user. From `cloudflare/` run `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`. Uncomment `hyperdrive` in `wrangler.jsonc` and add the returned ID.
+2. For D1, run `npx wrangler d1 create core`. Uncomment `d1_databases` and add the returned ID.
+3. Set `BLASTO_DATABASE` to your choice under `vars` and run `npm run deploy`. Core creates its tables and selects the database on the first request. You can also deploy the binding alone, choose the database in **Setup Walkthrough**, then select **Test** and **Save storage**.
+4. For a Python server, set `MYSQL_URL` or the D1 REST settings instead of a binding. See [Self-hosting](self-hosting.md#database).
+
+To switch later, test and save the new database in the dashboard. Keep the previous database available because earlier checkpoints stay there.
 
 ### Optional data services
 
-The default backend needs no external database or bucket. The following extensions require adapter code and a migration plan. Adding bindings alone leaves the existing data path in place.
+The default backend needs no external database or bucket.
 
-1. For relational reporting, create a D1 database with `npx wrangler d1 create blasto-reports`, add the returned database ID and a binding under `d1_databases`, then apply your adapter's schema in staging. For an existing PostgreSQL database, create a Hyperdrive configuration in Cloudflare with a dedicated database user and add its ID under `hyperdrive`. Use a compatible driver in the adapter.
+1. For relational reporting on live jobs, build a separate adapter. The standard databases above do not hold job records.
 2. For large artifacts, create a private R2 bucket with `npx wrangler r2 bucket create blasto-artifacts` and map it under `r2_buckets`. Alternatively provision an S3 bucket, Azure Blob container or GCS bucket and give the adapter credentials scoped to its tenant prefix. Keep keys in server secrets. Store object references with the job and authorize downloads.
 3. Test a write, read, restore and delete in staging. Verify cross-tenant denial and retention rules before copying live data. Keep leases in Core so only one coordinator assigns work.
 

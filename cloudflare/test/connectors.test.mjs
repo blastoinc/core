@@ -2,12 +2,13 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { Miniflare } from "./licensed.mjs"
 import { buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 const script = buildSync({
   entryPoints: ["src/index.ts"],
   bundle: true,
   format: "esm",
   write: false,
-  external: ["cloudflare:workers"],
+  alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 for (const mode of ["broker", "direct"])
   test("Blasto connector vault " + mode, async (t) => {

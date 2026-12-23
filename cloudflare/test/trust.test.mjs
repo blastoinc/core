@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm",
-  external: ["cloudflare:workers"], write: false }).outputFiles[0].text
+  alias, external: ["cloudflare:workers"], write: false }).outputFiles[0].text
 
 function server(t) {
   const mf = new Miniflare({

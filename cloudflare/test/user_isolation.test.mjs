@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { Miniflare } from "./licensed.mjs"
 import { buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({
   stdin: { resolveDir: process.cwd(), contents: `
@@ -36,7 +37,7 @@ const script = buildSync({
       }
     }
   ` },
-  bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+  bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 
 function server(t) {

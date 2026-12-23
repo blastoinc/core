@@ -2,11 +2,12 @@ import assert from "node:assert/strict"
 import { licenseEnv } from "./licensed.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 
 const bundle = buildSync({ stdin: { resolveDir: process.cwd(), contents:
   ["storage", "storage_policy", "state_sync", "health", "contract", "core_do"]
     .map(name => 'export * from "./src/' + name + '"').join("\n") },
-  alias: { "cloudflare:workers": "./test/fixtures/durable.mjs" }, bundle: true, write: false, format: "esm" })
+  alias: { ...alias, "cloudflare:workers": "./test/fixtures/durable.mjs" }, bundle: true, write: false, format: "esm" })
 const { Storage, validateConfig, metadata, heartbeat, evaluateFleetHealth, recoverOfflineWorkers, saveCheckpoint,
   latestCheckpoint, checkWorkerStoragePolicy, classifyStorageTarget, WORKER_STORAGE_RULES, ForemanState } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))

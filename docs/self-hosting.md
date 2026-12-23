@@ -1,6 +1,16 @@
 # Self-hosting Blasto Core
 
-## One-click local machine install
+## Choose how to install
+
+Most people should use the [Blasto stack installer](https://github.com/blastoinc/stack-installer).
+It installs the whole Blasto stack from a graphical or command-line interface.
+You need at most your domain name. The installer handles the technical setup,
+including the database, so you do not paste keys or edit configuration files.
+
+The rest of this guide covers `install.sh` and the settings behind it. Use it
+to run Core by hand or to automate an installation.
+
+## Install from a checkout
 
 Use a trusted checkout, Bash, OpenSSL, Docker with Compose v2, and credentials
 for the private Blasto Inc images. Obtain a license key and the manifest
@@ -27,6 +37,41 @@ Only use local mode on a trusted machine. It accepts credentialed browser
 requests from localhost, 127.0.0.1 and subdomains of localhost. Every local
 web server on those hosts is inside that trust boundary. HTTP relaxes Secure
 cookies only on those hosts. Keep public traffic behind TLS.
+
+### Database
+
+| Choice | Setting | What it needs |
+| --- | --- | --- |
+| Hyperdrive with MySQL (recommended) | `hyperdrive_mysql` | Nothing. The installer creates the server, databases and password. |
+| D1 | `d1` | A Cloudflare account ID, a D1 database ID for each service and an API token |
+
+We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
+fine for many deployments.
+
+Interactive setup asks new installs for a database and recommends
+`hyperdrive_mysql`. For unattended setup, pass `--database hyperdrive_mysql`
+or `--database d1`, or set `BLASTO_DATABASE`. Existing installs keep their
+database unless you pass the option.
+
+* **`hyperdrive_mysql`** - Hyperdrive runs only on Cloudflare, so self-hosted
+  services connect to MySQL directly. The installer starts a bundled MySQL
+  server with one database per service. To use your own server, set
+  `CORE_MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core` and the matching
+  `ADMIN_`, `BOTS_`, `PULSE_`, `COMMAND_CENTER_` and `VIBE_MYSQL_URL` values
+  before installation. Back up the `mysql-data` volume.
+* **`d1`** - Set `CF_ACCOUNT_ID`, `CF_API_TOKEN` and `CORE_D1_DATABASE_ID`.
+  Without a terminal, `install.sh` exits with status 2 if one is missing.
+  The other services read their own `<SERVICE>_D1_DATABASE_ID`.
+
+Compose passes each service `BLASTO_DATABASE` with its own `MYSQL_URL` or
+`D1_DATABASE_ID`. A companion image uses them once that release supports the
+standard. Until then it keeps its storage under `/data`. Core applies the
+choice at startup unless you saved storage settings in the dashboard. Change
+it later under **Machines → Storage & recovery**.
+
+Automation such as the stack installer can set these values in the environment
+or `.env` and run `install.sh` without prompts. The names are defined in
+[the database contract](../spec/database.blasto.json).
 
 ### Local HTTPS
 

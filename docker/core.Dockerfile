@@ -3,7 +3,7 @@ WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY blasto_node blasto_node
 COPY agent_foreman agent_foreman
-RUN python -m pip install --no-cache-dir --no-compile --prefix=/opt/blasto . && \
+RUN python -m pip install --no-cache-dir --no-compile --prefix=/opt/blasto '.[mysql]' && \
     python -m compileall -q -b /opt/blasto && \
     find /opt/blasto -name '*.py' -delete
 

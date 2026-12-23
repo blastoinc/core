@@ -4,10 +4,11 @@ import test from "node:test"
 
 const wrangler = createRequire(import.meta.resolve("wrangler"))
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
   entryPoints: ["src/index.ts"],
-  bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+  bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 const { meets, selectWorker, workerReport } = await import("data:text/javascript," + encodeURIComponent(buildSync({
   entryPoints: ["src/routing.ts"], bundle: true, format: "esm", write: false,
@@ -107,10 +108,12 @@ test("Jobs go to capable workers, which report live telemetry", async t => {
 test("The API contract is versioned and discoverable", async t => {
   const { api } = server(t), api_version = "2026-12-22"
   assert.deepEqual(await api("capabilities"), { ok: true, service: "core", api_version, capabilities: {
+    schedules: true, schedules_api_version: "v1",
     trust_guardrails: { api_version: "v1", base: "/api/trust", risk_tiers: true, approvals: true,
       hard_caps: true, audit: true, undo: true, scoped_leases: true, secret_redaction: true,
       kill_switch: true, dry_run: true, circuit_breakers: true },
     db_backends: ["durable_object", "d1", "hyperdrive"],
+    database_options: ["hyperdrive_mysql", "d1"], recommended_database: "hyperdrive_mysql",
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
     health_recovery: true, state_sync: true, storage_policy: true,

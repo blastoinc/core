@@ -12,6 +12,7 @@ export interface Env extends MailEnv, SignupEnv {
   ADMIN_PUBLIC_URL?: string
   LICENSE_OFFLINE_GRACE_HOURS?: string
   BLASTO_LOCAL_MODE?: string
+  BLASTO_DATABASE?: string
   BLASTO_LICENSE_GRACE_HOURS?: string
   DB?: D1Database
   HYPERDRIVE?: Hyperdrive

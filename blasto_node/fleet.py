@@ -32,7 +32,7 @@ from . import USER_AGENT, __version__, access, auth as browser_auth, events, rev
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, tier_models
-from .contract import metadata
+from .contract import DATABASE_OPTIONS, metadata
 from .health import heartbeat, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
@@ -666,6 +666,38 @@ class Fleet:
                 yield
             finally:
                 _held.depth = 0
+
+    def setup_database(self, attempts=60, delay=2):
+        """Apply BLASTO_DATABASE until the owner saves a storage configuration."""
+        choice = os.getenv("BLASTO_DATABASE", "")
+        if choice not in DATABASE_OPTIONS:
+            logging.error("BLASTO_DATABASE must be one of %s", ", ".join(DATABASE_OPTIONS))
+            return False
+        self.root.mkdir(parents=True, exist_ok=True)
+        # A new database container can take a minute to accept connections.
+        for attempt in range(attempts):
+            if self.peek().get("storage"):
+                return False
+            storage = Storage(self.root, DATABASE_OPTIONS[choice])
+            try:
+                storage.test()
+                break
+            except (OSError, LookupError, ValueError) as exc:
+                error = exc
+                if attempt + 1 < attempts:
+                    time.sleep(delay)
+        else:
+            logging.error("Database setup failed for %s: %s", choice, type(error.__cause__ or error).__name__)
+            return False
+        with self._lock():
+            path = self.root / "fleet.json"
+            state = json.loads(path.read_text()) if path.exists() else dict(
+                tokens={}, nodes={}, jobs={}, config=copy.deepcopy(DEFAULT), config_version=1)
+            if state.get("storage"):
+                return False
+            state["storage"] = storage.config
+            self._write_state(path, json.dumps(state, allow_nan=False))
+        return True
 
     def policy_transaction(self, user, origin, run):
         """Protect dispatchers outside handle, without reading the fleet credential store."""
