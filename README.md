@@ -187,7 +187,7 @@ The service task targets the primary repository. Checkout waits for service to s
 - **Project:** choose a provider and model in **+ New Project**, or later under **Settings → Project**. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
 - **Work:** choose them next to **Queue work**, or set `provider` and `model` on a submission or on single tasks in a JSON array.
 
-The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider, so a model alone is accepted only where a provider is inherited. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
+The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider. A model alone uses the inherited provider. Without one, it is accepted only if exactly one configured provider offers that model and may run it under the paid rules. Otherwise the request fails with HTTP 400. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
 
 A picked provider replaces routes, `planner_provider` and `default_fallback`. If that provider sets its own `fallback_order` list, those providers may still take over, each with its own configured model. Paid rules still apply: picking an OpenRouter model that does not end in `:free` needs `allow_paid_fallback`, otherwise the job stays queued. A `command` provider needs `{model}` in its template for the model to have an effect.
 
@@ -1062,6 +1062,20 @@ It is off by default, and routing then works exactly as described above. When on
 - A [picked](#picking-a-model) provider still goes first, followed only by its own
   `fallback_order` list. A picked model is used as it is, never replaced by a tier model.
   With only a provider picked, the tier model applies.
+
+**Per submission.** Set `auto_model_selection` (or its alias `smart_routing`) to `true` or `false` on
+`POST /api/tasks/submit` or on single tasks to override the saved setting. The task wins over the
+submission. Top-level `difficulty` is the default for every task in `tasks`. Blasto Bots turns turn it on
+by themselves when neither the task nor the submission names a provider or model. A Bots turn has the
+`X-Blasto-Surface: bots` header or `"surface": "bots"`, or has a `bot_id` and a `difficulty`. Send
+`false` to opt out. The surface never grants access. Other submissions follow the saved setting.
+Workers that do not support the task setting ignore it and follow the saved one, so upgrade them too.
+
+**Model catalog.** `GET /api/config` returns `model_catalog` to signed-in and API callers, but not to
+workers. It lists each of the user's configured providers with its models, their `tiers`, family, speed
+and whether the paid rules allow them. `connected` tells whether an online worker can run the provider
+now. Service callers such as Blasto Bots must send `X-Blasto-User-Id` to route with, and read, that
+user's providers. Without the header they act as `owner`.
 
 Job details and each attempt record the reason, for example
 `auto: high difficulty -> claude/opus (78% quota remaining, 1/4 slots)`. Older workers reject

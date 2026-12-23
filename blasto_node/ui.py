@@ -195,7 +195,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
             if cookie:
                 if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):

@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 14,
+  "revision": 15,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -382,7 +382,7 @@
             "tasks": {
               "type": "array",
               "required": false,
-              "description": "Task objects; otherwise the top-level fields describe one task."
+              "description": "Task objects; otherwise the top-level fields describe one task. Tasks accept the same routing fields, which override the top-level ones."
             },
             "id": {
               "type": "string",
@@ -413,15 +413,17 @@
             "difficulty": {
               "type": "string",
               "required": false,
-              "description": "auto (default), low, medium or high."
+              "description": "auto (default), low, medium or high. The default for every task."
             },
             "provider": {
               "type": "string",
-              "required": false
+              "required": false,
+              "description": "A configured provider of the selected user."
             },
             "model": {
               "type": "string",
-              "required": false
+              "required": false,
+              "description": "Without provider, uses the project provider, else the only configured provider that offers the model and may run it. Unknown or ambiguous models return 400."
             },
             "repo": {
               "type": "string",
@@ -438,14 +440,58 @@
             "depends_on": {
               "type": "array",
               "required": false
+            },
+            "auto_model_selection": {
+              "type": "boolean",
+              "required": false,
+              "description": "Overrides the saved router.auto_model_selection for these tasks. Defaults to true for Blasto Bots turns without a provider or model, otherwise to the saved setting."
+            },
+            "smart_routing": {
+              "type": "boolean",
+              "required": false,
+              "description": "Alias for auto_model_selection."
+            },
+            "surface": {
+              "type": "string",
+              "required": false,
+              "description": "bots marks a Blasto Bots turn, like the X-Blasto-Surface header. Affects routing, never access."
             }
           },
           "response_fields": {
             "task_ids": {
               "type": "array"
+            },
+            "routes": {
+              "type": "array",
+              "description": "Predicted provider, model, family, speed and work_type per task_id."
             }
           },
-          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request."
+          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting."
+        },
+        {
+          "method": "GET",
+          "path": "/api/config",
+          "auth": "bearer_or_session",
+          "response_fields": {
+            "config": {
+              "type": "object"
+            },
+            "config_version": {
+              "type": "number"
+            },
+            "workers_ai_connected": {
+              "type": "boolean"
+            },
+            "model_catalog": {
+              "type": "object",
+              "description": "auto_model_selection and providers. Each provider has provider, type, connected, default_model and models with model, tiers, family, speed and allowed. Omitted for workers."
+            },
+            "voice_models": {
+              "type": "object",
+              "description": "Workers only, when config omits it."
+            }
+          },
+          "notes": "Implemented. Requires settings:read, or a worker token. Unwrapped response. Settings and catalog belong to the authenticated user, or to the user a service bearer selects with X-Blasto-User-Id. Never includes credentials."
         },
         {
           "method": "GET",
