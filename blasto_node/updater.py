@@ -23,10 +23,14 @@ RESTART = 75  # returned by the ui command to be replaced by the updated version
 
 
 def repository():
-    try:
-        urls = metadata("agent-foreman").get_all("Project-URL", [])
-        url = next(u.split(", ", 1)[1] for u in urls if u.startswith("Repository, "))
-    except (PackageNotFoundError, StopIteration):
+    for package in ("blasto-node", "agent-foreman"):
+        try:
+            urls = metadata(package).get_all("Project-URL", [])
+            url = next(u.split(", ", 1)[1] for u in urls if u.startswith("Repository, "))
+            break
+        except (PackageNotFoundError, StopIteration):
+            continue
+    else:
         url = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["urls"]["Repository"]
     return url.removeprefix("https://github.com/")
 
@@ -163,7 +167,7 @@ class SelfUpdater:
                 subprocess.run([sys.executable, "-m", "pip", "install", str(ROOT)], check=True,
                                stdin=subprocess.DEVNULL, timeout=600)
             # Load the new code in a fresh process before giving up the working one.
-            probe = "import agent_foreman.cli; print(agent_foreman.__version__)"
+            probe = "import blasto_node.cli; print(blasto_node.__version__)"
             version = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, check=True, timeout=60,
                                      stdout=subprocess.PIPE, text=True).stdout.strip()
             if version == __version__:

@@ -10,9 +10,9 @@ from unittest import mock
 from test_daemon import DaemonTestCase
 from test_runner import agent
 
-from agent_foreman import sources
-from agent_foreman.cli import main
-from agent_foreman.models import load_config, load_tasks
+from blasto_node import sources
+from blasto_node.cli import main
+from blasto_node.models import load_config, load_tasks
 
 SECRET = "s3cret-token"
 

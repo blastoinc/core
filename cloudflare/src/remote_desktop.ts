@@ -86,7 +86,7 @@ export class Remote {
     const owner = this.fleet.get("owner")?.username ?? ""
     const context = current === "owner" ? "remote:" + owner.length + ":" + owner + ":" + workspace :
       "remote-user:" + encodeURIComponent(current) + ":" + workspace,
-      key = this.env.BLASTO_MASTER_KEY || this.env.FOREMAN_SECRET_KEY || this.storeId
+      key = this.env.BLASTO_MASTER_KEY || this.env.CORE_SECRET_KEY || this.env.FOREMAN_SECRET_KEY || this.storeId
     const before = this.fleet.get(context)
     const state = before ? await unseal(key, before, context) : { sessions: {}, items: {}, config: {} }
     let r

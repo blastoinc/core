@@ -18,7 +18,7 @@ for (const mode of ["broker", "direct"])
       compatibilityDate: "2026-01-01",
       durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
       bindings: {
-        FOREMAN_API_TOKEN: "admin",
+        CORE_API_TOKEN: "admin",
         BLASTO_CONNECTOR_KEY: "test-encryption",
         BLASTO_OAUTH_MODE: mode,
         BLASTO_OAUTH_GOOGLE_CLIENT_ID: "client",

@@ -1,47 +1,17 @@
-"""Route coding tasks across agent CLIs and collect reviewable patches."""
+"""Compatibility imports for scripts that predate Blasto Node."""
 
-__version__ = "0.2.4"
-USER_AGENT = f"agent-foreman/{__version__}"
+import sys
+from importlib import import_module
+from pkgutil import walk_packages
 
-from .daemon import Daemon
-from .models import (
-    CoordinatorConfig,
-    JobRecord,
-    Project,
-    ProviderConfig,
-    ProviderResult,
-    QueueConfig,
-    RouteRule,
-    Task,
-    load_config,
-    load_tasks,
-    parse_tasks,
-)
-from .providers import CodingProvider, ProviderRegistry
-from .router import TaskRouter
-from .runner import QueueRunner
-from .toolchains import ToolchainRegistry, discover_toolchains
-from .workspaces import Workspace, WorkspaceManager
+import blasto_node
+from blasto_node import *
+from blasto_node import USER_AGENT, __all__, __version__
 
-__all__ = [
-    "CodingProvider",
-    "CoordinatorConfig",
-    "Daemon",
-    "JobRecord",
-    "Project",
-    "ProviderConfig",
-    "ProviderRegistry",
-    "ProviderResult",
-    "QueueConfig",
-    "QueueRunner",
-    "RouteRule",
-    "Task",
-    "TaskRouter",
-    "ToolchainRegistry",
-    "Workspace",
-    "WorkspaceManager",
-    "discover_toolchains",
-    "load_config",
-    "load_tasks",
-    "parse_tasks",
-]
+# Share classes, registries and module state across both import paths.
+for _, name, _ in walk_packages(blasto_node.__path__, "blasto_node."):
+    if name != "blasto_node.__main__":
+        module = import_module(name)
+        sys.modules[name.replace("blasto_node.", __name__ + ".", 1)] = module
+        if name.count(".") == 1:
+            globals()[name.split(".")[1]] = module

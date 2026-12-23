@@ -219,8 +219,8 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
             return 404, {"code": "sso_error"}, ""
         if action == "logout" and method == "POST":
             check(caller)
-            s.get("sso_sessions", {}).pop(digest(token or auth.read_cookie(cookies, "foreman")), None)
-            return 200, dict(ok=True, logout_url=ISSUER + "/logout"), auth.cookie("foreman", "", 0)
+            s.get("sso_sessions", {}).pop(digest(token or auth.session_cookie(cookies)), None)
+            return 200, dict(ok=True, logout_url=ISSUER + "/logout"), auth.cookie(auth.SESSION_COOKIE, "", 0)
         if action == "backchannel-logout" and method == "POST":
             p = verify(data["logout_token"], c, None)
             revoked = prune(s, "sso_revoked")
@@ -279,7 +279,7 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
             code = random()
             prune(s, "sso_handoffs")[digest(code)] = dict(item, **native, expires=time.time()+60)
             return 302, native["uri"] + "?" + urlencode(dict(code=code, state=native["state"])), ""
-        return 302, "/", auth.cookie("foreman", session(s, item), 86400)
+        return 302, "/", auth.cookie(auth.SESSION_COOKIE, session(s, item), 86400)
     except Exception:
         if action == "start":
             return 302, "/?sso=error", ""

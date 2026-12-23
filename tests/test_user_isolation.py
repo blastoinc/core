@@ -12,16 +12,16 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from agent_foreman import voice
-from agent_foreman.browser import BrowserSessions
-from agent_foreman.connections import SecretStore
-from agent_foreman.control_plane import browser_api, workspace_request
-from agent_foreman.fleet import DEFAULT, Denied, Fleet, Worker
-from agent_foreman.models import ProviderConfig
-from agent_foreman.providers.base import TaskSecrets
-from agent_foreman.providers.command import CommandProvider
-from agent_foreman.tenants import validate_user_id
-from agent_foreman.workspaces import WorkspaceManager
+from blasto_node import voice
+from blasto_node.browser import BrowserSessions
+from blasto_node.connections import SecretStore
+from blasto_node.control_plane import browser_api, workspace_request
+from blasto_node.fleet import DEFAULT, Denied, Fleet, Worker
+from blasto_node.models import ProviderConfig
+from blasto_node.providers.base import TaskSecrets
+from blasto_node.providers.command import CommandProvider
+from blasto_node.tenants import validate_user_id
+from blasto_node.workspaces import WorkspaceManager
 
 
 class IsolationCases:
@@ -29,7 +29,7 @@ class IsolationCases:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.fleet = Fleet(self.root)
         self.enterContext(patch.dict(os.environ, {
-            "FOREMAN_API_TOKEN": "service-test",
+            "CORE_API_TOKEN": "service-test",
             "BLASTO_PUBLIC_URL": "https://core.blasto.dev",
             "BLASTO_OAUTH_GOOGLE_CLIENT_ID": "app",
             "BLASTO_OAUTH_GOOGLE_CLIENT_SECRET": "google-secret",
@@ -61,7 +61,7 @@ class IsolationCases:
         account = hub("alice", "accounts", apple)["account"]["id"]
         custom = hub("alice", "custom", dict(type="rest", url="https://example.org",
                                               actions={"list": dict(method="GET", path="/items")}))["connector"]["id"]
-        with patch("agent_foreman.connectors.request") as send:
+        with patch("blasto_node.connectors.request") as send:
             for uid in ("bob", "owner"):
                 for kind, key in (("accounts", account), ("custom", custom)):
                     self.assertEqual(hub(uid, kind)[kind], [])
@@ -81,7 +81,7 @@ class IsolationCases:
         path = "connectors/oauth/google/"
         start = self.api("alice", path + "start", {})
         callback = dict(state=start["state"], code="code")
-        with patch("agent_foreman.connectors.exchange", return_value={"access_token": "private-token"}) as exchange:
+        with patch("blasto_node.connectors.exchange", return_value={"access_token": "private-token"}) as exchange:
             for uid in ("bob", "owner"):
                 self.assertEqual(self.api(uid, path + "callback", callback)[0], 400)
             exchange.assert_not_called()
@@ -95,7 +95,7 @@ class IsolationCases:
         state = parse_qs(urlsplit(result["url"]).query)["state"][0]
         callback = path + "callback?code=example&state=" + state
         self.api("bob", path + "start", {})
-        with patch("agent_foreman.auth.exchange", return_value=dict(
+        with patch("blasto_node.auth.exchange", return_value=dict(
                 access_token="alice-token", refresh_token="alice-refresh", expires_in=1)) as exchange:
             for uid in ("bob", "owner"):
                 self.assertEqual(self.api(uid, callback, cookies=cookie.split(";")[0])[0], 403)
@@ -166,7 +166,7 @@ class IsolationCases:
         with self.assertRaises(Denied):
             self.api("owner", "nodes/secrets", dict(lease_id=leases["bob"], task_id="alice"), token=worker)
         payload = dict(model="@cf/test", messages=[dict(role="user", content="hello")])
-        with patch("agent_foreman.fleet.request_json", return_value={"choices": [{"message": {"content": "ok"}}]}) as send:
+        with patch("blasto_node.fleet.request_json", return_value={"choices": [{"message": {"content": "ok"}}]}) as send:
             with self.assertRaises(Denied):
                 self.api("owner", "nodes/workers-ai", payload, token=worker)
             self.assertEqual(self.api("owner", "nodes/workers-ai", dict(payload, lease_id=leases["bob"]),
@@ -270,7 +270,7 @@ class IsolationCases:
                                         user_id=header)
                 self.assertEqual(status, 404)
         self.assertEqual(manager.get("work", "alice").owner_user_id, "alice")
-        with patch("agent_foreman.workspaces.run") as run:
+        with patch("blasto_node.workspaces.run") as run:
             manager.exec("work", ["pwd"], owner_user_id="alice")
             self.assertEqual(run.call_args.args[0][:2], ["docker", "run"])
         self.assertEqual(sessions.for_user("alice").get(made["id"]), made)
@@ -323,7 +323,7 @@ class ServiceIsolation(IsolationCases, unittest.TestCase):
                                   labels="", local_config=str(local), auto_pr=False))
         worker.api = lambda path, data=None, **kw: self.api("owner", path, data, token=token)
         with patch.dict(os.environ, FOREMAN_PROVIDERS="workers_ai"), \
-                patch("agent_foreman.providers.base.CodingProvider.check_available", return_value=True):
+                patch("blasto_node.providers.base.CodingProvider.check_available", return_value=True):
             worker.reload()
         self.addCleanup(worker.pool.shutdown)
         job = worker.api("nodes/cpu/claim", {})["task"]
@@ -336,7 +336,7 @@ class ServiceIsolation(IsolationCases, unittest.TestCase):
         secrets.lease_id = job["lease_id"]
         provider = runner.providers["workers_ai"].with_secrets(secrets)
         self.assertTrue(provider.check_available())
-        with patch("agent_foreman.fleet.request_json", return_value={"choices": [{"message": {"content": "ok"}}]}) as send:
+        with patch("blasto_node.fleet.request_json", return_value={"choices": [{"message": {"content": "ok"}}]}) as send:
             provider._request(dict(model="@cf/test", messages=[dict(role="user", content="hello")]), 15, None)
             self.assertEqual(send.call_args.args[1], "alice-cloud")
 
@@ -349,7 +349,7 @@ class ServiceIsolation(IsolationCases, unittest.TestCase):
         self.assertEqual(validate_user_id("x" * 128), "x" * 128)
 
     def test_session_ignores_delegation(self):
-        from agent_foreman.auth import sign_session
+        from blasto_node.auth import sign_session
 
         state = self.fleet.peek()
         state["owner"] = {"username": "owner", "key": "ab" * 32}
@@ -391,9 +391,9 @@ class TokenIsolation(IsolationCases, unittest.TestCase):
 
     def test_http_header_cannot_override_token(self):
         from test_ui import serve
-        from agent_foreman.models import QueueConfig
-        from agent_foreman.runner import QueueRunner
-        from agent_foreman.ui import server
+        from blasto_node.models import QueueConfig
+        from blasto_node.runner import QueueRunner
+        from blasto_node.ui import server
 
         runner = QueueRunner(QueueConfig.from_dict(DEFAULT))
         runner.state.root = self.root

@@ -1,6 +1,6 @@
-// Keep the local account and session rules in sync with agent_foreman/sso.py.
+// Keep the local account and session rules in sync with blasto_node/sso.py.
 import type { Access, Caller } from "./access"
-import { cookie, equal, setCookie } from "./auth"
+import { clearSession, cookie, equal, SESSION_COOKIE, sessionCookie, setCookie } from "./auth"
 import type { Fleet } from "./fleet"
 import { saveUser } from "./rbac"
 import { digest, issuer, random, verifyJWT } from "../sso-broker/src/keys"
@@ -144,7 +144,7 @@ export async function identify(fleet: Fleet, access: Access, token?: string): Pr
 
 export async function clear(fleet: Fleet, request: Request) {
   const auth = request.headers.get("Authorization")
-  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : cookie(request,"foreman")
+  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : sessionCookie(request)
   if (!token?.startsWith("sso.") || !fleet.get("sso")?.sso_broker_enabled) return
   const key = await digest(token), sessions = live(fleet,"sso_sessions")
   delete sessions[key]
@@ -185,7 +185,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     if (post && action === "logout") {
       check(caller)
       await clear(fleet,request)
-      return json({ ok:true, logout_url:issuer+"/logout" },setCookie("foreman","",0))
+      return clearSession(json({ ok:true, logout_url:issuer+"/logout" }))
     }
     if (post && action === "backchannel-logout") {
       const token = request.headers.get("Content-Type")?.startsWith("application/json") ?
@@ -256,7 +256,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       return redirect(native.uri+"?"+new URLSearchParams({ code,state:native.state }))
     }
     save(item)
-    return redirect("/",setCookie("foreman",token,86400))
+    return redirect("/",setCookie(SESSION_COOKIE,token,86400))
   } catch {
     if (action === "start") return redirect("/?sso=error")
     if (action === "callback") {

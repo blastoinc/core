@@ -3,13 +3,12 @@
 import argparse
 import json
 import locale
-import os
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import human, planner, ui, updater
+from . import environment, human, planner, ui, updater
 from .control_plane import syncing
 from .coordinator import Coordinator
 from .daemon import Daemon
@@ -44,7 +43,7 @@ def _positive_float(value: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="blasto", description=DESCRIPTION)
+    parser = argparse.ArgumentParser(prog="blasto-node", description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create starter configuration and tasks")
     worker = commands.add_parser("worker")
@@ -53,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
         node.add_argument("--control-plane", required=True)
         node.add_argument("--node-id")
         node.add_argument("--labels", default="")
-    token = os.getenv("FOREMAN_NODE_TOKEN")
+    token = environment.node_token()
     server.add_argument("--token", default=token, required=not token, help=t("server_token_help"))
     server.add_argument("--endpoint-url", required=True, help=t("server_url_help"))
     server.add_argument("--probe-url", help=t("server_probe_help"))
@@ -68,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--auto-pr", action="store_true")
 
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("-c", "--config", help="queue config file or URL (queue.json or agent-foreman.json)")
+    common.add_argument("-c", "--config", help=t("queue_config_help"))
     common.add_argument("--control-plane", help="override control plane URL")
     common.add_argument("--repo", help="target git repository (overrides config)")
     tasks = argparse.ArgumentParser(add_help=False)
@@ -172,11 +171,18 @@ def _watch(args: argparse.Namespace, runner: QueueRunner, source: str) -> int:
     return 0
 
 
+def default_config():
+    for name in ("queue.json", "blasto-node.json", "agent-foreman.json"):
+        if Path(name).exists():
+            return name
+    return "blasto-node.json"
+
+
 def _run(args: argparse.Namespace) -> int:
     if args.command == "init":
         starter = {"providers": {"codex": {}, "claude": {}}, "tasks": "tasks.json"}
         tasks = [{"id": "overview", "kind": "research", "prompt": "Describe this repository."}]
-        for name, data in (("agent-foreman.json", starter), ("tasks.json", tasks)):
+        for name, data in ((default_config(), starter), ("tasks.json", tasks)):
             try:
                 with open(name, "x", encoding="utf-8") as out:
                     out.write(json.dumps(data, indent=2) + "\n")
@@ -194,8 +200,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "update":
         updater.update(args.repo, args.ref, check=args.check, dry_run=args.dry_run)
         return 0
-    default = "queue.json" if Path("queue.json").exists() else "agent-foreman.json"
-    config = load_config(args.config or default)
+    config = load_config(args.config or default_config())
     if args.control_plane:
         config.control_plane = {**(config.control_plane or {"project": "default"}), "url": args.control_plane}
     if args.repo:

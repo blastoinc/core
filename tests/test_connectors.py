@@ -8,10 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from agent_foreman.auth import challenge
-from agent_foreman.connections import CATALOG
-from agent_foreman.connectors import validate_url, verify_webhook
-from agent_foreman.fleet import Fleet
+from blasto_node.auth import challenge
+from blasto_node.connections import CATALOG
+from blasto_node.connectors import validate_url, verify_webhook
+from blasto_node.fleet import Fleet
 
 
 class Connectors(unittest.TestCase):
@@ -23,7 +23,7 @@ class Connectors(unittest.TestCase):
         env = patch.dict(
             os.environ,
             dict(
-                FOREMAN_API_TOKEN="admin",
+                CORE_API_TOKEN="admin",
                 BLASTO_PUBLIC_URL="https://core.blasto.dev",
                 BLASTO_OAUTH_GOOGLE_CLIENT_ID="app",
                 BLASTO_OAUTH_GOOGLE_CLIENT_SECRET="confidential-test",
@@ -34,7 +34,7 @@ class Connectors(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         http = patch(
-            "agent_foreman.connectors.request",
+            "blasto_node.connectors.request",
             return_value=dict(id="42", access_token="private-test"),
         )
         self.http = http.start()
@@ -78,7 +78,7 @@ class Connectors(unittest.TestCase):
             params = parse_qs(u.query)
             cb = dict(code="returned", state=start["state"])
             with patch(
-                "agent_foreman.connectors.exchange",
+                "blasto_node.connectors.exchange",
                 return_value=dict(
                     access_token="private-test", refresh_token="refresh-test"
                 ),
@@ -248,7 +248,7 @@ class Connectors(unittest.TestCase):
         self.assertIn("code_challenge=", start["url"])
 
     def test_mail_presets_and_credentials(self):
-        with patch("agent_foreman.mail_adapter.SecureMailbox") as mailbox:
+        with patch("blasto_node.mail_adapter.SecureMailbox") as mailbox:
             c = self.api(
                 "accounts",
                 dict(

@@ -1,7 +1,7 @@
 export const contextPath = "/api/context/system"
 const api_version = "2026-12-22"
 const categories = ["background", "interest", "preference", "convention", "project_learning", "goal"] as const
-const services = ["core", "vibe", "bots", "vibe-app", "bots-app"] as const
+const services = ["core", "vibe", "bots", "vibe-mobile", "bots-mobile", "vibe-app", "bots-app"] as const
 const editable = ["category", "content", "pinned", "active", "confidence"]
 type Data = Record<string, any>
 export interface Entry {

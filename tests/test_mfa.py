@@ -15,10 +15,10 @@ from test_rbac import person
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import mfa
-from agent_foreman.ui import HTML, server
+from blasto_node import mfa
+from blasto_node.ui import HTML, server
 
-ORIGIN = "https://foreman.test"
+ORIGIN = "https://core.test"
 UP, UV, BE, AT = 0x01, 0x04, 0x08, 0x40
 
 
@@ -172,7 +172,7 @@ class PolicyTests(unittest.TestCase):
 class MfaApiTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         self.url = serve(self, server(self.local, port=0))
         self.call("/auth/setup", {"username": "owner", "password": secrets.token_hex(), "invite_code": "TEST", "setup_token": "offline-test"})
@@ -225,7 +225,8 @@ class MfaApiTests(RepoTestCase):
         self.owner("users/owner/mfa/verify", {"code": mfa.totp_code(secret, step)}, 403)
         self.owner("users/owner/mfa", {"challenge_id": "x", "code": "1"}, 403)
         verified = self.owner("users/owner/mfa/verify", {"code": mfa.totp_code(secret, step + 1)})
-        self.call("/api/state", headers={"Cookie": self.session, "X-Foreman-MFA": verified["mfa_token"]})
+        for header in ("X-Blasto-MFA", "X-Foreman-MFA"):
+            self.call("/api/state", headers={"Cookie": self.session, header: verified["mfa_token"]})
 
         [method] = self.owner("users/owner/mfa", proof=proof)["methods"]
         self.assertEqual(method["type"], "totp")

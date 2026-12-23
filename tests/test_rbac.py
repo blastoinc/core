@@ -7,8 +7,8 @@ import test_fleet
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import rbac
-from agent_foreman.ui import HTML, server
+from blasto_node import rbac
+from blasto_node.ui import HTML, server
 
 
 def person(key, core="member", **fields):
@@ -62,7 +62,7 @@ class UserApiTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.local = self.runner({"fake": agent("pass")})
         self.url = serve(self, server(self.local, port=0))
         self.api("projects", {"id": "demo", "name": "Demo", "repos": ["org/api"]})

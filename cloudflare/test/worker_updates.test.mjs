@@ -56,12 +56,12 @@ test("deferred drain, verification timeout, rollback and next batch", () => {
 test("Durable Object API persists auto rollout, verifies and handles explicit rollback", async t => {
   const mf = new Miniflare({
     script: bundle("src/index.ts"), modules: true, compatibilityDate: "2026-01-01",
-    bindings: { FOREMAN_API_TOKEN: "admin" },
+    bindings: { CORE_API_TOKEN: "admin" },
     durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   async function api(path, data, token = "admin", method = data ? "POST" : "GET", status = 200) {
-    const response = await mf.dispatchFetch("https://foreman.test/api/" + path, {
+    const response = await mf.dispatchFetch("https://core.test/api/" + path, {
       method, headers: { Authorization: "Bearer " + token }, body: data && JSON.stringify(data),
     })
     assert.equal(response.status, status, path)

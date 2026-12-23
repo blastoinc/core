@@ -5,7 +5,7 @@ Start with one dashboard, one repository and one trusted machine. You can run th
 ## Follow a task through Blasto
 
 ```text
-vibe-app (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-app (Flutter)
+vibe-mobile (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-mobile (Flutter)
                          ↕              ↕
                     Blasto Core API and dashboard
                          ↕              ↘ Cloudflare Email Sending
@@ -20,7 +20,7 @@ For optional [remote control](remote-control.md), run a separate display worker 
 
 Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can collect plans and human input, including a Planning Worksheet. Their Flutter clients connect to their respective services. The arrows describe integration points. This checkout deploys Core only. Connecting a service requires an adapter on that service. A convenient domain layout is `core.blasto.dev`, `bots.blasto.dev` and `vibe.blasto.dev`. Substitute domains you control throughout.
 
-## 1. Prepare the CLI
+## 1. Prepare the Blasto Node CLI
 
 Install Git and Python 3.11 or later on Linux or macOS. In a terminal run
 
@@ -39,12 +39,14 @@ Keep this environment active when you change directories. The command and enviro
 In a test Git repository with at least one commit, run
 
 ```sh
-agent-foreman init
-agent-foreman plan
-agent-foreman ui --host 127.0.0.1 --port 8765
+blasto-node init
+blasto-node plan
+blasto-node ui --host 127.0.0.1 --port 8765
 ```
 
-Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `FOREMAN_PUBLIC_URL` to its exact external origin and set a strong `FOREMAN_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
+The `blasto` and `agent-foreman` commands still work. On upgrades, existing `FOREMAN_*` and `AGENT_FOREMAN_*` settings remain valid. Set the new names to override them.
+
+Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
 
 ### Option B · Hosted dashboard
 
@@ -60,8 +62,8 @@ Inspect the starter task before executing anything. Open `http://localhost:8765`
    ```
 
 2. Visit the development URL printed by Wrangler. Development state stays local. Stop the server with Ctrl+C. Inspect `wrangler.jsonc`. Keep the existing Worker name on upgrades. The `FOREMAN_STATE` binding points to `ForemanState` and the v1 migration creates SQLite storage. Keep deployed migration tags and the namespace intact.
-3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `FOREMAN_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put FOREMAN_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager.
-4. Run `npm run deploy`. In the Worker domain settings add your custom domain. Use HTTPS and protect any remaining workers.dev route as well. Set `FOREMAN_PUBLIC_URL` to the public origin if needed. Confirm that the dashboard loads and prompts for protected setup. If it offers unrestricted owner creation, restrict access immediately and check the secret.
+3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `CORE_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put CORE_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager.
+4. Run `npm run deploy`. In the Worker domain settings add your custom domain. Use HTTPS and protect any remaining workers.dev route as well. Set `BLASTO_PUBLIC_URL` to the public origin if needed. Confirm that the dashboard loads and prompts for protected setup. If it offers unrestricted owner creation, restrict access immediately and check the secret.
 5. Use the same deployment for subsequent updates. The default routing selects one Durable Object named `default`. Creating another domain on the same Worker does not isolate its data.
 
 ## 2. Claim the workspace and choose storage
@@ -100,13 +102,13 @@ For real signup mail, complete this section before creating the owner. Otherwise
    ```
 
    Python sends a bearer-authenticated POST to `https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send`. Keep credentials out of Git, mobile builds and task prompts.
-4. In Settings check the delivery mode and send a test to your mailbox. A successful binding or REST call means accepted for delivery. Confirm receipt separately. Without configuration the last 100 messages stay in process memory in `agent_foreman.email_service.outbox` or the Worker module's exported `outbox`. Inspect them in a debugger or test. They include private codes, disappear on restart or eviction and are never listed by the HTTP API.
+4. In Settings check the delivery mode and send a test to your mailbox. A successful binding or REST call means accepted for delivery. Confirm receipt separately. Without configuration the last 100 messages stay in process memory in `blasto_node.email_service.outbox` or the Worker module's exported `outbox`. Inspect them in a debugger or test. They include private codes, disappear on restart or eviction and are never listed by the HTTP API.
 5. At `/security` or on the sign-in page expand **Forgot password or verify email**. Enter the verification code. To reset, request a reset code, enter it with a new password and sign in again. Codes expire after 30 minutes and work once. Wait a minute before requesting another. Reset invalidates browser cookies. Rotate independent API tokens and revoke external identity sessions separately if compromised.
 6. In Settings choose which invitations, requests for input, activity and worker alerts to receive. Password and security alerts always remain enabled. Successful fleet completion reports generate input or activity notices. Other services can POST JSON to `/api/email/event` with an `event` of `worksheet`, `milestone`, `rollout`, `2fa_enabled`, `2fa_disabled`, `project_invite` or `space_invite`. Invites accept an optional recipient `to`. The calling service manages membership and permissions. This endpoint only sends mail.
 
 ## 4. Connect an execution machine
 
-1. On the machine install the Core CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
+1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
 2. In **Machines → Add Machine** copy the generated command. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
 3. Refresh the walkthrough. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands”. Start the queue, watch Workers, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
 
@@ -115,7 +117,7 @@ For real signup mail, complete this section before creating the owner. Otherwise
 1. In each trusted service backend configure the workspace's Core HTTPS origin. Generate a programmatic token at `/security` and store it server-side. Only give it to services trusted to administer the workspace. For narrower access put a restricted server-side adapter in front of Core.
 2. With the bearer token, GET `/api/capabilities`. Check `api_version` and the `guided_setup`, `cloudflare_email`, `password_reset` and `email_verification` flags. Older deployments may lack discovery. Keep existing sign-in and task flows available when a feature is missing.
 3. Have each backend verify its workspace with GET `/api/state?project=default`. After a successful link, POST `{"client":"bots"}` or `{"client":"vibe"}` to `/api/setup/walkthrough/progress`. Both acknowledgments complete the services step.
-4. Configure the Flutter builds of `bots-app` and `vibe-app` with their respective service URLs. Sign in through that service, select the matching workspace and verify that a known task is visible. After a successful pairing, the backend posts the same acknowledgment with `bots-app` or `vibe-app`. Never embed a Core admin or node token in Flutter.
+4. Configure the Flutter builds of `bots-mobile` and `vibe-mobile` with their respective service URLs. Sign in through that service, select the matching workspace and verify that a known task is visible. After a successful pairing, the backend posts the same acknowledgment with `bots-mobile` or `vibe-mobile`. Never embed a Core admin or node token in Flutter.
 5. GET `/api/setup/walkthrough` to inspect the saved clients. These optional checks record authenticated acknowledgments, not ongoing connectivity. Clients without the adapter continue to work and leave these steps optional.
 
 ## Troubleshooting

@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_foreman.cli import main
-from agent_foreman.models import QueueConfig, Task, load_config, load_tasks, parse_tasks
-from agent_foreman.runner import QueueRunner
+from blasto_node.cli import main
+from blasto_node.models import QueueConfig, Task, load_config, load_tasks, parse_tasks
+from blasto_node.runner import QueueRunner
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
@@ -42,7 +42,7 @@ class RepoTestCase(unittest.TestCase):
 
     def setUp(self):
         if self.mock_license:
-            self.enterContext(mock.patch("agent_foreman.licensing.LicenseManager.status",
+            self.enterContext(mock.patch("blasto_node.licensing.LicenseManager.status",
                                          return_value={"valid": True}))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -212,7 +212,7 @@ class RunnerTests(RepoTestCase):
         [record] = self.runner({"a": agent("print('answer')")}).run([Task("T", "x")], execute=True)
         self.assertEqual((record.status, record.changed_files), ("review", []))
         self.assertIsNone(record.patch_path)
-        log = self.repo / ".agent-foreman/jobs/T/1-a.log"
+        log = self.repo / ".blasto-node/jobs/T/1-a.log"
         self.assertIn("answer", log.read_text())
 
     def test_faults_are_isolated_to_their_task(self):
@@ -236,7 +236,7 @@ class RunnerTests(RepoTestCase):
             [record] = runner.run([Task("T", "x")])
         self.assertEqual((record.status, record.provider, record.model), ("waiting", "a", "m"))
         gate.assert_not_called()
-        self.assertFalse((self.repo / ".agent-foreman").exists())
+        self.assertFalse((self.repo / ".blasto-node").exists())
 
     def test_concurrency_limits(self):
         cases = [(4, 2, 2), (2, 4, 2), (4, 4, 4)]  # max_jobs, provider cap, expected peak
@@ -266,7 +266,7 @@ class RunnerTests(RepoTestCase):
 
     def test_interrupt_leaves_tasks_waiting(self):
         runner = self.runner({"a": agent("import time; time.sleep(60)")})
-        with mock.patch("agent_foreman.runner.ThreadPoolExecutor.submit") as submit:
+        with mock.patch("blasto_node.runner.ThreadPoolExecutor.submit") as submit:
             real = threading.Thread
 
             def interrupted(fn, task, sha, cancel):
@@ -373,7 +373,7 @@ class CliTests(RepoTestCase):
             self.assertIn("BLASTO-001", output)
             self.assertIn("SPEC-002", output)
         self.assertIn("Dry run", output)
-        self.assertFalse((self.repo / ".agent-foreman").exists())
+        self.assertFalse((self.repo / ".blasto-node").exists())
 
     def test_serial_plan_and_run(self):
         self.tasks_path.write_text(json.dumps({

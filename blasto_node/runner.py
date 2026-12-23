@@ -240,7 +240,11 @@ class QueueRunner:
     ) -> None:
         self.config = config
         self.repo = Path(config.repo).expanduser().resolve()
-        self.state = StateStore(self.repo / Path(config.state_dir).expanduser())
+        root = self.repo / Path(config.state_dir).expanduser()
+        legacy = self.repo / ".agent-foreman"
+        if root == self.repo / ".blasto-node" and not root.exists() and legacy.is_dir():
+            root = legacy
+        self.state = StateStore(root)
         self.license = LicenseManager(self.state.root)
         self.licensed = lambda: self.license.status(periodic=True)["valid"]
         self._registry = registry or ProviderRegistry()
@@ -563,7 +567,7 @@ class QueueRunner:
     @contextmanager
     def _worktree(self, sha: str) -> Iterator[Path]:
         with tempfile.TemporaryDirectory(
-            prefix="agent-foreman-", ignore_cleanup_errors=True
+            prefix="blasto-node-", ignore_cleanup_errors=True
         ) as tmp:
             path = Path(tmp).resolve() / "worktree"
             try:

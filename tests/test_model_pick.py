@@ -7,11 +7,11 @@ import test_fleet
 from test_runner import ERROR, RepoTestCase
 from test_ui import serve
 
-from agent_foreman.cli import build_parser
-from agent_foreman.fleet import Worker, resolve_pick, task_from
-from agent_foreman.models import Project, QueueConfig, Task
-from agent_foreman.router import TaskRouter
-from agent_foreman.ui import HTML
+from blasto_node.cli import build_parser
+from blasto_node.fleet import Worker, resolve_pick, task_from
+from blasto_node.models import Project, QueueConfig, Task
+from blasto_node.router import TaskRouter
+from blasto_node.ui import HTML
 
 ECHO = "import pathlib, sys; pathlib.Path('model.txt').write_text(sys.argv[1])"
 
@@ -115,7 +115,7 @@ class PickFleetTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.url = serve(self, test_fleet.server(self.runner({"fake": modelled()}), port=0))
 
     def picks(self, body):

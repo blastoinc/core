@@ -11,9 +11,9 @@ from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
 
-from agent_foreman.models import ProviderConfig
-from agent_foreman.providers import CodingProvider, ProviderRegistry
-from agent_foreman.providers.base import classify_failure
+from blasto_node.models import ProviderConfig
+from blasto_node.providers import CodingProvider, ProviderRegistry
+from blasto_node.providers.base import classify_failure
 
 
 def make(type_name, **kwargs):

@@ -16,6 +16,7 @@ from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlsplit
 from cryptography.fernet import Fernet
 
+from . import environment
 from .connections import CATALOG, broker_url, oauth_client
 from .auth import challenge, exchange
 from .i18n import t
@@ -561,7 +562,7 @@ class Hub:
         self.app = app
 
     def load(self):
-        key = os.getenv("BLASTO_CONNECTOR_KEY") or os.getenv("FOREMAN_SECRET_KEY")
+        key = os.getenv("BLASTO_CONNECTOR_KEY") or environment.secret_key()
         if not key:
             file = self.path.with_suffix(".key")
             if not file.exists():

@@ -2,8 +2,9 @@
 !pyproject.toml
 !README.md
 !LICENSE
+!blasto_node/
+!blasto_node/**
 !agent_foreman/
-!agent_foreman/**/*.py
-!agent_foreman/catalog.json
+!agent_foreman/**
 !cloudflare/container/start.sh
 **/__pycache__/

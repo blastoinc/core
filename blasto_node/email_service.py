@@ -176,6 +176,7 @@ def handle(state, method, path, data, admin, connected, stored, owner_user_id="o
         owner["tested"] = configured() and ok
         return dict(ok=ok, mode="cloudflare" if configured() else "outbox")
     if (method, path) in (("GET", "/api/setup/walkthrough"), ("POST", "/api/setup/walkthrough/progress")):
+        mobile_clients = ("bots-mobile", "vibe-mobile", "bots-app", "vibe-app")
         progress = owner.get("progress", dict(dismissed=False, completed=[], clients=[]))
         if method == "POST":
             if isinstance(data.get("dismissed"), bool):
@@ -183,12 +184,12 @@ def handle(state, method, path, data, admin, connected, stored, owner_user_id="o
             if isinstance(data.get("completed"), list):
                 progress["completed"] = [k for k in steps if k in data["completed"]]
             client = data.get("client")
-            if client in ("bots", "vibe", "bots-app", "vibe-app") and client not in progress["clients"]:
+            if client in ("bots", "vibe", *mobile_clients) and client not in progress["clients"]:
                 progress["clients"].append(client)
             owner["progress"] = progress
         clients = set(progress["clients"])
         checks = dict(owner=bool(state.get("owner")), storage=stored, email=configured() and owner.get("tested"),
-                      worker=connected(), services={"bots", "vibe"} <= clients, mobile=clients & {"bots-app", "vibe-app"})
+                      worker=connected(), services={"bots", "vibe"} <= clients, mobile=not clients.isdisjoint(mobile_clients))
         return dict(features, progress=progress, backend="fleet.json", steps=[
             dict(id=k, title=v, status="complete" if checks[k] else "optional" if k in ("services", "mobile") else "pending")
             for k, v in steps.items()])

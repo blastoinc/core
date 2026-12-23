@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 8,
+  "revision": 9,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -66,6 +66,7 @@
         "Trust approvals and leases are bound to authenticated principals and may only narrow their permissions.",
         "API routes require authentication unless declared auth none.",
         "Worker tokens are limited to worker routes, stored hashed and revocable.",
+        "Issue blasto_core and blasto_core_mfa cookies. Accept existing foreman and foreman_mfa cookies and both X-Blasto-MFA and X-Foreman-MFA headers.",
         "Cookie-authenticated writes require a same-origin request or explicit loopback CORS in local mode.",
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
@@ -79,10 +80,11 @@
       "origin"
     ],
     "client_parity": {
-      "counterpart_repo": "blastoinc/vibe-app",
+      "counterpart_repo": "blastoinc/vibe-mobile",
       "rules": [
-        "Flutter apps blastoinc/vibe-app and blastoinc/bots-app stay in sync with blastoinc/vibe and blastoinc/bots.",
-        "Un-updated mobile apps keep working against newer Core versions."
+        "Flutter apps blastoinc/vibe-mobile and blastoinc/bots-mobile stay in sync with blastoinc/vibe and blastoinc/bots.",
+        "Un-updated mobile apps keep working against newer Core versions.",
+        "Walkthrough clients and system context source_service accept bots-mobile and vibe-mobile alongside the legacy IDs bots-app and vibe-app."
       ]
     }
   },

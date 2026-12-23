@@ -188,7 +188,7 @@ class WorkspaceManager:
             # Only the installation owner can execute directly on the host.
             if w.backend == "container" or owner_user_id != "owner":
                 spec = w.sandbox
-                container = "foreman-" + uuid4().hex
+                container = "blasto-node-" + uuid4().hex
                 flags = ["docker", "run", "--rm", "--name", container, "--network", spec.network_mode,
                          "--cpus", str(spec.cpu), "--memory", spec.memory,
                          "-w", str(Path("/workspace") / directory.relative_to(root))]

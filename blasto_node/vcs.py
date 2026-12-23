@@ -40,7 +40,7 @@ def required(data, key):
 
 
 def request(method, url, token, payload=None):
-    headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "agent-foreman"}
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "blasto-node"}
     req = Request(url, json.dumps(payload).encode() if payload is not None else None, headers, method=method)
     req.add_unredirected_header("Authorization", "Bearer " + token)
     with urlopen(req, timeout=15) as response:

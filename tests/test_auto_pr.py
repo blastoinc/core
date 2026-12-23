@@ -10,11 +10,11 @@ from urllib.error import HTTPError
 from test_runner import EDIT, RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import JobRecord
-from agent_foreman.cli import build_parser
-from agent_foreman.fleet import Worker, request_json
-from agent_foreman.pulls import check_pr_url
-from agent_foreman.ui import server
+from blasto_node import JobRecord
+from blasto_node.cli import build_parser
+from blasto_node.fleet import Worker, request_json
+from blasto_node.pulls import check_pr_url
+from blasto_node.ui import server
 
 PR = "https://github.com/team/demo/pull/7"
 
@@ -44,17 +44,17 @@ class AutoPRTests(RepoTestCase):
     def setUp(self):
         super().setUp()
         self.secret = secrets.token_hex()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="admin", GH_TOKEN="", GITHUB_TOKEN=""))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="admin", GH_TOKEN="", GITHUB_TOKEN=""))
         self.remote = self.tmp / "team/demo.git"
         self.git("init", "--bare", str(self.remote))
         self.git("remote", "add", "origin", "git@github.com:team/demo.git")
-        self.enterContext(patch("agent_foreman.pulls.ORIGIN", self.tmp.as_uri()))
+        self.enterContext(patch("blasto_node.pulls.ORIGIN", self.tmp.as_uri()))
         self.github = HTTPServer(("127.0.0.1", 0), GitHub)
         self.github.requests = []
         self.github.headers_seen = []
         self.github.pulls = []
         self.github.fail = False
-        self.enterContext(patch("agent_foreman.pulls.API", serve(self, self.github)))
+        self.enterContext(patch("blasto_node.pulls.API", serve(self, self.github)))
         self.base = serve(self, server(self.runner({"fake": agent("pass")}), port=0)) + "/api/"
         self.token = self.api("nodes/tokens", {})["token"]
         self.api("config", {"providers": {"grok": {}}}, method="PUT")
@@ -115,7 +115,7 @@ class AutoPRTests(RepoTestCase):
         self.assertEqual("blasto/fix", self.github.requests[0]["head"])
         headers = self.github.headers_seen[0]
         self.assertEqual("Bearer " + self.secret, headers["Authorization"])
-        self.assertEqual("agent-foreman/0.2.4", headers["User-Agent"])
+        self.assertEqual("blasto-node/0.2.4", headers["User-Agent"])
         self.api("jobs/fix/delete", {})
         retry = self.submit(worker)
         self.assertEqual(PR, retry.get("pr_url"), retry)
@@ -139,7 +139,7 @@ class AutoPRTests(RepoTestCase):
     def test_push_error_does_not_disclose_token(self):
         os.environ["GH_TOKEN"] = self.secret
         hook = self.remote / "hooks/pre-receive"
-        hook.write_text('#!/bin/sh\necho "$FOREMAN_GIT_TOKEN" >&2\nexit 1\n')
+        hook.write_text('#!/bin/sh\necho "$CORE_GIT_TOKEN" >&2\nexit 1\n')
         hook.chmod(0o700)
         job = self.submit(self.worker("--auto-pr"))
         self.assertIn("git push failed", job["pr_error"])
@@ -150,10 +150,10 @@ class AutoPRTests(RepoTestCase):
         worker = self.worker("--auto-pr")
         record = JobRecord("test", "default", "test", status="review")
         with (patch.object(worker.runner, "run_task", return_value=record),
-              patch("agent_foreman.fleet.open_pr") as publish,
+              patch("blasto_node.fleet.open_pr") as publish,
               patch.object(worker, "api", return_value={"env": {}}) as api):
             for kind in ("research", "plan", "code"):
-                with patch("agent_foreman.ui.artifacts", return_value={"patch": "" if kind == "code" else "patch"}):
+                with patch("blasto_node.ui.artifacts", return_value={"patch": "" if kind == "code" else "patch"}):
                     job = {"id": kind, "kind": kind, "prompt": "test", "lease_id": "lease"}
                     worker.execute(job, worker.runner, threading.Event())
                     api.assert_called_with("nodes/secrets", {"lease_id": "lease", "task_id": kind})

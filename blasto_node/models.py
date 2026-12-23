@@ -404,7 +404,7 @@ class QueueConfig:
     policy: str = "round_robin"
     repo: str = "."
     ref: str = "HEAD"
-    state_dir: str = ".agent-foreman"  # relative paths are resolved against repo
+    state_dir: str = ".blasto-node"  # relative paths are resolved against repo
     max_jobs: int = 4
     timeout_s: float = 1800
     rate_limit_cooldown_s: float = 300

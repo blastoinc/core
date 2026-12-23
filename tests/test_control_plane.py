@@ -6,9 +6,9 @@ from unittest.mock import patch
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import JobRecord
-from agent_foreman.control_plane import ControlPlane
-from agent_foreman.events import event_sink, recent
+from blasto_node import JobRecord
+from blasto_node.control_plane import ControlPlane
+from blasto_node.events import event_sink, recent
 
 
 class SyncTests(RepoTestCase):

@@ -3,9 +3,9 @@ import sys
 
 from test_runner import RepoTestCase, agent
 
-from agent_foreman import JobRecord, Task
-from agent_foreman.cli import main
-from agent_foreman.human import NotQueued, answer, append, question
+from blasto_node import JobRecord, Task
+from blasto_node.cli import main
+from blasto_node.human import NotQueued, answer, append, question
 
 ASK = """
 import sys

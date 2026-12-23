@@ -156,7 +156,7 @@ test("WebAuthn resolution and timeout", async () => {
 
 test("authenticated Worker routes persist only encrypted workspace records", async () => {
   const script = buildSync({
-    entryPoints: ["src/foreman_do.ts"],
+    entryPoints: ["src/core_do.ts"],
     bundle: true,
     write: false,
     format: "cjs",
@@ -183,7 +183,7 @@ test("authenticated Worker routes persist only encrypted workspace records", asy
   const dispatch = (path, body, token = "owner-token") => {
     const obj = new mod.exports.ForemanState(
       { storage: licenseStorage({ sql }), id: "test-store" },
-      { FOREMAN_API_TOKEN: "owner-token", BLASTO_MASTER_KEY: "test-master", ...licenseEnv },
+      { CORE_API_TOKEN: "owner-token", BLASTO_MASTER_KEY: "test-master", ...licenseEnv },
     )
     return obj.fetch(
       new Request("https://local/api/" + path, {

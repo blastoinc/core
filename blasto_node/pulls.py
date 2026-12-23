@@ -36,7 +36,7 @@ def publish(checkout, repo, sha, patch, task_id, title, token, root):
     askpass.write_text("""#!/bin/sh
 case "$1" in
   Username*) echo x-access-token ;;
-  Password*) printf '%s\\n' "$FOREMAN_GIT_TOKEN" ;;
+  Password*) printf '%s\\n' "${CORE_GIT_TOKEN:-$FOREMAN_GIT_TOKEN}" ;;
   *) exit 1 ;;
 esac
 """)
@@ -65,7 +65,7 @@ esac
     git("config", "user.name", "Blasto")
     git("config", "user.email", "blastoinc@users.noreply.github.com")
     git("commit", "-m", title, "-m", marker)
-    env["FOREMAN_GIT_TOKEN"] = token
+    env["CORE_GIT_TOKEN"] = token
     for n in range(1, 101):
         branch = stem if n == 1 else f"{stem}-{n}"
         ref = "refs/heads/" + branch

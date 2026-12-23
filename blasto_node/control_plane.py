@@ -12,8 +12,8 @@ from dataclasses import asdict
 from socket import gethostname
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
-from . import USER_AGENT
-from .auth import read_cookie
+from . import USER_AGENT, environment
+from .auth import mfa_header, session_cookie
 from .browser import Refused
 from .connections import SecretStore, make_redactor, redact
 from .events import event_sink
@@ -31,7 +31,7 @@ def component_request(updates, fleet, method, path, body, headers, base):
     from .fleet import Conflict
     auth = headers.get("Authorization", "")
     fleet.authorize(auth, headers.get("Cookie", ""), headers.get("Cf-Access-Jwt-Assertion", ""),
-                    method, path, headers.get("X-Foreman-MFA", ""))
+                    method, path, mfa_header(headers))
     if method != "GET" and not auth.startswith("Bearer ") and headers.get("Origin") != base.rstrip("/"):
         return 403, {}
     endpoint = path.removeprefix("/api/")
@@ -77,7 +77,7 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
     match = re.fullmatch(r"/api/browser/sessions(?:/([\w-]+)(?:/(control|action|stream))?)?", path)
     key, verb = match.groups() if match else (None, None)
     token = params.get("view_token", "") if method == "GET" and verb == "stream" else ""
-    viewer = sessions.viewer(key, token) if not (auth or read_cookie(cookies, "foreman") or assertion or user_id) else None
+    viewer = sessions.viewer(key, token) if not (auth or session_cookie(cookies) or assertion or user_id) else None
     if viewer:
         sessions = viewer
     else:
@@ -136,7 +136,7 @@ class ControlPlane:
         ):
             raise ValueError("control plane requires HTTPS")
         self.project = config["project"]
-        self.token_env = config.get("token_env", "AGENT_FOREMAN_TOKEN")
+        self.token_env = config.get("token_env", "BLASTO_NODE_TOKEN")
         self.worker = config.get("worker") or digest(f"{gethostname()}:{runner.state.root}")[:16]
         self.offsets = {}
         self.ack = []
@@ -173,7 +173,7 @@ class ControlPlane:
             payload, offsets = self.batch()
             req = urllib.request.Request(self.url, json.dumps(payload).encode(),
                                          {"Content-Type": "application/json", "User-Agent": USER_AGENT})
-            if token := os.getenv(self.token_env):
+            if token := environment.sync_token(self.token_env):
                 req.add_unredirected_header("Authorization", f"Bearer {token}")
             with urllib.request.urlopen(req, timeout=5) as response:
                 result = json.load(response)
@@ -336,6 +336,7 @@ def remote_worker():
     import argparse
     from urllib.parse import urlencode
     from .fleet import request_json
+    from .i18n import t
     from .remote_worker import Display
     from .secrets_vault import unseal
 
@@ -352,7 +353,9 @@ def remote_worker():
     if not args.session.replace("-", "").isalnum():
         parser.error("Invalid session")
     base = args.url.rstrip("/") + "/api/remote-sessions/" + args.session
-    token = os.environ["FOREMAN_API_TOKEN"]
+    token = environment.api_token()
+    if not token:
+        parser.error(t("display_token_required"))
 
     def call(route="", body=None):
         url = base + route + "?" + urlencode({"workspace": args.workspace})

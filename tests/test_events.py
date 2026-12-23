@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from test_runner import RepoTestCase, agent
 
-from agent_foreman import ProviderConfig, ProviderRegistry, Task
-from agent_foreman.events import parse_line, recent
+from blasto_node import ProviderConfig, ProviderRegistry, Task
+from blasto_node.events import parse_line, recent
 
 
 class EventTests(RepoTestCase):

@@ -1161,6 +1161,7 @@ $('cloudForm').onsubmit=async e=>{
 }
 $('logout').onclick=async()=>{
   await fetch('/auth/logout',{method:'POST'})
+  sessionStorage.removeItem('blasto_core')
   sessionStorage.removeItem('foreman')
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
@@ -1630,9 +1631,9 @@ $('serverForm').onsubmit=async e=>{
   const {control_plane,token}=await api('nodes/tokens',{role:'model_server'})
   if(!$('serverDialog').open)return
   const command=mode==='CLI'?'blasto model-server':
-    'docker run --rm -e FOREMAN_NODE_TOKEN python:3.12-slim sh -c '+
+    'docker run --rm -e BLASTO_NODE_TOKEN python:3.12-slim sh -c '+
     quote('pip install -q https://github.com/blastoinc/core/archive/refs/heads/main.zip && exec blasto model-server "$@"')+' sh'
-  $('serverCommand').textContent="(read -rsp " + quote(t('server_prompt')) + " FOREMAN_NODE_TOKEN && export FOREMAN_NODE_TOKEN && "+
+  $('serverCommand').textContent="(read -rsp " + quote(t('server_prompt')) + " BLASTO_NODE_TOKEN && export BLASTO_NODE_TOKEN && "+
     command+' --control-plane '+quote(control_plane)+' --node-id '+quote(node.node_id)+' --backend '+node.backend+
     ' --endpoint-url '+quote(node.endpoint_url)+' --max-concurrency '+node.max_concurrency+' --labels='+quote(node.labels.join(','))+')'
   copyButton('copyPreset',$('serverCommand').textContent)

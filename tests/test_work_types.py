@@ -10,10 +10,10 @@ from test_auto_routing import AUTO, router
 from test_runner import EDIT, RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman import presets
-from agent_foreman.auto import classify, classify_work, detect_work, tier_models
-from agent_foreman.models import WORK_TYPES, ProviderConfig, Task
-from agent_foreman.ui import HTML, server
+from blasto_node import presets
+from blasto_node.auto import classify, classify_work, detect_work, tier_models
+from blasto_node.models import WORK_TYPES, ProviderConfig, Task
+from blasto_node.ui import HTML, server
 
 ROUTING = Path(__file__).parents[1] / "cloudflare/src/routing.ts"
 PAIR = {"claude": {}, "codex": {}}
@@ -116,7 +116,7 @@ class FleetTests(RepoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         self.url = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
 
     def test_submission_shows_the_route(self):

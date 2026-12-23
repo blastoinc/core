@@ -17,7 +17,9 @@ from cryptography.fernet import Fernet, InvalidToken
 
 _held = threading.local()
 
+from . import environment
 from .human import now
+from .i18n import t
 from .models import _check_name
 
 CATALOG = {item["provider"]: item for item in json.loads(Path(__file__).with_name("catalog.json").read_text())}
@@ -121,7 +123,7 @@ def _seal(document, key):
 
 def _open(envelope, key):
     if envelope.get("version") != 1 or not key:
-        raise ValueError("Unsupported secret store or missing FOREMAN_SECRET_KEY")
+        raise ValueError(t("secret_store_key_error"))
     raw = base64.b64decode(envelope["encrypted"], validate=True)
     nonce, tag, data = raw[:32], raw[32:64], raw[64:]
     if not hmac.compare_digest(tag, hmac.digest(_key(key, b"mac", nonce), data, "sha256")):
@@ -224,7 +226,7 @@ class SecretStore:
         self.request_user_id = "owner"
         self.path = Path(root) / "secrets.json"
         self.changed = False
-        self._key = os.getenv("FOREMAN_SECRET_KEY", "").encode()
+        self._key = environment.secret_key().encode()
         document = {"connections": []}
         if self.path.exists():
             document = json.loads(self.path.read_bytes())
@@ -371,8 +373,8 @@ class SecretStore:
     def _values(self, items, credentials):
         values = [v for item in items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
         values += [i["oauth"]["refresh_token"] for i in items if (i.get("oauth") or {}).get("refresh_token")]
-        values.extend(v for k, v in os.environ.items() if k in (
-            "BLASTO_CONNECTOR_KEY", "FOREMAN_SECRET_KEY", "FOREMAN_API_TOKEN",
+        values.extend(v for k, v in os.environ.items() if k in environment.CREDENTIAL_NAMES or k in (
+            "BLASTO_CONNECTOR_KEY",
             "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
         ) or k.startswith(("FOREMAN_OAUTH_", "BLASTO_OAUTH_")) and k.endswith("_CLIENT_SECRET"))
         values.extend(c["token"] for c in credentials if c)

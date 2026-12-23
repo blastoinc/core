@@ -16,9 +16,9 @@ import test_fleet
 from test_runner import RepoTestCase
 from test_ui import serve
 
-from agent_foreman import JobRecord, Task, auth
-from agent_foreman.sources import digest
-from agent_foreman.ui import HTML, format_quota_reset
+from blasto_node import JobRecord, Task, auth
+from blasto_node.sources import digest
+from blasto_node.ui import HTML, format_quota_reset
 
 
 class ProjectTests(RepoTestCase):
@@ -65,7 +65,7 @@ class ProjectTests(RepoTestCase):
         return dict(project=project, task_id=key, repo=repo, number=42)
 
     def connect_github(self):
-        gh = self.enterContext(patch("agent_foreman.fleet.request_json", return_value={"login": "tester"}))
+        gh = self.enterContext(patch("blasto_node.fleet.request_json", return_value={"login": "tester"}))
         self.account = self.api("connections", {"provider": "github", "token": "test-token"})
         gh.reset_mock()
         gh.return_value = dict(number=42, state="open", merged=False, merge_commit_sha="preview",
@@ -336,7 +336,7 @@ class ProjectTests(RepoTestCase):
         setup = dict(login, setup_token="offline-test")
         with patch.dict(os.environ, BLASTO_INVITE_CODES="", BLASTO_INVITE_SERVICE_SECRET="",
                         ADMIN_API_URL="https://admin.test/"), \
-                patch("agent_foreman.signup.exchange") as exchange:
+                patch("blasto_node.signup.exchange") as exchange:
             for path in ("/auth/setup", "/api/auth/password"):
                 _, body = self.request(path, data=setup, status=400)
                 self.assertEqual(json.loads(body)["error"], "INVITE_REQUIRED")
@@ -366,7 +366,7 @@ class ProjectTests(RepoTestCase):
 
     def test_waitlist(self):
         data = dict(name=" Ana ", email="ANA@example.org", company="Example", use_case="Docs", language="es")
-        with patch("agent_foreman.signup.exchange") as exchange:
+        with patch("blasto_node.signup.exchange") as exchange:
             for path in ("/api/waitlist", "/api/v1/waitlist"):
                 headers, _ = self.request(path, method="OPTIONS", status=204)
                 self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
@@ -449,7 +449,7 @@ class ProjectTests(RepoTestCase):
             callback = "/auth/github/callback?code=test&state=" + state
             self.request(callback, status=403)
             with patch.object(auth, "exchange", return_value={"access_token": secrets.token_hex()}), \
-                    patch("agent_foreman.fleet.request_json", return_value={"login": login}):
+                    patch("blasto_node.fleet.request_json", return_value={"login": login}):
                 result, _ = self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)
         self.request("/api/state", result["Set-Cookie"].split(";")[0])
         self.request("/api/auth/providers", cookie, data={})

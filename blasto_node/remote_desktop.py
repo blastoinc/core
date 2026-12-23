@@ -7,6 +7,7 @@ import time
 import uuid
 from urllib.parse import parse_qsl
 
+from . import environment
 from .onepassword import Connector
 from .secrets_vault import host, matches, seal, totp, unseal, vault
 from .webauthn_bridge import bridge
@@ -318,7 +319,7 @@ def handle(fleet, state, method, path, query, b, store, owner_user_id="owner"):
         context = f"user:{len(owner_user_id)}:{owner_user_id}:{context}"
     key = (
         os.getenv("BLASTO_MASTER_KEY")
-        or os.getenv("FOREMAN_SECRET_KEY")
+        or environment.secret_key()
         or str(fleet.root.resolve())
     )
     now = time.time_ns() // 1000000

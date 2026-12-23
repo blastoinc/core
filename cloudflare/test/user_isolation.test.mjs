@@ -44,7 +44,7 @@ function server(t) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
     durableObjects: { FOREMAN_STATE: { className: "Fixture", useSQLite: true } },
-    bindings: { BLASTO_INVITE_CODES: "TEST", FOREMAN_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption",
+    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption",
       BLASTO_OAUTH_GOOGLE_CLIENT_ID: "client", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "test-secret",
       GITHUB_CLIENT_ID: "client", GITHUB_CLIENT_SECRET: "test-secret" },
     outboundService: async req => {

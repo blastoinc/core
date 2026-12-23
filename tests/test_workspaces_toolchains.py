@@ -10,10 +10,10 @@ from urllib.request import Request, urlopen
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman.fleet import Fleet
-from agent_foreman.toolchains import ToolchainRegistry, discover_toolchains, matches
-from agent_foreman.ui import server
-from agent_foreman.workspaces import WorkspaceManager
+from blasto_node.fleet import Fleet
+from blasto_node.toolchains import ToolchainRegistry, discover_toolchains, matches
+from blasto_node.ui import server
+from blasto_node.workspaces import WorkspaceManager
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -74,7 +74,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_backends(self):
         m = self.manager
         w = m.create(backend="container", toolchains=["flutter"], sandbox={"cpu": 2, "memory": "2g"})
-        with patch("agent_foreman.workspaces.run") as run:
+        with patch("blasto_node.workspaces.run") as run:
             m.exec(w.workspace_id, ["flutter", "--version"])
         args = run.call_args.args[0]
         self.assertEqual(args[:2], ["docker", "run"])
@@ -100,7 +100,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_advertisement_and_claim(self):
         fleet = Fleet(self.root)
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="owner-token"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="owner-token"))
 
         def api(path, data=None, token="owner-token"):
             return fleet.handle("GET" if data is None else "POST", "/api/" + path, data or {},
@@ -120,7 +120,7 @@ class WorkspaceTests(unittest.TestCase):
 
 class WorkspaceApiTests(RepoTestCase):
     def test_endpoints(self):
-        self.enterContext(patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test"))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test"))
         url = serve(self, server(self.runner({"a": agent("pass")}), port=0))
 
         def api(path, data=None, method=None):

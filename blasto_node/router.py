@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 from . import auto
+from .providers.base import execution_env
 from .models import ProviderConfig, ProviderResult, QueueConfig, RouteRule, Task
 
 QuotaGate = Callable[[ProviderConfig, Task], bool]
@@ -33,13 +34,12 @@ def command_gate(command: str | list[str]) -> QuotaGate:
     """Build a quota gate from a command; the provider and task are passed via env."""
 
     def gate(provider: ProviderConfig, task: Task) -> bool:
-        env = {
-            **os.environ,
-            "AGENT_FOREMAN_PROVIDER": provider.name,
-            "AGENT_FOREMAN_MODEL": provider.model or "",
-            "AGENT_FOREMAN_TASK_ID": task.id,
-            "AGENT_FOREMAN_STREAM": task.stream,
-        }
+        env = execution_env(os.environ)
+        for prefix in ("BLASTO_NODE_", "AGENT_FOREMAN_"):
+            env[prefix + "PROVIDER"] = provider.name
+            env[prefix + "MODEL"] = provider.model or ""
+            env[prefix + "TASK_ID"] = task.id
+            env[prefix + "STREAM"] = task.stream
         result = subprocess.run(
             command,
             shell=isinstance(command, str),

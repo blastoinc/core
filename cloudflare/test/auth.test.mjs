@@ -45,9 +45,9 @@ test("setup is atomic without an environment secret", async t => {
 
 test("upgrade, owner session, origin checks, worker and programmatic tokens", async t => {
   const setup_token = randomUUID()
-  const request = server(t, { FOREMAN_API_TOKEN: setup_token })
+  const request = server(t, { CORE_API_TOKEN: setup_token })
   for (const path of ["state", "events", "auth/me", "github/status", "openrouter/oauth/callback"])
-    await request("/api/" + path, undefined, { "X-Foreman-Session": "1" }, 401)
+    await request("/api/" + path, undefined, { "X-Blasto-Session": "1" }, 401)
   await request("/auth/setup", credentials, {}, 401)
   await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token })
   await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token }, {}, 409)
@@ -131,7 +131,7 @@ test("local suspension, owner activation and revoked grace", async t => {
   const { key, signed } = await import("./licensed.mjs")
   let status = 200
   let token = signed()
-  const request = server(t, { LICENSE_TENANT_ID: "t1", FOREMAN_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
+  const request = server(t, { LICENSE_TENANT_ID: "t1", CORE_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
     ADMIN_PUBLIC_URL: "https://admin.test" }, async req => {
     if (req.url.endsWith("/redeem")) return Response.json({ license_key: key })
     assert.equal(req.url, "https://admin.test/api/v1/licenses/checkin")

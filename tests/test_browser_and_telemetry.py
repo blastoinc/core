@@ -10,13 +10,13 @@ from urllib.request import Request, urlopen
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from agent_foreman.browser import ACTIONS
-from agent_foreman.control_plane import ControlPlane
-from agent_foreman.fleet import (
+from blasto_node.browser import ACTIONS
+from blasto_node.control_plane import ControlPlane
+from blasto_node.fleet import (
     METRICS, collect_worker_telemetry, detect_worker_capabilities, meets, select_worker, worker_report,
 )
-from agent_foreman.models import Task
-from agent_foreman.ui import HTML, server
+from blasto_node.models import Task
+from blasto_node.ui import HTML, server
 
 GIB = 2**30
 
@@ -57,7 +57,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertIsNone(report["load_avg"])
 
     def test_capabilities(self):
-        with patch("agent_foreman.fleet.installed_toolchains", return_value={"python": "3.13.1", "docker": ""}), \
+        with patch("blasto_node.fleet.installed_toolchains", return_value={"python": "3.13.1", "docker": ""}), \
                 patch("shutil.which", side_effect=lambda name: name == "chromium" and "/bin/chromium"):
             found = detect_worker_capabilities(3, 1)
         self.assertEqual(found["features"], ["browser", "docker"])
@@ -129,7 +129,7 @@ class SelectionTests(unittest.TestCase):
 class ServerTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        env = patch.dict(os.environ, FOREMAN_API_TOKEN="offline-test")
+        env = patch.dict(os.environ, CORE_API_TOKEN="offline-test")
         env.start()
         self.addCleanup(env.stop)
         self.local = self.runner({"fake": agent("pass")})
@@ -177,7 +177,7 @@ class RoutingTests(ServerTests):
         self.api("tasks/submit", {"id": "t", "prompt": "Check it", "preferred_worker_id": "b"})
         self.assertIsNone(self.claim("a", a))
         later = time.time() + 31
-        with patch("agent_foreman.fleet.time.time", return_value=later):
+        with patch("blasto_node.fleet.time.time", return_value=later):
             self.assertEqual(self.claim("a", a), "t")
 
     def test_workspace_returns_to_its_worker(self):
@@ -348,7 +348,7 @@ class BrowserSessionTests(ServerTests):
     def test_actions_need_a_live_worker(self):
         session = self.create()
         later = time.time() + 1000
-        with patch("agent_foreman.fleet.time.time", return_value=later):
+        with patch("blasto_node.fleet.time.time", return_value=later):
             refusal = self.refused(409, f"browser/sessions/{session['id']}/action", {"action": "reload"})
         self.assertEqual(refusal["error"], "worker_unavailable")
 
@@ -369,7 +369,7 @@ class BrowserSessionTests(ServerTests):
         self.refused(401, path + view.replace("/stream", ""), token="")
         self.refused(401, path + view.replace("stream", "action"), {"action": "reload"}, token="")
         later = time.time() + 301
-        with patch("agent_foreman.browser.time.time", return_value=later):
+        with patch("blasto_node.browser.time.time", return_value=later):
             self.refused(401, path + view, token="")
 
         with self.open(path + "/stream?format=sse") as stream:

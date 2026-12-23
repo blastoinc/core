@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from ..connections import make_redactor
+from ..environment import CREDENTIAL_NAMES
 from ..events import current_sink, parse_line
 from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
@@ -47,11 +48,10 @@ def execution_env(env, control_token_env=None):
     private = {
         "BLASTO_UPDATE_ADAPTERS", "BLASTO_ALERT_HOOK",
         "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
-        control_token_env, "AGENT_FOREMAN_TOKEN", "FOREMAN_API_TOKEN", "FOREMAN_SECRET_KEY",
-        "FOREMAN_NODE_TOKEN", "CLOUDFLARE_API_TOKEN",
-        "FOREMAN_WORKER_TOKEN", "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET",
+        *CREDENTIAL_NAMES, control_token_env, "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET",
     }
-    return {k: v for k, v in env.items() if k not in private and not k.startswith("FOREMAN_OAUTH_")}
+    return {k: v for k, v in env.items() if k not in private and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
 
 
 def credential_values(env):
@@ -81,7 +81,7 @@ class TaskSecrets:
 class CodingProvider(ABC):
     """Runs one coding agent CLI. Subclasses usually only define build_command()."""
 
-    control_token_env = "AGENT_FOREMAN_TOKEN"
+    control_token_env = "BLASTO_NODE_TOKEN"
     api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
     secrets: TaskSecrets | None = None

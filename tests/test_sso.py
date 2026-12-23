@@ -9,9 +9,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
-from agent_foreman import auth, sso
-from agent_foreman.fleet import Denied, Fleet
-from agent_foreman.rbac import Refused, save_user
+from blasto_node import auth, sso
+from blasto_node.fleet import Denied, Fleet
+from blasto_node.rbac import Refused, save_user
 
 
 def encode(value):
@@ -67,7 +67,7 @@ class SSOTests(unittest.TestCase):
 
     def test_rotation_rate_limit(self):
         discovery = dict(issuer=sso.ISSUER, authorization_endpoint=sso.ISSUER+"/authorize", jwks_uri=sso.ISSUER+"/.well-known/jwks.json", token_endpoint=sso.ISSUER+"/token")
-        with patch("agent_foreman.sso.fetch", side_effect=[discovery, {"keys": self.keys}]) as fetch:
+        with patch("blasto_node.sso.fetch", side_effect=[discovery, {"keys": self.keys}]) as fetch:
             sso._cache["keys"] = self.keys[:1]
             sso.verify(self.sign(self.claims, "EdDSA"), self.config, "nonce")
             with self.assertRaises(ValueError):
@@ -121,27 +121,27 @@ class SSOTests(unittest.TestCase):
         def request(method, path, data=None, cookie=""):
             return fleet.handle(method, path, data or {}, "", base, cookie, origin=base)
 
-        with patch.dict("os.environ", BLASTO_INVITE_CODES="TEST", FOREMAN_API_TOKEN="", GITHUB_CLIENT_ID=""):
+        with patch.dict("os.environ", BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="", GITHUB_CLIENT_ID=""):
             owner = request("POST", "/auth/setup", dict(invite_code="TEST", username="admin", password="test"))[2].split(";")[0]
         self.assertFalse(request("GET", sso.PREFIX+"providers")["sso_broker_enabled"])
         with self.assertRaises(Denied):
             request("GET", sso.ADMIN)
         request("POST", "/api/users", dict(id="sam", email=self.claims["email"]), owner)
         key = sso.random()
-        with patch("agent_foreman.auth.exchange", return_value={"ok": True}):
+        with patch("blasto_node.auth.exchange", return_value={"ok": True}):
             saved = request("PUT", sso.ADMIN, dict(self.config, matching="verified_email", sso_only=True, break_glass=key), owner)
         self.assertNotIn("client_secret", saved)
         self.assertNotIn("break_glass", saved)
         with self.assertRaises(Denied):
             request("POST", "/auth/login", dict(username="admin", password="test"))
         self.assertEqual(request("POST", "/auth/login", dict(username="admin", password="test", break_glass=key))[0], 200)
-        with patch("agent_foreman.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
+        with patch("blasto_node.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
             _, url, binding = request("GET", sso.PREFIX+"start")
         q = parse_qs(urlsplit(url).query)
         callback = sso.PREFIX+"callback?"+urlencode(dict(state=q["state"][0], code="grant"))
         self.assertEqual(request("GET", callback)[1], "/?sso=error")
         token = self.sign(dict(self.claims, nonce=q["nonce"][0]))
-        with patch("agent_foreman.auth.exchange", return_value={"id_token": token}) as exchange:
+        with patch("blasto_node.auth.exchange", return_value={"id_token": token}) as exchange:
             _, dest, header = request("GET", callback, cookie=binding.split(";")[0])
             self.assertEqual(dest, "/")
             self.assertEqual(auth.challenge(exchange.call_args.args[1]["code_verifier"]), q["code_challenge"][0])
@@ -150,17 +150,17 @@ class SSOTests(unittest.TestCase):
         cookie = header.split(";")[0]
         personal = request("POST", "/api/users/sam/token", cookie=owner)["token"]
         request("POST", "/api/preferences", {"preferred_language": "es"}, owner)
-        with patch("agent_foreman.fleet.SecretStore", side_effect=AssertionError("Help loaded fleet secrets")):
+        with patch("blasto_node.fleet.SecretStore", side_effect=AssertionError("Help loaded fleet secrets")):
             scope = fleet.handle("GET", "/api/help/docs", {}, "Bearer " + personal, base)["user_id"]
             docs = fleet.handle("GET", "/api/help/docs", {}, "", base, cookie, user_id="owner")
             self.assertEqual(docs["user_id"], scope)
             self.assertEqual(docs["language"], "en")
         self.assertEqual(fleet.authorize("", cookie, path="/api/tenants/me", user_id="owner"), "sam")
-        with patch("agent_foreman.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
+        with patch("blasto_node.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
             _, link, _ = fleet.handle("POST", sso.PREFIX+"link/confirm", {}, "Bearer " + personal, base, owner)
         state = parse_qs(urlsplit(link["url"]).query)["state"][0]
         self.assertEqual(fleet.peek()["sso_flows"][state]["explicit"], "sam")
-        with patch("agent_foreman.sso.fetch", side_effect=OSError()):
+        with patch("blasto_node.sso.fetch", side_effect=OSError()):
             self.assertEqual(request("GET", "/api/tenants/me", cookie=cookie)["user"]["id"], "sam")
             with self.assertRaises(Refused):
                 request("GET", sso.ADMIN, cookie=cookie)
@@ -168,7 +168,7 @@ class SSOTests(unittest.TestCase):
         logout.pop("nonce")
         self.assertEqual(request("POST", sso.PREFIX+"backchannel-logout",
                                  dict(logout_token=self.sign(logout, typ="logout+jwt"))), {"ok": True})
-        self.assertIsNone(sso.identify(fleet.peek(), auth.read_cookie(cookie, "foreman")))
+        self.assertIsNone(sso.identify(fleet.peek(), auth.read_cookie(cookie, "blasto_core")))
 
     def test_native_handoff(self):
         c = dict(self.config, native_redirects=["http://127.0.0.1:*/auth/callback"])

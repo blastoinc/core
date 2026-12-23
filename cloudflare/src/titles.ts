@@ -8,7 +8,7 @@ function urlLabel(value: string) {
   }
 }
 
-// Keep in sync with agent_foreman.models.task_title.
+// Keep in sync with blasto_node.models.task_title.
 export function taskTitle(prompt: string, taskId: string, title?: string | null) {
   const limit = 72
   let text = title?.trim() ?? ""

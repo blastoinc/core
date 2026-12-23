@@ -75,7 +75,7 @@ records. Allow inbound TCP 80 and 443 in the firewall and AWS security group.
 Restrict initial access until the owner is set up. Run
 `./install.sh --domain example.org --docker-worker` with your real domain
 or set `BLASTO_DOMAIN` and run non-interactively. Caddy requests Let's Encrypt
-certificates and renews them automatically. Use the generated `FOREMAN_API_TOKEN` in `.env` for initial owner setup on public deployments. Keep the Caddy admin API private.
+certificates and renews them automatically. Use the generated `CORE_API_TOKEN` in `.env` for initial owner setup on public deployments. Keep the Caddy admin API private.
 
 Core runs Python in Docker. Companion images under `blastoinc/` must support
 port 8080, `CORE_URL`, `CORE_PUBLIC_URL` and persistent storage under `/data`.
