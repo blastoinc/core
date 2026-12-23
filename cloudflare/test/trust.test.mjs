@@ -38,7 +38,7 @@ test("capabilities stay additive, with RBAC and Spanish errors", async t => {
   assert.equal(metadata.api_version, "2026-12-22")
   assert.ok(metadata.capabilities.workers_ai)
   assert.deepEqual((await api("/health")).trust_guardrails, metadata.capabilities.trust_guardrails)
-  const spec = JSON.parse(readFileSync("../spec/trust-guardrails.blasto.json"))
+  const spec = JSON.parse(readFileSync("../spec/trust-guardrails.blasto.blastospec"))
   for (const flag of spec.capabilities) assert.equal(metadata.capabilities.trust_guardrails[flag], true)
   const [en, es] = ["en", "es"].map(lang => JSON.parse(readFileSync("../blasto_node/locales/" + lang + ".json")))
   for (const key of Object.keys(en).filter(k => k.startsWith("trust_"))) {

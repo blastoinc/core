@@ -43,7 +43,7 @@
         "Jobs, reviews, users and other state that must survive a restart live in a durable backend.",
         "Artifacts that must outlive a worker go to a blob backend.",
         "Durable and blob backends are selected independently.",
-        "Setup offers hyperdrive_mysql (recommended) and d1. Other backends stay supported. See spec/database.blasto.json."
+        "Setup offers hyperdrive_mysql (recommended) and d1. Other backends stay supported. See spec/database.blasto.blastospec."
       ]
     },
     "auth": {
@@ -91,8 +91,18 @@
   },
   "invariants": [
     {
+      "id": "blastospec-review",
+      "rule": "BlastoSpec files use the .blastospec extension, and older .json spec files still count. scripts/blastospec_review.py compares the code with the specs once a day when a Core scheduled task or blasto_node/spec_review.py runs it, and opens a pull request with docs/blastospec-drift.md when something drifts. It never merges. The scheduled_review setting in blastospec.enforcement.json turns it off, keeps it as a warning or makes it required. The default is warn.",
+      "severity": "must"
+    },
+    {
       "id": "commercial-license",
       "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "severity": "must"
+    },
+    {
+      "id": "context-window-ceiling",
+      "rule": "Planned in the context ceiling pull request. At job submission both runtimes estimate the prompt's tokens and reject it with HTTP 413 CONTEXT_LIMIT_EXCEEDED above the resolved model's context window minus a reply budget of 20 percent, clamped to 4,096 through 16,384 tokens. A provider's options.context_window or options.max_context_tokens overrides the built-in window. Clients such as Blasto Bots manage their own conversation context. Core never shortens a prompt.",
       "severity": "must"
     },
     {
@@ -108,7 +118,7 @@
     {
       "id": "trust-guardrails",
       "severity": "must",
-      "rule": "Both runtimes enforce spec/trust-guardrails.blasto.json v1. Require server-bound risk and CarPlay approvals, atomic hard caps, append-only redacted audit with idempotent undo, task-scoped leases, emergency stops and circuit breakers. Dry runs have no side effects. Keep trust state durable and tenant-private."
+      "rule": "Both runtimes enforce spec/trust-guardrails.blasto.blastospec v1. Require server-bound risk and CarPlay approvals, atomic hard caps, append-only redacted audit with idempotent undo, task-scoped leases, emergency stops and circuit breakers. Dry runs have no side effects. Keep trust state durable and tenant-private."
     },
     {
       "id": "invite-only-signup",
@@ -117,7 +127,7 @@
     },
     {
       "id": "connector-safety",
-      "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.json. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
+      "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.blastospec. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
       "severity": "must"
     },
     {
@@ -188,7 +198,7 @@
     {
       "id": "scheduled-task-admission",
       "severity": "must",
-      "rule": "Core owns schedules and run history per spec/schedules.blasto.json. Require authenticated ownership or explicit project access and matching RBAC. Advance a due deadline atomically with ordinary task submission under the saved owner and project. Add schedule_id, schedule_run_id and source_context to scheduled jobs."
+      "rule": "Core owns schedules and run history per spec/schedules.blasto.blastospec. Require authenticated ownership or explicit project access and matching RBAC. Advance a due deadline atomically with ordinary task submission under the saved owner and project. Add schedule_id, schedule_run_id and source_context to scheduled jobs."
     }
   ],
   "provides": [
@@ -679,7 +689,14 @@
           "path": "/api/license/redeem",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
-        }
+        },
+        {"method": "GET", "path": "/api/auth/me", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the signed-in identity."},
+        {"method": "GET", "path": "/api/auth/settings", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Owner only. Returns sign-in provider settings."},
+        {"method": "POST", "path": "/api/auth/providers", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Owner only. Saves sign-in provider settings."},
+        {"method": "POST", "path": "/api/auth/token", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Owner only. Creates an API token, or revokes it when revoke is true."},
+        {"method": "GET", "path": "/api/openrouter/status", "auth": "bearer_or_session", "notes": "Implemented in the Node runtime. Returns the OpenRouter connection status."},
+        {"method": "POST", "path": "/api/openrouter/disconnect", "auth": "bearer_or_session", "notes": "Implemented in the Node runtime. Disconnects OpenRouter."},
+        {"method": "POST", "path": "/api/rbac/check", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Checks whether the caller may perform an action in a project."}
       ]
     },
     {
@@ -1065,7 +1082,25 @@
           "path": "/api/workers-ai/disconnect",
           "auth": "bearer_or_session",
           "notes": "Implemented. Remove saved credentials. Deployment secrets remain available only to owner."
-        }
+        },
+        {"method": "GET", "path": "/api/connections/providers", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists connection providers."},
+        {"method": "GET", "path": "/api/connections/catalog", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the connection catalog."},
+        {"method": "GET", "path": "/api/connections/context", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns connection context for the current project."},
+        {"method": "POST", "path": "/api/nodes/secrets", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. A node fetches its secrets."},
+        {"method": "POST", "path": "/api/state/checkpoints", "auth": "bearer_or_session", "notes": "Implemented. A worker saves a task checkpoint."},
+        {"method": "GET", "path": "/api/state/checkpoints/{id}/latest", "auth": "bearer_or_session", "notes": "Implemented. Returns the latest checkpoint for a scope."},
+        {"method": "GET", "path": "/api/config", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. A node reads its configuration."},
+        {"method": "GET", "path": "/api/projects", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists projects."},
+        {"method": "POST", "path": "/api/projects", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Creates a project."},
+        {"method": "GET", "path": "/api/health/fleet", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns fleet health."},
+        {"method": "GET", "path": "/api/updates/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. A worker reads its update policy by worker_id."},
+        {"method": "GET", "path": "/api/nodes", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists nodes."},
+        {"method": "GET", "path": "/api/workers", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists workers."},
+        {"method": "POST", "path": "/api/nodes/container", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Admin only. Registers a container node."},
+        {"method": "POST", "path": "/api/update", "auth": "bearer_or_session", "notes": "Implemented. Starts an update from the Core UI."},
+        {"method": "GET", "path": "/api/update/status", "auth": "bearer_or_session", "notes": "Implemented. Returns update status."},
+        {"method": "GET", "path": "/api/update/check", "auth": "bearer_or_session", "notes": "Implemented. Checks for an available update."},
+        {"method": "POST", "path": "/api/sync/heartbeat", "auth": "bearer_or_session", "notes": "Implemented. A synced worker reports in."}
       ]
     },
     {
@@ -1108,7 +1143,7 @@
           "method": "PUT",
           "path": "/api/storage/config",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Tests and saves a complete config. See spec/database.blasto.json for the standard database choices."
+          "notes": "Implemented. Owner only. Tests and saves a complete config. See spec/database.blasto.blastospec for the standard database choices."
         },
         {
           "method": "POST",
@@ -1121,7 +1156,8 @@
           "path": "/api/storage/health",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181."
-        }
+        },
+        {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."}
       ]
     },
     {

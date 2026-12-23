@@ -1,6 +1,6 @@
 # Blasto Core connectors
 
-Open **Settings → Connectors & Custom Connections**. Search for a provider, choose OAuth or the manual option, give the account a distinct label, and select **Test Connection**. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.json) describes the JSON routes.
+Open **Settings → Connectors & Custom Connections**. Search for a provider, choose OAuth or the manual option, give the account a distinct label, and select **Test Connection**. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
 
 Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. The original project credential picker remains separate so adding a mailbox never grants a coding worker access to it.
 
