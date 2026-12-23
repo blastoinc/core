@@ -229,6 +229,7 @@ class ContractTests(ServerTests):
     def test_capabilities_endpoint(self):
         self.assertEqual(self.api("capabilities"), {
             "ok": True, "service": "core", "api_version": "2026-12-22", "capabilities": {
+                "schedules": True, "schedules_api_version": "v1",
                 "trust_guardrails": {
                     "api_version": "v1", "base": "/api/trust", "risk_tiers": True, "approvals": True,
                     "hard_caps": True, "audit": True, "undo": True, "scoped_leases": True, "secret_redaction": True,

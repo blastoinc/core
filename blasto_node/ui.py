@@ -492,27 +492,29 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
         do_PUT = do_PATCH = do_DELETE = do_POST
 
-    class CoreServer(ThreadingHTTPServer):
-        def serve_forever(self, poll_interval=0.5):
-            stopped = threading.Event()
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    serve_requests = httpd.serve_forever
 
-            def scheduler():
-                while not stopped.is_set():
-                    try:
-                        fleet.tick_schedules(lambda: license_request("CHECK", "/api/tasks/submit", {})["valid"])
-                    except Exception:
-                        logging.exception("Core scheduler tick failed")
-                    stopped.wait(5)
+    def serve_forever(poll_interval=0.5):
+        stopped = threading.Event()
 
-            thread = threading.Thread(target=scheduler, daemon=True)
-            thread.start()
-            try:
-                super().serve_forever(poll_interval)
-            finally:
-                stopped.set()
-                thread.join()
+        def scheduler():
+            while not stopped.is_set():
+                try:
+                    fleet.tick_schedules(lambda: license_request("CHECK", "/api/tasks/submit", {})["valid"])
+                except Exception:
+                    logging.exception("Core scheduler tick failed")
+                stopped.wait(5)
 
-    httpd = CoreServer((host, port), Handler)
+        thread = threading.Thread(target=scheduler, daemon=True)
+        thread.start()
+        try:
+            serve_requests(poll_interval)
+        finally:
+            stopped.set()
+            thread.join()
+
+    httpd.serve_forever = serve_forever
     httpd.restarting = False
     if os.getenv("BLASTO_DATABASE"):
         threading.Thread(target=fleet.setup_database, daemon=True).start()
