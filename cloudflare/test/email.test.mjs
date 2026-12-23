@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 
 const source = buildSync({ stdin: { contents: 'export * from "./src/email";export * from "./src/auth"', resolveDir: process.cwd() },
   bundle: true, format: "esm", write: false }).outputFiles[0].text
@@ -86,7 +87,7 @@ test("walkthrough, preferences, test delivery and binding format", async () => {
 
 test("Worker router protects administrative mail operations and permits public recovery", async () => {
   const script = buildSync({ entryPoints: ["src/core_do.ts"], bundle: true, format: "esm",
-    external: ["cloudflare:workers"], write: false }).outputFiles[0].text
+    alias, external: ["cloudflare:workers"], write: false }).outputFiles[0].text
     .replace('import { DurableObject } from "cloudflare:workers";', "class DurableObject {}")
   const { ForemanState } = await import("data:text/javascript;base64," + Buffer.from(script).toString("base64"))
   const { fleet } = workspace()

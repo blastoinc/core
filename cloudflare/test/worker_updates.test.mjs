@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 function bundle(entry) {
   return buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
-    external: ["cloudflare:workers"] }).outputFiles[0].text
+    alias, external: ["cloudflare:workers"] }).outputFiles[0].text
 }
 
 const { run, validatePolicy, inWindow, diff } = await import(

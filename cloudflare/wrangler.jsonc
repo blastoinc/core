@@ -3,14 +3,16 @@
   "upload_source_maps": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
+  // The Hyperdrive drivers need Node APIs. Keep this flag when you maintain your own copy of this file.
+  "compatibility_flags": ["nodejs_compat"],
   // Optional: run npx wrangler email sending enable blasto.dev and verify DNS before uncommenting.
   // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},
   // Optional storage bindings. Replace example IDs and uncomment the desired lines.
   // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
   // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
-  // Hyperdrive also requires changing main to hyperdrive/index.js and installing its dependencies.
-  // "compatibility_flags": ["nodejs_compat"],
+  // Hyperdrive with MySQL is recommended. Set BLASTO_DATABASE to hyperdrive_mysql or d1 and uncomment the matching binding.
+  // "vars": {"BLASTO_DATABASE": "hyperdrive_mysql"},
   // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
   // Optional Cloudflare Containers. Uncomment all three entries together.
   // "containers": [{"class_name": "ContainerWorker", "image": "./container/Dockerfile", "image_build_context": "..", "max_instances": 5}],

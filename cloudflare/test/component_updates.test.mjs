@@ -3,6 +3,7 @@ import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { build, buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: ["src/component_updates.ts"], bundle: true,
   format: "esm", write: false }).outputFiles[0].text
@@ -142,7 +143,7 @@ test("failed dry run, migration, startup and failed recovery release the lease",
 
 test("authenticated HTTP routes through the Worker and Durable Object", async () => {
   const bundle = await build({
-    entryPoints: ["src/index.ts"], bundle: true, format: "esm", write: false,
+    entryPoints: ["src/index.ts"], bundle: true, alias, format: "esm", write: false,
     plugins: [{ name: "stub-runtime", setup(builder) {
       builder.onResolve({filter: /^cloudflare:workers$/}, args => ({path:args.path,namespace:"stub"}))
       builder.onLoad({filter: /.*/, namespace:"stub"}, () => ({

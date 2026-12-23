@@ -3,8 +3,9 @@ import { generateKeyPairSync, pbkdf2Sync, randomUUID, sign } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, external: ["cloudflare:workers"],
+const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias, external: ["cloudflare:workers"],
   format: "esm", write: false }).outputFiles[0].text
 const origin = "https://dashboard.test"
 const credentials = { username: "owner", password: randomUUID() }

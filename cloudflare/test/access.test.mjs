@@ -3,11 +3,12 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const build = (entry, options = {}) =>
   buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, ...options }).outputFiles[0].text
 const load = entry => import("data:text/javascript;base64," + Buffer.from(build(entry)).toString("base64"))
-const script = build("src/index.ts", { external: ["cloudflare:workers"] })
+const script = build("src/index.ts", { alias, external: ["cloudflare:workers"] })
 const mfa = await load("src/mfa.ts")
 const rbac = await load("src/rbac.ts")
 

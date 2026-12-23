@@ -1,5 +1,6 @@
 import { hash, passwordHash, random, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
+import { databaseChoice, metadata } from "./contract"
 
 type Payload = { to: string, from: { email: string, name: string }, replyTo: string,
   subject: string, html: string, text: string }
@@ -183,6 +184,8 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
       worker: fleet.connected(), services: clients.includes("bots") && clients.includes("vibe"),
       mobile: clients.some(client => mobileClients.includes(client)) }
     return Response.json({ ...features, progress, backend: "Durable Object SQLite",
+      database: databaseChoice(fleet.get("storage") ?? {}), database_options: metadata.capabilities.database_options,
+      recommended_database: metadata.capabilities.recommended_database,
       steps: Object.entries(titles).map(([id, title]) => ({ id, title,
         status: checks[id] ? "complete" : ["services", "mobile"].includes(id) ? "optional" : "pending" })) })
   }

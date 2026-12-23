@@ -2,9 +2,10 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const build = entry => buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
-  external: ["cloudflare:workers"] }).outputFiles[0].text
+  alias, external: ["cloudflare:workers"] }).outputFiles[0].text
 const script = build("src/index.ts")
 const help = await import("data:text/javascript;base64," + Buffer.from(build("src/help_docs.ts")).toString("base64"))
 

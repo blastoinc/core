@@ -6,6 +6,7 @@ import test from "node:test"
 // is the very first request or follows a buffered heartbeat.
 const wrangler = createRequire(import.meta.resolve("wrangler"))
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
   stdin: { resolveDir: import.meta.dirname + "/..", contents: `
@@ -28,7 +29,7 @@ const script = buildSync({
       }
     }
   ` },
-  bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+  bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 
 function worker(t, bindings = {}, outboundService = () => Response.error()) {

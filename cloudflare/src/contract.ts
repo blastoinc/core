@@ -1,10 +1,18 @@
 import trust from "../../blasto_node/trust.json"
+import type { Config } from "./storage"
+
+// Setup choices shared by every Blasto service. Other db_backends stay supported.
+export const databaseOptions = {
+  hyperdrive_mysql: { database: "hyperdrive", dialect: "mysql" },
+  d1: { database: "d1" },
+} as const
 
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,
   capabilities: {
     trust_guardrails: trust.capabilities,
     db_backends: ["durable_object", "d1", "hyperdrive"],
+    database_options: ["hyperdrive_mysql", "d1"], recommended_database: "hyperdrive_mysql",
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
     health_recovery: true, state_sync: true, storage_policy: true,
@@ -19,6 +27,16 @@ export const metadata = {
     sso_broker: true, guided_setup: true, cloudflare_email: true, password_reset: true, email_verification: true,
   },
 } as const
+
+// The standard setup choice for a configuration, or its backend name.
+export function databaseChoice({ database, dialect }: Partial<Config>) {
+  return database === "hyperdrive" && dialect === "mysql" ? "hyperdrive_mysql" : database ?? "durable_object"
+}
+
+export function databaseConfig(choice: string): Partial<Config> {
+  if (!Object.hasOwn(databaseOptions, choice)) throw Error("BLASTO_DATABASE must be hyperdrive_mysql or d1")
+  return databaseOptions[choice as keyof typeof databaseOptions]
+}
 
 export const failure = (status: number, error = "Request rejected") =>
   Response.json({ ...metadata, ok: false, error }, { status })

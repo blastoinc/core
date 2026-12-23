@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import { buildSync } from "esbuild"
 import { webcrypto } from "node:crypto"
+import { alias } from "./fixtures/sql.mjs"
 
 const source = buildSync({
   stdin: {
@@ -160,7 +161,7 @@ test("authenticated Worker routes persist only encrypted workspace records", asy
     bundle: true,
     write: false,
     format: "cjs",
-    external: ["cloudflare:workers"],
+    alias, external: ["cloudflare:workers"],
   }).outputFiles[0].text
   const mod = {}
   class DurableObject {
