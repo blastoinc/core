@@ -61,7 +61,7 @@ Inspect the starter task before executing anything. Open `http://localhost:8765`
    npm run dev
    ```
 
-2. Visit the development URL printed by Wrangler. Development state stays local. Stop the server with Ctrl+C. Inspect `wrangler.jsonc`. Keep the existing Worker name on upgrades. The `FOREMAN_STATE` binding points to `ForemanState` and the v1 migration creates SQLite storage. Keep deployed migration tags and the namespace intact.
+2. Visit the development URL printed by Wrangler. Development state stays local. Stop the server with Ctrl+C. Inspect `wrangler.jsonc`. Keep the existing Worker name on upgrades. The `CORE_STATE` binding points to `ForemanState` and the v1 migration creates SQLite storage. Keep deployed migration tags and the namespace intact.
 3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `CORE_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put CORE_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager.
 4. Run `npm run deploy`. In the Worker domain settings add your custom domain. Use HTTPS and protect any remaining workers.dev route as well. Set `BLASTO_PUBLIC_URL` to the public origin if needed. Confirm that the dashboard loads and prompts for protected setup. If it offers unrestricted owner creation, restrict access immediately and check the secret.
 5. Use the same deployment for subsequent updates. The default routing selects one Durable Object named `default`. Creating another domain on the same Worker does not isolate its data.

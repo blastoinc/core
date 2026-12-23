@@ -35,7 +35,7 @@ function worker(t, bindings = {}, outboundService = () => Response.error()) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01", outboundService,
     bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", ...bindings },
-    durableObjects: { FOREMAN_STATE: { className: "CheckedState", useSQLite: true } },
+    durableObjects: { CORE_STATE: { className: "CheckedState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   return async (path, data, { token = "admin", status = 200, method = data ? "POST" : "GET", cookie = "" } = {}) => {

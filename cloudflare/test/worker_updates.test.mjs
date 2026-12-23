@@ -57,7 +57,7 @@ test("Durable Object API persists auto rollout, verifies and handles explicit ro
   const mf = new Miniflare({
     script: bundle("src/index.ts"), modules: true, compatibilityDate: "2026-01-01",
     bindings: { CORE_API_TOKEN: "admin" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   async function api(path, data, token = "admin", method = data ? "POST" : "GET", status = 200) {

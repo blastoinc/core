@@ -29,7 +29,9 @@ export interface Env extends MailEnv, SignupEnv {
   FOREMAN_SECRET_KEY?: string
   BLASTO_WORKER_KEY?: string
   ONEPASSWORD_ADAPTER_URL?: string
-  FOREMAN_STATE: DurableObjectNamespace<ForemanState>
+  CORE_STATE: DurableObjectNamespace<ForemanState>
+  FOREMAN_STATE?: DurableObjectNamespace<ForemanState>
+  CORE_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
   CORE_API_TOKEN?: string
@@ -70,7 +72,8 @@ export default {
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)
-    const state = env.FOREMAN_STATE.get(env.FOREMAN_STATE.idFromName("default"))
+    const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
+    const state = namespace.get(namespace.idFromName("default"))
     const url = new URL(request.url)
     const loopback = /^(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)$/
     if (env.BLASTO_LOCAL_MODE !== "true" || !loopback.test(url.hostname)) return state.fetch(request)

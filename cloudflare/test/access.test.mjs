@@ -60,7 +60,7 @@ function authenticator(flags = UP | UV, site = origin) {
 function server(t) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
     bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   const request = async (path, data, { status = 200, method = data ? "POST" : "GET", headers = { Authorization: "Bearer admin" } } = {}) => {
     const response = await mf.dispatchFetch(origin + path, { method, redirect: "manual",

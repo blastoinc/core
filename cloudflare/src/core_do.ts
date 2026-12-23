@@ -668,7 +668,7 @@ export class ForemanState extends DurableObject<Env> {
           body.status === "needs_human" ? "human_needed" : "activity")
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body, lang, body.owner_user_id)
-      if (res?.ok && post && path === "/api/nodes/container" && this.env.FOREMAN_CONTAINER) {
+      if (res?.ok && post && path === "/api/nodes/container" && this.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()
         await this.fleet.launch(node, url, body.value)
       }

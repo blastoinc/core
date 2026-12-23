@@ -23,7 +23,7 @@ const node = (node_id, features = [], { tools = {}, disk = 100 * GIB, load = 0, 
 function server(t) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01", bindings: { FOREMAN_API_TOKEN: "admin" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   const request = async (path, data, { token = "admin", status = 200, method = data ? "POST" : "GET" } = {}) => {

@@ -13,7 +13,7 @@ const bearer = token => ({ Authorization: "Bearer " + token })
 
 function server(t, bindings = {}, outboundService) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService,
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200) => {
     const response = await mf.dispatchFetch(origin + path, { redirect: "manual", method: data ? "POST" : "GET",
@@ -234,7 +234,7 @@ test("public waitlist validates fields and proxies only signup data", async t =>
 test("public waitlist preflight and URL-encoded setup", async t => {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
     bindings: { BLASTO_INVITE_CODES: "FIRST, TEST" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } } })
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   for (const path of ["/api/waitlist", "/api/v1/waitlist"]) {
     const response = await mf.dispatchFetch(origin + path, { method: "OPTIONS" })

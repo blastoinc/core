@@ -576,8 +576,10 @@ export class Fleet {
     return json(result)
   }
 
+  get containerBinding() { return this.env.CORE_CONTAINER ?? this.env.FOREMAN_CONTAINER }
+
   async launch(node: Data, url: URL, token: string) {
-    const binding = this.env.FOREMAN_CONTAINER!
+    const binding = this.containerBinding!
     await binding.get(binding.idFromName(node.node_id)).launch({
       CORE_URL: url.origin, BLASTO_NODE_WORKER_TOKEN: token, BLASTO_NODE_ID: node.node_id,
       BLASTO_NODE_LABELS: node.labels.join(","), CORE_PROVIDERS: node.providers.join(","),
@@ -1287,7 +1289,7 @@ export class Fleet {
       if (nodes[name]) return fail(409)
       const node = nodes[name] = { node_id: name, role: "worker", managed: true, kind: "container", max_concurrency,
         labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
-      if (!this.env.FOREMAN_CONTAINER) return json({ node, status: "setup_required",
+      if (!this.containerBinding) return json({ node, status: "setup_required",
         hint: t("container_hint", lang) })
       tokens[d.tid] = { owner_user_id: current, hash: d.hash, node_id: name }
       return json({ node, status: "starting" })

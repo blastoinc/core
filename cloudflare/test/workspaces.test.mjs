@@ -51,7 +51,7 @@ function server(t, serviceBindings = {}) {
   const mf = new Miniflare({
     script: bundle('export { default, ForemanState } from "./src/index"'), modules: true,
     serviceBindings, compatibilityDate: "2026-01-01", bindings: { CORE_API_TOKEN: "admin" },
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
   return async function api(path, data, token = "admin", status = 200, method = data ? "POST" : "GET") {

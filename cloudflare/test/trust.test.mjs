@@ -10,7 +10,7 @@ const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: 
 function server(t) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
-    durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     bindings: { CORE_API_TOKEN: "installation-test", BLASTO_CONNECTOR_KEY: "test-connector" },
   })
   t.after(() => mf.dispose())

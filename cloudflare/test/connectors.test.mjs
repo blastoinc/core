@@ -16,7 +16,7 @@ for (const mode of ["broker", "direct"])
       script,
       modules: true,
       compatibilityDate: "2026-01-01",
-      durableObjects: { FOREMAN_STATE: { className: "ForemanState", useSQLite: true } },
+      durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
       bindings: {
         CORE_API_TOKEN: "admin",
         BLASTO_CONNECTOR_KEY: "test-encryption",

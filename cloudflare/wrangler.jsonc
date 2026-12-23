@@ -15,8 +15,8 @@
   // Optional Cloudflare Containers. Uncomment all three entries together.
   // "containers": [{"class_name": "ContainerWorker", "image": "./container/Dockerfile", "image_build_context": "..", "max_instances": 5}],
   "durable_objects": {"bindings": [
-    {"name": "FOREMAN_STATE", "class_name": "ForemanState"}
-    // ,{"name": "FOREMAN_CONTAINER", "class_name": "ContainerWorker"}
+    {"name": "CORE_STATE", "class_name": "ForemanState"}
+    // ,{"name": "CORE_CONTAINER", "class_name": "ContainerWorker"}
   ]},
   "migrations": [
     {"tag": "v1", "new_sqlite_classes": ["ForemanState"]}
