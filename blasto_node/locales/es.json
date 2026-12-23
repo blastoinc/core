@@ -843,5 +843,8 @@
   "system": "Sistema",
   "coding_in_vibe": "Los proyectos, el trabajo de programación y sus máquinas están en Blasto Vibe.",
   "open_vibe": "Abrir Blasto Vibe",
-  "not_saved_conflict": "No se guardó. Ese nombre o ID ya existe o alguien más cambió el elemento."
+  "not_saved_conflict": "No se guardó. Ese nombre o ID ya existe o alguien más cambió el elemento.",
+  "pr_open": "Abierta",
+  "pr_merged": "Fusionada",
+  "pr_closed": "Cerrada sin fusionar"
 }
