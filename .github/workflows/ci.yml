@@ -36,6 +36,8 @@ jobs:
           for spec in ("service.json", "trust-guardrails.blasto.json", "connectors.blasto.json", "sso-broker.blasto.json", "database.blasto.json"):
               json.loads((pathlib.Path("spec") / spec).read_text())
           PY
+      - name: Check compiled-only packaging
+        run: node scripts/verify_compiled_distribution.mjs
 
   cloudflare-tests:
     runs-on: ubuntu-latest
@@ -58,6 +60,16 @@ jobs:
         run: |
           ./node_modules/.bin/tsc --noEmit -p sso-broker/tsconfig.json
           node --test test/sso.test.mjs sso-broker/test/sso_broker.test.mjs
+      - name: Check compiled-only Worker bundles
+        working-directory: ${{ matrix.directory }}
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npx wrangler deploy --dry-run --minify --outdir "$RUNNER_TEMP/bundles/main"
+          if [ -d sso-broker ]; then
+            npx wrangler deploy --dry-run --minify --config sso-broker/wrangler.jsonc --outdir "$RUNNER_TEMP/bundles/sso-broker"
+          fi
+          node "$GITHUB_WORKSPACE/scripts/verify_compiled_distribution.mjs" "$RUNNER_TEMP"/bundles/*
 
   database:
     runs-on: ubuntu-latest
@@ -127,3 +139,15 @@ jobs:
           docker run --rm blasto-core-ci --help
           docker build -f docker/core.Dockerfile --target worker -t blasto-worker-ci .
           docker run --rm blasto-worker-ci worker --help
+          docker build -f cloudflare/container/Dockerfile -t blasto-container-ci .
+          docker run --rm blasto-container-ci blasto-node worker --help
+      - name: Check images for source code
+        run: |
+          for image in blasto-core-ci blasto-worker-ci blasto-container-ci; do
+            docker run --rm --entrypoint sh "$image" -ec '
+              test ! -e /src
+              test ! -e /build
+              cd /usr/local/lib/python3.12/site-packages
+              test -f blasto_node/cli.pyc
+              test -z "$(find blasto_node agent_foreman -name "*.py" -o -name "*.py[ix]")"'
+          done

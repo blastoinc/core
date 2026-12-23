@@ -72,6 +72,14 @@ pairing, or licensing. Keep Ed25519 verification, Admin check-ins, suspension
 and recovery consistent across runtimes. Never grant access based on deployment
 mode. Keep signing keys outside Core and worker credentials out of task processes.
 
+## Compiled-only distribution
+
+Ship only compiled or minified production output in customer packages and images. Never include Blasto source, source maps, tests or specs.
+
+- Build Python images in stages. Compile into `/opt/blasto`, delete the `.py`, `.pyi` and `.pyx` files, and copy only `/opt/blasto/` into the runtime stage.
+- Keep `"minify": true` and `"upload_source_maps": false` in every `wrangler.jsonc` and `--minify` in every deploy script.
+- Keep `scripts/verify_compiled_distribution.mjs` passing in CI. It covers every tracked Dockerfile and Wrangler configuration.
+
 ## Scheduled tasks
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.

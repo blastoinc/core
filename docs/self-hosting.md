@@ -203,9 +203,9 @@ for trigger formats and history.
 
 Deploy the Worker with its Durable Object binding and migrations. Configure
 the license key as a Worker secret, the verification key and issuer URL as
-trusted bindings, and leave local mode disabled. Source map uploads are
-disabled. Publish the `core` and `worker` targets as `blastoinc/core` and `blastoinc/core-worker` with the same tag. The Docker release uses `docker/core.Dockerfile` and ships Core
-bytecode. Bytecode and bundled JavaScript can still be inspected.
+trusted bindings, and leave local mode disabled. Bundles are minified and
+source map uploads are disabled. Publish the `core` and `worker` targets as `blastoinc/core` and `blastoinc/core-worker` with the same tag. The Docker release uses `docker/core.Dockerfile`. All Python images ship
+bytecode without source files. Bytecode and bundled JavaScript can still be inspected.
 
 ## License and renewal protocol
 
