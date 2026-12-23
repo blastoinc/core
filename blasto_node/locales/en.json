@@ -36,6 +36,7 @@
   "trust_breaker_open": "Reset the circuit breaker before resuming.",
   "trust_undo_unavailable": "This change cannot be undone safely.",
   "trust_cap_exceeded": "Execution stopped at a usage limit. Review usage and limits.",
+  "trust_CONTEXT_LIMIT_EXCEEDED": "The prompt is too long for this model. Shorten it or choose a model with a larger context window.",
   "trust_pause": "Pause all",
   "trust_resume": "Resume execution",
   "trust_reason": "Enter a reason to resume execution.",

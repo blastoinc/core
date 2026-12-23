@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import voice
+from .context_limit import OPTIONS
 from .presets import TIERS
 from .sources import read_text
 
@@ -288,6 +289,10 @@ class ProviderConfig:
             isinstance(m, str) and m.strip() for m in tiers.values()
         ):
             raise ValueError("tier_models must map low, medium or high to model names")
+        for key in OPTIONS:
+            window = self.options.get(key, 1)
+            if type(window) is not int or window < 1:
+                raise ValueError(f"{key} must be a positive integer")
         if self.included_only is None:
             self.included_only = self.cost != "paid" and self.type not in (
                 "openrouter", "openai_compatible", "ollama", "workers_ai", "model_server"
