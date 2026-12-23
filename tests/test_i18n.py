@@ -37,8 +37,7 @@ class LocalizationTests(unittest.TestCase):
     def assert_formal_spanish(self, text):
         text = PLACEHOLDER.sub("{}", text)
         self.assertNotRegex(text, INFORMAL)
-        if text not in ("—", "{} · —"):
-            self.assertNotIn("—", text)
+        self.assertNotRegex(text, r"[\u2013\u2014]")
 
     def test_formal_spanish(self):
         # The shared catalog includes the frozen articles and assistant fallbacks.

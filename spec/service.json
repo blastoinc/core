@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 4,
+  "revision": 6,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -86,6 +86,11 @@
     }
   },
   "invariants": [
+    {
+      "id": "invite-only-signup",
+      "rule": "Before saving the first owner, enforce deployment setup protections and require successful Admin POST /api/v1/invites/redeem with code, email, username and product core. Send BLASTO_INVITE_SERVICE_SECRET as X-Blasto-Service-Secret without browser Origin or Sec-Fetch-Mode. BLASTO_INVITE_CODES bypasses redemption for offline tests and CI with one warning per process or isolate. Existing login and authenticated password changes need no invite.",
+      "severity": "must"
+    },
     {
       "id": "connector-safety",
       "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.json. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
@@ -218,13 +223,13 @@
           "path": "/api/help/ask",
           "auth": "bearer_or_session",
           "request_fields": {
-            "messages": { "type": "array", "required": true, "description": "1–24 user or assistant turns with 1–4000 trimmed characters each, ending with a user question." },
+            "messages": { "type": "array", "required": true, "description": "1-24 user or assistant turns with 1-4000 trimmed characters each, ending with a user question." },
             "product": { "type": "string", "required": false, "description": "core (default), vibe, pulse or bots." },
             "language": { "type": "string", "required": false },
             "platform": { "type": "string", "required": false },
             "page": { "type": "string", "required": false },
             "expected_user": { "type": "string", "required": false, "description": "Reject a changed help scope. Never selects an identity." },
-            "docs": { "type": "array", "required": false, "description": "For other products, 1–256 frozen articles with unique id, title, body and optional category and summary replace the Core corpus." }
+            "docs": { "type": "array", "required": false, "description": "For other products, 1-256 frozen articles with unique id, title, body and optional category and summary replace the Core corpus." }
           },
           "response_fields": {
             "ok": { "type": "boolean" },
@@ -250,7 +255,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features. The capabilities object includes invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
         },
         {
           "method": "GET",
@@ -1358,7 +1363,11 @@
       "capabilities": [
         "guided_setup_wizard",
         "architecture_walkthrough",
-        "guided_setup"
+        "guided_setup",
+        "invite_only_signup",
+        "invite_codes",
+        "waitlist",
+        "waitlist_enabled"
       ],
       "envelope": {
         "success_fields": [
@@ -1379,6 +1388,46 @@
         "min_supported_version": "v1"
       },
       "endpoints": [
+        {
+          "method": "POST",
+          "path": "/auth/setup",
+          "auth": "none",
+          "request_fields": {
+            "username": { "type": "string", "required": true },
+            "password": { "type": "string", "required": true },
+            "email": { "type": "string", "required": false },
+            "setup_token": { "type": "string", "required": false, "description": "Required on protected installations." },
+            "invite_code": { "type": "string", "required": false, "description": "Either invite_code or inviteCode is required." },
+            "inviteCode": { "type": "string", "required": false }
+          },
+          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/password",
+          "auth": "bearer_or_session",
+          "notes": "Signed-in owner with current password. Only when no owner exists, uses the same public setup rules and fields as /auth/setup."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/waitlist",
+          "auth": "none",
+          "request_fields": {
+            "name": { "type": "string", "required": true },
+            "email": { "type": "string", "required": true },
+            "company": { "type": "string", "required": false },
+            "use_case": { "type": "string", "required": false },
+            "language": { "type": "string", "required": false },
+            "source": { "type": "string", "required": false }
+          },
+          "notes": "Public POST and OPTIONS with wildcard CORS and no credentials. Admin v1 returns ok, api_version 1 and data.request with id and pending status, or error, message and locale. OPTIONS returns 204."
+        },
+        {
+          "method": "POST",
+          "path": "/api/waitlist",
+          "auth": "none",
+          "notes": "Alias of /api/v1/waitlist including OPTIONS."
+        },
         {
           "method": "GET",
           "path": "/api/onboarding/status",

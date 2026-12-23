@@ -72,6 +72,7 @@ interface Heartbeat {
 }
 
 export class ForemanState extends DurableObject<Env> {
+  private claimingOwner = false
   private hub: Hub
   private fleet: Fleet
   private remote?: Remote
@@ -310,7 +311,7 @@ export class ForemanState extends DurableObject<Env> {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
-    const path = url.pathname
+    let path = url.pathname
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const post = request.method === "POST"
@@ -323,6 +324,7 @@ export class ForemanState extends DurableObject<Env> {
     try {
       const digest = await hash(token)
       const owner: Owner | null = this.fleet.get("owner")
+      if (post && !owner && path === "/api/auth/password") path = "/auth/setup"
       const bearer = (!!this.env.FOREMAN_API_TOKEN && equal(auth, "Bearer " + this.env.FOREMAN_API_TOKEN))
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/")
@@ -375,7 +377,8 @@ export class ForemanState extends DurableObject<Env> {
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       if (!admin && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
-      const body = get ? {} : JSON.parse((await request.text()) || "{}")
+      const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
+      const body = get ? {} : form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
         throw new TypeError()
       const readOnly = get && path !== "/api/updates/status"
@@ -417,9 +420,18 @@ export class ForemanState extends DurableObject<Env> {
         return Response.json({ preferred_language })
       }
       if (path === "/auth/login" && !await sso.passwordAllowed(this.fleet.get("sso"),body)) return refuse(401)
-      if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/")))
-        return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
-          legacyGithub(this.env), notify)
+      if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
+        // Do not consume two invites while concurrent requests await Admin.
+        const claiming = post && path === "/auth/setup"
+        if (claiming && (this.claimingOwner || this.fleet.get("owner"))) return new Response(null, { status: 409 })
+        if (claiming) this.claimingOwner = true
+        try {
+          return await account(this.fleet, owner, path, request.method, body, signed, admin, this.env.FOREMAN_API_TOKEN,
+            legacyGithub(this.env), notify, this.env, lang)
+        } finally {
+          if (claiming) this.claimingOwner = false
+        }
+      }
       if (caller && (/^\/api\/(remote-sessions|connectors\/1password)(\/|$)/.test(path) ||
         path === "/api/secrets" && (get || post && "kind" in body) ||
         path === "/api/secrets/match" && get || path.startsWith("/api/secrets/core-") && request.method === "DELETE")) {

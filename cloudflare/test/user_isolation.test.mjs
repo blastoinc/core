@@ -44,7 +44,7 @@ function server(t) {
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
     durableObjects: { FOREMAN_STATE: { className: "Fixture", useSQLite: true } },
-    bindings: { FOREMAN_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption",
+    bindings: { BLASTO_INVITE_CODES: "TEST", FOREMAN_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption",
       BLASTO_OAUTH_GOOGLE_CLIENT_ID: "client", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "test-secret",
       GITHUB_CLIENT_ID: "client", GITHUB_CLIENT_SECRET: "test-secret" },
     outboundService: async req => {
@@ -79,7 +79,7 @@ test("only service credentials can select a tenant", async t => {
   const { api, request, mf } = server(t)
   const setup = await mf.dispatchFetch("https://core.blasto.dev/auth/setup", {
     method: "POST", headers: { Origin: "https://core.blasto.dev" },
-    body: JSON.stringify({ username: "owner", password: "test-password", setup_token: "admin" }),
+    body: JSON.stringify({ username: "owner", password: "test-password", invite_code: "TEST", setup_token: "admin" }),
   })
   const cookie = setup.headers.get("set-cookie").split(";")[0]
   assert.equal((await api("alice", "tenants/me", undefined, { token: "", cookie })).user.id, "owner")

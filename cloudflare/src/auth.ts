@@ -1,3 +1,5 @@
+import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
+import type { Language } from "./languages"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
 
@@ -111,7 +113,8 @@ const success = (value: string) => Response.json({}, {
 })
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
-                              signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify) {
+                              signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify,
+                              env: SignupEnv = {}, lang: Language = "en") {
   if (method === "GET" && path === "/api/auth/me" && admin)
     return Response.json({ authenticated: true, login: signed ? owner?.username : null })
   if (method === "GET" && path === "/api/auth/settings" && signed && owner) {
@@ -127,10 +130,14 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
     return true
   }
   if (path === "/auth/logout") return success("")
+  let inviteCode = ""
   if (path === "/auth/setup") {
     if (owner) return fail(409)
     if (!setupToken && legacy) return fail(401)  // previously GitHub-protected: set FOREMAN_API_TOKEN to claim it
     if (setupToken && (typeof data.setup_token !== "string" || !equal(data.setup_token, setupToken))) return fail(401)
+    const raw = data.invite_code || data.inviteCode
+    inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
+    if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
   } else if (path === "/auth/login") {
     if (!owner || owner.username !== data.username ||
         !equal(await passwordHash(data.password, owner.salt), owner.password)) return fail(401)
@@ -154,6 +161,8 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   let verification
   if (!owner) {
     next.email = address(data.email) || address(username) || address(next.access?.email)
+    const error = await redeem(env, inviteCode, username, next.email || "", lang)
+    if (error) return error
     if (next.email) verification = await issue(next, "email_verification")
   } else {
     delete next.password_reset
