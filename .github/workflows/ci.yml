@@ -33,7 +33,7 @@ jobs:
               for name in ("package.json", "wrangler.jsonc", "tsconfig.json"):
                   text = (pathlib.Path(root) / name).read_text()
                   json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
-          for spec in ("service.json", "trust-guardrails.blasto.json", "connectors.blasto.json", "sso-broker.blasto.json", "database.blasto.json"):
+          for spec in ("service.blastospec", "trust-guardrails.blasto.blastospec", "connectors.blasto.blastospec", "sso-broker.blasto.blastospec", "database.blasto.blastospec"):
               json.loads((pathlib.Path("spec") / spec).read_text())
           PY
       - name: Check compiled-only packaging

@@ -6,7 +6,7 @@
         issuer acme
     }
 }
-{$BLASTO_DOMAIN:localhost}, app.{$BLASTO_DOMAIN:localhost} {
+{$BLASTO_DOMAIN:localhost}, app.{$BLASTO_DOMAIN:localhost}, core.{$BLASTO_DOMAIN:localhost} {
     import {$TLS_POLICY:local}
     reverse_proxy core:8765
 }

@@ -11,3 +11,5 @@ dist/
 
 .blasto-worker.*
 .env.??????
+
+docs/blastospec-drift.md
