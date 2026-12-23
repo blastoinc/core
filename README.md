@@ -128,6 +128,8 @@ In **New work**, keep automatic routing or choose a configured provider and opti
 {"kind":"research","spec":"Document the test setup","provider":"workers_ai","model":"@cf/meta/llama-3.3-70b-instruct-fp8-fast"}
 ```
 
+Core rejects a prompt that leaves the selected model no room to reply with HTTP 413 and code `CONTEXT_LIMIT_EXCEEDED`, including the estimated tokens and the limit. Set `options.context_window` on a provider to state its actual window, for example `{"model":"qwen3","options":{"context_window":131072}}`. Update workers first, because older versions reject this option.
+
 ### Global settings and local overrides
 
 **Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use Advanced JSON for provider models, Codex `options.reasoning_effort`, Claude `options.effort`, routes, fallback, stream limits and coordinator settings. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:

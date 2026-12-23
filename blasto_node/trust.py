@@ -23,7 +23,7 @@ METRICS = REGISTRY["metrics"]
 COLUMNS = "id at tenant actor surface bot_id task_id action risk_tier decision inputs outputs undo".split()
 STATUS = {"forbidden": 403, "carplay_forbidden": 403, "invalid_lease": 403, "not_found": 404,
           "approval_required": 409, "approval_invalid": 409, "paused": 409, "breaker_open": 409,
-          "undo_unavailable": 409, "cap_exceeded": 429}
+          "undo_unavailable": 409, "CONTEXT_LIMIT_EXCEEDED": 413, "cap_exceeded": 429}
 
 
 class Reject(Exception):

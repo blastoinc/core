@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from ..connections import make_redactor
+from ..context_limit import OPTIONS
 from ..environment import CREDENTIAL_NAMES
 from ..events import current_sink, parse_line
 from ..redaction import scrub
@@ -89,7 +90,7 @@ class CodingProvider(ABC):
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
         if self.option_names is not None and (
-            unknown := config.options.keys() - self.option_names - {"tier_models"}  # read by the router
+            unknown := config.options.keys() - self.option_names - {"tier_models", *OPTIONS}  # read by Core
         ):
             raise ValueError(
                 f"provider {config.name}: unknown options: {', '.join(sorted(unknown))}"

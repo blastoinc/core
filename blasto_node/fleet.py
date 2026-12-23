@@ -41,7 +41,7 @@ from .human import now as timestamp
 from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_backend
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import environment, remote_desktop, schedules, trust
+from . import context_limit, environment, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
@@ -100,6 +100,8 @@ def validate(cfg):
         if isinstance(x, dict):
             for k, v in x.items():
                 if k == "api_key_env" and isinstance(v, str) and re.fullmatch(r"[A-Za-z_]\w*", v):
+                    continue
+                if k == "max_context_tokens" and type(v) is int:
                     continue
                 if re.search(
                     "apikey|token|secret|password|authorization|privatekey", re.sub("[^a-z]", "", k.lower())
@@ -1312,7 +1314,8 @@ class Fleet:
                             if k in jobs or (current == "owner" and k not in queues[pid])},
                 "jobs": [
                     {k: v for k, v in reviews.present(j, pid, entries).items()
-                     if k not in ("events", "patch", "report", "tasks")} | {"resolved": resolved_route(config, j)}
+                     if k not in ("events", "patch", "report", "tasks", "attachments")}
+                    | {"resolved": resolved_route(config, j)}
                     for j in jobs.values()
                 ],
             }
@@ -1396,7 +1399,10 @@ class Fleet:
             if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
             config = queue_config(s, current)
+            for item in (data, *(data.get("tasks") or [])):
+                context_limit.bound_attachments(item)
             tasks = []
+            attachments = {}
             for raw in data.get(
                 "tasks",
                 [
@@ -1411,6 +1417,9 @@ class Fleet:
             ):
                 shared = {k: data[k] for k in REQUIREMENTS if k in data}
                 fields = {"id": secrets.token_hex(8)} | shared | raw
+                files = context_limit.job_attachments(raw, data)
+                for key in files:
+                    fields.pop(key, None)
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
                 if data.get("difficulty") is not None:
@@ -1429,6 +1438,11 @@ class Fleet:
                         raise ValueError()
                 if project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
+                route = resolved_route(config, asdict(task)) or {}
+                spec = config.providers.get(route.get("provider") or task.provider) if config else None
+                context_limit.enforce(task.prompt, route.get("model") or task.model,
+                                      spec.type if spec else "", spec.options if spec else None)
+                attachments[task.id] = files
                 tasks.append(task)
             if not tasks:
                 raise ValueError()
@@ -1439,6 +1453,7 @@ class Fleet:
                 queues[pid][task.id] = dict(
                     asdict(task),
                     **{k: data[k] for k in ("bot_id", "store_id", "org_id") if k in data},
+                    **attachments[task.id],
                     owner_user_id=current,
                     task_id=task.id,
                     status="waiting",

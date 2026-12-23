@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 15,
+  "revision": 16,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -133,6 +133,11 @@
     {
       "id": "work-type-routing-metadata",
       "rule": "Job metadata records the work type and the resolved provider and model.",
+      "severity": "must"
+    },
+    {
+      "id": "context-window-ceiling",
+      "rule": "At job submission both runtimes estimate the prompt's tokens and reject it with HTTP 413 CONTEXT_LIMIT_EXCEEDED above the resolved model's context window minus a reply budget of 20 percent, clamped to 4,096 through 16,384 tokens. A provider's options.context_window or options.max_context_tokens overrides the built-in window. Clients such as Blasto Bots manage their own conversation context. Core never shortens a prompt.",
       "severity": "must"
     },
     {
@@ -441,6 +446,11 @@
               "type": "array",
               "required": false
             },
+            "attachments": {
+              "type": "array",
+              "required": false,
+              "description": "Metadata objects for files in the user's own workspace, at the top level or per task. The most specific level wins. Core keeps up to 64 items and 128,000 JSON characters per list, drops image_data_url and leaves out items with an unsafe download_path."
+            },
             "auto_model_selection": {
               "type": "boolean",
               "required": false,
@@ -466,7 +476,7 @@
               "description": "Predicted provider, model, family, speed and work_type per task_id."
             }
           },
-          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting."
+          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting."
         },
         {
           "method": "GET",
@@ -519,6 +529,14 @@
             },
             "events": {
               "type": "array"
+            },
+            "attachments": {
+              "type": "array",
+              "description": "Present when submitted. Also part of the worker lease and omitted from /api/state."
+            },
+            "attachments_omitted": {
+              "type": "number",
+              "description": "How many submitted attachments did not fit the limits. Present only when some were left out."
             }
           },
           "notes": "Implemented. Unwrapped job object. Requires ownership or an explicit project grant in addition to route permissions. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available."

@@ -36,6 +36,7 @@
   "trust_breaker_open": "Restablezca el interruptor de seguridad antes de reanudar la ejecución.",
   "trust_undo_unavailable": "No se puede deshacer este cambio de forma segura.",
   "trust_cap_exceeded": "La ejecución se detuvo por un límite de uso. Revise el consumo y los límites.",
+  "trust_CONTEXT_LIMIT_EXCEEDED": "La solicitud es demasiado larga para este modelo. Acórtela o elija un modelo con una ventana de contexto mayor.",
   "trust_pause": "Pausar todo",
   "trust_resume": "Reanudar ejecución",
   "trust_reason": "Indique un motivo para reanudar la ejecución.",

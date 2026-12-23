@@ -80,6 +80,15 @@ Ship only compiled or minified production output in customer packages and images
 - Keep `"minify": true` and `"upload_source_maps": false` in every `wrangler.jsonc` and `--minify` in every deploy script.
 - Keep `scripts/verify_compiled_distribution.mjs` passing in CI. It covers every tracked Dockerfile and Wrangler configuration.
 
+## Context window ceiling
+
+Keep `blasto_node/context_limit.py` and `cloudflare/src/context_limit.ts` in sync with each other and with the windows and token estimate in Blasto Bots.
+
+- Clients such as Blasto Bots manage their own conversation context. Core enforces the model ceiling when a job is submitted.
+- Reserve the reply budget, then reject a longer prompt with HTTP 413 `CONTEXT_LIMIT_EXCEEDED` and its limits. Never shorten or drop prompt text, and queue nothing from a rejected request.
+- Let a provider's `options.context_window` or `options.max_context_tokens` override the built-in window.
+- Keep `attachments` optional, bounded metadata on the job and its lease. Report left out items in `attachments_omitted`. Never store inline file data.
+
 ## Scheduled tasks
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.blastospec) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.

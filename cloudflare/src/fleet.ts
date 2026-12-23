@@ -2,6 +2,7 @@ import * as schedules from "./schedules"
 import { hasPermission, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
+import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
@@ -114,6 +115,7 @@ function permitted(c: Data, name: string, model?: string) {
 function validate(c: Data) {
   JSON.stringify(c, (k, v) => {
     if (k === "api_key_env" && typeof v === "string" && /^[A-Za-z_]\w*$/.test(v)) return v
+    if (k === "max_context_tokens" && positive(v)) return v
     valid(!/apikey|token|secret|password|authorization|privatekey/i.test(k.replace(/[^a-z]/gi, "")))
     return v
   })
@@ -172,8 +174,9 @@ function validate(c: Data) {
     valid(
       typeof (p.model ?? "") === "string" &&
         typeof (p.options ?? {}) === "object" &&
-        Object.keys(p.options ?? {}).every((k) => k === "tier_models" || options[p.type ?? name].includes(k)),
+        Object.keys(p.options ?? {}).every((k) => ["tier_models", ...contextOptions].includes(k) || options[p.type ?? name].includes(k)),
     )
+    valid(contextOptions.every(k => p.options?.[k] === undefined || positive(p.options[k])))
     const tiers = p.options?.tier_models === undefined ? {} : p.options.tier_models
     valid(tiers !== null && typeof tiers === "object" && !Array.isArray(tiers) && Object.entries(tiers).every(([k, v]) =>
       ["low", "medium", "high"].includes(k) && typeof v === "string" && v.trim()))
@@ -1311,7 +1314,7 @@ export class Fleet {
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.role === "worker" && n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, ...rest }) =>
+        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, attachments, ...rest }) =>
           ({ ...rest, resolved: resolved(c, rest) }))],
       })
     }
@@ -1392,6 +1395,7 @@ export class Fleet {
       valid(strings(d.labels ?? []) && known(d.provider))
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
+      for (const item of [d, ...(d.tasks ?? [])]) boundAttachments(item)
       const task_ids: string[] = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty,
         work_type: d.work_type }]) {
@@ -1450,7 +1454,11 @@ export class Fleet {
           ...(auto_model_selection !== null && { auto_model_selection }),
           repo, depends_on: [...depends_on], project: pid,
           ...requirements(raw, d),
+          ...jobAttachments(raw, d),
         }
+        const route = resolved(c, jobs[id]), name = route?.provider ?? provider
+        const spec = name ? c.providers[name] : undefined
+        enforceContext(prompt, route?.model ?? model, spec ? spec.type ?? name : "", spec?.options)
         task_ids.push(id)
       }
       valid(task_ids.length)
