@@ -20,7 +20,8 @@ import { equal, hash, cookie, session, setCookie, legacyGithub, type Owner } fro
 import { Connections, definition, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
-import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport } from "./routing"
+import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport,
+  automatic, inferProvider, modelCatalog, offered, smartRouting } from "./routing"
 import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
@@ -951,7 +952,8 @@ export class Fleet {
   }
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
-    readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en") {
+    readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en",
+    origin = "") {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -964,7 +966,7 @@ export class Fleet {
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
     const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
-    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current)
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
@@ -1015,6 +1017,25 @@ export class Fleet {
       this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
   }
 
+  /** Tell which providers a live worker can run for this user right now. */
+  private servedProviders(s: Data, c: Data, current: string, pid: string, now: number, ttl: number) {
+    const issuers = new Map(Object.values<Data>(s.tokens).filter(token => token.node_id)
+      .map(token => [token.node_id, token.owner_user_id ?? "owner"]))
+    const live = Object.values<Data>(s.nodes).filter(n => n.role !== "model_server" && nodeStatus(n, now, ttl) !== "offline" &&
+      ["owner", current].includes(issuers.get(n.node_id) ?? "owner"))
+    const models = modelPool(s, now, ttl), accounts = this.connections("", current).selected(pid) ?? []
+    return (name: string) => {
+      const p = c.providers[name], type = p.type ?? name
+      if (type === "workers_ai" && !this.aiCredentials(current)) return false
+      if (type === "model_server" && ![...offered(name, p).keys()].some(model => models.select(model))) return false
+      return live.some(n => {
+        const needed = n.requires_env?.[name]
+        return n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0) &&
+          (!needed || accounts.some(a => Object.hasOwn(a.env, needed)))
+      })
+    }
+  }
+
   private dispatch(
     s: Data,
     url: URL,
@@ -1027,6 +1048,7 @@ export class Fleet {
     readable: (project: string) => boolean,
     lang: Language,
     current: string,
+    origin: string,
   ) {
     const fail = reject(lang)
     const path = url.pathname,
@@ -1174,7 +1196,11 @@ export class Fleet {
       const { voice_models, ...rest } = c
       // Only automatic routing uses voice models, and older workers reject settings they do not know.
       const config = admin || c.router?.auto_model_selection ? c : rest
-      return visible({ config, config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current) })
+      const extra: Data = admin ? { model_catalog: {
+        auto_model_selection: !!c.router?.auto_model_selection,
+        providers: modelCatalog(c, this.servedProviders(s, c, current, pid, now, ttl)),
+      } } : config === rest && voice_models ? { voice_models } : {} // for tasks that select a model on their own
+      return visible({ config, config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
     }
     if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
@@ -1319,7 +1345,7 @@ export class Fleet {
           stream = "DEFAULT",
           tags = [],
           role = null,
-          difficulty = "auto",
+          difficulty = d.difficulty ?? "auto",
           work_type = "auto",
           depends_on: dependencies = [],
         } = raw
@@ -1335,7 +1361,9 @@ export class Fleet {
             (role === null || typeof role === "string"),
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
-        const { provider, model } = resolvePick(raw, d, projects[pid])
+        const pick = resolvePick(raw, d, projects[pid])
+        const { model } = pick, provider = pick.provider ?? (model && inferProvider(c, model))
+        const auto_model_selection = smartRouting(raw, d, origin)
         valid(validPick(provider, model) && known(provider))
         if (model && ["openrouter", "workers_ai", "model_server"].includes(c.providers[provider].type ?? provider))
           valid(permitted(c, provider, model))
@@ -1362,6 +1390,7 @@ export class Fleet {
           events: [],
           labels: d.labels ?? [],
           provider, model,
+          ...(auto_model_selection !== null && { auto_model_selection }),
           repo, depends_on: [...depends_on], project: pid,
           ...requirements(raw, d),
         }
@@ -1433,6 +1462,7 @@ export class Fleet {
         providers,
         requires_model,
         requires_env,
+        task_routing: d.task_routing === true || undefined, // honors auto_model_selection on a task
         max_concurrency,
         provider_metrics,
         ...report,
@@ -1502,15 +1532,21 @@ export class Fleet {
         const { pool } = candidates(c, j)
         return pool.some((name) => {
           const p = c.providers[name]
-          if (!p || (n.requires_model?.includes(name) && !(j.provider === name && j.model))) return false
+          if (!p) return false
+          const auto = automatic(c, j, n), needsModel = n.requires_model?.includes(name)
+          if (n.task_routing && typeof j.auto_model_selection === "boolean") {
+            // requires_model reflects the saved settings, which this job overrides.
+            if (!effective(name, p, j, auto, voice).model &&
+                (needsModel || (!auto && ["openrouter", "openai_compatible", "ollama"].includes(p.type ?? name)))) return false
+          } else if (needsModel && !(j.provider === name && j.model)) return false
           if ((p.type ?? name) === "model_server") {
-            const { model } = effective(name, p, j, !!c.router?.auto_model_selection, voice)
+            const { model } = effective(name, p, j, auto, voice)
             if (!model || !models.select(model)) return false
           }
           const needed = n.requires_env?.[name]
           if (needed && !this.connections("", j.owner_user_id ?? "owner").selected(j.project ?? "default")!
               .some(a => Object.hasOwn(a.env, needed))) return false
-          const paid = isPaid(name, p, j, !!c.router?.auto_model_selection, voice)
+          const paid = isPaid(name, p, j, auto, voice)
           return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
         })

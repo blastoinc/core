@@ -124,6 +124,12 @@ export function detectWork(j: Data): string | null {
   return backend < 0 || (ui >= 0 && ui < backend) ? "ui_ux" : "backend_code"
 }
 
+/** Tell whether a job's model is selected automatically. The job's own setting wins where the worker honors it. */
+export function automatic(c: Data, j: Data, worker?: Data): boolean {
+  const own = worker && !worker.task_routing ? null : j.auto_model_selection
+  return typeof own === "boolean" ? own : !!c.router?.auto_model_selection
+}
+
 export function classify(j: Data): string {
   if (TIERS.includes(j.difficulty)) return j.difficulty
   return QUICK.includes(detectWork(j) ?? "") ? "low" : rate(j)
@@ -152,6 +158,54 @@ function tierModels(type: string, p: Data): Tiers {
   const key = type === "openai_compatible" ? hostname(p.options?.base_url) : type
   const models = Object.hasOwn(defaultTiers, key) ? defaultTiers[key] : []
   return Object.fromEntries(models.map((model, i) => [TIERS[i], model]))
+}
+
+/** The models a provider is set up to run, each with the tiers it serves. */
+export function offered(name: string, p: Data): Map<string, string[]> {
+  const models = new Map<string, string[]>(p.model ? [[p.model, []]] : [])
+  const tiers = tierModels(p.type ?? name, p)
+  for (const tier of TIERS)
+    if (tiers[tier]) models.set(tiers[tier], [...(models.get(tiers[tier]) ?? []), tier])
+  return models
+}
+
+const affords = (c: Data, name: string, model: string) => {
+  const p = c.providers[name]
+  return !isPaid(name, p, { provider: name, model }, false) || !!(c.allow_paid_fallback && !p.included_only)
+}
+
+/** The only provider that offers a model and may run it, or null if none or several do. */
+export function inferProvider(c: Data, model: string): string | null {
+  const names = Object.entries<Data>(c.providers)
+    .filter(([name, p]) => offered(name, p).has(model) && affords(c, name, model)).map(([name]) => name)
+  return names.length === 1 ? names[0] : null
+}
+
+/** Describe every configured provider and its models. Keep in sync with auto.py. */
+export function modelCatalog(c: Data, connected: (name: string) => boolean) {
+  return Object.entries<Data>(c.providers).map(([name, p]) => {
+    const type = p.type ?? name
+    return {
+      provider: name, type, connected: connected(name), default_model: p.model || null,
+      models: Array.from(offered(name, p), ([model, tiers]) => ({
+        model, tiers, family: family(model, type, name, p.options?.base_url),
+        speed: speed(model, p.options, tierModels(type, p)), allowed: affords(c, name, model),
+      })),
+    }
+  })
+}
+
+/** A task's own automatic selection setting, or null to follow the saved router settings.
+ *  Blasto Bots turns without an explicit pick turn it on. The surface only affects routing, never access. */
+export function smartRouting(raw: Data, d: Data, surface: string): boolean | null {
+  const own = [raw.auto_model_selection, raw.smart_routing, d.auto_model_selection, d.smart_routing].find((v) => v != null)
+  if (own !== undefined) {
+    valid(typeof own === "boolean")
+    return own
+  }
+  const bots = [surface, d.surface].some((v) => String(v ?? "").trim().toLowerCase() === "bots")
+  const rated = d.bot_id && (raw.difficulty ?? d.difficulty) != null
+  return (bots || rated) && ![raw, d].some((level) => level.provider || level.model) ? true : null
 }
 
 function voiceModel(voice: Voice, provider: string) {
@@ -234,7 +288,7 @@ export function resolveRoute(c: Data, j: Data, voice: Voice = null): Route | nul
     const p = Object.hasOwn(c.providers, j.result_provider) && c.providers[j.result_provider]
     return p ? describe(j.result_provider, p, j.result_model, p.options ?? {}, j) : null
   }
-  const auto = !!c.router?.auto_model_selection
+  const auto = automatic(c, j)
   if (j.provider && !Object.hasOwn(c.providers, j.provider)) return null
   const { primary, pool, policy } = candidates(c, j)
   const work = detectWork(j), difficulty = classify(j)

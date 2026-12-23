@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import USER_AGENT, __version__, access, auth as browser_auth, events, reviews, sso, tenants, voice, worker_updates
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
-from .auto import describe, tier_models
+from .auto import describe, infer_provider, model_catalog, offered, tier_models
 from .contract import metadata
 from .health import heartbeat, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
@@ -64,6 +64,8 @@ DEFAULT = {
     "max_jobs": 4,
     "coordinator": {"auto_pr": False, "auto_merge": False},
 }
+
+HTTP_TYPES = ("openrouter", "openai_compatible", "ollama")  # need a model, unlike a CLI
 
 # The contract with other services. Keep in sync with browser.ts.
 API_VERSION = metadata()["api_version"]
@@ -1146,7 +1148,17 @@ class Fleet:
             if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
                 # Only automatic routing uses voice models, and older workers reject settings they do not know.
                 cfg = {k: v for k, v in cfg.items() if k != "voice_models"}
-            return {"config": cfg, "config_version": s["config_version"], "workers_ai_connected": connected}
+            result = {"config": cfg, "config_version": s["config_version"], "workers_ai_connected": connected}
+            if privileged:
+                config = queue_config(s, current)
+                live = connected_providers(s, store, config, current, pid, now, self.ttl) if config else set()
+                result["model_catalog"] = {
+                    "auto_model_selection": bool(config and config.router.auto_model_selection),
+                    "providers": model_catalog(config, live) if config else [],
+                }
+            elif settings := user_config(s, current).get("voice_models"):
+                result["voice_models"] = settings  # for tasks that select a model automatically on their own
+            return result
 
         if path.startswith("/api/vcs/"):
             from .control_plane import vcs_request
@@ -1309,8 +1321,7 @@ class Fleet:
                         "prompt": data.get("spec") or data.get("spec_url") or data.get("prompt"),
                         "title": data.get("title"),
                         "kind": data.get("kind", "code"),
-                        "difficulty": data.get("difficulty", "auto"),
-                        "work_type": data.get("work_type", "auto"),
+                        **{k: data[k] for k in ("difficulty", "work_type") if k in data},
                     }
                 ],
             ):
@@ -1318,7 +1329,14 @@ class Fleet:
                 fields = {"id": secrets.token_hex(8)} | shared | raw
                 if fields.get("repo") is None:
                     fields["repo"] = data.get("repo") or project["primary_repo"]
-                fields["provider"], fields["model"] = resolve_pick(raw, data, project)
+                if data.get("difficulty") is not None:
+                    fields.setdefault("difficulty", data["difficulty"])
+                fields.pop("smart_routing", None)
+                fields["auto_model_selection"] = smart_routing(raw, data, surface)
+                provider, model = resolve_pick(raw, data, project)
+                if model and not provider and config:
+                    provider = infer_provider(config, model)
+                fields["provider"], fields["model"] = provider, model
                 task = Task(**fields)
                 if task.provider and task.provider not in configured:
                     raise ValueError()
@@ -1413,6 +1431,7 @@ class Fleet:
                     "requires_model",
                     "requires_env",
                     "provider_metrics",
+                    "task_routing",
                 )
                 if k in data
             } | report | {"max_concurrency": capacity}
@@ -1484,6 +1503,14 @@ class Fleet:
                 loads = Counter(j["node_id"] for j in running)
                 homes = s.setdefault("workspaces", {})  # workspace -> the worker that last ran it
 
+                def has_model(router, worker_node, p, task):
+                    needed, own = p in worker_node.get("requires_model", []), task.auto_model_selection
+                    if own is None:
+                        return not needed or (task.provider == p and task.model)
+                    # requires_model reflects the saved settings, which this task overrides.
+                    spec = router.effective(p, task)
+                    return bool(spec.model) or (not needed and (own or spec.type not in HTTP_TYPES))
+
                 def can_run(worker_node, j):
                     if not set(j["labels"]) <= set(worker_node.get("labels", [])) or not meets(worker_node, j):
                         return False
@@ -1498,6 +1525,8 @@ class Fleet:
                         return False
                     router = job_router(uid)
                     task = task_from(j)
+                    if worker_node.get("task_routing") is not True:
+                        task.auto_model_selection = None  # older workers only follow the saved settings
                     pool = [task.provider] if task.provider else router.preview(task)
                     required = worker_node.get("requires_env", {})
                     env = store.resolve(j.get("project", "default"), owner_user_id=uid) if required else {}
@@ -1506,7 +1535,7 @@ class Fleet:
                         and (router.config.providers[p].type != "model_server" or select_server(
                             nodes, load, router.effective(p, task).model, now, self.ttl))
                         and (p not in required or required[p] in env)
-                        and (p not in worker_node.get("requires_model", []) or (task.provider == p and task.model))
+                        and has_model(router, worker_node, p, task)
                         and worker_node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
                     )
@@ -1621,6 +1650,46 @@ def resolve_pick(*levels):
         if level.get("provider"):
             return level["provider"], model
     return None, model
+
+
+def smart_routing(raw, data, surface=""):
+    """Return a task's own automatic selection setting, or None to follow the saved router settings.
+
+    Blasto Bots turns without an explicit pick turn it on. The surface only affects routing, never access.
+    """
+    for level in (raw, data):
+        for key in ("auto_model_selection", "smart_routing"):
+            if level.get(key) is not None:
+                return level[key]  # Task rejects anything but a boolean
+    levels = (raw, data)
+    bots = "bots" in (str(v or "").strip().lower() for v in (surface, data.get("surface")))
+    rated_bot = data.get("bot_id") and any(level.get("difficulty") is not None for level in levels)
+    picked = any(level.get(k) for level in levels for k in ("provider", "model"))
+    return True if (bots or rated_bot) and not picked else None
+
+
+def connected_providers(s, store, config, uid, project, now, ttl):
+    """Return the providers that a live worker can run for this user right now."""
+    issuers = {t["node_id"]: t.get("owner_user_id", "owner") for t in s["tokens"].values() if t.get("node_id")}
+    load, credentials = model_load(s, now), ai_credentials(store, uid)
+    env = store.resolve(project, owner_user_id=uid)
+
+    def serves(node, name):
+        spec, needed = config.providers[name], node.get("requires_env", {}).get(name)
+        if name not in node.get("providers", []) or (needed and needed not in env):
+            return False
+        if node.get("provider_metrics", {}).get(name, {}).get("cooldown_remaining_s", 0) > 0:
+            return False
+        if spec.type == "workers_ai":
+            return bool(credentials["token"] and credentials["account_id"])
+        return spec.type != "model_server" or any(
+            select_server(s["nodes"], load, model, now, ttl) for model in offered(spec))
+
+    live = [n for key, n in s["nodes"].items()
+            if n.get("role") != "model_server" and node_status(n, now, ttl) != "offline"
+            and issuers.get(key, "owner") in ("owner", uid)
+            and not (key == "local" and "local" in s["tokens"] and uid != "owner")]
+    return {name for name in config.providers if any(serves(n, name) for n in live)}
 
 
 RESOLVED = ("provider", "model", "family", "speed", "work_type")
@@ -1769,6 +1838,8 @@ class Worker(NodeClient):
                         and name not in doc["config"]["providers"] and not preset["command"]):
                     providers.setdefault(name, provider_config(preset))
         self.quota = local.pop("provider_metrics", {})
+        if doc.get("voice_models"):
+            doc["config"].setdefault("voice_models", doc["voice_models"])
         validate(doc["config"])
         cfg = QueueConfig.from_dict(merge_config(doc["config"], local))
         if self.args.auto_pr:
@@ -1821,6 +1892,7 @@ class Worker(NodeClient):
                 "providers": available,
                 "requires_model": requires_model,
                 "requires_env": requires_env,
+                "task_routing": True,  # honors auto_model_selection on a task
                 "max_concurrency": cfg.max_jobs,
                 "provider_metrics": self.quota,
                 **self.report(runner),
