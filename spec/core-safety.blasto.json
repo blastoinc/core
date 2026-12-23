@@ -1,0 +1,41 @@
+{
+  "spec_version": 5,
+  "name": "Blasto Core safety gateway",
+  "api_version": "v1",
+  "gateway": "https://github.com/blastoinc/core-safety",
+  "runtimes": ["python", "cloudflare-worker"],
+  "configuration": {
+    "public_key": ["BLASTO_CORE_SAFETY_PUBLIC_KEY", "CORE_SAFETY_PUBLIC_KEY"],
+    "required": ["BLASTO_CORE_SAFETY_REQUIRED", "CORE_SAFETY_REQUIRED"],
+    "formats": ["Ed25519 SPKI PEM", "base64url raw 32 bytes", "public OKP Ed25519 JWK JSON"],
+    "rule": "First nonempty value wins for each setting. Enforce verification by default. Reject requests when the public key is missing or invalid. Only an explicit false or 0 disables verification for local development and tests."
+  },
+  "ingress": "Route every request in every Blasto Core deployment through core-safety. Strip all client X-Core-Safety-* headers at the gateway. Verify before routing, including signed fast paths for health, discovery, sign-in, OIDC/SSO and streams (screened=false, path_type=fast). Preserve Core authentication and authorization.",
+  "headers": {
+    "X-Core-Safety-Attestation": "Compact JWT signed by the gateway",
+    "X-Core-Safety-Decision": "Informational decision",
+    "X-Core-Safety-Categories": "Informational comma-separated categories",
+    "X-Core-Safety-Id": "Informational decision_id"
+  },
+  "jwt": {
+    "header": {"alg": "EdDSA", "typ": "JWT", "kid": "Configured Ed25519 public JWK x"},
+    "claims": {
+      "decision_id": "Nonempty string",
+      "decision": ["allow", "shadow_log"],
+      "categories": "Array of strings",
+      "method": "Exact HTTP method",
+      "path": "URL pathname plus search, preserving encoding and query order",
+      "body_hash": "Unpadded base64url SHA-256 of exact body bytes, including the empty body",
+      "screened": "Boolean",
+      "path_type": "screened when screened is true, otherwise fast",
+      "iat": "Integer Unix seconds at or before verification",
+      "exp": "Exactly iat + 60 and strictly after verification",
+      "nonce": "Nonempty single-use string"
+    },
+    "replay": "Consume only after verification. Keep up to 65536 active nonces per process or Worker isolate until expiry. Reject at capacity. Memory resets on restart."
+  },
+  "errors": {
+    "core": {"status": 403, "body": {"ok": false, "api_version": "v1", "code": "safety_attestation_required", "error": "Localized verification failure"}},
+    "gateway": {"status": 403, "body": {"ok": false, "api_version": "v1", "code": "safety_blocked", "error": "Plain-language reason", "category": "S5"}, "optional": ["decision_id", "safe_response"]}
+  }
+}

@@ -10,6 +10,21 @@ including the database, so you do not paste keys or edit configuration files.
 The rest of this guide covers `install.sh` and the settings behind it. Use it
 to run Core by hand or to automate an installation.
 
+## Core safety front door
+
+Every Blasto Core deployment runs behind core-safety. Python and Cloudflare verify Ed25519 attestations by default before routing any request. Configure the gateway and key before starting or upgrading Core.
+
+1. Place [core-safety](https://github.com/blastoinc/core-safety) between your public reverse proxy and Core. For Compose, deploy the gateway separately as `core-safety:8787` on the Blasto network with `UPSTREAM_CORE_URL=http://core:8765`. Caddy, apps and the container worker use that gateway. Publish its port on loopback at `127.0.0.1:8787` for the installer and host worker. Keep Core’s own port private. For a single host, bind Core to loopback on a separate internal port. On Cloudflare, give the gateway the public route and use a service binding to a private Core Worker. Disable direct public access.
+2. Route every caller through the gateway, including internal apps, workers and probes. Replace direct Core URLs in your deployment overrides. Preserve the public origin, cookies, authorization, query string and body bytes. The gateway strips incoming `X-Core-Safety-*` headers and signs each request. Use a stable signing key held only by the gateway. Synchronize clocks.
+3. Set `BLASTO_CORE_SAFETY_PUBLIC_KEY` (alias `CORE_SAFETY_PUBLIC_KEY`) in the Core process or Worker bindings. Use a PEM public key, unpadded base64url raw Ed25519 key or one public JWK as JSON. Pin the key from a trusted deployment. For Compose, pass the settings into the core service environment.
+4. Keep `BLASTO_CORE_SAFETY_REQUIRED` (alias `CORE_SAFETY_REQUIRED`) at its default of `true` and restart or redeploy Core. The first nonempty setting with the Blasto prefix takes precedence over its alias. Check that `/api/capabilities` works through the gateway and returns 403 directly. Probe `/api/health` through the signed fast path with the usual owner credentials.
+
+**Failure modes.** Core rejects requests if the public key is missing or invalid. Missing, invalid, expired or replayed attestations also return HTTP 403 with `safety_attestation_required`. Request a fresh signature on each retry. The 60-second replay cache holds 65,536 live nonces per Python process or Worker isolate and rejects new entries at capacity. It does not span replicas or restarts.
+
+Configure the gateway to fail closed for content checks and public response screening. Keep S1 checks closed on failure. Fast paths can skip content checks but still need signatures. A gateway policy block returns `safety_blocked` and cannot be overridden by a Core approval.
+
+**Local development and tests only.** Set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0` explicitly to test an isolated Core directly. Local mode alone keeps verification on. Remove the override and restart to restore enforcement. For deployment failures, restore the trusted gateway and matching public key.
+
 ## Install the compiled packages
 
 Start with the [Blasto stack installer](https://github.com/blastoinc/stack-installer).
@@ -33,7 +48,7 @@ docker login
 ./install.sh --local
 ```
 
-Open http://localhost:8765 if your browser does not open automatically.
+Open the gateway at http://localhost:8787 if your browser does not open automatically.
 Complete owner setup promptly. Admin, Bots, Pulse, Command Center and Vibe
 listen on loopback ports 8081 through 8085 respectively. Set `BLASTO_PORT`
 to change Core's port. Use `--login` to sign in to Docker Hub during setup.
