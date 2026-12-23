@@ -1,6 +1,7 @@
 {
   "name": "agent-foreman",
   "upload_source_maps": false,
+  "minify": true,
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
   // The Hyperdrive drivers need Node APIs. Keep this flag when you maintain your own copy of this file.

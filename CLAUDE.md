@@ -33,6 +33,10 @@ Follow [Self-hosting](docs/self-hosting.md) for commercial deployments. Keep
 the installer, Compose profiles, Cloudflare settings and license tests aligned.
 Every deployment enforces signed entitlements and payment status.
 
+## Compiled-only distribution
+
+Follow [the distribution rules](AGENTS.md#compiled-only-distribution). Customer packages and images contain only compiled or minified output, never source, source maps, tests or specs. Keep `scripts/verify_compiled_distribution.mjs` and its CI steps in force.
+
 ## Scheduled tasks
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.

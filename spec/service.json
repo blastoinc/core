@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 11,
+  "revision": 12,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -93,6 +93,11 @@
     {
       "id": "commercial-license",
       "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "severity": "must"
+    },
+    {
+      "id": "compiled-only-distribution",
+      "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
       "severity": "must"
     },
     {
