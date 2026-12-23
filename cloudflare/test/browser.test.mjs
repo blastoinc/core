@@ -107,6 +107,9 @@ test("Jobs go to capable workers, which report live telemetry", async t => {
 test("The API contract is versioned and discoverable", async t => {
   const { api } = server(t), api_version = "2026-12-22"
   assert.deepEqual(await api("capabilities"), { ok: true, service: "core", api_version, capabilities: {
+    trust_guardrails: { api_version: "v1", base: "/api/trust", risk_tiers: true, approvals: true,
+      hard_caps: true, audit: true, undo: true, scoped_leases: true, secret_redaction: true,
+      kill_switch: true, dry_run: true, circuit_breakers: true },
     db_backends: ["durable_object", "d1", "hyperdrive"],
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
@@ -118,6 +121,7 @@ test("The API contract is versioned and discoverable", async t => {
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
     sso_broker: true,
+    invite_only_signup: true, invite_codes: true, waitlist: true, waitlist_enabled: true,
     guided_setup: true, cloudflare_email: true, password_reset: true, email_verification: true } })
   for (const path of ["workers", "browser/sessions"]) {
     const found = await api(path)

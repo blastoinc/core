@@ -304,7 +304,8 @@ def accepts(path, method, data):
 def handle(fleet, state, method, path, query, b, store, owner_user_id="owner"):
     path = path.removeprefix("/api/")
     if path in ("health", "status", "capabilities") and method == "GET":
-        return dict(INFO, ok=True)
+        from .trust import CAPABILITIES
+        return dict(INFO, ok=True, trust_guardrails=CAPABILITIES)
     q = dict(parse_qsl(query))
     workspace = (
         q.get("workspace") or b.get("workspace") or q.get("project") or "default"

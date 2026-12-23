@@ -1,6 +1,9 @@
+import trust from "../../agent_foreman/trust.json"
+
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,
   capabilities: {
+    trust_guardrails: trust.capabilities,
     db_backends: ["durable_object", "d1", "hyperdrive"],
     object_backends: ["local", "r2", "s3", "azure_blob", "gcs"],
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
@@ -12,6 +15,7 @@ export const metadata = {
     shared_spaces: true, vibe_bot_activity: true,
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
+    invite_only_signup: true, invite_codes: true, waitlist: true, waitlist_enabled: true,
     sso_broker: true, guided_setup: true, cloudflare_email: true, password_reset: true, email_verification: true,
   },
 } as const

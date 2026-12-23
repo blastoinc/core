@@ -1,11 +1,11 @@
+import { waitlist, type SignupEnv } from "./signup"
 import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./foreman_do"
 import { metadata } from "./contract"
 export { ForemanState }
 
-export interface Env extends MailEnv {
-  BLASTO_ADMIN_URL?: string
+export interface Env extends MailEnv, SignupEnv {
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
   LICENSE_TENANT_ID?: string
@@ -59,6 +59,8 @@ export class ContainerWorker extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env) {
+    if (["POST", "OPTIONS"].includes(request.method) && ["/api/v1/waitlist", "/api/waitlist"].includes(new URL(request.url).pathname))
+      return waitlist(request, env)
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)

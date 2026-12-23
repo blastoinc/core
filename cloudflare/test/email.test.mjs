@@ -11,7 +11,7 @@ const { account, mailRoute, notifier, outbox, send, signedIn } =
 function workspace() {
   const store = new Map()
   const fleet = { get: key => structuredClone(store.get(key) ?? null),
-    put: (key, value) => store.set(key, structuredClone(value)), storageReady: true, connected: () => true }
+    put: (key, value) => store.set(key, structuredClone(value)), trust: (_u, _o, fn) => fn({ gate: () => ({}), paused: () => false }), storageReady: true, connected: () => true }
   const notify = notifier({}, () => {})
   const call = (path, data, method = data ? "POST" : "GET") =>
     mailRoute(fleet, {}, fleet.get("owner"), method, "/api/" + path, data ?? {}, notify)
@@ -21,8 +21,8 @@ function workspace() {
 test("owner codes expire, are rate limited and single use, and reset signs out old sessions", async () => {
   const { fleet, notify, call } = workspace()
   const email = "owner@example.org"
-  const result = await account(fleet, null, "/auth/setup", "POST", { username: "owner", password: "initial", email },
-    false, false, undefined, false, notify)
+  const result = await account(fleet, null, "/auth/setup", "POST", { invite_code: "TEST", username: "owner", password: "initial", email },
+    false, false, undefined, false, notify, { BLASTO_INVITE_CODES: "TEST" })
   const request = new Request("https://core.example.org", { headers: { Cookie: result.headers.get("Set-Cookie") } })
   assert.ok(await signedIn(fleet.get("owner"), request))
   assert.deepEqual(outbox.map(m => m.kind), ["welcome_signup", "email_verification"])

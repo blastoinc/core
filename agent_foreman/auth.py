@@ -96,9 +96,10 @@ def providers(data, owner):
     return dict(github=github, access=access)
 
 
-def account(s, method, path, data, signed, privileged):
+def account(s, method, path, data, signed, privileged, lang="en"):
     from .fleet import Denied, digest
     from .email_service import address, issue, queue
+    from .signup import failure as signup_failure, redeem
 
     owner = s.get("owner")
     if method == "GET" and path == "/api/auth/me" and privileged:
@@ -119,6 +120,10 @@ def account(s, method, path, data, signed, privileged):
             raise Denied()  # previously GitHub-protected deployment: set FOREMAN_API_TOKEN to claim it
         if admin and not hmac.compare_digest(admin.encode(), str(data.get("setup_token", "")).encode()):
             raise Denied()
+        raw = data.get("invite_code") or data.get("inviteCode")
+        code = raw.strip().upper() if isinstance(raw, str) else ""
+        if not code:
+            return (*signup_failure(400, "INVITE_REQUIRED", lang, "signup_required"), "")
         owner = providers(data, {})
     elif path == "/auth/login":
         if not owner or data.get("username") != owner["username"] or not hmac.compare_digest(
@@ -144,9 +149,11 @@ def account(s, method, path, data, signed, privileged):
         raise ValueError()
     salt = secrets.token_hex(16)
     owner.update(username=username, salt=salt, password=password_hash(data["password"], salt), key=secrets.token_hex(32))
-    s["owner"] = owner
     if path == "/auth/setup":
         email = address(data.get("email")) or address(username) or address((owner["access"] or {}).get("email"))
+        if error := redeem(code, username, email, lang):
+            return (*error, "")
+        s["owner"] = owner
         if email:
             owner["email"] = email
             queue(s, "welcome_signup", "Your workspace is ready. Open Settings to finish setup.")
@@ -177,12 +184,14 @@ def read_cookie(header, name):
     return item.value if item else ""
 
 
-def exchange(url, data, *, form=False, basic=None):
+def exchange(url, data, *, form=False, basic=None, headers=None):
     from .fleet import NoRedirect
 
     mime = "application/x-www-form-urlencoded" if form else "application/json"
     body = urlencode(data) if form else json.dumps(data)
     req = urllib.request.Request(url, body.encode(), {"Accept": "application/json", "Content-Type": mime})
+    for name, value in (headers or {}).items():
+        req.add_unredirected_header(name, value)
     if basic:
         req.add_unredirected_header("Authorization", "Basic " + base64.b64encode(basic.encode()).decode())
     with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as response:
@@ -208,13 +217,13 @@ def finish(s, flow, query, cookies):
     return pending, params["code"][0]
 
 
-def browser(s, method, path, query, base, cookies, privileged, signed, data):
+def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en"):
     from .fleet import Denied, request_json
 
     get = method == "GET"
     base = base.rstrip("/")
     if path.startswith("/api/auth/") or path in ("/auth/setup", "/auth/login", "/auth/logout"):
-        return account(s, method, path, data, signed, privileged)
+        return account(s, method, path, data, signed, privileged, lang)
     client = s.get("owner", {}).get("github")
     github = path.startswith("/auth/github/")
     prefix = "/auth/github/" if github else "/api/openrouter/oauth/"

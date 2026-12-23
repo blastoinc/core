@@ -10,13 +10,13 @@ from agent_foreman.fleet import Denied, Fleet
 
 class SetupEmail(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST"}, clear=True))
         self.fleet = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
         outbox.clear()
         self.addCleanup(outbox.clear)
         self.email = {"email": "owner@example.org"}
         self.credentials = dict(username="admin", password="initial", **self.email)
-        self.cookie = self.call("/auth/setup", self.credentials)[2].split(";")[0]
+        self.cookie = self.call("/auth/setup", dict(self.credentials, invite_code="TEST"))[2].split(";")[0]
 
     def call(self, path, data=None, cookie="", method=None):
         base = "https://core.example.org"

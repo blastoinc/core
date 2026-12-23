@@ -15,6 +15,7 @@ from typing import ClassVar
 
 from ..connections import make_redactor
 from ..events import current_sink, parse_line
+from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
 
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
@@ -73,7 +74,8 @@ class TaskSecrets:
         self.values = set(known) | sensitive | credential_values(os.environ)
         # A PEM file or pretty-printed JSON may arrive over multiple stdout events.
         self.values |= {line for v in self.values if "\n" in v for line in v.splitlines()}
-        self.clean = make_redactor(self.values, keys=False)
+        clean = make_redactor(self.values, keys=False)
+        self.clean = lambda value: scrub(clean(value))
 
 
 class CodingProvider(ABC):

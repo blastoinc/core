@@ -472,7 +472,28 @@ class QueueRunner:
             record.status = "waiting"
             cancel.set()
             return ProviderResult(ok=False, error="cancelled")
-        emit = events.event_sink(job_dir, task.id, name, secrets.values)
+        from .fleet import Fleet
+        from .trust import Reject
+        # Leased runs are charged and audited in the control plane under the live owner.
+        fleet = None if secrets.lease_id else Fleet(self.state.root)
+        job = {"task_id": task.id}
+        if fleet:
+            try:
+                fleet.policy_transaction("owner", "worker", lambda p: p.reserve_run(
+                    job, "jobs.run", {"prompt": secrets.clean(task.prompt), "provider": name}))
+            except Reject as exc:
+                record.status, record.error = "blocked", exc.code
+                cancel.set()
+                return ProviderResult(ok=False, error=exc.code)
+        sink = events.event_sink(job_dir, task.id, name, secrets.values)
+
+        def emit(kind, summary, data=None):
+            sink(kind, summary, data)
+            if fleet and kind == "tool_call":
+                event = dict(type=kind, data=secrets.clean(data), summary=secrets.clean(summary))
+                if fleet.policy_transaction("owner", "worker", lambda p: p.report_tools(job, [event])):
+                    cancel.set()
+
         emit("status", "running")
         if route:
             emit("status", route.reason)
@@ -485,6 +506,9 @@ class QueueRunner:
             prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
         with self._worktree(sha) as worktree:
             result = self.run_provider(provider, task.kind, prompt, worktree, emit, secrets, cancel)
+            if fleet:
+                fleet.policy_transaction("owner", "worker", lambda p: p.audit(
+                    "jobs.run", result.outcome, job, outputs={"stdout": result.stdout, "error": result.error}))
             record.status = "waiting"
             if cancel.is_set():
                 return ProviderResult(ok=False, error="cancelled")

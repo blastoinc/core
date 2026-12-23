@@ -109,7 +109,7 @@ button:disabled{opacity:.55;cursor:default}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <select id="projects" aria-label="[[project_switcher]]"><option disabled>[[project_switcher]]</option></select><span hidden id="github" class="row"></span>
-<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button class="primary" id="toggle">[[start]]</button></header>
+<button id="create">[[new_project]]</button><small id="version"></small><a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button><button class="primary" id="toggle">[[start]]</button></header>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
 <div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
@@ -138,6 +138,7 @@ button:disabled{opacity:.55;cursor:default}
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
 <p>[[sso_guide]]</p>
+<p>[[trust_walkthrough]]</p>
 <button id="guideMachines">[[add_a_machine]]</button> <button id="guideSettings">[[settings]]</button>
 <button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
 <button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
@@ -540,7 +541,7 @@ const parsePull=value=>/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 const workTypes={ui_ux:t('ui_ux'),backend_code:t('backend_code'),quick_edit:t('quick_edit'),review_analysis:t('review_analysis'),chat:t('chat'),voice:t('voice')}
 const routeText=r=>r?.model?[r.model,r.family,r.speed,workTypes[r.work_type]].filter(Boolean).join(' · '):''
-const detailSeparator=document.documentElement.lang==='es'?' · ':' — '
+const detailSeparator=document.documentElement.lang==='es'?' · ':' - '
 function showJobTitle(el,j,...details){
   const title=j.title||j.task_id
   el.textContent=title
@@ -561,7 +562,7 @@ async function api(path,data,method=data?'POST':'GET'){
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
-  if(r.status===403||r.status===409&&/^(users|mfa)/.test(path)||r.status===429){
+  if(r.status===403||r.status===409&&/^(users|mfa|trust)/.test(path)||r.status===429){
     const {error,mfa}=await r.json().catch(()=>({}))
     if(mfa&&!/\/mfa\b/.test(path)){
       await unlock(mfa)
@@ -1308,7 +1309,7 @@ function showWorkerUpdates({policy,workers}){
     add(row,'span',w.worker_classes.join(' + ')).className='badge'
     add(row,'span',w.state+(w.deferred?t('deferred'):w.queued?t('queued_label'):'')).className='badge'
     const names=Object.keys({...w.installed_versions,...w.target_versions})
-    add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'—')+' → '+(w.target_versions[k]??'—')).join(' · ')||t('no_inventory'))
+    add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'-')+' → '+(w.target_versions[k]??'-')).join(' · ')||t('no_inventory'))
     if(w.failure)add(row,'small',w.failure.message)
     const button=add(row,'button',t('rollback'))
     button.disabled=!w.can_rollback||['draining','updating','verifying','rolling_back'].includes(w.state)
@@ -1508,6 +1509,24 @@ async function refresh(){
   }
   await inspect(selected)
 }
+$('emergency').onclick=async()=>{
+  try{
+    await api('trust/kill-switch/pause',{scope:'tenant',surface:'admin'})
+    $('resumeTrust').hidden=false
+    alert(t('trust_stopped'))
+    refresh()
+  }catch(error){alert(error.message)}
+}
+$('resumeTrust').onclick=async()=>{
+  const reason=prompt(t('trust_reason'))
+  if(!reason?.trim())return
+  try{
+    await api('trust/kill-switch/resume',{scope:'tenant',surface:'admin',reason})
+    $('resumeTrust').hidden=true
+    refresh()
+  }catch(error){alert(error.message)}
+}
+api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 $('toggle').onclick=async()=>{await api('control',{action:paused?'resume':'pause'});refresh()}
 form.onsubmit=async e=>{e.preventDefault();await api('jobs/'+selected+'/answer',{answer:input.value});asked='';refresh()}
 $('appendForm').onsubmit=async e=>{
@@ -2299,8 +2318,8 @@ async function licensePanel(action='status',data){
       note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
       return
     }
-    $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'—')+t('status')+s.status+
-      t('trial_days_remaining')+(s.trial_days_remaining??'—')
+    $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+
+      t('trial_days_remaining')+(s.trial_days_remaining??'-')
     note.textContent=action==='status'?'':t('license_activated')
   }catch(e){note.textContent=e.message}
   finally{buttons.forEach(b=>b.disabled=false)}
@@ -2841,6 +2860,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
 <label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
+<label hidden id="inviteField">[[signup_code]]<input id="inviteCode" autocomplete="off"></label>
 <label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
 <label><span id="passwordLabel">[[password]]</span><input id="password" type="password" required autocomplete="new-password"></label>
 <label hidden id="upgrade">[[existing_api_token]]<input type="password" id="setupToken" autocomplete="off"></label>
@@ -2855,6 +2875,15 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[aud_tag]]<input id="aud"></label><label>[[allowed_email]]<input type="email" id="email"></label></div></section>
 </div>
 <button id="submit"></button></form>
+<details hidden id="waitlist"><summary>[[signup_toggle]]</summary>
+<form id="waitForm">
+<label>[[signup_name]]<input name="name" autocomplete="name" required></label>
+<label>[[email]]<input name="email" type="email" autocomplete="email" required></label>
+<label>[[signup_company]]<input name="company" autocomplete="organization"></label>
+<label>[[signup_use]]<input name="use_case"></label>
+<button>[[signup_send]]</button></form>
+<p role="status" id="waitStatus"></p>
+<a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
 <details hidden id="recovery"><summary>[[forgot_password_or_verify_email]]</summary>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
 <button id="forgot">[[send_reset_code]]</button> <button id="verifyRequest">[[send_verification_code]]</button>
@@ -2940,6 +2969,13 @@ function options(){
 async function request(path,data){
   $('message').textContent=''
   const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+  if(!res.ok&&(path==='/auth/setup'||path==='/api/v1/waitlist')){
+    const result=await res.clone().json().catch(()=>({}))
+    if(path==='/api/v1/waitlist')throw Error(t(res.status===400?'signup_fields':'signup_unavailable'))
+    if(result.error==='INVITE_REQUIRED')throw Error(t('signup_required'))
+    if(result.error?.startsWith('INVITE_'))throw Error(t('signup_invalid'))
+    if(res.status>=500)throw Error(t('signup_unavailable'))
+  }
   if(res.status===403&&(await res.json().catch(()=>({}))).mfa)throw Error(t('verify_with_two_factor_authentication_on'))
   if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
@@ -3011,6 +3047,17 @@ if(settings){
   action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
 }
 $('signupAddress').hidden=!setup
+$('inviteField').hidden=$('waitlist').hidden=!setup
+$('inviteCode').required=setup
+action($('waitForm'),async()=>{
+  const form=$('waitForm'), status=$('waitStatus')
+  status.textContent=''
+  try{
+    await request('/api/v1/waitlist',{...Object.fromEntries(new FormData(form)),language:document.documentElement.lang,source:'core'})
+    form.reset()
+    status.textContent=t('signup_sent')
+  }catch(err){status.textContent=err instanceof TypeError?t('signup_unavailable'):err.message}
+})
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 $('recovery').hidden=setup
 for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
@@ -3032,7 +3079,7 @@ action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
   if($('recoveryKey').value)data.break_glass=$('recoveryKey').value
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
-  if(setup)Object.assign(data,options(),{setup_token:$('setupToken').value,email:$('ownerEmail').value})
+  if(setup)Object.assign(data,options(),{invite_code:$('inviteCode').value,setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })

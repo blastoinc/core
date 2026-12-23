@@ -39,7 +39,7 @@ const json = (data: unknown, status = 200, header = "") => Response.json(data, {
 const missing = () => json({ error: "Not found" }, 404)
 
 const publicMethod = ({ secret, public_key, last_counter, ...method }: mfa.Method) => method
-const publicUser = ({ mfa: methods, token, failures, ...user }: User) =>
+const publicUser = ({ mfa: methods, token, token_surface, failures, ...user }: User) =>
   ({ ...user, has_token: !!token, mfa_methods: methods.map(publicMethod) })
 
 function label(value: unknown) {
@@ -51,6 +51,7 @@ function label(value: unknown) {
 function needs(method: string, path: string, pid: string): [string, string[] | null] {
   const read = method === "GET", [area, key, action] = path.split("/").slice(2), route = path.slice(5)
   const tasks = read ? ["tasks:read", "project:read"] : ["tasks:write", "project:write"]
+  if (area === "trust") return [pid, ["fleet:manage"]]
   if (["rbac/roles", "rbac/check", "auth/me"].includes(route)) return [pid, []]
   if (route === "mfa/policy") return [pid, read ? [] : ["mfa:policy"]]
   if (route === "connections/context" && read) return [pid, tasks]
@@ -189,6 +190,7 @@ export class Access {
       const token = d.revoke ? null : mfa.random(32), digest = token && await hash(token)
       const latest = this.users()
       check(Object.hasOwn(latest, id))
+      latest[id].token_surface = String(d.surface).trim().toLowerCase() === "carplay" ? "carplay" : null
       latest[id].token = digest
       this.save(latest)
       return json({ token })

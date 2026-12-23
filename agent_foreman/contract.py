@@ -2,6 +2,8 @@
 
 from typing import Literal, Required, TypedDict
 
+from .trust import CAPABILITIES as TRUST
+
 Database = Literal["durable_object", "d1", "hyperdrive"]
 Objects = Literal["local", "r2", "s3", "azure_blob", "gcs"]
 
@@ -36,6 +38,7 @@ class Checkpoint(TypedDict, total=False):
 
 
 class Capabilities(TypedDict):
+    trust_guardrails: dict
     db_backends: list[Database]
     object_backends: list[Objects]
     component_auto_updates: bool
@@ -68,6 +71,10 @@ class Capabilities(TypedDict):
     cloudflare_email: bool
     password_reset: bool
     email_verification: bool
+    invite_only_signup: bool
+    invite_codes: bool
+    waitlist: bool
+    waitlist_enabled: bool
 
 
 class Metadata(TypedDict):
@@ -79,6 +86,7 @@ class Metadata(TypedDict):
 
 def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],
         object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
         component_auto_updates=True, versioned_migrations=True, crash_recovery_rollback=True,
@@ -90,4 +98,5 @@ def metadata() -> Metadata:
         shared_spaces=True, vibe_bot_activity=True,
         remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
         remote_credential_fill=True, remote_webauthn_bridge=True,
+        invite_only_signup=True, invite_codes=True, waitlist=True, waitlist_enabled=True,
         sso_broker=True, guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))

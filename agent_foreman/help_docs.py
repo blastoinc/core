@@ -103,8 +103,9 @@ def ask(data, language, user_id):
 
     try:
         config = json.loads(os.environ["BLASTO_AI_" + user_id.encode().hex()])
+        from .redaction import scrub
         answer = complete(config, system, json.dumps(context, ensure_ascii=False))
-        return dict(result, answer=answer, ai_configured=True, provider=config["provider"], model=config["model"])
+        return dict(result, answer=scrub(answer), ai_configured=True, provider=config["provider"], model=config["model"])
     except Exception:
         excerpts = [a["title"] + "\n" + a["body"][:480] for a in hits]
         return dict(result, answer="\n\n".join([t("help_fallback", language), *excerpts]))

@@ -1,0 +1,46 @@
+{
+  "capabilities": {
+    "api_version": "v1",
+    "base": "/api/trust",
+    "risk_tiers": true, "approvals": true, "hard_caps": true,
+    "audit": true, "undo": true, "scoped_leases": true, "secret_redaction": true,
+    "kill_switch": true, "dry_run": true, "circuit_breakers": true
+  },
+  "actions": {
+    "read": ["email.read", "calendar.read", "payments.read", "files.read", "contacts.read", "tasks.read", "jobs.read", "connector.read", "model.infer"],
+    "write_reversible": ["email.draft", "calendar.write", "tasks.write", "jobs.submit", "jobs.run", "jobs.append", "jobs.pause", "jobs.resume", "caps.update", "leases.issue", "connector.write"],
+    "high_risk": ["email.send", "message.send", "payments.charge", "deploy.prod", "github.merge", "vcs.review", "jobs.delete", "connector.invoke", "workspace.exec", "data.delete", "browser.action", "remote.input"]
+  },
+  "spoken_carplay": ["message.send"],
+  "surfaces": ["web", "desktop", "mobile", "carplay", "admin", "api", "worker", "pulse", "vibe"],
+  "context": ["bot_id", "task_id", "store_id", "org_id"],
+  "metrics": ["spend_usd", "tokens", "tool_calls", "outbound_actions"],
+  "routes": [
+    ["POST", "connectors/mail/send", "email.send"],
+    ["POST", "connectors/mail/drafts", "email.draft"],
+    ["GET", "connectors/mail/.*", "email.read"],
+    ["GET", "connectors/calendar/.*", "calendar.read"],
+    ["POST|PATCH", "connectors/calendar/events", "calendar.write"],
+    ["GET", "connectors/files(/.*)?", "files.read"],
+    ["GET", "connectors/contacts", "contacts.read"],
+    ["GET", "connectors/tasks", "tasks.read"],
+    ["POST", "connectors/tasks", "tasks.write"],
+    ["POST", "connectors/(actions|custom/[^/]+)/invoke", "connector.invoke"],
+    ["POST", "connectors/(accounts|custom)/[^/]+/test", "connector.invoke"],
+    ["POST", "tasks/submit", "jobs.submit"],
+    ["POST", "jobs/[^/]+/delete", "jobs.delete"],
+    ["POST", "jobs/[^/]+/(resume|answer)", "jobs.resume"],
+    ["POST", "jobs/[^/]+/append", "jobs.append"],
+    ["POST", "(github|vcs)/.*/merge", "github.merge"],
+    ["POST", "vcs/actions/.*", "deploy.prod"],
+    ["POST", "vcs/prs(/.*)?", "vcs.review"],
+    ["POST", "browser/sessions/[^/]+/action", "browser.action"],
+    ["POST", "remote-sessions/[^/]+/(input|fill-credential)", "remote.input"],
+    ["POST", "workspaces/[^/]+/exec", "workspace.exec"],
+    ["POST", "workspaces/[^/]+/reset", "data.delete"],
+    ["POST", "nodes/container", "deploy.prod"],
+    ["POST", "email/(event|test)", "email.send"],
+    ["POST", "(updates/(rollout|rollback|workers/[^/]+/rollback)|update|recovery/restore)", "deploy.prod"],
+    ["DELETE", ".*", "data.delete"]
+  ]
+}
