@@ -12,17 +12,20 @@ usage() {
 Blasto Core
 ./install.sh [--local | --local-https | --domain HOST]
              [--host-worker | --docker-worker | --no-worker] [--login]
+             [--database hyperdrive_mysql|d1]
 ./install.sh --trust
 ./install.sh --help
 
 HELP
   message install_help
+  message install_database_help
 }
 mode=local
 domain=${BLASTO_DOMAIN:-localhost}
 worker=auto
 mount_cli=false
 login=false
+database=
 if [[ $# == 0 && -t 0 ]]; then
   read -rp "$(message install_mode) " answer
   case "$answer" in
@@ -41,6 +44,7 @@ while (( $# )); do
     --host-worker) worker=host ;;
     --docker-worker) worker=docker; mount_cli=true ;;
     --login) login=true ;;
+    --database) database=${2:?--database hyperdrive_mysql or d1}; shift ;;
     --trust)
       ca=$(mktemp)
       trap 'rm -f "$ca"' EXIT
@@ -87,6 +91,40 @@ put_setting() {
   mv "$temp" .env
   export "$1=$2"
 }
+database=${database:-$(get_setting BLASTO_DATABASE)}
+# COMPOSE_FILE marks a finished install, which keeps its database.
+if [[ -z $database && -t 0 ]] && ! grep -q '^COMPOSE_FILE=' .env; then
+  read -rp "$(message install_database) " database
+  database=${database:-hyperdrive_mysql}
+fi
+case "$database" in
+  '') ;;
+  hyperdrive_mysql)
+    password=$(get_setting MYSQL_PASSWORD)
+    password=${password:-$(openssl rand -hex 32)}
+    put_setting MYSQL_PASSWORD "$password"
+    chmod a+r docker/mysql.sql
+    for service in core admin bots pulse command_center vibe; do
+      key=$(printf %s "$service" | tr a-z A-Z)_MYSQL_URL
+      value=$(get_setting "$key")
+      put_setting "$key" "${value:-mysql://blasto:$password@mysql:3306/$service}"
+    done ;;
+  d1)
+    for key in CF_ACCOUNT_ID CORE_D1_DATABASE_ID CF_API_TOKEN; do
+      value=$(get_setting "$key")
+      if [[ -z $value && -t 0 ]]; then
+        read -rsp "$key " value
+        echo
+      fi
+      if [[ -z $value ]]; then
+        message install_database_help >&2
+        exit 2
+      fi
+      put_setting "$key" "$value"
+    done ;;
+  *) usage >&2; exit 2 ;;
+esac
+if [[ -n $database ]]; then put_setting BLASTO_DATABASE "$database"; fi
 for key in CORE_SECRET_KEY BLASTO_NODE_TOKEN POSTGRES_PASSWORD MINIO_ROOT_PASSWORD; do
   value=$(get_setting "$key")
   if [[ -z $value ]]; then
@@ -131,6 +169,7 @@ if [[ $mode != local ]]; then
   url=https://$domain
 fi
 if [[ $worker == docker ]]; then profiles+=(worker); fi
+if grep -q '_MYSQL_URL=.*@mysql:3306/' .env; then profiles+=(mysql); fi
 put_setting COMPOSE_PROFILES "$(IFS=,; echo "${profiles[*]-}")"
 put_setting BLASTO_PUBLIC_URL "$url"
 compose=docker-compose.yml
@@ -167,6 +206,7 @@ if [[ $worker == host ]]; then
     export PATH="$PWD/.venv/bin:$PATH"
   fi
   unset BLASTO_LICENSE_KEY CORE_API_TOKEN CORE_SECRET_KEY FOREMAN_API_TOKEN FOREMAN_SECRET_KEY POSTGRES_PASSWORD MINIO_ROOT_PASSWORD
+  unset CF_API_TOKEN MYSQL_PASSWORD CORE_MYSQL_URL ADMIN_MYSQL_URL BOTS_MYSQL_URL PULSE_MYSQL_URL COMMAND_CENTER_MYSQL_URL VIBE_MYSQL_URL
   checkout=${BLASTO_WORKER_REPO:-$HOME/.blasto/checkout}
   if [[ ! -d $checkout/.git ]]; then
     mkdir -p "$checkout"
