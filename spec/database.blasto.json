@@ -39,7 +39,7 @@
     "installer_flag": "--database",
     "mysql_url": "<SERVICE>_MYSQL_URL",
     "d1_database_id": "CORE_D1_DATABASE_ID",
-    "d1_scope": "Core only. The other services use MySQL.",
+    "d1_scope": "Core only. New installs run the other services on MySQL.",
     "container_env": {
       "core": ["BLASTO_DATABASE", "MYSQL_URL", "CF_ACCOUNT_ID", "D1_DATABASE_ID", "CF_API_TOKEN"],
       "admin": ["STORAGE_BACKEND=mysql", "DATABASE_URL"],

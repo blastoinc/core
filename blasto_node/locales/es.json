@@ -639,7 +639,7 @@
   "database_recommendation": "Elija una base de datos para los puntos de control y las instantáneas de la flota. Recomendamos Hyperdrive con MySQL porque es más fiable que D1. D1 es suficiente para muchos despliegues. Los servidores autoalojados se conectan directamente a MySQL.",
   "storage_unavailable": "No se pudo usar este almacenamiento. Revise los enlaces o la configuración del servidor y vuelva a probar.",
   "install_database": "Elija una base de datos: hyperdrive_mysql (recomendada) o d1 [hyperdrive_mysql]",
-  "install_database_help": "Las instalaciones interactivas nuevas piden una base de datos. hyperdrive_mysql se conecta directamente a MySQL e inicia un servidor incluido, salvo que defina CORE_MYSQL_URL. d1 necesita CF_ACCOUNT_ID, CORE_D1_DATABASE_ID y CF_API_TOKEN, y solo se aplica a Core. Los demás servicios usan MySQL. Las instalaciones existentes conservan su base de datos. La configuración guardada en el panel tiene prioridad.",
+  "install_database_help": "Las instalaciones interactivas nuevas piden una base de datos. hyperdrive_mysql se conecta directamente a MySQL e inicia un servidor incluido, salvo que defina la MYSQL_URL de cada servicio, como CORE_MYSQL_URL. d1 necesita CF_ACCOUNT_ID, CORE_D1_DATABASE_ID y CF_API_TOKEN, y solo se aplica a Core. Las instalaciones nuevas ejecutan los demás servicios con MySQL. Las instalaciones existentes conservan su base de datos. La configuración guardada en el panel tiene prioridad.",
   "objects": "Objetos",
   "local": "local",
   "r2": "r2",

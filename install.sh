@@ -135,8 +135,11 @@ case "$database" in
       fi
       put_setting "$key" "$value"
     done
-    # Only Core can use D1 outside Cloudflare. An existing install keeps the other services' data where it is.
-    if ! grep -q '^COMPOSE_FILE=' .env; then use_mysql admin bots pulse command_center vibe; fi ;;
+    # Only Core can use D1 outside Cloudflare. In an existing install, services without a URL keep their data in /data.
+    for service in admin bots pulse command_center vibe; do
+      key=$(printf %s "$service" | tr a-z A-Z)_MYSQL_URL
+      if ! grep -q '^COMPOSE_FILE=' .env || [[ -n $(get_setting "$key") ]]; then use_mysql "$service"; fi
+    done ;;
   *) usage >&2; exit 2 ;;
 esac
 if [[ -n $database ]]; then put_setting BLASTO_DATABASE "$database"; fi

@@ -76,6 +76,14 @@ class InstallDatabaseTests(unittest.TestCase):
                     self.assertEqual((services[name][backend], services[name][url]), ("", ""))
                 self.assertNotIn("mysql", settings["COMPOSE_PROFILES"])
 
+    def test_switching_core_to_d1_repairs_bundled_urls(self):
+        urls = "".join(f"{name.upper().replace('-', '_')}_MYSQL_URL=mysql://blasto:placeholder@mysql:3306/"
+                       f"{name.replace('-', '_')}\n" for name in COMPANIONS)
+        settings, services = self.install("--database", "d1", env="COMPOSE_FILE=docker-compose.yml\n"
+                                          "MYSQL_PASSWORD=placeholder\n" + urls + D1)
+        self.assert_companions_use_mysql(settings, services)
+        self.assertEqual(services["core"]["BLASTO_DATABASE"], "d1")
+
     def test_urls_keep_custom_servers_and_repair_bundled_ones(self):
         custom = "mysql://user:pass@db.example.com:3306/bots?ssl=true"
         _, services = self.install(env="BLASTO_DATABASE=hyperdrive_mysql\nMYSQL_PASSWORD=placeholder\n"

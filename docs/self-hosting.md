@@ -58,21 +58,31 @@ database unless you pass the option.
   server with one database per service. To use your own server, set
   `CORE_MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core` and the matching
   `ADMIN_`, `BOTS_`, `PULSE_`, `COMMAND_CENTER_` and `VIBE_MYSQL_URL` values
-  before installation, with the options below. Back up the `mysql-data` volume.
+  before installation, with the options below. The installer uses the bundled
+  server for every URL you leave empty. Back up the `mysql-data` volume.
 * **`d1`** - Set `CF_ACCOUNT_ID`, `CF_API_TOKEN` and `CORE_D1_DATABASE_ID`.
   Without a terminal, `install.sh` exits with status 2 if one is missing.
   Outside Cloudflare only Core can use D1. A new install runs the other
-  services on the bundled MySQL server.
+  services on the bundled MySQL server unless you set their URLs. In an
+  existing install, services without a URL keep their current storage.
 
 Compose passes each service the settings it reads:
 
-| Service | Settings in the container | Options for your own server with verified TLS |
-| --- | --- | --- |
-| Core | `BLASTO_DATABASE`, `MYSQL_URL` | `?ssl_ca=/etc/ssl/certs/ca-certificates.crt` |
-| Admin | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` |
-| Bots | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=true` |
-| Pulse, Command Center | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?sslmode=verify-full` |
-| Vibe | `VIBE_DATABASE=mysql`, `VIBE_DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` |
+| Service | Settings in the container | Your own server with verified TLS | Your own server without TLS |
+| --- | --- | --- | --- |
+| Core | `BLASTO_DATABASE`, `MYSQL_URL` (for D1 `CF_ACCOUNT_ID`, `D1_DATABASE_ID`, `CF_API_TOKEN`) | `?ssl_ca=/etc/ssl/certs/ca-certificates.crt` | No options |
+| Admin | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` | `?allowPublicKeyRetrieval=true` |
+| Bots | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?ssl=true` | `?ssl=false` |
+| Pulse, Command Center | `STORAGE_BACKEND=mysql`, `DATABASE_URL` | `?sslmode=verify-full` | `?sslmode=disable` |
+| Vibe | `VIBE_DATABASE=mysql`, `VIBE_DATABASE_URL` | `?ssl=%7B%22verifyIdentity%22%3Atrue%7D` | `?allowPublicKeyRetrieval=true` |
+
+On your own server, create the databases named in the URLs first.
+Percent-encode special characters in the user name and password, for example
+`%24` for `$`. Use a host name that containers can reach, not `localhost`.
+Verified TLS needs a certificate for that host name from a public certificate
+authority, because this Compose file does not mount a private one. The
+[stack installer](https://github.com/blastoinc/stack-installer) also supports
+Amazon RDS certificates. Connect without TLS only on a private network.
 
 A service without a `<SERVICE>_MYSQL_URL` keeps its storage under `/data`.
 Choosing a database does not move existing data. A service that switches to
