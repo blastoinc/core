@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human, presets, reviews, signup, trust
+from . import __version__, auth, core_safety, human, presets, reviews, signup, trust
 from .redaction import scrub
 from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
 from .browser import BrowserSessions
@@ -132,9 +132,36 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def log_message(self, *args):
             pass  # the live inspector polls frequently
 
-        def language(self, *, public=False):
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            self.verified_body = None
+            key = core_safety.required_key()
+            if key is None:
+                return True
+            tokens = self.headers.get_all("X-Core-Safety-Attestation", [])
+            lengths = self.headers.get_all("Content-Length", ["0"])
+            if (key and len(tokens) == 1 and "Transfer-Encoding" not in self.headers
+                    and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,8}", lengths[0])):
+                size = int(lengths[0])
+                if size <= 16000000:
+                    body = self.rfile.read(size)
+                    if len(body) == size and core_safety.verify(key, tokens[0], self.command, self.path, body):
+                        self.verified_body = body
+                        return True
+            self.close_connection = True
+            self.send(dict(ok=False, api_version="v1", code="safety_attestation_required",
+                           error=t("safety_attestation_required", self.language(unauthenticated=True))), code=403)
+            return False
+
+        def read_body(self, size):
+            return self.verified_body if self.verified_body is not None else self.rfile.read(size)
+
+        def language(self, *, public=False, unauthenticated=False):
             cookie = re.search(r"(?:^|;\s*)blasto_language=([^;]+)", self.headers.get("Cookie", ""))
             browser = normalize_language(cookie[1] if cookie else None)
+            if unauthenticated:
+                return resolve_language(browser, self.headers.get("Accept-Language"))
             workspace = normalize_language(user_language(fleet.peek(), getattr(self, "current", "owner")))
             preferred = (browser or workspace) if public else (workspace or browser)
             return resolve_language(preferred, self.headers.get("Accept-Language"))
@@ -151,7 +178,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 return origin
 
         def send(self, body, mime="application/json", code=200, cookie=""):
-            if code >= 400 and code != 402 and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/")):
+            if (code >= 400 and code != 402
+                    and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/"))
+                    and body.get("code") != "safety_attestation_required"):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -166,7 +195,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
             if cookie:
                 if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):
@@ -401,7 +430,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                    code="invalid_request"), code=400)
                     return True
-                key = "invalid_language" if path == "/api/preferences" else "invalid_request"
+                key = "invalid_language" if path == "/api/preferences" else (
+                    "storage_unavailable" if path.startswith("/api/storage/") else "invalid_request")
                 self.send({"error": t(key, self.language())}, code=400)
             return True
 
@@ -440,17 +470,17 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if (path in ("/auth/setup", "/api/auth/password") and 0 < size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qsl
-                    return self.route(dict(parse_qsl(self.rfile.read(size).decode(), keep_blank_values=True)))
+                    return self.route(dict(parse_qsl(self.read_body(size).decode(), keep_blank_values=True)))
                 if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qs
-                    form = parse_qs(self.rfile.read(size).decode())
+                    form = parse_qs(self.read_body(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
                 if not 0 <= size <= 16000000 or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
                     raise ValueError("expected JSON")
-                data = json.loads(self.rfile.read(size) or b"{}")
+                data = json.loads(self.read_body(size) or b"{}")
                 if not isinstance(data, dict):
                     raise TypeError("expected an object")
                 if public:
@@ -492,7 +522,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         do_PUT = do_PATCH = do_DELETE = do_POST
 
     httpd = ThreadingHTTPServer((host, port), Handler)
-    original_serve_forever = httpd.serve_forever
+    serve_requests = httpd.serve_forever
 
     def serve_forever(poll_interval=0.5):
         stopped = threading.Event()
@@ -508,13 +538,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         thread = threading.Thread(target=scheduler, daemon=True)
         thread.start()
         try:
-            original_serve_forever(poll_interval)
+            serve_requests(poll_interval)
         finally:
             stopped.set()
             thread.join()
 
     httpd.serve_forever = serve_forever
     httpd.restarting = False
+    if os.getenv("BLASTO_DATABASE"):
+        threading.Thread(target=fleet.setup_database, daemon=True).start()
     return httpd
 
 
@@ -927,6 +959,8 @@ button:disabled{opacity:.55;cursor:default}
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
+<p>[[database_recommendation]]</p>
+<p><button class="primary" data-database="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</button> <button data-database="d1">[[d1]]</button></p>
 <p>[[optional_remote_control_requires_a_trusted]]</p>
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
@@ -1014,9 +1048,8 @@ button:disabled{opacity:.55;cursor:default}
 <h3>[[workspaces]]</h3><div id="workspaces"></div>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
-<div class="row"><label>[[database]] <select id="database"><option value="durable_object">[[durable_object_standalone]]</option>
-<option value="d1">[[d1]]</option><option value="hyperdrive">[[hyperdrive]]</option></select></label>
-<label>[[sql_dialect]] <select id="dialect"><option value="postgres">[[postgres]]</option><option value="mysql">[[mysql]]</option></select></label>
+<div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
+<optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
 <label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
 <p>[[for_s3_or_standalone_r2_configure]]</p>
 <div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
@@ -2207,12 +2240,15 @@ function showWorkerUpdates({policy,workers}){
     button.onclick=()=>workerAction('workers/'+encodeURIComponent(w.worker_id)+'/rollback')
   }
 }
-const storageFields=['database','dialect','objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
+const databaseOption=c=>c.database==='hyperdrive'&&c.dialect==='mysql'?'hyperdrive_mysql':c.database
+const databaseConfig=id=>id==='hyperdrive_mysql'?{database:'hyperdrive',dialect:'mysql'}:id==='hyperdrive'?{database:id,dialect:'postgres'}:{database:id}
+const databaseLabel=id=>t(id==='durable_object'?'durable_object_standalone':id)
+const storageFields=['objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
 const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAccount':k)
 function storageVisibility(){
   const type=$('objects').value
   const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
-  const show={dialect:$('database').value==='hyperdrive',endpoint:type!=='local',prefix:type!=='local',
+  const show={endpoint:type!=='local',prefix:type!=='local',
     bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
     shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
   for(const [k,visible] of Object.entries(show)){
@@ -2227,13 +2263,15 @@ $('objects').onchange=()=>{
   $('credential_env').value=''
   storageVisibility()
 }
-$('database').onchange=storageVisibility
 async function storagePanel(action){
   try{
-    const input=action&&Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))
+    const input=action&&{...databaseConfig($('database').value),...Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))}
     const {config,policy:p}=await api(action==='test'?'storage/test':'storage/config',input,action==='save'?'PUT':undefined)
-    $('storageStatus').textContent=(action==='test'?t('test_passed'):t('configured_label'))+config.database+' · '+config.objects
-    if(!action)for(const k of storageFields)storageField(k).value=config[k]||(k==='dialect'?'postgres':'')
+    $('storageStatus').textContent=(action==='test'?t('test_passed'):t('configured_label'))+databaseLabel(databaseOption(config))+' · '+config.objects
+    if(!action){
+      $('database').value=databaseOption(config)
+      for(const k of storageFields)storageField(k).value=config[k]||''
+    }
     storageVisibility()
     const rules=$('storageRules')
     rules.replaceChildren()
@@ -2244,6 +2282,14 @@ async function storagePanel(action){
 }
 $('testStorage').onclick=()=>storagePanel('test')
 $('saveStorage').onclick=()=>storagePanel('save')
+for(const button of document.querySelectorAll('[data-database]'))button.onclick=async()=>{
+  // Load the saved settings first so they cannot replace the choice.
+  await storagePanel()
+  $('nav').children[4].click()
+  $('storageOptions').open=true
+  $('database').value=button.dataset.database
+  $('storageOptions').scrollIntoView()
+}
 const gib=bytes=>(bytes/2**30).toFixed(1)+' GiB'
 function showTelemetry(a,{capabilities:c={},telemetry={}}){
   if(telemetry.disk_total_bytes){
@@ -3123,7 +3169,7 @@ $('ctxSync').onclick=()=>contextAction(async()=>{
 },true)
 async function showGuide(change){
   const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
-  const {progress,steps,backend}=walkthrough
+  const {progress,steps,backend,database}=walkthrough
   $('guide').hidden=progress.dismissed
   $('guideSteps').replaceChildren(...steps.map(step=>{
     const li=document.createElement('li'),label=document.createElement('label'),box=document.createElement('input')
@@ -3132,7 +3178,7 @@ async function showGuide(change){
     box.title=t('mark_reviewed')
     box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
     const title=step.id==='email'?t('cloudflare_email_sending'):messages['guide_'+step.id]||step.title
-    label.append(box,' '+title+(step.id==='storage'?' ('+backend+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
+    label.append(box,' '+title+(step.id==='storage'?' ('+(database==='durable_object'?backend:databaseLabel(database))+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
     li.append(label)
     return li
   }))

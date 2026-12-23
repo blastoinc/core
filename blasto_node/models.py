@@ -205,6 +205,7 @@ class Task:
     workspace_affinity: str | None = None  # prefers the worker that last ran this workspace
     min_disk_free_bytes: int | None = None
     work_type: str = "auto"  # auto or one of WORK_TYPES; used by router.auto_model_selection
+    auto_model_selection: bool | None = None  # overrides router.auto_model_selection for this task
 
     @property
     def pick(self) -> str | None:
@@ -223,6 +224,8 @@ class Task:
             raise ValueError("invalid task difficulty")
         if self.work_type not in ("auto", *WORK_TYPES):
             raise ValueError("invalid work type")
+        if self.auto_model_selection is not None and type(self.auto_model_selection) is not bool:
+            raise ValueError("auto_model_selection must be a boolean")
         if not isinstance(self.stream, str) or not self.stream.strip():
             raise ValueError("invalid stream")
         _check_name("task id", self.id)

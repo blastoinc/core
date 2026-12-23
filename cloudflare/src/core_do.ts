@@ -9,7 +9,7 @@ import { info, Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { Licensing } from "./licensing"
-import { metadata, failure } from "./contract"
+import { databaseConfig, metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
@@ -124,6 +124,24 @@ export class ForemanState extends DurableObject<Env> {
     return new ComponentUpdates(this.fleet, JSON.parse(this.env.BLASTO_UPDATE_ADAPTERS || "{}"),
       undefined, undefined, expires => this.ctx.waitUntil(this.scheduleAlarm(Math.ceil(expires * 1000) + 1000)),
       this.env.BLASTO_ALERT_HOOK)
+  }
+
+  private databaseChecked = false
+
+  // BLASTO_DATABASE applies until the owner saves a storage configuration.
+  private async setupDatabase() {
+    if (!this.env.BLASTO_DATABASE) return
+    try {
+      const storage = new Storage(this.env, this.ctx.storage, databaseConfig(this.env.BLASTO_DATABASE))
+      await storage.test()
+      this.initialize()
+      const saved = this.fleet.get("storage")
+      if (saved) return saved
+      this.fleet.put("storage", storage.config)
+      return storage.config
+    } catch (e) {
+      console.error("database setup", String(e))
+    }
   }
 
   private ready: boolean
@@ -365,7 +383,7 @@ export class ForemanState extends DurableObject<Env> {
     } finally {
       await this.wakeSchedules()
     }
-    const config = this.fleet.get("storage")
+    const config = this.fleet.get("storage") ?? await this.setupDatabase()
     if (!config || config.database === "durable_object") return
     const storage = new Storage(this.env, this.ctx.storage, config)
     const { state, health } = this.fleet.snapshot()
@@ -379,6 +397,10 @@ export class ForemanState extends DurableObject<Env> {
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const post = request.method === "POST"
+    if (this.env.BLASTO_DATABASE && !this.databaseChecked) {
+      this.databaseChecked = true
+      if (!this.fleet.get("storage")) await this.scheduleAlarm(Date.now())
+    }
     const auth = request.headers.get("Authorization") ?? ""
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
     const browser = normalizeLanguage(cookie(request, "blasto_language"))
@@ -683,6 +705,7 @@ export class ForemanState extends DurableObject<Env> {
           caller ? (project) => hasPermission(caller.user, "project:read", project) : undefined,
           current, owner?.username,
           lang,
+          request.headers.get("X-Blasto-Surface") ?? "",
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
@@ -728,7 +751,7 @@ export class ForemanState extends DurableObject<Env> {
       if (path.startsWith("/api/updates/"))
         return Response.json({ ok: false, api_version: "1", error: {
           code: "invalid_request", message: t("invalid_body", lang) } }, { status: 400 })
-      const error = t("invalid_request", lang)
+      const error = t(path.startsWith("/api/storage/") ? "storage_unavailable" : "invalid_request", lang)
       return contract ? reply({ error }, 400) : failure(400, error)
     }
   }

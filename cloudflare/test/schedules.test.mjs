@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 // The fixture advances one deadline without sleeping for the minimum interval.
 const script = buildSync({
@@ -33,7 +34,7 @@ const script = buildSync({
       }
     }
   ` },
-  bundle: true, format: "esm", write: false, external: ["cloudflare:workers"],
+  bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 
 const base = "/api/v1/schedules"

@@ -1,6 +1,6 @@
 # Blasto Core
 
-[Install locally or self-host](docs/self-hosting.md) with `./install.sh --local`.
+To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md) (e.g. `./install.sh --local`, which defaults to local HTTPS subdomains such as https://core.localhost).
 
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
@@ -46,10 +46,14 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 | --- | --- |
 | ![AI Usage & Load tab](docs/screenshots/ai-usage-light.png) | ![Machines tab](docs/screenshots/machines-light.png) |
 
+## Core safety front door
+
+Every Blasto Core deployment runs behind [core-safety](https://github.com/blastoinc/core-safety). Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
+
 ## 60-Second Setup
 
-1. Deploy with the button above. Protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI (`pip install .` from the package checkout) and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
+2. In **Machines → Add Machine**, copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
    blasto-node worker --control-plane https://blasto.example.org --token <node-token> --execute
@@ -183,7 +187,7 @@ The service task targets the primary repository. Checkout waits for service to s
 - **Project:** choose a provider and model in **+ New Project**, or later under **Settings → Project**. New work in that project uses it. Over the API, send `provider` and `model` to `POST /api/projects` or `PUT /api/projects/<id>`. Send both as `null` to return to automatic routing.
 - **Work:** choose them next to **Queue work**, or set `provider` and `model` on a submission or on single tasks in a JSON array.
 
-The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider, so a model alone is accepted only where a provider is inherited. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
+The most specific choice wins: task, then submission, then project, then the usual routing. A model belongs to a provider. A model alone uses the inherited provider. Without one, it is accepted only if exactly one configured provider offers that model and may run it under the paid rules. Otherwise the request fails with HTTP 400. For example, `{"id":"hard","model":"opus","prompt":"..."}` in a project set to `claude` runs Opus. A provider alone uses the model configured for it in Settings.
 
 A picked provider replaces routes, `planner_provider` and `default_fallback`. If that provider sets its own `fallback_order` list, those providers may still take over, each with its own configured model. Paid rules still apply: picking an OpenRouter model that does not end in `:free` needs `allow_paid_fallback`, otherwise the job stays queued. A `command` provider needs `{model}` in its template for the model to have an effect.
 
@@ -347,7 +351,7 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 
 ## Use Standalone or With the Cloudflare Control Plane
 
-Install the `blasto-node` Python distribution from this checkout with `python -m pip install .`.
+Use the `blasto-node` command from the compiled Blasto packages. The licensed Blasto Docker image includes it.
 The `blasto` and `agent-foreman` commands remain aliases. Existing Python scripts
 can still import `agent_foreman` or run `python -m agent_foreman`.
 
@@ -385,11 +389,8 @@ or GitHub operations you choose.
 
 ## Quickstart
 
-Install from a checkout, along with whichever agent CLIs you want to use, logged in:
-
-```sh
-pip install .
-```
+Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer) or use the
+compiled Blasto packages. Install and log in to whichever agent CLIs you want to use.
 
 From the repository you want to change, with a `queue.json` and `tasks.json` (copy the
 [examples](examples)):
@@ -552,7 +553,7 @@ Add this section to a config with a configured `claude` provider.
 blasto-node ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
-Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
+Point core-safety at `http://127.0.0.1:8765` and open the dashboard through the gateway at `http://127.0.0.1:8787`. Run the queue in a separate
 terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. Select a worker to inspect output, tools, commands, patches and reports.
 Pause creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
@@ -570,10 +571,26 @@ probe. Save repeats the test before activating the configuration. Use the
 control plane's environment or Worker secrets for credentials. Enter only
 variable names in fields ending in `_env`.
 
+The [Blasto stack installer](https://github.com/blastoinc/stack-installer) sets up the
+database for you. The rest of this section is for operators who configure Core
+themselves.
+
+Setup offers two standard databases. Set `BLASTO_DATABASE` or choose one in
+**Setup Walkthrough**. A configuration saved in the dashboard takes priority.
+Without either, Core keeps its built-in store.
+
+| Choice | Saved config | Worker | Self-hosted |
+| --- | --- | --- | --- |
+| `hyperdrive_mysql` (recommended) | `{"database":"hyperdrive","dialect":"mysql"}` | `HYPERDRIVE` binding | `MYSQL_URL` |
+| `d1` | `{"database":"d1"}` | `DB` binding | `CF_ACCOUNT_ID`, `D1_DATABASE_ID`, `CF_API_TOKEN` |
+
+We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
+fine for many deployments. Both work with the default Worker entry.
+
 The default `durable_object` stores state in the Worker’s Durable Object or the
 standalone fleet file. The `local` object fallback uses Durable Object storage
-or the standalone control plane’s objects directory. For external adapters on
-standalone, install `pip install '.[storage]'`.
+or the standalone control plane’s objects directory. External adapters on
+standalone need the `storage` extra. The Docker image does not include it.
 
 Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
 Uncomment the bindings you use and substitute your resource IDs.
@@ -581,20 +598,30 @@ Uncomment the bindings you use and substitute your resource IDs.
 ```jsonc
 // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
 // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
-// "compatibility_flags": ["nodejs_compat"],
+// "vars": {"BLASTO_DATABASE": "hyperdrive_mysql"},
 // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
 ```
 
 * **D1** - From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
   Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
-* **Hyperdrive** - Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
-  and run `npm install --prefix hyperdrive` from `cloudflare/`. Select
-  `postgres` or `mysql` to match the binding. Standalone reads `HYPERDRIVE_URL`
-  with a SQLAlchemy URL using `postgresql+psycopg://` or `mysql+pymysql://`.
-  Test creates missing tables. External databases hold checkpoint records and
-  fleet and health snapshots. The control plane retains lease coordination,
-  settings and latest pointers. Keep it and previous backends available when
-  changing configuration so existing checkpoints remain readable.
+* **Hyperdrive with MySQL** - From `cloudflare/`, run
+  `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`
+  and add the returned ID. Disabled caching lets Core read a checkpoint right
+  after saving it. If you maintain your own `wrangler.jsonc`, add the
+  `nodejs_compat` compatibility flag before upgrading, whichever database you use.
+* **Self-hosted MySQL** - Hyperdrive runs only on Cloudflare, so the standalone
+  server connects directly. Set
+  `MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core`. The Docker image includes
+  the driver. `HYPERDRIVE_URL` still works and takes priority.
+* **Hyperdrive with PostgreSQL** - Existing setups keep working. Standalone reads
+  `HYPERDRIVE_URL` with a `postgresql+psycopg://` URL and the `storage` extra.
+* **Existing Hyperdrive deployments** - `main` can stay on `hyperdrive/index.js`
+  or return to `src/index.ts`. Both load the same Worker.
+
+Test creates missing tables. External databases hold checkpoint records and
+fleet and health snapshots. The control plane retains lease coordination,
+settings and latest pointers. Keep it and previous backends available when
+changing configuration so existing checkpoints remain readable.
 
 All remote object stores accept an optional slash-separated `prefix`.
 
@@ -608,7 +635,8 @@ All remote object stores accept an optional slash-separated `prefix`.
 #### API for core clients
 
 Public `GET /api/capabilities` reports `service: "core"`, `api_version` and
-`capabilities`. Clients can check `db_backends`, `object_backends`,
+`capabilities`. Clients can check `db_backends`, `database_options`,
+`recommended_database`, `object_backends`,
 `health_recovery`, `storage_policy` and `state_sync` before using these routes.
 Use owner authentication for administration. Success responses retain their
 top-level fields and include `ok: true`. Check HTTP status and `error` on failure.
@@ -1034,6 +1062,20 @@ It is off by default, and routing then works exactly as described above. When on
 - A [picked](#picking-a-model) provider still goes first, followed only by its own
   `fallback_order` list. A picked model is used as it is, never replaced by a tier model.
   With only a provider picked, the tier model applies.
+
+**Per submission.** Set `auto_model_selection` (or its alias `smart_routing`) to `true` or `false` on
+`POST /api/tasks/submit` or on single tasks to override the saved setting. The task wins over the
+submission. Top-level `difficulty` is the default for every task in `tasks`. Blasto Bots turns turn it on
+by themselves when neither the task nor the submission names a provider or model. A Bots turn has the
+`X-Blasto-Surface: bots` header or `"surface": "bots"`, or has a `bot_id` and a `difficulty`. Send
+`false` to opt out. The surface never grants access. Other submissions follow the saved setting.
+Workers that do not support the task setting ignore it and follow the saved one, so upgrade them too.
+
+**Model catalog.** `GET /api/config` returns `model_catalog` to signed-in and API callers, but not to
+workers. It lists each of the user's configured providers with its models, their `tiers`, family, speed
+and whether the paid rules allow them. `connected` tells whether an online worker can run the provider
+now. Service callers such as Blasto Bots must send `X-Blasto-User-Id` to route with, and read, that
+user's providers. Without the header they act as `owner`.
 
 Job details and each attempt record the reason, for example
 `auto: high difficulty -> claude/opus (78% quota remaining, 1/4 slots)`. Older workers reject

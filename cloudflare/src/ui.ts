@@ -134,6 +134,8 @@ button:disabled{opacity:.55;cursor:default}
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
+<p>[[database_recommendation]]</p>
+<p><button class="primary" data-database="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</button> <button data-database="d1">[[d1]]</button></p>
 <p>[[optional_remote_control_requires_a_trusted]]</p>
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
@@ -221,9 +223,8 @@ button:disabled{opacity:.55;cursor:default}
 <h3>[[workspaces]]</h3><div id="workspaces"></div>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
-<div class="row"><label>[[database]] <select id="database"><option value="durable_object">[[durable_object_standalone]]</option>
-<option value="d1">[[d1]]</option><option value="hyperdrive">[[hyperdrive]]</option></select></label>
-<label>[[sql_dialect]] <select id="dialect"><option value="postgres">[[postgres]]</option><option value="mysql">[[mysql]]</option></select></label>
+<div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
+<optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
 <label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
 <p>[[for_s3_or_standalone_r2_configure]]</p>
 <div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
@@ -1414,12 +1415,15 @@ function showWorkerUpdates({policy,workers}){
     button.onclick=()=>workerAction('workers/'+encodeURIComponent(w.worker_id)+'/rollback')
   }
 }
-const storageFields=['database','dialect','objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
+const databaseOption=c=>c.database==='hyperdrive'&&c.dialect==='mysql'?'hyperdrive_mysql':c.database
+const databaseConfig=id=>id==='hyperdrive_mysql'?{database:'hyperdrive',dialect:'mysql'}:id==='hyperdrive'?{database:id,dialect:'postgres'}:{database:id}
+const databaseLabel=id=>t(id==='durable_object'?'durable_object_standalone':id)
+const storageFields=['objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
 const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAccount':k)
 function storageVisibility(){
   const type=$('objects').value
   const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
-  const show={dialect:$('database').value==='hyperdrive',endpoint:type!=='local',prefix:type!=='local',
+  const show={endpoint:type!=='local',prefix:type!=='local',
     bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
     shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
   for(const [k,visible] of Object.entries(show)){
@@ -1434,13 +1438,15 @@ $('objects').onchange=()=>{
   $('credential_env').value=''
   storageVisibility()
 }
-$('database').onchange=storageVisibility
 async function storagePanel(action){
   try{
-    const input=action&&Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))
+    const input=action&&{...databaseConfig($('database').value),...Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))}
     const {config,policy:p}=await api(action==='test'?'storage/test':'storage/config',input,action==='save'?'PUT':undefined)
-    $('storageStatus').textContent=(action==='test'?t('test_passed'):t('configured_label'))+config.database+' · '+config.objects
-    if(!action)for(const k of storageFields)storageField(k).value=config[k]||(k==='dialect'?'postgres':'')
+    $('storageStatus').textContent=(action==='test'?t('test_passed'):t('configured_label'))+databaseLabel(databaseOption(config))+' · '+config.objects
+    if(!action){
+      $('database').value=databaseOption(config)
+      for(const k of storageFields)storageField(k).value=config[k]||''
+    }
     storageVisibility()
     const rules=$('storageRules')
     rules.replaceChildren()
@@ -1451,6 +1457,14 @@ async function storagePanel(action){
 }
 $('testStorage').onclick=()=>storagePanel('test')
 $('saveStorage').onclick=()=>storagePanel('save')
+for(const button of document.querySelectorAll('[data-database]'))button.onclick=async()=>{
+  // Load the saved settings first so they cannot replace the choice.
+  await storagePanel()
+  $('nav').children[4].click()
+  $('storageOptions').open=true
+  $('database').value=button.dataset.database
+  $('storageOptions').scrollIntoView()
+}
 const gib=bytes=>(bytes/2**30).toFixed(1)+' GiB'
 function showTelemetry(a,{capabilities:c={},telemetry={}}){
   if(telemetry.disk_total_bytes){
@@ -2355,7 +2369,7 @@ $('ctxSync').onclick=()=>contextAction(async()=>{
 },true)
 async function showGuide(change){
   const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
-  const {progress,steps,backend}=walkthrough
+  const {progress,steps,backend,database}=walkthrough
   $('guide').hidden=progress.dismissed
   $('guideSteps').replaceChildren(...steps.map(step=>{
     const li=document.createElement('li'),label=document.createElement('label'),box=document.createElement('input')
@@ -2364,7 +2378,7 @@ async function showGuide(change){
     box.title=t('mark_reviewed')
     box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
     const title=step.id==='email'?t('cloudflare_email_sending'):messages['guide_'+step.id]||step.title
-    label.append(box,' '+title+(step.id==='storage'?' ('+backend+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
+    label.append(box,' '+title+(step.id==='storage'?' ('+(database==='durable_object'?backend:databaseLabel(database))+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
     li.append(label)
     return li
   }))

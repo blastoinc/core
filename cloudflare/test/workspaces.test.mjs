@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
 const bundle = contents => buildSync({
   stdin: { resolveDir: process.cwd(), contents }, bundle: true, format: "esm",
-  external: ["cloudflare:workers"], write: false,
+  alias, external: ["cloudflare:workers"], write: false,
 }).outputFiles[0].text
 
 const source = bundle('export * from "./src/workspaces"; export * from "./src/toolchains"')

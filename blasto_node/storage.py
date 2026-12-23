@@ -76,8 +76,12 @@ class Storage:
         try:
             from sqlalchemy import create_engine
             from sqlalchemy.pool import NullPool
-            engine = create_engine(os.environ["HYPERDRIVE_URL"], poolclass=NullPool)
             dialect = "mysql" if cfg.get("dialect") == "mysql" else "postgresql"
+            # Hyperdrive bindings exist only on Workers. Connect to the database directly here.
+            url = os.getenv("HYPERDRIVE_URL") or (os.environ["MYSQL_URL"] if dialect == "mysql" else "")
+            if url.startswith("mysql://"):
+                url = "mysql+pymysql" + url.removeprefix("mysql")
+            engine = create_engine(url, poolclass=NullPool)
             if engine.dialect.name != dialect:
                 raise ValueError("wrong dialect")
             with engine.begin() as connection:

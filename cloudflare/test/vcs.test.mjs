@@ -2,11 +2,12 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { fileURLToPath } from "node:url"
+import { alias } from "./fixtures/sql.mjs"
 
 const bundle = buildSync({
   stdin: { resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
     contents: 'export * from "./vcs"; export { Fleet } from "./fleet"' },
-  bundle: true, write: false, format: "esm",
+  bundle: true, write: false, format: "esm", alias,
 })
 const { repository, execute, providers, products, Fleet } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
-from .models import ProviderConfig, Task
+from .models import ProviderConfig, QueueConfig, Task
 from .presets import TIERS, default_models, family, speed
 from .voice import model_for
 
@@ -114,6 +114,35 @@ def pick_tier(models: dict[str, str], difficulty: str) -> str | None:
 
 def tier_models(spec: ProviderConfig) -> dict[str, str]:
     return spec.options.get("tier_models") or default_models(spec)
+
+
+def offered(spec: ProviderConfig) -> dict[str, list[str]]:
+    """Return the models a provider is set up to run, each with the tiers it serves."""
+    models: dict[str, list[str]] = {spec.model: []} if spec.model else {}
+    tiers = tier_models(spec)
+    for tier in TIERS:
+        if tier in tiers:
+            models.setdefault(tiers[tier], []).append(tier)
+    return models
+
+
+def infer_provider(config: QueueConfig, model: str) -> str | None:
+    """Return the only provider that offers model and may run it, or None if none or several do."""
+    names = [n for n, spec in config.providers.items() if model in offered(spec) and config.affords(spec.with_model(model))]
+    return names[0] if len(names) == 1 else None
+
+
+def model_catalog(config: QueueConfig, connected: set[str]) -> list[dict]:
+    """Describe every configured provider and its models. Keep in sync with cloudflare/src/routing.ts."""
+    return [{
+        "provider": name, "type": spec.type, "connected": name in connected, "default_model": spec.model or None,
+        "models": [{
+            "model": model, "tiers": tiers,
+            "family": family(model, spec.type, name, spec.options.get("base_url", "")),
+            "speed": speed(model, spec.options, tier_models(spec)),
+            "allowed": config.affords(spec.with_model(model)),
+        } for model, tiers in offered(spec).items()],
+    } for name, spec in config.providers.items()]
 
 
 def tune(spec: ProviderConfig, difficulty: str) -> ProviderConfig:

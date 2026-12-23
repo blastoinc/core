@@ -1,5 +1,7 @@
 {
   "name": "blasto-sso-broker",
+  "upload_source_maps": false,
+  "minify": true,
   "main": "src/index.ts",
   "compatibility_date": "2026-04-26",
   "workers_dev": false,
