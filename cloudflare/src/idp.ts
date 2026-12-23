@@ -105,11 +105,12 @@ async function verify(fleet: Fleet, token: unknown, use: string, stale = false):
 
 // Clients
 
+function parseUrl(value: string) { try { return new URL(value) } catch { return null } }
 const LOOPBACK = ["http://127.0.0.1:*/auth/callback", "http://localhost:*/auth/callback"]
 
 function webUri(value: unknown) {
   check(typeof value === "string" && value.length <= 2000 && /^[\x21-\x7e]+$/.test(value) && !/[*#\\]/.test(value) &&
-    URL.canParse(value), "Invalid client URL")
+    !!parseUrl(value), "Invalid client URL")
   const { protocol, hostname, username, password } = new URL(value)
   check(!username && !password && (protocol === "https:" ||
     (protocol === "http:" && /^(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)$/.test(hostname))), "Invalid client URL")
@@ -470,7 +471,7 @@ async function logout(c: Context, request: Request, data: Data) {
     fleet.put("sso_sessions", rest)
   }
   const known = Object.values(all).some((client) => registered(client.post_logout_redirect_uris, uri))
-  const local = typeof uri === "string" && URL.canParse(uri) && new URL(uri).origin === c.origin
+  const local = typeof uri === "string" && !!parseUrl(uri) && new URL(uri).origin === c.origin
   const response = post && request.headers.get("Content-Type")?.startsWith("application/json") ? json({ ok: true })
     : redirect(known || local ? uri : c.origin + "/", known ? { state: data.state } : {})
   if (!trusted) return response
