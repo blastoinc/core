@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 12,
+  "revision": 13,
   "purpose": "Blasto Core: control plane that queues, routes and supervises AI coding work across worker fleets, served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -99,6 +99,11 @@
       "id": "compiled-only-distribution",
       "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
       "severity": "must"
+    },
+    {
+      "id": "core-safety",
+      "severity": "must",
+      "rule": "When enabled, verify signed Ed25519 requests per spec/core-safety.blasto.json before dispatch in both runtimes. Preserve existing defaults and authorization. Distinguish Core 403 safety_attestation_required from gateway 403 safety_blocked."
     },
     {
       "id": "trust-guardrails",
@@ -1609,6 +1614,12 @@
         "min_supported_version": "v1"
       },
       "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/capabilities",
+          "auth": "none",
+          "notes": "Public trust_guardrails discovery uses the signed fast path when core-safety verification is enabled. Clients need no new credentials."
+        },
         {
           "method": "POST",
           "path": "/api/trust/evaluate",

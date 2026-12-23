@@ -41,6 +41,10 @@ Follow [the distribution rules](AGENTS.md#compiled-only-distribution). Customer 
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
 
+## Core safety
+
+In protected deployments all requests enter through [core-safety](spec/core-safety.blasto.json), including fast paths. Never trust client-sent `X-Core-Safety-*` headers. Verify the signed request before dispatch in both runtimes. Keep verification optional and backward compatible, preserve Core authorization and never override `safety_blocked` with an approval.
+
 ## Trust & Guardrails
 
 Read [the v5 trust contract](spec/trust-guardrails.blasto.json) and follow [the trust rules](AGENTS.md#trust--guardrails) in both runtimes. Cover risk tiers and hard approvals, daily and monthly caps, append-only audit and undo, scoped connector leases and secret redaction, emergency stops, and dry runs with automatic circuit breakers. Keep authenticated identity, CarPlay restrictions, queue state and usage reservations under server control. Add tests for live dispatch as well as the policy API.

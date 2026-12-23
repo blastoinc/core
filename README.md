@@ -46,6 +46,10 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 | --- | --- |
 | ![AI Usage & Load tab](docs/screenshots/ai-usage-light.png) | ![Machines tab](docs/screenshots/machines-light.png) |
 
+## Optional core-safety front door
+
+Route all traffic through [core-safety](https://github.com/blastoinc/core-safety) to screen content before it reaches Blasto Core. Core can verify a short-lived Ed25519 signature on every request. Local development needs no key. See [gateway setup and rollback](docs/self-hosting.md#core-safety-front-door).
+
 ## 60-Second Setup
 
 1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.

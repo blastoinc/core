@@ -8,6 +8,10 @@ The rest of this guide is for operators and developers who deploy Core by hand.
 
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
+## Optional safety checks
+
+For a protected installation, [configure the gateway](self-hosting.md#core-safety-front-door) before enabling verification. Use its address for the dashboard, API and workers. If you see `safety_blocked`, read the reason or supportive message. If a safe task was misunderstood, clarify its purpose. A verification error instead calls for checking the gateway address and signing configuration.
+
 ## Follow a task through Blasto
 
 ```text

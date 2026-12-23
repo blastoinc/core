@@ -2,6 +2,10 @@
 
 This opt-in integration connects Blasto Core on a customer domain to the identity broker at `https://auth.blasto.dev`. The separate connector service at `oauth.blasto.dev` has no role in authentication. This change does not provision infrastructure, DNS, provider applications or credentials.
 
+## Gateway routing
+
+With [core-safety](self-hosting.md#core-safety-front-door), sign-in under `/auth/*` and OIDC/SSO discovery, authorization, token, user info, introspection, revocation and logout routes use the fast path. Keep credentials and grants out of content inspection and logs. Requests forwarded to Core still require signatures when enabled. Preserve registered redirect URLs, PKCE and local session checks.
+
 ## Operator checklist
 
 1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.json) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.

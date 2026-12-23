@@ -84,6 +84,10 @@ Ship only compiled or minified production output in customer packages and images
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.json) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
 
+## Core safety
+
+In protected deployments all requests enter through [core-safety](spec/core-safety.blasto.json), including fast paths. Never trust client-sent `X-Core-Safety-*` headers. Verify the signed request before dispatch in both runtimes. Keep verification optional and backward compatible, preserve Core authorization and never override `safety_blocked` with an approval.
+
 ## Trust & Guardrails
 
 Follow [the v5 trust contract](spec/trust-guardrails.blasto.json) and keep the shared action registry, both runtimes, discovery and integration tests synchronized.
