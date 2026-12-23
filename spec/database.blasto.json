@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "contract": "blasto.database.v1",
+  "purpose": "One database choice for every Blasto service. Each service has its own database.",
+  "recommended": "hyperdrive_mysql",
+  "setting": {
+    "name": "BLASTO_DATABASE",
+    "values": ["hyperdrive_mysql", "d1"],
+    "unset": "Keep the service's existing store.",
+    "precedence": "A configuration saved in the dashboard wins."
+  },
+  "options": {
+    "hyperdrive_mysql": {
+      "label": "Hyperdrive with MySQL",
+      "config": { "database": "hyperdrive", "dialect": "mysql" },
+      "worker": { "binding": "HYPERDRIVE", "wrangler_key": "hyperdrive", "compatibility_flags": ["nodejs_compat"] },
+      "self_hosted": {
+        "transport": "Direct MySQL connection. Hyperdrive runs only on Cloudflare.",
+        "env": ["MYSQL_URL"],
+        "override": "HYPERDRIVE_URL",
+        "format": "mysql://USER:PASSWORD@HOST:3306/DATABASE"
+      }
+    },
+    "d1": {
+      "label": "D1",
+      "config": { "database": "d1" },
+      "worker": { "binding": "DB", "wrangler_key": "d1_databases" },
+      "self_hosted": {
+        "transport": "Cloudflare D1 REST API",
+        "env": ["CF_ACCOUNT_ID", "D1_DATABASE_ID", "CF_API_TOKEN"]
+      }
+    }
+  },
+  "discovery": {
+    "endpoint": "/api/capabilities",
+    "fields": ["capabilities.database_options", "capabilities.recommended_database"]
+  },
+  "shared_deployment": {
+    "installer_flag": "--database",
+    "mysql_url": "<SERVICE>_MYSQL_URL",
+    "d1_database_id": "<SERVICE>_D1_DATABASE_ID",
+    "shared_env": ["BLASTO_DATABASE", "CF_ACCOUNT_ID", "CF_API_TOKEN"],
+    "service_prefixes": ["CORE", "ADMIN", "BOTS", "PULSE", "COMMAND_CENTER", "VIBE"],
+    "databases": ["core", "admin", "bots", "pulse", "command_center", "vibe"]
+  },
+  "core_data": "Checkpoint records and fleet and health snapshots. The Durable Object or fleet.json keeps queues, leases, settings and accounts."
+}

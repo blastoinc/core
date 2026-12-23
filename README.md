@@ -570,6 +570,18 @@ probe. Save repeats the test before activating the configuration. Use the
 control plane's environment or Worker secrets for credentials. Enter only
 variable names in fields ending in `_env`.
 
+Setup offers two standard databases. Set `BLASTO_DATABASE` or choose one in
+**Setup Walkthrough**. A configuration saved in the dashboard takes priority.
+Without either, Core keeps its built-in store.
+
+| Choice | Saved config | Worker | Self-hosted |
+| --- | --- | --- | --- |
+| `hyperdrive_mysql` (recommended) | `{"database":"hyperdrive","dialect":"mysql"}` | `HYPERDRIVE` binding | `MYSQL_URL` |
+| `d1` | `{"database":"d1"}` | `DB` binding | `CF_ACCOUNT_ID`, `D1_DATABASE_ID`, `CF_API_TOKEN` |
+
+We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
+fine for many deployments. Both work with the default Worker entry.
+
 The default `durable_object` stores state in the Worker’s Durable Object or the
 standalone fleet file. The `local` object fallback uses Durable Object storage
 or the standalone control plane’s objects directory. For external adapters on
@@ -581,20 +593,30 @@ Uncomment the bindings you use and substitute your resource IDs.
 ```jsonc
 // "d1_databases": [{"binding":"DB","database_name":"core","database_id":"YOUR_D1_ID","migrations_dir":"migrations"}],
 // "r2_buckets": [{"binding":"STORAGE_BUCKET","bucket_name":"blastoinc-core"}],
-// "compatibility_flags": ["nodejs_compat"],
+// "vars": {"BLASTO_DATABASE": "hyperdrive_mysql"},
 // "hyperdrive": [{"binding":"HYPERDRIVE","id":"YOUR_HYPERDRIVE_ID"}],
 ```
 
 * **D1** - From `cloudflare/`, run `npx wrangler d1 migrations apply core --remote`.
   Standalone uses `CF_ACCOUNT_ID`, `D1_DATABASE_ID` and `CF_API_TOKEN`.
-* **Hyperdrive** - Set `main` to `hyperdrive/index.js`, enable `nodejs_compat`
-  and run `npm install --prefix hyperdrive` from `cloudflare/`. Select
-  `postgres` or `mysql` to match the binding. Standalone reads `HYPERDRIVE_URL`
-  with a SQLAlchemy URL using `postgresql+psycopg://` or `mysql+pymysql://`.
-  Test creates missing tables. External databases hold checkpoint records and
-  fleet and health snapshots. The control plane retains lease coordination,
-  settings and latest pointers. Keep it and previous backends available when
-  changing configuration so existing checkpoints remain readable.
+* **Hyperdrive with MySQL** - From `cloudflare/`, run
+  `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`
+  and add the returned ID. Disabled caching lets Core read a checkpoint right
+  after saving it. If you maintain your own `wrangler.jsonc`, add the
+  `nodejs_compat` compatibility flag before upgrading, whichever database you use.
+* **Self-hosted MySQL** - Hyperdrive runs only on Cloudflare, so the standalone
+  server connects directly. Install `pip install '.[mysql]'` and set
+  `MYSQL_URL=mysql://USER:PASSWORD@HOST:3306/core`. The Docker image includes
+  the driver. `HYPERDRIVE_URL` still works and takes priority.
+* **Hyperdrive with PostgreSQL** - Existing setups keep working. Standalone reads
+  `HYPERDRIVE_URL` with a `postgresql+psycopg://` URL and the `storage` extra.
+* **Existing Hyperdrive deployments** - `main` can stay on `hyperdrive/index.js`
+  or return to `src/index.ts`. Both load the same Worker.
+
+Test creates missing tables. External databases hold checkpoint records and
+fleet and health snapshots. The control plane retains lease coordination,
+settings and latest pointers. Keep it and previous backends available when
+changing configuration so existing checkpoints remain readable.
 
 All remote object stores accept an optional slash-separated `prefix`.
 
@@ -608,7 +630,8 @@ All remote object stores accept an optional slash-separated `prefix`.
 #### API for core clients
 
 Public `GET /api/capabilities` reports `service: "core"`, `api_version` and
-`capabilities`. Clients can check `db_backends`, `object_backends`,
+`capabilities`. Clients can check `db_backends`, `database_options`,
+`recommended_database`, `object_backends`,
 `health_recovery`, `storage_policy` and `state_sync` before using these routes.
 Use owner authentication for administration. Success responses retain their
 top-level fields and include `ok: true`. Check HTTP status and `error` on failure.
