@@ -1,6 +1,6 @@
 # Blasto Core
 
-[Install locally or self-host](docs/self-hosting.md) with `./install.sh --local`.
+To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc/stack-installer). It handles the technical setup, and you need at most your domain name. To run or automate Core yourself, see [Self-hosting](docs/self-hosting.md).
 
 [Blasto Core connectors and OAuth setup](docs/CONNECTORS.md)
 
@@ -569,6 +569,10 @@ object store independently. Test writes, checks, reads and deletes a unique
 probe. Save repeats the test before activating the configuration. Use the
 control plane's environment or Worker secrets for credentials. Enter only
 variable names in fields ending in `_env`.
+
+The [Blasto stack installer](https://github.com/blastoinc/stack-installer) sets up the
+database for you. The rest of this section is for operators who configure Core
+themselves.
 
 Setup offers two standard databases. Set `BLASTO_DATABASE` or choose one in
 **Setup Walkthrough**. A configuration saved in the dashboard takes priority.

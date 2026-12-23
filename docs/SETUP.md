@@ -1,5 +1,11 @@
 # Set up Blasto Core
 
+## Install without technical setup
+
+Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) to install Blasto. It has a graphical and a command-line version and handles the technical setup, including the database. You need at most the domain name you want to use, and you do not paste keys. Keep **Hyperdrive with MySQL**, the recommended database, or choose **D1**. Then create your owner account and continue with [Connect an execution machine](#4-connect-an-execution-machine).
+
+The rest of this guide is for operators and developers who deploy Core by hand.
+
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
 ## Follow a task through Blasto
@@ -79,6 +85,8 @@ Open **Setup Walkthrough**. Refresh to check the current backend and worker hear
 ### Choose a database
 
 Setup offers **Hyperdrive with MySQL** (`hyperdrive_mysql`) and **D1** (`d1`). We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is fine for many deployments. Core keeps queues, leases, settings and accounts in its built-in store and uses the database for checkpoints and fleet snapshots.
+
+If you used the stack installer, the database is already set up and you can skip these steps. To configure it by hand:
 
 1. For Hyperdrive with MySQL, create an empty MySQL database and a dedicated user. From `cloudflare/` run `npx wrangler hyperdrive create core --connection-string="mysql://USER:PASSWORD@HOST:3306/core" --caching-disabled`. Uncomment `hyperdrive` in `wrangler.jsonc` and add the returned ID.
 2. For D1, run `npx wrangler d1 create core`. Uncomment `d1_databases` and add the returned ID.
