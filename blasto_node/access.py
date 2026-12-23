@@ -7,15 +7,15 @@ import secrets
 from dataclasses import dataclass
 
 from . import mfa, tenants
-from .auth import cookie, read_cookie
+from .auth import cookie, credentials, end_sessions, password_hash, read_cookie, start_session
 from .human import now as timestamp
-from .rbac import (OWNER_ID, PERMISSIONS, Refused, delete_user, has_permission, permissions, require_permission, roles,
-                   save_user)
+from .rbac import (APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants, delete_user, has_permission, is_app,
+                   permissions, require_permission, roles, save_user)
 
 MFA_COOKIE = "blasto_core_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
 MAX_FAILURES, LOCK_S = 5, 300
-_PRIVATE = {"mfa", "token", "failures", "token_surface"}
+_PRIVATE = {"mfa", "token", "failures", "token_surface", "password", "salt"}
 _METHOD_PRIVATE = {"secret", "public_key", "last_counter"}
 
 
@@ -40,8 +40,42 @@ def public_method(method):
 
 
 def public_user(user):
-    return {**{k: v for k, v in user.items() if k not in _PRIVATE}, "has_token": bool(user.get("token")),
+    return {**{k: v for k, v in user.items() if k not in _PRIVATE}, "apps": app_grants(user),
+            "has_token": bool(user.get("token")), "has_password": user["id"] == OWNER_ID or bool(user.get("password")),
             "mfa_methods": [public_method(m) for m in user["mfa"]]}
+
+
+def profile(s, user):
+    """Return who a user is and the role they have in each app they may open."""
+    access = {app: app_access(user, app) for app in {**APP_ROLES, **(user.get("apps") or {})}}
+    email = user["email"] or ((s.get("owner") or {}).get("email") if user["id"] == OWNER_ID else None)
+    return {"id": user["id"], "username": user["username"], "email": email or None, "display_name": user["display_name"],
+            "core_role": user["core_role"], "apps": {app: a["role"] for app, a in access.items() if a["allowed"]},
+            "permissions": list(permissions(user))}
+
+
+# Managers who are not owners may not hand out or take over access they do not have themselves.
+def _effective(user, app):
+    return app_access(user and {**user, "active": True}, app)
+
+
+def _guard(caller, before, after):
+    if caller["core_role"] == "owner":
+        return
+    if after["core_role"] == "owner" or _effective(before, "admin") != _effective(after, "admin"):
+        raise Refused("Only an owner can change this access")
+    held = {*permissions(caller), *_effective(before, "core")["permissions"]}
+    if any(p in PERMISSIONS and p not in held for p in _effective(after, "core")["permissions"]):
+        raise Refused("You cannot grant a permission you do not have")
+
+
+def _protect(caller, target):
+    if caller["core_role"] == "owner" or caller["id"] == target["id"]:
+        return
+    held = permissions(caller)
+    if _effective(target, "admin")["allowed"] or any(
+            p in PERMISSIONS and p not in held for p in _effective(target, "core")["permissions"]):
+        raise Refused("Only an owner can change this user's credentials")
 
 
 @dataclass
@@ -63,6 +97,11 @@ def identify(s, auth, service, session):
     return None
 
 
+def session_caller(s, item):
+    """Return the caller of a Core sign-in session, or None without one."""
+    return Caller(users_of(s)[item["user_id"]], "session") if item else None
+
+
 def mfa_status(s, user, token, now):
     """Apply the policy to a user and the MFA session token they sent."""
     found = s.get("mfa_sessions", {}).get(_digest(token)) if token else None
@@ -80,6 +119,8 @@ def _needs(method, path, pid):
             return pid, tasks[:1]  # Check each stored project inside the schedule route.
         case ["trust", *_]:
             return pid, ("fleet:manage",)
+        case ["admin", "sso", "clients" | "sessions", *_]:
+            return pid, ("settings:write",)
         case ["rbac", _] | ["auth", "me"]:
             return pid, ()
         case ["mfa", "policy"]:
@@ -139,18 +180,27 @@ def authorize(s, caller, method, path, pid, token, now):
 
 
 def handles(path):
-    return re.fullmatch(r"/api/(?:users(?:/.*)?|rbac/(?:roles|check)|mfa/policy)", path)
+    return re.fullmatch(r"/api/(?:users(?:/.*)?|rbac/(?:roles|check)|mfa/policy|auth/me)", path)
 
 
 def handle(s, caller, method, path, data, base, token, now):
     """Serve the users, RBAC and MFA endpoints. Failed checks return instead of raising, so they are counted."""
     users, user = users_of(s), caller.user
+    if (method, path) == ("GET", "/api/auth/me"):
+        return {"authenticated": True, "login": user["username"] if caller.kind == "session" else None,
+                "user": profile(s, user)}
     if (method, path) == ("GET", "/api/rbac/roles"):
         return {**roles(), "permissions": list(PERMISSIONS)}
     if (method, path) == ("POST", "/api/rbac/check"):
-        key, permission, project = data.get("user_id") or user["id"], data["permission"], data.get("project")
+        key, permission, project = data.get("user_id") or user["id"], data.get("permission"), data.get("project")
         if key != user["id"]:
             require_permission(user, "users:manage")
+        if "app" in data:
+            if not is_app(data["app"]) or not isinstance(permission, (str, type(None))):
+                raise ValueError("invalid app")
+            found = app_access(users.get(key), data["app"])
+            return {**found, "allowed": permission in found["permissions"] if permission else found["allowed"],
+                    "user_id": key, "app": data["app"], "permission": permission, "project": project}
         allowed = has_permission(users.get(key), permission, project)
         return {"allowed": allowed, "user_id": key, "permission": permission, "project": project,
                 "permissions": list(permissions(users.get(key), project))}
@@ -176,17 +226,26 @@ def _users(s, users, caller, method, parts, data, base, token, now):
             return 404, {}, ""
     key, rest = (parts[0], parts[1:]) if parts else (data.get("id") or secrets.token_hex(8), [])
     own, target = key == caller.user["id"], users.get(key)
-    if not manage and not (own and (method == "GET" or rest[:1] == ["mfa"])):
+    data = dict(data)
+    password, current = data.pop("password", ...), data.pop("current_password", None)
+    if not manage and not (own and (method == "GET" or rest[:1] in (["mfa"], ["password"]))):
         raise Refused("Missing permission users:manage", permission="users:manage")
     if method == "GET" and rest == ["workspaces"]:
         return tenants.route(s, method, f"/api/users/{key}/workspaces", data, caller.user["id"])
     if method != "GET" and not owner and (
             data.get("core_role") == "owner" or target and target["core_role"] == "owner"):
         raise Refused("Only an owner can change an owner")
+    secret = {}
+    if password is not ... and method in ("POST", "PUT", "PATCH") and rest in ([], ["password"]):
+        if key == OWNER_ID:
+            raise Refused("Change the sign-in owner's password under Auth & Security", 409)
+        secret = credentials(password)
     if not parts:
         if target:
             raise Refused("That user ID is taken", 409)
         user = save_user(users, key, data, s.get("projects") or {"default": {}}, timestamp())
+        _guard(caller.user, None, user)
+        user.update(secret)
         s.setdefault("users", {})[key] = user
         return public_user(user)
     if not target:
@@ -196,17 +255,37 @@ def _users(s, users, caller, method, parts, data, base, token, now):
             return public_user(target)
         if method in ("PUT", "PATCH"):
             user = save_user(users, key, data, s.get("projects") or {"default": {}}, timestamp())
+            _guard(caller.user, target, user)
+            if secret:
+                _protect(caller.user, target)
+            user.update(secret)
             s.setdefault("users", {})[key] = user
+            if secret or not user["active"]:
+                end_sessions(s, lambda item: item["user_id"] == key)
             return public_user(users_of(s)[key])
         if method == "DELETE":
             delete_user(users, key)
             s["users"].pop(key, None)
+            end_sessions(s, lambda item: item["user_id"] == key)
             for name in ("mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"):
                 s[name] = {k: v for k, v in s.get(name, {}).items() if v["user"] != key}
             return {"ok": True}
+    if (method, rest) == ("POST", ["password"]):
+        if not secret:
+            raise ValueError("a password is required")
+        if not manage and not (target.get("password") and isinstance(current, str) and current and hmac.compare_digest(
+                password_hash(current, target["salt"]), target["password"])):
+            raise Refused("Enter your current password")
+        _protect(caller.user, target)
+        target.update(secret, updated_at=timestamp())
+        s["users"][key] = target
+        end_sessions(s, lambda item: item["user_id"] == key)
+        renewed = start_session(s, key, ["pwd"])[1] if own and caller.kind == "session" else ""
+        return 200, {"ok": True, "has_password": bool(target["password"])}, renewed
     if (method, rest) == ("POST", ["token"]):
         if key == OWNER_ID:
             raise Refused("Manage the sign-in owner's token under Auth & Security", 409)
+        _protect(caller.user, target)
         issued = None if data.get("revoke") else secrets.token_urlsafe(32)
         target["token_surface"] = "carplay" if str(data.get("surface")).strip().lower() == "carplay" else None
         target["token"] = _digest(issued) if issued else None

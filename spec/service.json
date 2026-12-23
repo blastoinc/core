@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 13,
+  "revision": 14,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -58,7 +58,11 @@
         "core",
         "workspace",
         "vibe",
-        "project"
+        "project",
+        "bots",
+        "pulse",
+        "command_center",
+        "admin"
       ],
       "mfa_methods": [
         "totp",
@@ -74,7 +78,9 @@
         "RBAC is enforced server-side and denies by default.",
         "Where MFA policy requires it, no session is issued before the second factor passes.",
         "Secrets are redacted from responses and never logged.",
-        "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in."
+        "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in.",
+        "Core is the OpenID Connect provider for the stack. Apps never read Core cookies. Only confidential server apps may pass a password, through the password grant. Others use codes with S256, exact registered redirects, RS256 tokens that last five minutes and introspection.",
+        "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection."
       ]
     },
     "vcs_providers": [
@@ -181,6 +187,16 @@
       "id": "sso-identity-isolation",
       "severity": "must",
       "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts or move user data. Local RBAC and MFA still apply."
+    },
+    {
+      "id": "app-access",
+      "severity": "must",
+      "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
+    },
+    {
+      "id": "app-sign-out",
+      "severity": "must",
+      "rule": "Every app session belongs to one Core session. Signing out, revoking a session, deactivating or deleting a user, or changing a password ends that session with its codes and refresh tokens, and Core sends a signed back-channel logout to registered apps. Passwords, salts, signing keys, client secrets and raw grants are never returned or logged. A new client secret is shown once."
     },
     {
       "id": "coding-data-copy",
@@ -896,19 +912,19 @@
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",
           "path": "/api/rbac/roles",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Returns the roles of core, vibe, bots, pulse, command_center and admin, the same catalogs under apps, project roles and the permission list."
         },
         {
           "method": "PUT",
           "path": "/api/mfa/policy",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "notes": "Implemented. Requires mfa:policy."
         },
         {
           "method": "GET",
@@ -927,6 +943,30 @@
           "path": "/api/license/redeem",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/me",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app) and permissions."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/users/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/users/{id}/password",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Sets password, or removes it with null. Requires users:manage, or current_password for your own account. Ends the user's sessions. The sign-in owner uses /api/auth/password."
+        },
+        {
+          "method": "POST",
+          "path": "/api/rbac/check",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Checks permission with an optional project and user_id. With app, returns allowed, role, permissions and scopes in that app, and permission is optional."
         }
       ]
     },
@@ -1925,6 +1965,96 @@
           "path": "/api/admin/sso/config",
           "auth": "bearer_or_session",
           "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/openid-configuration",
+          "auth": "none",
+          "notes": "Implemented. OpenID Connect discovery for Core as the provider of the stack. See spec/sso-broker.blastospec."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/jwks.json",
+          "auth": "none",
+          "notes": "Implemented. RS256 public signing key."
+        },
+        {
+          "method": "GET",
+          "path": "/authorize",
+          "auth": "none",
+          "notes": "Implemented. Code flow with S256. Uses the Core session or shows a sign-in page. prompt=none answers login_required, access_denied or interaction_required."
+        },
+        {
+          "method": "POST",
+          "path": "/authorize",
+          "auth": "none",
+          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code."
+        },
+        {
+          "method": "POST",
+          "path": "/token",
+          "auth": "none",
+          "notes": "Implemented. Client credentials in the body or Basic header. Grants: authorization_code, refresh_token with rotation, and password for confidential clients only."
+        },
+        {
+          "method": "GET",
+          "path": "/userinfo",
+          "auth": "bearer",
+          "notes": "Implemented. Takes an app access token. Returns live claims, app_role, permissions and apps."
+        },
+        {
+          "method": "POST",
+          "path": "/introspect",
+          "auth": "none",
+          "notes": "Implemented. Requires a client secret or the installation bearer. Takes an access token or session ID and an optional app. Returns active false for anything invalid or withdrawn."
+        },
+        {
+          "method": "POST",
+          "path": "/revoke",
+          "auth": "none",
+          "notes": "Implemented. Takes an access token, refresh token or session ID and ends the whole session in every app."
+        },
+        {
+          "method": "GET",
+          "path": "/logout",
+          "auth": "none",
+          "notes": "Implemented. Ends the Core session in every app, then redirects to a registered post_logout_redirect_uri or to Core."
+        },
+        {
+          "method": "POST",
+          "path": "/logout",
+          "auth": "none",
+          "notes": "Implemented. Same as GET. A JSON request gets ok instead of a redirect. The cookie is used only for same-origin requests."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/clients",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists app clients without secrets. Requires settings:write."
+        },
+        {
+          "method": "POST",
+          "path": "/api/admin/sso/clients",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Creates or changes a client. Returns client_secret only when it is created or rotated. Requires settings:write, and an owner for admin app clients."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/admin/sso/clients/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Removes a saved client. Clients from SSO_APP_CLIENTS answer 409."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists active sessions by an opaque ID. Requires settings:write."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/admin/sso/sessions/{sid}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Ends a session in Core and every app. Requires settings:write."
         }
       ]
     },

@@ -18,7 +18,7 @@ import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
-import { equal, hash, cookie, SESSION_COOKIE, session, setCookie, legacyGithub, type Owner } from "./auth"
+import { equal, hash, cookie, setCookie, startSession, legacyGithub, type Owner, type Session } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
@@ -361,6 +361,7 @@ export class Fleet {
   }
 
   private ready: boolean
+  ended?: Session[] // signed out during this request, for back-channel logout
 
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
@@ -706,7 +707,7 @@ export class Fleet {
           if (!owner || !app || login.toLowerCase() !== app.user.toLowerCase() ||
               JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return fail(403)
           notify?.(owner, "security_alert", "New GitHub login to Blasto Core.")
-          return redirect("/", setCookie(SESSION_COOKIE, await session(owner), 86400))
+          return redirect("/", (await startSession(this, "owner", ["fed"])).cookie)
         }
       }
       return fail(403)

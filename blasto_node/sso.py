@@ -256,7 +256,10 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
                 params["prompt"] = "login"
             flows[state] = dict(nonce=nonce, verifier=verifier, binding=digest(binding), expires=time.time()+600,
                                 explicit=caller.user["id"] if link else None, created=caller.user["created_at"] if link else None,
-                                native=None if link else handoff(c, q, base))
+                                native=None if link else handoff(c, q, base),
+                                # Return to an app sign-in that led here.
+                                next=q.get("next") if not link and re.fullmatch(
+                                    r"/authorize\?[\x21-\x7e]*", q.get("next", "")) else None)
             url = endpoint + "?" + urlencode(params)
             return (200 if link else 302), (dict(url=url) if link else url), auth.cookie("__Host-flow", binding, 600)
         check(method == "GET" and action == "callback")
@@ -279,7 +282,7 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
             code = random()
             prune(s, "sso_handoffs")[digest(code)] = dict(item, **native, expires=time.time()+60)
             return 302, native["uri"] + "?" + urlencode(dict(code=code, state=native["state"])), ""
-        return 302, "/", auth.cookie(auth.SESSION_COOKIE, session(s, item), 86400)
+        return 302, pending.get("next") or "/", auth.cookie(auth.SESSION_COOKIE, session(s, item), 86400)
     except Exception:
         if action == "start":
             return 302, "/?sso=error", ""

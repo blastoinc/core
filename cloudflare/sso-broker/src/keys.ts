@@ -56,7 +56,7 @@ export async function jwks(db: Store) {
   return { keys: [ring.current.public, ring.next.public, ring.previous].filter(Boolean) }
 }
 
-async function jwt(header: Data, claims: Data, key: CryptoKey) {
+export async function jwt(header: Data, claims: Data, key: CryptoKey) {
   const data = encode(header)+"."+encode(claims)
   return data+"."+b64(await crypto.subtle.sign(header.alg === "ES256" ? ec : rsa, key, bytes(data)))
 }

@@ -2,6 +2,8 @@ import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
 import type { Language } from "./languages"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
+import { OWNER_ID, check, usersOf, type User } from "./rbac"
+import { random as randomId } from "../sso-broker/src/keys"
 
 export const equal = (a: string, b: string) => {
   let diff = a.length ^ b.length
@@ -99,6 +101,87 @@ async function accessLogin(config: Access, assertion: string) {
   }
 }
 
+/** A browser or app sign-in to Core. Every app session belongs to one, so ending it signs the user out everywhere. */
+export interface Session {
+  sid: string
+  user_id: string
+  auth_time: number
+  expires: number // seconds
+  amr: string[]
+  sso?: string // key of the identity broker session it came from
+  revoked?: boolean
+}
+export const SESSION_S = 86400
+export const seconds = () => Math.floor(Date.now() / 1000)
+
+export const sessions = (fleet: Fleet): Record<string, Session> => Object.fromEntries(
+  Object.entries<Session>(fleet.get("idp_sessions") ?? {}).filter(([, s]) => s.expires > seconds() && !s.revoked))
+
+/** The session with this ID, if it is still good and its user is active. */
+export function liveSession(fleet: Fleet, sid: unknown): Session | null {
+  const all = sessions(fleet), found = typeof sid === "string" && Object.hasOwn(all, sid) ? all[sid] : null
+  if (!found || !usersOf(fleet)[found.user_id]?.active) return null
+  return !found.sso || fleet.get("sso_sessions")?.[found.sso]?.expires > seconds() ? found : null
+}
+
+/** The session of a "<sid>.<expires>.<signature>" cookie. */
+export async function cookieSession(fleet: Fleet, owner: Owner | null, request: Request) {
+  const value = sessionCookie(request) ?? "", [sid, expires, signature] = value.split(".")
+  if (!owner || !signature || !(Number(expires) > Date.now())) return null
+  return equal(value, await session(owner, sid + "." + expires)) ? liveSession(fleet, sid) : null
+}
+
+/** Start a session and return it with its cookie. The same user signing in again keeps the old session. */
+export async function startSession(fleet: Fleet, user_id: string, amr: string[], old?: Session | null, sso?: string) {
+  const kept = old?.user_id === user_id ? old : null
+  if (old && !kept) endSessions(fleet, (s) => s.sid === old.sid)
+  const sid = kept?.sid ?? randomId(), auth_time = seconds(), expires = auth_time + SESSION_S
+  const saved: Session = { sid, user_id, auth_time, expires: Math.max(expires, kept?.expires ?? 0), amr, ...(sso && { sso }) }
+  fleet.put("idp_sessions", { ...sessions(fleet), [sid]: saved })
+  const value = await session(fleet.get("owner"), sid + "." + expires * 1000)
+  return { session: saved, cookie: setCookie(SESSION_COOKIE, value, SESSION_S) }
+}
+
+/** End the matching sessions with everything issued from them. fleet.ended holds them until apps are told. */
+export function endSessions(fleet: Fleet, match: (session: Session) => boolean) {
+  const all = Object.values(sessions(fleet)), ended = all.filter(match)
+  if (!ended.length) return
+  const sids = new Set(ended.map((s) => s.sid)), parents = new Set(ended.map((s) => s.sso))
+  fleet.put("idp_sessions", Object.fromEntries(all.filter((s) => !sids.has(s.sid)).map((s) => [s.sid, s])))
+  const drop = (name: string, gone: (key: string, item: Data) => boolean) => {
+    const items: Record<string, Data> | null = fleet.get(name)
+    if (items) fleet.put(name, Object.fromEntries(Object.entries(items).filter(([key, item]) => !gone(key, item))))
+  }
+  for (const name of ["idp_codes", "idp_refresh"]) drop(name, (_, item) => sids.has(item.sid))
+  drop("sso_sessions", (key) => parents.has(key))
+  ;(fleet.ended ??= []).push(...ended)
+}
+
+/** Stored fields for a new user password. null removes it. */
+export async function credentials(password: unknown) {
+  if (password === null) return { password, salt: null }
+  check(typeof password === "string" && password.length >= 8 && password.length <= 1024, "Use 8 to 1024 characters")
+  const salt = random(16)
+  return { password: await passwordHash(password, salt), salt }
+}
+
+/** The active user with this username or email and password. The sign-in owner wins a tie. */
+export async function authenticate(fleet: Fleet, login: unknown, password: unknown): Promise<User | null> {
+  const owner: Owner | null = fleet.get("owner")
+  if (!owner || typeof login !== "string" || !login.trim() || typeof password !== "string" || !password) return null
+  const name = login.trim().toLowerCase(), named = (value?: string | null) => value?.trim().toLowerCase() === name
+  const find = () => {
+    const now: Owner = fleet.get("owner"), users = usersOf(fleet)
+    if (named(now.username) || named(now.email)) return { user: users[OWNER_ID], salt: now.salt, password: now.password }
+    const user = Object.values(users).find((u) => u.id !== OWNER_ID && u.active && u.password && u.salt &&
+      (named(u.username) || named(u.email)))
+    return user && { user, salt: user.salt!, password: user.password! }
+  }
+  // Unknown names cost the same as wrong passwords.
+  const found = find(), hashed = await passwordHash(password, found?.salt ?? random(16)), latest = find()
+  return found && latest && latest.user.id === found.user.id && equal(hashed, latest.password) ? latest.user : null
+}
+
 export async function signedIn(owner: Owner | null, request: Request) {
   if (!owner) return false
   const value = sessionCookie(request) || ""
@@ -119,15 +202,11 @@ function providers(data: Data, owner: Owner | null) {
 }
 
 const fail = (status: number) => new Response(null, { status })
-const success = (value: string) => Response.json({}, {
-  headers: { "Set-Cookie": setCookie(SESSION_COOKIE, value, 86400), "Cache-Control": "no-store" },
-})
+const success = (cookie: string) => Response.json({}, { headers: { "Set-Cookie": cookie, "Cache-Control": "no-store" } })
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
                               signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify,
-                              env: SignupEnv = {}, lang: Language = "en") {
-  if (method === "GET" && path === "/api/auth/me" && admin)
-    return Response.json({ authenticated: true, login: signed ? owner?.username : null })
+                              env: SignupEnv = {}, lang: Language = "en", current?: Session | null) {
   if (method === "GET" && path === "/api/auth/settings" && signed && owner) {
     const { username, github, access, token } = owner
     return Response.json({ username, github: github && { id: github.id, user: github.user }, access, token: !!token },
@@ -140,6 +219,7 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
     fleet.put("owner", next)
     return true
   }
+  if (path === "/auth/logout" && current) endSessions(fleet, (s) => s.sid === current.sid)
   if (path === "/auth/logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
   let inviteCode = ""
   if (path === "/auth/setup") {
@@ -150,10 +230,10 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
     inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
     if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
   } else if (path === "/auth/login") {
-    if (!owner || owner.username !== data.username ||
-        !equal(await passwordHash(data.password, owner.salt), owner.password)) return fail(401)
-    notify?.(owner, "security_alert", "New password login to Blasto Core.")
-    return success(await session(owner))
+    const user = await authenticate(fleet, data.username || data.email, data.password)
+    if (!user || !owner) return fail(401)
+    if (user.id === OWNER_ID) notify?.(owner, "security_alert", "New password login to Blasto Core.")
+    return success((await startSession(fleet, user.id, ["pwd"], current)).cookie)
   } else if (!signed || !owner) return fail(401)
   else if (path === "/api/auth/providers") {
     if (!save({ ...owner, ...providers(data, owner) })) return fail(409)
@@ -188,8 +268,12 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
     if (!owner) notify?.(next, "welcome_signup", "Your workspace is ready. Open Settings to finish setup.")
     notify?.(next, "email_verification", verification)
   }
-  if (owner) notify?.(next, "security_alert", "Your Blasto Core password changed.")
-  return success(await session(next))
+  if (owner) {
+    // The new key already voids every cookie. This also ends the app sessions behind them.
+    endSessions(fleet, () => true)
+    notify?.(next, "security_alert", "Your Blasto Core password changed.")
+  }
+  return success(setCookie(SESSION_COOKIE, await session(next), SESSION_S))
 }
 
 

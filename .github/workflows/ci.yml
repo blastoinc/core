@@ -33,9 +33,11 @@ jobs:
               for name in ("package.json", "wrangler.jsonc", "tsconfig.json"):
                   text = (pathlib.Path(root) / name).read_text()
                   json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
-          for spec in ("service.json", "trust-guardrails.blasto.json", "connectors.blasto.json", "sso-broker.blasto.json", "database.blasto.json"):
+          for spec in ("service.json", "trust-guardrails.blasto.json", "connectors.blasto.json", "sso-broker.blasto.json", "sso-broker.blastospec", "database.blasto.json"):
               json.loads((pathlib.Path("spec") / spec).read_text())
           PY
+      - name: Check that both SSO contracts match
+        run: cmp spec/sso-broker.blasto.json spec/sso-broker.blastospec
       - name: Check compiled-only packaging
         run: node scripts/verify_compiled_distribution.mjs
 

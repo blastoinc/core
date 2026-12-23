@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, human, presets, reviews, signup, trust
+from . import __version__, auth, human, idp, presets, reviews, signup, trust
 from .redaction import scrub
 from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
 from .browser import BrowserSessions
@@ -168,12 +168,17 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.send_header("Access-Control-Allow-Credentials", "true")
                 self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
-            if cookie:
+            for cookie in filter(None, [cookie] if isinstance(cookie, str) else cookie):
                 if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):
                     cookie = cookie.replace("; Secure", "")
                 self.send_header("Set-Cookie", cookie)
                 if cookie.startswith(auth.SESSION_COOKIE + "=;"):
                     self.send_header("Set-Cookie", cookie.replace(auth.SESSION_COOKIE + "=", "foreman=", 1))
+            for name, value in idp.PAGE_HEADERS.items() if isinstance(body, idp.Page) else ():
+                self.send_header(name, value)
+            if code == 401 and idp.handles(self.path.partition("?")[0]) and not isinstance(body, idp.Page):
+                self.send_header("WWW-Authenticate", 'Bearer error="invalid_token"' if self.path.startswith("/userinfo")
+                                 else 'Basic realm="Blasto Core"')
             if code == 302:
                 self.send_header("Location", body)
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -214,7 +219,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
             if (self.command != "GET" or worker_action) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-                    "/api/auth/sso/backchannel-logout"):
+                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
                 state = license_request("CHECK", path, {})
                 if not state["valid"]:
                     self.send(state, code=402)
@@ -243,7 +248,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 authorization = self.headers.get("Authorization", "")
                 assertion = self.headers.get("Cf-Access-Jwt-Assertion", "")
                 if not path.startswith("/api/help/") and (
-                        authorization.startswith("Bearer ") or auth.session_cookie(cookies).startswith("sso.")):
+                        authorization.startswith("Bearer ") or auth.session_cookie(cookies).startswith("sso.")
+                        or auth.session_cookie(cookies).count(".") == 2):
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     self.current = current_user(caller, uid)
                 # These dispatchers live outside Fleet.handle. Apply identical RBAC, origin and policy gates.
@@ -320,7 +326,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                             outputs=body, risk="high_risk"))
                     self.send(body, code=code)
                     return True
-                lang = self.language(public=True) if path in ("/auth/setup", "/api/auth/password") else None
+                public = path in ("/auth/setup", "/api/auth/password") or idp.handles(path)
+                lang = self.language(public=True) if public else None
                 if path.startswith("/api/help/"):
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
                 elif path.startswith(("/api/connectors/", "/api/trust/", "/api/v1/schedules")) or path == "/api/connections/providers":
@@ -347,7 +354,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     if code == 400 and path.startswith("/api/connections/oauth/") and isinstance(body, dict) and "error" in body:
                         key = "oauth_reason" if body["error"] == OAUTH_REASON else "connect_failed"
                         body = dict(body, error=t(key, self.language()))
-                    self.send(body, code=code, cookie=cookie)
+                    self.send(body, "text/html" if isinstance(body, idp.Page) else "application/json", code, cookie)
                     return True
                 if isinstance(result, LocalJob):
                     record = runner.state.load(result.task_id)
@@ -442,6 +449,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qsl
                     return self.route(dict(parse_qsl(self.rfile.read(size).decode(), keep_blank_values=True)))
+                if (self.command == "POST" and idp.handles(path) and 0 <= size <= 65536
+                        and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
+                    return self.route(idp.parse_form(self.rfile.read(size).decode()))
                 if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qs
@@ -963,7 +973,12 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <div id="mfaRolesRow">[[roles_that_need_2fa]]<div class="row" id="mfaRoles"></div></div>
 <div>[[allowed_methods]]<div class="row" id="mfaAllowed"></div></div>
 <div>[[accept_only_these_when_2fa_is]]<div class="row" id="mfaRequired"></div></div>
-<div class="row"><button>[[save_policy]]</button><small id="policySaved" role="status"></small></div></form></article></section>
+<div class="row"><button>[[save_policy]]</button><small id="policySaved" role="status"></small></div></form></article>
+<article id="identityApps"><div class="row head"><h2>[[idp_title]]</h2><button id="newIdentity">[[add_user]]</button></div>
+<small>[[idp_intro]]</small>
+<div id="appUsers" class="rows"></div>
+<h3>[[idp_sessions]]</h3><small>[[idp_sessions_hint]]</small>
+<div id="ssoSessions" class="rows"></div><p id="sessionStatus" role="status"></p></article></section>
 <section data-page="connections" hidden>
 <article id="blastoHub">
 <div class="row"><h2>[[hub_title]]</h2>
@@ -1129,6 +1144,10 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <label>[[display_name]]<input id="userDisplay" maxlength="100"></label>
 <label>[[core_role]]<select id="userCore"></select></label>
 <label>[[vibe_role]]<select id="userVibe"></select></label>
+<div id="userIdentity">
+<label>[[password]]<input id="userPassword" type="password" minlength="8" maxlength="1024" autocomplete="new-password"></label>
+<label class="row" id="userClearRow"><input type="checkbox" id="userClearPassword"> [[idp_clear_password]]</label>
+<h3>[[idp_app_roles]]</h3><small>[[idp_app_roles_hint]]</small><div id="userApps"></div></div>
 <div><h3>[[project_roles]]</h3><small>[[core_owners_and_admins_can_open]]</small><div id="userProjects"></div></div>
 <label class="row"><input type="checkbox" id="userActive"> [[active_label]]</label>
 <p class="minus" role="alert"></p>
@@ -2317,7 +2336,44 @@ async function loadAccess(message=''){
   $('policySaved').textContent=''
   $('userStatus').textContent=message
   $('users').replaceChildren()
-  for(const u of users)userRow(u)
+  $('appUsers').replaceChildren()
+  for(const u of users){userRow(u);appRow(u)}
+  await loadSessions()
+}
+const appNames={core:'Core',vibe:'Vibe',bots:'Bots',pulse:'Pulse',command_center:'Command Center',admin:'Admin'}
+// Owners hold the top role of every Blasto app that is not set to none.
+const appRole=(u,app)=>u.core_role==='owner'&&roles.apps[app]&&(app==='admin'||u.apps[app]?.role!=='none')
+  ?Object.keys(roles.apps[app])[0]:u.apps[app]?.role||'none'
+function appRow(u){
+  const row=add($('appUsers'),'div',''), info=add(row,'div',''), name=add(info,'div',''), badges=add(info,'div','')
+  row.className=name.className=badges.className='row';info.className='identity'
+  add(name,'b',userTitle(u))
+  add(name,'span',u.has_password?t('idp_password_set'):t('idp_no_password')).className='badge'
+  for(const app of Object.keys({...roles.apps,...u.apps})){
+    const role=appRole(u,app)
+    if(u.active&&role!=='none')add(badges,'span',(appNames[app]||app)+' · '+role).className='badge'
+  }
+  if(!badges.children.length)add(badges,'small',t('no_access'))
+  add(row,'button',t('edit')).onclick=()=>openUser(u)
+}
+async function loadSessions(message=''){
+  const {sessions}=await api('admin/sso/sessions').catch(()=>({sessions:[]}))
+  const when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
+  $('sessionStatus').textContent=message
+  $('ssoSessions').replaceChildren()
+  if(!sessions.length)add($('ssoSessions'),'small',t('idp_no_sessions'))
+  for(const s of sessions){
+    const row=add($('ssoSessions'),'div',''), info=add(row,'div',''), name=add(info,'div','')
+    row.className=name.className='row';info.className='identity'
+    add(name,'b',s.username||s.email||s.user_id)
+    if(s.current)add(name,'span',t('idp_this_session')).className='badge'
+    add(info,'small',t('idp_session_times',{start:when.format(new Date(s.auth_time*1000)),end:when.format(new Date(s.expires*1000))}))
+    add(row,'button',t('idp_revoke')).onclick=async()=>{
+      if(!confirm(t('idp_revoke_confirm')))return
+      await api('admin/sso/sessions/'+s.id,undefined,'DELETE')
+      await loadSessions(t('revoked'))
+    }
+  }
 }
 function userRow(u){
   const row=add($('users'),'div',''), info=add(row,'div',''), name=add(info,'div','')
@@ -2363,16 +2419,50 @@ function openUser(u=null){
     select.append(new Option(t('no_access'),''),...Object.keys(roles.project).map(r=>new Option(r,r)))
     select.value=u?.projects[p.id]||''
   }
+  $('userIdentity').hidden=u?.id==='owner'
+  $('userPassword').value='';$('userPassword').placeholder=u?.has_password?t('saved_leave_blank_to_keep'):''
+  $('userClearPassword').checked=false;$('userClearRow').hidden=!u?.has_password
+  $('userApps').replaceChildren()
+  for(const [app,catalog] of Object.entries(roles.apps)){
+    const box=add($('userApps'),'details',''), grant=u?.apps[app]
+    box.dataset.app=app
+    add(box,'summary',(appNames[app]||app)+(grant?' · '+grant.role:''))
+    if(!['core','vibe'].includes(app)){
+      const select=add(add(box,'label',t('idp_role')),'select','')
+      select.name='role'
+      select.append(new Option(t('default'),''),...Object.keys(catalog).map(r=>new Option(r,r)))
+      select.value=grant?.role||''
+    }
+    for(const [field,text] of [['allow',t('idp_allow')],['deny',t('idp_deny')]]){
+      const input=add(add(box,'label',text),'input','')
+      input.name=field;input.value=(grant?.[field]||[]).join(', ')
+    }
+  }
   $('userForm').querySelector('.minus').textContent=''
   $('userDialog').showModal()
 }
-$('newUser').onclick=()=>openUser()
+// Grants for apps this form does not list, and their scopes, are kept as they are.
+function appGrants(){
+  const apps={...editingUser?.apps}
+  for(const box of $('userApps').children){
+    const app=box.dataset.app, field=name=>box.querySelector('[name='+name+']')
+    const list=name=>field(name).value.split(',').map(p=>p.trim()).filter(Boolean)
+    const role=app==='core'?$('userCore').value:app==='vibe'?$('userVibe').value:field('role').value
+    const allow=list('allow'), deny=list('deny')
+    if(!role&&(allow.length||deny.length))throw Error(t('idp_choose_role'))
+    if(role)apps[app]={...apps[app],role,allow,deny}
+    else delete apps[app]
+  }
+  return apps
+}
+$('newUser').onclick=$('newIdentity').onclick=()=>openUser()
 $('userForm').onsubmit=async e=>{
   e.preventDefault()
   const projects=Object.fromEntries(Array.from($('userProjects').querySelectorAll('select'),s=>[s.dataset.project,s.value]).filter(([,role])=>role))
   const data={email:$('userEmail').value.trim()||null,display_name:$('userDisplay').value.trim()||null,projects}
   if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
-    core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked})
+    core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked,apps:appGrants(),
+    ...($('userClearPassword').checked?{password:null}:$('userPassword').value?{password:$('userPassword').value}:{})})
   if(data.username===null&&!data.email)throw Error(t('enter_an_email_or_a_username'))
   await api(editingUser?'users/'+editingUser.id:'users',data,editingUser?'PUT':'POST')
   $('userDialog').close()
