@@ -101,6 +101,11 @@
       "severity": "must"
     },
     {
+      "id": "context-window-ceiling",
+      "rule": "Planned in the context ceiling pull request. At job submission both runtimes estimate the prompt's tokens and reject it with HTTP 413 CONTEXT_LIMIT_EXCEEDED above the resolved model's context window minus a reply budget of 20 percent, clamped to 4,096 through 16,384 tokens. A provider's options.context_window or options.max_context_tokens overrides the built-in window. Clients such as Blasto Bots manage their own conversation context. Core never shortens a prompt.",
+      "severity": "must"
+    },
+    {
       "id": "compiled-only-distribution",
       "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
       "severity": "must"
