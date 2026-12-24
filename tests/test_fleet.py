@@ -290,9 +290,12 @@ class FleetTests(RepoTestCase):
     def test_dashboard(self):
         for text in ["Light / Dark", "Setup Walkthrough", "Help &amp; Docs", "<dialog"]:
             self.assertIn(text, HTML)
-        header = re.search(r'<header class="appBar">.*?</header>', HTML, re.S).group(0)
+        header = re.search(r'<header class="appBar blasto-topbar">.*?</header>', HTML, re.S).group(0)
         self.assertIn('id="signOut"', header)
         self.assertIn("Sign out", header)
+        self.assertIn('class="blasto-topbar-nav"', header)
+        self.assertIn('aria-haspopup="menu"', header)
+        self.assertTrue(header.rstrip().endswith('id="signOut">Sign out</button></header>'))
         self.assertNotIn('id="signOut"', LOGIN)
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)

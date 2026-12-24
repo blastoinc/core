@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 30,
+  "revision": 31,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -115,7 +115,7 @@
     },
     {
       "id": "shared-ui-kit",
-      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. On phones, placeNav moves navigation and tools into the menu and keeps Sign out in the header.",
+      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. The signed-in dashboard uses a sticky 56px unified top bar: the app switcher stays top-left, Core controls sit in .blasto-topbar-nav, and Sign out stays far right. On phones, placeNav moves navigation and tools into the menu and keeps Sign out in the header.",
       "severity": "must"
     },
     {
@@ -240,7 +240,7 @@
     },
     {
       "id": "dashboard-sign-out",
-      "rule": "The signed-in Core dashboard shows a localized Sign out control in the top header on every view in both runtimes. Unsigned login and setup screens omit it. The header (signOut), mobile menu (sheetLogout) and Access page (logout) use the same signOut handler. POST /auth/logout ends the Core session. On success, clear the app switcher and session data and return to sign-in. On failure, report the error and allow retry.",
+      "rule": "The signed-in Core dashboard shows a localized Sign out control at the far right of the top header on every view in both runtimes. Unsigned login and setup screens omit it. The header (signOut), mobile menu (sheetLogout) and Access page (logout) use the same signOut handler. POST /auth/logout ends the Core session. On success, clear the app switcher and session data and return to sign-in. On failure, report the error and allow retry.",
       "severity": "must"
     },
     {
@@ -1239,7 +1239,7 @@
           "method": "GET",
           "path": "/api/app-switcher",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Require configured HTTPS origins or local-mode HTTP loopback. Return 402 LICENSE_SUSPENDED on invalid licenses. Dashboard renders a static mark for zero or one row, otherwise a menu and keyboard quick jump. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. Return 402 LICENSE_SUSPENDED on invalid licenses. The signed-in dashboard always shows the top-left switcher with the current app icon, Blasto Core and a chevron. The menu lists entitled apps in canonical order, marks Blasto Core with aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
         },
         {
           "method": "GET",

@@ -2,6 +2,10 @@ import apps from "../../blasto_node/switcher.json"
 import { appAccess, type User } from "./rbac"
 import type { Env } from "./index"
 
+const siblingHost: Record<string, string> = {
+  "command-center": "command", core: "core", vibe: "vibe", pulse: "pulse", bots: "bots", admin: "admin",
+}
+
 export function origin(value: unknown, local: boolean) {
   if (typeof value !== "string" || !/^https?:\/\/(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]+)?\/?$/.test(value))
     return null
@@ -18,9 +22,21 @@ export function origin(value: unknown, local: boolean) {
   } catch { return null }
 }
 
+export function siblingOrigin(host: unknown, id: string) {
+  if (typeof host !== "string" || !host) return null
+  const name = host.split(":")[0].toLowerCase()
+  const prefix = siblingHost[id]
+  if (!prefix) return null
+  if (name === "dev.blasto.dev" || name.endsWith(".dev.blasto.dev"))
+    return origin("https://" + prefix + ".dev.blasto.dev", false)
+  if (name === "blasto.dev" || name.endsWith(".blasto.dev"))
+    return origin("https://" + prefix + ".blasto.dev", false)
+  return null
+}
+
 type License = { valid: boolean, status: string, entitlements: Record<string, unknown> }
 
-export function switcher(state: License, user: User | undefined, env: Env) {
+export function switcher(state: License, user: User | undefined, env: Env, host?: string) {
   const entitled_apps: (typeof apps[number] & { web_url: string })[] = []
   if (state.valid && ["active", "grace"].includes(state.status) && user?.active) {
     const { products, instance_urls } = state.entitlements
@@ -41,9 +57,10 @@ export function switcher(state: License, user: User | undefined, env: Env) {
       if (key === "core") value ||= env.BLASTO_PUBLIC_URL || env.FOREMAN_PUBLIC_URL
       if (key !== "admin") value ||= env[`${prefix}_URL`]
       if (key === "core") value ||= env.CORE_SSO_URL
-      if (instance_urls && typeof instance_urls === "object" && Object.hasOwn(instance_urls, key))
-        value = (instance_urls as Record<string, unknown>)[key]
-      const web_url = origin(value, env.BLASTO_LOCAL_MODE === "true")
+      const overridden = Boolean(instance_urls && typeof instance_urls === "object" && Object.hasOwn(instance_urls, key))
+      if (overridden) value = (instance_urls as Record<string, unknown>)[key]
+      const web_url = origin(value, env.BLASTO_LOCAL_MODE === "true") ||
+        (!overridden && (value === undefined || value === null || value === "") ? siblingOrigin(host, key) : null)
       if (web_url) entitled_apps.push({ ...app, web_url })
     }
   }

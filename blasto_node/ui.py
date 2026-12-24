@@ -332,7 +332,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     if not state["valid"]:
                         self.send(dict(code="LICENSE_SUSPENDED", renewUrl=state.get("renewUrl")), code=402)
                     else:
-                        self.send(switcher(state, users_of(fleet.peek()).get(current), os.environ))
+                        self.send(switcher(state, users_of(fleet.peek()).get(current), os.environ,
+                                          self.headers.get("Host", "")))
                     return True
                 if path.startswith("/api/license/"):
                     fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers))
@@ -1156,7 +1157,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 #workerPolicy .form-actions,#workerPolicy .action-error{grid-column:1/-1}
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 [data-page] code{padding:4px}#error{padding:0 max(16px,3vw)}
-#topTools{min-width:0}.toolbar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px}
+#topTools{min-width:0}.toolbar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:6px}
+.blasto-topbar-nav{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:8px}
+#signOut{margin-left:auto;flex:none}
 #navSheet nav,#navSheet #appActions{display:grid;gap:4px}
 #navSheet #appActions{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 #navSheet .sheetHead{display:flex;align-items:center;justify-content:space-between}
@@ -1172,8 +1175,9 @@ dialog form>.row:last-child{justify-content:flex-end}
   .row>label:has(>:is(select,input:not([type=checkbox]))),.row>:is(input:not([type=checkbox]),select){flex:1 1 100%;max-width:none;width:100%}
   .row>button.btn{flex:1 1 auto}
 }
-/* The app switcher contract fixes this header's class, so it takes the shared top bar style here. */
-header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;gap:8px;min-height:calc(var(--blasto-topbar-h) + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(12px,env(safe-area-inset-right,0px)) 0 max(12px,env(safe-area-inset-left,0px));background:var(--blasto-topbar-bg);box-shadow:var(--blasto-shadow-topbar);-webkit-backdrop-filter:var(--blasto-blur-topbar);backdrop-filter:var(--blasto-blur-topbar)}
+/* Unified top bar: 56px sticky chrome with the app switcher, product slot and Sign out. */
+:root{--blasto-topbar-h:56px}
+header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;gap:8px;height:calc(var(--blasto-topbar-h) + env(safe-area-inset-top,0px));min-height:calc(var(--blasto-topbar-h) + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(12px,env(safe-area-inset-right,0px)) 0 max(12px,env(safe-area-inset-left,0px));background:var(--blasto-topbar-bg);box-shadow:var(--blasto-shadow-topbar);-webkit-backdrop-filter:var(--blasto-blur-topbar);backdrop-filter:var(--blasto-blur-topbar)}
 .topbar-title{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .topbar-title::before{content:"·";margin-right:8px;color:var(--muted)}
 #license,article{scroll-margin-top:calc(var(--blasto-topbar-h) + 16px)}
@@ -1214,14 +1218,14 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 @media(prefers-reduced-motion:reduce){#apps svg{transition:none}}
 </style>
 </head><body>
-<header class="appBar">
-<div id="apps"><div class="mark"><img src="/repo-icons/core.svg" alt=""><span>[[blasto_core]]</span></div></div>
-<span id="pageTitle" class="topbar-title">[[settings]]</span>
+<header class="appBar blasto-topbar">
+<div id="apps"><button type="button" class="mark" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenu" aria-label="[[switcher_aria_label]]"><img src="/repo-icons/core.svg" alt=""><span>[[blasto_core]]</span><svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3 5 4 4 4-4"/></svg></button><div hidden id="appMenu" role="menu" aria-label="[[switcher_menu_label]]"><small>[[switcher_menu_label]]</small></div></div>
+<div class="blasto-topbar-nav"><span id="pageTitle" class="topbar-title">[[settings]]</span>
 <div id="topTools"><div id="appActions" class="toolbar">
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
-<a hidden id="updateHint" class="badge" href="#settings"></a><button class="btn btn-ghost" id="helpOpen" data-blasto-nav-close>[[help_name]]</button><button class="btn btn-ghost" id="theme">[[light_dark]]</button><button class="btn btn-danger" id="emergency">[[trust_pause]]</button><button class="btn btn-secondary" id="resumeTrust" hidden>[[trust_resume]]</button></div></div>
-<button type="button" class="btn btn-ghost" id="signOut">[[sign_out]]</button>
-<button id="menu" class="icon-btn" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button></header>
+<a hidden id="updateHint" class="badge" href="#settings"></a><button class="btn btn-ghost" id="helpOpen" data-blasto-nav-close>[[help_name]]</button><button class="btn btn-ghost" id="theme">[[light_dark]]</button><button class="btn btn-danger" id="emergency">[[trust_pause]]</button><button class="btn btn-secondary" id="resumeTrust" hidden>[[trust_resume]]</button></div></div></div>
+<button id="menu" class="icon-btn" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button>
+<button type="button" class="btn btn-ghost" id="signOut">[[sign_out]]</button></header>
 <div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
 <div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
 <div id="sheetPages"></div><div id="sheetTools"></div>
@@ -1848,43 +1852,40 @@ for(const button of $('nav').children)button.onclick=()=>{
 }
 const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
 function appSwitcher(){
-  const host=$('apps'), brand=host.firstElementChild
+  const host=$('apps')
+  if(!host.firstElementChild){
+    async function refresh(){try{await fetch('/api/app-switcher',{cache:'no-store'})}catch{}}
+    refresh()
+    return {refresh,clear(){},suspend(){},logout(){}}
+  }
+  const mark=host.querySelector('.mark')
+  const brand=document.createElement('div')
+  brand.className='mark'
+  brand.append(mark.querySelector('img').cloneNode(true), mark.querySelector('span').cloneNode(true))
+  const chevron='<svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3 5 4 4 4-4"/></svg>'
+  const current={id:'core',name:brand.querySelector('span').textContent,icon_key:'core',web_url:location.origin}
   let controls, revision, sequence=0, last=0, stopped=false
-  function clear(){
-    sequence++
-    controls?.abort()
-    controls=null
-    revision=undefined
-    host.replaceChildren(brand)
-  }
-  function suspend(){
-    clear()
-    $('licenseStatus').textContent=t('license_suspended')
-    if($('license').closest('[hidden]'))openPage('general')
-    $('license').scrollIntoView({block:'center'})
-  }
-  function display({entitled_apps:apps,revision:next}){
-    if(controls&&next!==undefined&&revision===next)return
-    clear()
-    revision=next
-    if(apps.length<=1)return
-    controls=new AbortController()
-    const {signal}=controls
+  function shell(apps){
+    const jump=apps.length>1
     host.innerHTML='<button type="button" class="mark" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenu" aria-label="[[switcher_aria_label]]"></button>'+
-      '<div hidden id="appMenu" role="menu" aria-label="[[switcher_menu_label]]"><small>[[switcher_menu_label]]</small><footer>[[switcher_shortcut_hint]]<kbd></kbd></footer></div>'+
-      '<dialog id="appJump" role="dialog" aria-modal="true" aria-label="[[switcher_sheet_title]]"><label>'+
+      '<div hidden id="appMenu" role="menu" aria-label="[[switcher_menu_label]]"><small>[[switcher_menu_label]]</small>'+(jump?'<footer>[[switcher_shortcut_hint]]<kbd></kbd></footer>':'')+'</div>'+
+      (jump?'<dialog id="appJump" role="dialog" aria-modal="true" aria-label="[[switcher_sheet_title]]"><label>'+
       '<svg aria-hidden="true" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="m11 11 4 4"/></svg>'+
       '<input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="appResults" aria-label="[[switcher_search_placeholder]]" placeholder="[[switcher_search_placeholder]]"><kbd>Esc</kbd></label>'+
-      '<div id="appResults" role="listbox" aria-label="[[switcher_menu_label]]"></div><div role="status"></div></dialog>'
+      '<div id="appResults" role="listbox" aria-label="[[switcher_menu_label]]"></div><div role="status"></div></dialog>':'')
+    host.firstElementChild.innerHTML=brand.innerHTML+chevron
+  }
+  function bind(apps){
+    controls=new AbortController()
+    const {signal}=controls
     const trigger=host.firstElementChild, menu=$('appMenu'), dialog=$('appJump')
-    signal.addEventListener('abort',()=>{if(dialog.open)dialog.close()})
-    const search=dialog.querySelector('input'), results=$('appResults')
-    trigger.innerHTML=brand.innerHTML+'<svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3 5 4 4 4-4"/></svg>'
-    menu.querySelector('kbd').textContent=/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K'
+    if(dialog)signal.addEventListener('abort',()=>{if(dialog.open)dialog.close()})
+    const search=dialog?.querySelector('input'), results=$('appResults')
+    if(menu.querySelector('kbd'))menu.querySelector('kbd').textContent=/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K'
     let previous, filtered, selected
     function close(restore=true){
-      const target=dialog.open?previous:trigger
-      if(dialog.open)dialog.close()
+      const target=dialog?.open?previous:trigger
+      if(dialog?.open)dialog.close()
       menu.hidden=true
       trigger.setAttribute('aria-expanded','false')
       if(restore)target?.focus()
@@ -1896,18 +1897,18 @@ function appSwitcher(){
       else location.assign(app.web_url)
     }
     function row(app,quick){
-      const item=document.createElement('div'), current=app.id==='core'
+      const item=document.createElement('div'), active=app.id==='core'
       item.className='choice'
       item.setAttribute('role',quick?'option':'menuitemradio')
       if(quick)item.id='jump-'+app.id
       else{
         item.tabIndex=-1
-        item.setAttribute('aria-checked',String(current))
+        item.setAttribute('aria-checked',String(active))
       }
       item.innerHTML='<img alt=""><span></span>'
       item.firstElementChild.src='/repo-icons/'+app.icon_key+'.svg'
       item.lastElementChild.textContent=app.name
-      if(current){
+      if(active){
         item.setAttribute('aria-current','page')
         item.setAttribute('aria-label',app.name+', '+t('switcher_current_badge'))
         item.insertAdjacentHTML('beforeend','<b aria-hidden="true">✓</b>')
@@ -1918,7 +1919,8 @@ function appSwitcher(){
       return item
     }
     const rows=apps.map(app=>row(app,false))
-    menu.lastElementChild.before(...rows)
+    if(menu.lastElementChild&&menu.lastElementChild.tagName==='FOOTER')menu.lastElementChild.before(...rows)
+    else menu.append(...rows)
     function open(index){
       menu.hidden=false
       trigger.setAttribute('aria-expanded','true')
@@ -1946,46 +1948,75 @@ function appSwitcher(){
       else return
       e.preventDefault()
     }
-    function select(index){
-      selected=index
-      Array.from(results.children).forEach((item,i)=>item.setAttribute('aria-selected',String(i===index)))
-      const active=results.children[index]
-      if(active){
-        search.setAttribute('aria-activedescendant',active.id)
-        active.scrollIntoView({block:'nearest'})
-      }else search.removeAttribute('aria-activedescendant')
+    if(dialog){
+      function select(index){
+        selected=index
+        Array.from(results.children).forEach((item,i)=>item.setAttribute('aria-selected',String(i===index)))
+        const active=results.children[index]
+        if(active){
+          search.setAttribute('aria-activedescendant',active.id)
+          active.scrollIntoView({block:'nearest'})
+        }else search.removeAttribute('aria-activedescendant')
+      }
+      search.oninput=()=>{
+        filtered=apps.filter(app=>app.name.toLowerCase().includes(search.value.trim().toLowerCase()))
+        results.replaceChildren(...filtered.map(app=>row(app,true)))
+        dialog.lastElementChild.textContent=filtered.length?'':t('switcher_no_results')
+        select(0)
+      }
+      dialog.onkeydown=e=>{
+        const next=filtered.length?move(e.key,selected,filtered.length):undefined
+        if(next!==undefined)select(next)
+        else if(e.key==='Enter'&&filtered.length)choose(filtered[selected],e.metaKey||e.ctrlKey)
+        else if(e.key==='Escape')close()
+        else if(e.key==='Tab')search.focus()
+        else return
+        e.preventDefault()
+      }
+      dialog.onclick=e=>{if(e.target===dialog)close()}
+      dialog.oncancel=e=>{e.preventDefault();close()}
+      document.addEventListener('keydown',e=>{
+        if(e.defaultPrevented||e.altKey||e.shiftKey||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='k')return
+        if(document.querySelector('dialog[open]'))return
+        e.preventDefault()
+        if(!menu.hidden)close()
+        previous=document.activeElement
+        dialog.showModal()
+        search.value=''
+        search.focus()
+        search.oninput()
+      },{signal})
     }
-    search.oninput=()=>{
-      filtered=apps.filter(app=>app.name.toLowerCase().includes(search.value.trim().toLowerCase()))
-      results.replaceChildren(...filtered.map(app=>row(app,true)))
-      dialog.lastElementChild.textContent=filtered.length?'':t('switcher_no_results')
-      select(0)
-    }
-    dialog.onkeydown=e=>{
-      const next=filtered.length?move(e.key,selected,filtered.length):undefined
-      if(next!==undefined)select(next)
-      else if(e.key==='Enter'&&filtered.length)choose(filtered[selected],e.metaKey||e.ctrlKey)
-      else if(e.key==='Escape')close()
-      else if(e.key==='Tab')search.focus()
-      else return
-      e.preventDefault()
-    }
-    dialog.onclick=e=>{if(e.target===dialog)close()}
-    dialog.oncancel=e=>{e.preventDefault();close()}
     document.addEventListener('click',e=>{
       if(!menu.hidden&&!host.contains(e.target))close()
     },{signal})
     document.addEventListener('keydown',e=>{
-      if(e.defaultPrevented||e.altKey||e.shiftKey||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='k')return
-      if(document.querySelector('dialog[open]'))return
-      e.preventDefault()
-      if(!menu.hidden)close()
-      previous=document.activeElement
-      dialog.showModal()
-      search.value=''
-      search.focus()
-      search.oninput()
+      if(e.key==='Escape'&&!menu.hidden)close()
     },{signal})
+  }
+  function clear(){
+    sequence++
+    controls?.abort()
+    controls=null
+    revision=undefined
+    shell([current])
+    bind([current])
+  }
+  function suspend(){
+    clear()
+    $('licenseStatus').textContent=t('license_suspended')
+    if($('license').closest('[hidden]'))openPage('general')
+    $('license').scrollIntoView({block:'center'})
+  }
+  function display({entitled_apps:apps,revision:next}){
+    if(controls&&next!==undefined&&revision===next)return
+    const list=apps.length?apps:[current]
+    if(!list.some(app=>app.id==='core'))list.unshift(current)
+    sequence++
+    controls?.abort()
+    revision=next
+    shell(list)
+    bind(list)
   }
   async function refresh(force=false){
     if(stopped||(!force&&Date.now()-last<15000))return
@@ -1995,11 +2026,12 @@ function appSwitcher(){
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
       if(response.status===402)return suspend()
-      if(!response.ok){clear();last=0;return}
+      if(!response.ok){last=0;return}
       const {switcher}=await response.json()
       if(ticket===sequence)display(switcher)
-    }catch{if(ticket===sequence){clear();last=0}}
+    }catch{if(ticket===sequence)last=0}
   }
+  bind([current])
   window.addEventListener('focus',()=>refresh())
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
   window.addEventListener('pagehide',clear)

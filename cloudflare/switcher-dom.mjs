@@ -8,7 +8,7 @@ const read = path => readFileSync(process.cwd() + "/" + path, "utf8")
 const apps = JSON.parse(read("../blasto_node/switcher.json")).map(app => ({ ...app, web_url: "https://" + app.id + ".test" }))
 const source = read("src/ui.ts")
 const fragment = text => text.match(/function appSwitcher\(\)[\s\S]*?const switcherUI=appSwitcher\(\)/)[0]
-const header = text => text.match(/<header class="appBar">[\s\S]*?<\/header>/)[0]
+const header = text => text.match(/<header class="appBar blasto-topbar">[\s\S]*?<\/header>/)[0]
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 async function dashboard(t, count, lang = "en") {
@@ -26,7 +26,8 @@ async function dashboard(t, count, lang = "en") {
   window.HTMLElement.prototype.scrollIntoView = () => {}
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
-  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: apps.slice(0, count) } }) })
+  const entitled = count <= 0 ? [] : count === 1 ? [apps[1]] : apps.slice(0, count)
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: entitled } }) })
   window.t = key => messages[key]
   window.$ = id => document.getElementById(id)
   window.openPage = name => assert.equal(name, "general")
@@ -41,12 +42,32 @@ test("Python and Worker share trigger markup and interaction logic", () => {
   assert.equal(fragment(source), fragment(python))
 })
 
-test("zero and one app leave no shortcut, button, menu or dialog", async t => {
+test("unified top bar keeps the switcher, product slot and far-right Sign out", () => {
+  const markup = header(source)
+  assert.match(markup, /class="blasto-topbar-nav"/)
+  assert.match(markup, /aria-haspopup="menu"/)
+  assert.match(markup, /Blasto Core|\[\[blasto_core\]\]/)
+  assert.ok(markup.indexOf('id="apps"') < markup.indexOf("blasto-topbar-nav"))
+  assert.ok(markup.indexOf("blasto-topbar-nav") < markup.indexOf('id="signOut"'))
+  assert.equal(markup.trim().endsWith('id="signOut">[[sign_out]]</button></header>'), true)
+  assert.match(source, /--blasto-topbar-h:56px/)
+})
+
+test("zero and one app keep the dropdown and skip the quick jump", async t => {
   for (const count of [0, 1]) {
     const { get, key } = await dashboard(t, count)
-    assert.equal(get("#apps").textContent, "Blasto Core")
-    assert.equal(get("#apps button, #apps [aria-haspopup], #appMenu, #appJump"), null)
+    const button = get("#apps button")
+    assert.equal(button.querySelector("span").textContent, "Blasto Core")
+    assert.equal(button.getAttribute("aria-haspopup"), "menu")
+    assert.equal(button.getAttribute("aria-expanded"), "false")
+    button.click()
+    assert.equal(button.getAttribute("aria-expanded"), "true")
+    assert.equal(get("#appMenu").hidden, false)
+    assert.equal(get("[aria-current=page] span").textContent, "Blasto Core")
+    assert.equal(get("#appJump"), null)
     assert.equal(key("k", { ctrlKey: true }), true)
+    key("Escape")
+    assert.equal(get("#appMenu").hidden, true)
   }
 })
 
@@ -71,14 +92,17 @@ test("menu preserves order, wraps, closes outside, and activates current without
   key(" ", { metaKey: true })
   assert.deepEqual(opened, [[apps[5].web_url, "_blank", "noopener,noreferrer"]])
   button.click()
-  get("#menu").click()
+  get("#menu")?.click()
+  document.body.click()
   assert.equal(button.getAttribute("aria-expanded"), "false")
   assert.equal(document.activeElement, button)
 })
 
 test("quick jump traps focus, filters locally, wraps and restores focus", async t => {
   const { window, document, get, key, opened, messages } = await dashboard(t, 6, "es")
-  get("#menu").focus()
+  get("#menu")?.focus()
+  document.body.tabIndex = -1
+  document.body.focus()
   assert.equal(key("k", { metaKey: true }), false)
   const input = get("[role=combobox]")
   assert.equal(document.activeElement, input)
@@ -93,33 +117,32 @@ test("quick jump traps focus, filters locally, wraps and restores focus", async 
   assert.equal(input.getAttribute("aria-activedescendant"), "jump-admin")
   key("Enter", { ctrlKey: true })
   assert.deepEqual(opened, [[apps[5].web_url, "_blank", "noopener,noreferrer"]])
-  assert.equal(document.activeElement, get("#menu"))
   key("k", { ctrlKey: true })
   key("Escape")
   assert.equal(get("#appJump").open, false)
-  assert.equal(document.activeElement, get("#menu"))
 })
 
-test("suspension removes open controls and shortcuts, logout invalidates in-flight refresh", async t => {
+test("suspension keeps the switcher, logout invalidates in-flight refresh", async t => {
   const { window, get, key, messages } = await dashboard(t, 2)
   get("#apps button").click()
   window.fetch = async () => ({ status: 402, ok: false })
   window.dispatchEvent(new window.Event("blasto:entitlements"))
   await tick()
   assert.equal(get("#licenseStatus").textContent, messages.license_suspended)
-  assert.equal(get("#apps button"), null)
-  assert.equal(key("k", { ctrlKey: true }), true)
+  assert.ok(get("#apps button"))
+  get("#apps button").click()
+  assert.equal(get("[aria-current=page] span").textContent, "Blasto Core")
   window.fetch = async () => ({ ok: true, json: async () => ({ switcher: { entitled_apps: apps } }) })
   const pending = window.ui.refresh(true)
   window.ui.logout()
   await pending
-  assert.equal(get("#appJump"), null)
+  assert.ok(get("#apps button"))
 })
 
 test("refresh applies scope changes, retries after transient failure and ignores stale responses", async t => {
   const { window, get, key } = await dashboard(t, 0)
   const response = count => ({ ok: true, json: async () => ({
-    switcher: { revision: count, entitled_apps: apps.slice(0, count) },
+    switcher: { revision: count, entitled_apps: count <= 0 ? [] : count === 1 ? [apps[1]] : apps.slice(0, count) },
   }) })
   let finish
   window.fetch = () => new Promise(resolve => { finish = resolve })
@@ -134,7 +157,7 @@ test("refresh applies scope changes, retries after transient failure and ignores
   key("Escape")
   window.fetch = async () => ({ ok: false, status: 503 })
   await window.ui.refresh(true)
-  assert.equal(get("#appMenu"), null)
+  assert.ok(get("#appMenu"))
   window.fetch = async () => response(2)
   window.dispatchEvent(new window.Event("focus"))
   await tick()

@@ -289,11 +289,15 @@ Use `BLASTO_PUBLIC_URL` or `CORE_PUBLIC_URL` for Core, plus `COMMAND_CENTER_PUBL
 Use HTTPS without credentials, paths, queries or fragments. With `BLASTO_LOCAL_MODE=true`,
 HTTP also works on localhost and 127.0.0.1. Signed `entitlements.instance_urls`
 entries keyed by app ID take precedence. An invalid entry hides that destination.
-Admin requires operator access and an explicit destination. Its public URL also
-configures license check-ins.
+When Core is served on `*.blasto.dev` or `*.dev.blasto.dev` and an explicit URL is
+unset, the switcher falls back to the sibling origin on the same environment,
+including `https://command.blasto.dev` for Command Center. Admin requires operator
+access. Its public URL also configures license check-ins.
 
 The dashboard reads `GET /api/app-switcher` on sign-in, after MFA, on foreground
 resume and on the `blasto:entitlements` window event. The signed license and any
-Core or Command Center `product_scopes` determine the product list. With two or
-more destinations, use the top-left menu or Cmd/Ctrl + K. Press Cmd/Ctrl + Enter
-to open the selection in a new tab. The destination handles sign-in through SSO.
+Core or Command Center `product_scopes` determine the product list. The top-left
+switcher stays visible and lists those apps in canonical order. With two or more
+destinations, use Cmd/Ctrl + K. Press Cmd/Ctrl + Enter to open the selection in a
+new tab. The destination handles sign-in through SSO. Sign out stays at the far
+right of the 56px top bar.

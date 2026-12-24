@@ -11,6 +11,8 @@ ROOT = Path(__file__).parent
 APPS = json.loads((ROOT / "switcher.json").read_text())
 ICONS = {"/repo-icons/" + app["id"] + ".svg": (ROOT / "repo-icons" / (app["id"] + ".svg")).read_bytes().decode()
          for app in APPS}
+SIBLING_HOST = {"command-center": "command", "core": "core", "vibe": "vibe",
+                "pulse": "pulse", "bots": "bots", "admin": "admin"}
 
 
 def origin(value, local):
@@ -39,7 +41,21 @@ def origin(value, local):
         return None
 
 
-def switcher(state, user, env):
+def sibling_origin(host, key):
+    if not isinstance(host, str) or not host:
+        return None
+    name = host.split(":")[0].lower()
+    prefix = SIBLING_HOST.get(key)
+    if not prefix:
+        return None
+    if name == "dev.blasto.dev" or name.endswith(".dev.blasto.dev"):
+        return origin(f"https://{prefix}.dev.blasto.dev", False)
+    if name == "blasto.dev" or name.endswith(".blasto.dev"):
+        return origin(f"https://{prefix}.blasto.dev", False)
+    return None
+
+
+def switcher(state, user, env, host=None):
     apps = []
     if state.get("valid") and state.get("status") in ("active", "grace") and user and user["active"]:
         ent = state["entitlements"]
@@ -64,9 +80,12 @@ def switcher(state, user, env):
                 value = value or env.get(prefix + "_URL")
             if key == "core":
                 value = value or env.get("CORE_SSO_URL")
-            if isinstance(urls, dict):
-                value = urls.get(key, value)
+            overridden = isinstance(urls, dict) and key in urls
+            if overridden:
+                value = urls.get(key)
             url = origin(value, env.get("BLASTO_LOCAL_MODE") == "true")
+            if not url and not overridden and value in (None, ""):
+                url = sibling_origin(host, key)
             if url:
                 apps.append(dict(app, web_url=url))
     revision = 2166136261
