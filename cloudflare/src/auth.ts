@@ -2,7 +2,7 @@ import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
 import type { Language } from "./languages"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
-import { OWNER_ID, check, usersOf, type User } from "./rbac"
+import { OWNER_ID, backfillOwnerApps, check, usersOf, type User } from "./rbac"
 import { random as randomId } from "../sso-broker/src/keys"
 
 export const equal = (a: string, b: string) => {
@@ -265,6 +265,7 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
     }
   }
   if (!save(next)) return fail(409)
+  if (!owner) backfillOwnerApps(fleet)
   fleet.put("gh_flow", null)
   if (verification) {
     if (!owner) notify?.(next, "welcome_signup", "Your workspace is ready. Open Settings to finish setup.")

@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 34,
+  "revision": 35,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -276,7 +276,7 @@
     {
       "id": "app-access",
       "severity": "must",
-      "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
+      "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. Fresh setup stores the sign-in owner with core owner, vibe admin, pulse admin, bots admin, command_center owner and admin admin. An existing Core owner missing any of those app entries is backfilled on access, without replacing an explicit grant. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
     },
     {
       "id": "app-sign-out",
@@ -1215,7 +1215,7 @@
           "method": "GET",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Lists local users with their project roles. Requires users:manage. Blasto Vibe reads it for the coding data copy."
+          "notes": "Implemented. Lists local users with their project roles and apps. The sign-in owner and any Core owner include roles for core, vibe, pulse, bots, command_center and admin unless an explicit grant narrows one. Requires users:manage. Blasto Vibe reads it for the coding data copy."
         },
         {
           "method": "POST",
@@ -1239,7 +1239,7 @@
           "method": "GET",
           "path": "/api/app-switcher",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The signed-in dashboard always shows the top-left switcher with the current app icon, Blasto Core and a chevron. The menu lists entitled apps in canonical order, marks Blasto Core with aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every licensed app, including command-center, vibe, pulse, bots and admin. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The signed-in dashboard always shows the top-left switcher with the current app icon, Blasto Core and a chevron. The menu lists entitled apps in canonical order, marks Blasto Core with aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
         },
         {
           "method": "GET",
@@ -1263,7 +1263,7 @@
           "method": "GET",
           "path": "/api/auth/me",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app), permissions and theme_preference (system, light or dark)."
+          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app), permissions and theme_preference (system, light or dark). A Core owner session lists every allowed canonical app, including command_center and admin."
         },
         {
           "method": "PUT",
@@ -2492,7 +2492,7 @@
             "invite_code": { "type": "string", "required": false, "description": "Either invite_code or inviteCode is required." },
             "inviteCode": { "type": "string", "required": false }
           },
-          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. The first owner is stored with full roles for core, vibe, pulse, bots, command_center and admin. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
@@ -2668,7 +2668,7 @@
           "method": "GET",
           "path": "/authorize",
           "auth": "none",
-          "notes": "Implemented. Code flow with S256. Uses the Core session or shows a sign-in page. prompt=none answers login_required, access_denied or interaction_required."
+          "notes": "Implemented. Code flow with S256. Uses the Core session or shows a sign-in page. A Core owner can authorize command-center and every other canonical app. prompt=none answers login_required, access_denied or interaction_required."
         },
         {
           "method": "POST",

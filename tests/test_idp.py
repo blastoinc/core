@@ -58,6 +58,9 @@ class AppAccessTests(unittest.TestCase):
         self.assertFalse(rbac.app_access(owner, "pulse")["allowed"])
         self.assertEqual(rbac.app_access(owner, "bots")["permissions"], ["bots:read", "bots:chat", "bots:manage"])
         self.assertFalse(rbac.app_access(person(core_role="admin"), "admin")["allowed"])
+        filled = rbac.fill_owner_apps(person(core_role="owner", apps={"core": {"role": "owner"}, "pulse": {"role": "none"}}))
+        self.assertEqual({app: filled["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES},
+                         {**rbac.OWNER_APP_ROLES, "pulse": "none"})
         custom = person(apps={"kiosk": {"role": "none", "allow": ["kiosk:open"], "scopes": {"store": 1}}})
         self.assertEqual(rbac.app_access(custom, "kiosk"),
                          {"allowed": True, "role": "none", "permissions": ["kiosk:open"], "scopes": {"store": 1}})
@@ -219,6 +222,24 @@ class IdentityProviderTests(unittest.TestCase):
             self.assertEqual(self.error(self.authorize(app, cookie, prompt="none")), "access_denied")
             self.assertEqual(self.introspect(app, issued["access_token"]), {"active": False})
         self.assertIn("access_token", self.enter("admin", self.login(self.owner)))
+        owner = self.api("users/owner")
+        self.assertEqual({app: owner["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
+        me = self.call("/api/auth/me", cookie=self.login(self.owner))
+        self.assertEqual(me["user"]["apps"], rbac.OWNER_APP_ROLES)
+        secret = self.api("admin/sso/clients", {
+            "client_id": "command-center", "app": "command_center",
+            "redirect_uris": [callback("command-center")],
+        })["client_secret"]
+        self.secrets["command-center"] = secret
+        boss = self.login(self.owner)
+        stored = self.fleet.peek()["users"]["owner"]["apps"]
+        self.assertEqual({app: stored[app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
+        opened = self.authorize("command-center", boss)
+        self.assertEqual(opened[0], 302)
+        center = self.token("command-center", grant_type="authorization_code",
+                            code=parse_qs(urlsplit(opened[1]).query)["code"][0],
+                            redirect_uri=callback("command-center"), code_verifier=self.verifier)
+        self.assertEqual(claims(center["id_token"])["app_role"], "owner")
         self.api("users", {"id": "ann", "username": "ann", "core_role": "admin"})
         ann = self.api("users/ann/token", {})["token"]
         with self.assertRaises(rbac.Refused):
@@ -229,6 +250,24 @@ class IdentityProviderTests(unittest.TestCase):
         self.assertEqual(self.introspect("vibe", issued["access_token"]), {"active": False})
         self.assertTrue(self.api("rbac/check", {"user_id": "sam", "app": "pulse", "permission": "pulse:research"})["allowed"])
         self.assertEqual(list(self.api("rbac/roles")["apps"]), list(rbac.APP_ROLES))
+
+    def test_existing_owner_apps_are_backfilled(self):
+        path = self.fleet.root / "fleet.json"
+        state = json.loads(path.read_text())
+        state["users"]["owner"]["apps"] = {
+            "core": {"role": "owner"}, "vibe": {"role": "admin"}, "pulse": {"role": "admin"},
+        }
+        path.write_text(json.dumps(state))
+        cookie = self.login(self.owner)
+        stored = self.fleet.peek()["users"]["owner"]["apps"]
+        self.assertEqual({app: stored[app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
+        me = self.call("/api/auth/me", cookie=cookie)
+        self.assertEqual(me["user"]["apps"], rbac.OWNER_APP_ROLES)
+        self.api("admin/sso/clients", {
+            "client_id": "command-center", "app": "command_center",
+            "redirect_uris": [callback("command-center")],
+        })
+        self.assertEqual(self.authorize("command-center", cookie)[0], 302)
 
     def test_global_sign_out(self):
         def enter():

@@ -63,6 +63,10 @@ export const APP_ROLES: Record<string, Roles> = {
   admin: { admin: operate, operator: operate.slice(0, 2), none: [] },
 }
 export const APP_ID = /^[a-z][a-z0-9_-]{0,31}$/
+/** Full roles stored for the sign-in owner and any other Core owner. */
+export const OWNER_APP_ROLES: Record<string, string> = {
+  core: "owner", vibe: "admin", pulse: "admin", bots: "admin", command_center: "owner", admin: "admin",
+}
 
 /** A request that is understood but not allowed. The control plane answers with status and body. */
 export class Refused extends Error {
@@ -82,21 +86,58 @@ export const projectRole = (user: User, id: string): string | undefined =>
   ["owner", "admin"].includes(user.core_role) ? "owner"
     : Object.hasOwn(user.projects, id) ? user.projects[id] : undefined
 
+/** Fill missing canonical app roles for a Core owner. An explicit grant, including none, stays. */
+export function fillOwnerApps(user: User): User {
+  if (user.core_role !== "owner" && user.id !== OWNER_ID) return user
+  const apps = { ...user.apps }
+  let changed = false
+  for (const [app, role] of Object.entries(OWNER_APP_ROLES)) {
+    if (!Object.hasOwn(apps, app)) {
+      apps[app] = { role }
+      changed = true
+    }
+  }
+  return changed ? { ...user, apps } : user
+}
+
 /** Users by ID. The account that signs in is always listed, as an active owner. */
 export function usersOf(fleet: Fleet): Users {
   const users: Users = fleet.get("users") ?? {}, owner: Owner | null = fleet.get("owner")
   const saved: Partial<User> | undefined = users[OWNER_ID]
-  users[OWNER_ID] = {
+  users[OWNER_ID] = fillOwnerApps({
     id: OWNER_ID, email: null, display_name: null, projects: {}, created_at: null, updated_at: null, mfa: [],
     ...saved, username: owner?.username ?? OWNER_ID, core_role: "owner", vibe_role: "admin", active: true,
-  }
+  })
+  for (const user of Object.values(users))
+    if (user.id !== OWNER_ID && user.core_role === "owner") users[user.id] = fillOwnerApps(user)
   return users
 }
 
+/** Persist missing owner app roles so existing installs match a fresh bootstrap. */
+export function backfillOwnerApps(fleet: Fleet) {
+  if (!fleet.get("owner")) return
+  const stored: Users = fleet.get("users") ?? {}, users = usersOf(fleet)
+  let dirty = !stored[OWNER_ID]
+  const next: Users = { ...stored }
+  for (const user of Object.values(users)) {
+    if (user.core_role !== "owner") continue
+    const before = stored[user.id]?.apps ?? {}
+    if (!stored[user.id] || Object.keys(OWNER_APP_ROLES).some((app) => !Object.hasOwn(before, app))) {
+      next[user.id] = { ...stored[user.id], ...user }
+      dirty = true
+    }
+  }
+  if (dirty) fleet.put("users", next)
+}
+
 /** A user's grants by app. core_role and vibe_role are the source of truth for those two apps. */
-export const appGrants = (user: User): Record<string, AppGrant> => ({
-  ...user.apps, core: { ...user.apps?.core, role: user.core_role }, vibe: { ...user.apps?.vibe, role: user.vibe_role },
-})
+export function appGrants(user: User): Record<string, AppGrant> {
+  const filled = fillOwnerApps(user)
+  return {
+    ...filled.apps, core: { ...filled.apps?.core, role: filled.core_role },
+    vibe: { ...filled.apps?.vibe, role: filled.vibe_role },
+  }
+}
 
 /** What a user may do in an app: the permissions of their role, plus allow, minus deny. */
 export function appAccess(user: User | undefined, appId: string) {

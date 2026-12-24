@@ -75,6 +75,7 @@ class UserApiTests(RepoTestCase):
     def test_crud(self):
         [owner] = self.api("users")["users"]
         self.assertEqual((owner["id"], owner["core_role"], owner["active"]), ("owner", "owner", True))
+        self.assertEqual({app: owner["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
         user = self.api("users", {"email": "sam@example.org", "projects": {"demo": "viewer"}})
         self.assertEqual((user["core_role"], user["vibe_role"], user["mfa_methods"]), ("member", "none", []))
         path = "users/" + user["id"]

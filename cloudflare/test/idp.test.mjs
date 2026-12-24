@@ -218,6 +218,10 @@ test("Each app checks its own role, and Admin is for operators", async t => {
   }
   const boss = await login(owner)
   for (const app of ["vibe", "pulse", "admin"]) assert.ok((await open(app, boss)).access_token, app)
+  const stored = await api("users/owner")
+  assert.deepEqual(Object.fromEntries(Object.entries(rbac.OWNER_APP_ROLES).map(([app, role]) => [app, stored.apps[app].role])),
+    rbac.OWNER_APP_ROLES)
+  assert.deepEqual((await request("/api/auth/me", { headers: { Cookie: boss } })).body.user.apps, rbac.OWNER_APP_ROLES)
 
   // Grants apply at once. An administrator may give access to Pulse, but not to Admin.
   await api("users", { id: "ann", username: "ann", core_role: "admin" })
@@ -239,8 +243,13 @@ test("Each app checks its own role, and Admin is for operators", async t => {
 })
 
 test("Command Center gets its own claims", async t => {
-  const { api, login, open, owner, sam } = await start(t)
-  const claims = decode((await open("command_center", await login(owner))).id_token.split(".")[1])
+  const { api, login, open, owner, sam, request, authorize } = await start(t)
+  await api("admin/sso/clients", { client_id: "command-center", app: "command_center",
+    redirect_uris: [callback("command-center")], post_logout_redirect_uris: ["https://command-center.test/"] })
+  const cookie = await login(owner)
+  const opened = await authorize("command-center", { cookie })
+  assert.ok(new URL(opened.location).searchParams.get("code"))
+  const claims = decode((await open("command_center", cookie)).id_token.split(".")[1])
   assert.deepEqual([claims.tenant_id, claims.role, claims.store_ids, claims.surface, claims.manifest.status],
     ["default", "owner", [], "web", "active"])
   await api("users/sam", { apps: { command_center: { role: "manager", scopes: { store_ids: ["one"], team_ids: ["two"] } } } }, "PATCH")

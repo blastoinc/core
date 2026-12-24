@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { generateKeyPairSync, pbkdf2Sync, randomUUID, sign } from "node:crypto"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response } from "./licensed.mjs"
+import { Miniflare, Response, signed } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias, external: ["cloudflare:workers"],
@@ -12,8 +12,8 @@ const credentials = { username: "owner", password: randomUUID() }
 const cookie = res => res.headers.get("Set-Cookie").split(";")[0]
 const bearer = token => ({ Authorization: "Bearer " + token })
 
-function server(t, bindings = {}, outboundService) {
-  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService,
+function server(t, bindings = {}, outboundService, license) {
+  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService, license,
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200) => {
@@ -292,4 +292,19 @@ test("switcher authenticates before checking the license and serves verified app
   const suspended = server(t, { CORE_API_TOKEN: "fixture", BLASTO_LICENSE_KEY: "" })
   const blocked = await suspended("/api/app-switcher", undefined, bearer("fixture"), 402)
   assert.equal((await blocked.json()).code, "LICENSE_SUSPENDED")
+})
+
+test("a browser-session owner sees every licensed switcher app", async t => {
+  const ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]
+  // ADMIN_PUBLIC_URL is the license check-in origin in this harness, so leave it unset.
+  const urls = Object.fromEntries(ids.filter(id => id !== "admin")
+    .map(id => [id.toUpperCase().replace("-", "_") + "_PUBLIC_URL", "https://" + id + ".test"]))
+  const request = server(t, { CORE_API_TOKEN: "fixture", CORE_PUBLIC_URL: origin, ...urls }, undefined,
+    { ok: true, signed: signed({ entitlements: { products: ["*"] } }) })
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "fixture" })
+  const session = { Cookie: cookie(await request("/auth/login", credentials)) }
+  const body = await (await request("/api/app-switcher", undefined, session)).json()
+  assert.deepEqual(body.switcher.entitled_apps.map(app => app.id), ids)
+  const bearerBody = await (await request("/api/app-switcher", undefined, bearer("fixture"))).json()
+  assert.deepEqual(bearerBody.switcher.entitled_apps.map(app => app.id), ids)
 })

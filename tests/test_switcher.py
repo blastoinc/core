@@ -124,3 +124,24 @@ class SwitcherRouteTests(RepoTestCase):
         for key in IDS:
             with urlopen(base + "/repo-icons/" + key + ".svg") as response:
                 self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
+
+    @patch("blasto_node.licensing._post")
+    def test_browser_session_owner_sees_every_app(self, post):
+        self.enterContext(patch.dict(os.environ, **ENV, CORE_API_TOKEN="fixture", BLASTO_INVITE_CODES="TEST",
+                                     BLASTO_LICENSE_KEY="issued-key", LICENSE_ED25519_PUBLIC_KEY=PUBLIC,
+                                     LICENSE_TENANT_ID="t1"))
+        post.return_value = {"ok": True, "signed": signed(entitlements={"products": ["*"]})}
+        base = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
+        password = "owner-password"
+        setup = Request(base + "/auth/setup", data=json.dumps({
+            "username": "chris", "password": password, "invite_code": "TEST", "setup_token": "fixture",
+        }).encode(), headers={"Content-Type": "application/json", "Origin": base})
+        with urlopen(setup) as response:
+            cookie = response.headers.get("Set-Cookie").split(";")[0]
+        request = Request(base + "/api/app-switcher", headers={"Cookie": cookie})
+        with urlopen(request) as response:
+            payload = json.load(response)
+        self.assertEqual([a["id"] for a in payload["switcher"]["entitled_apps"]], IDS)
+        bearer = Request(base + "/api/app-switcher", headers={"Authorization": "Bearer fixture"})
+        with urlopen(bearer) as response:
+            self.assertEqual([a["id"] for a in json.load(response)["switcher"]["entitled_apps"]], IDS)

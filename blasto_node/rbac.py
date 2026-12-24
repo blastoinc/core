@@ -25,6 +25,10 @@ APP_ROLES = {
                        "viewer": _COMMAND[:1], "none": ()},
     "admin": {"admin": _OPERATE, "operator": _OPERATE[:2], "none": ()},
 }
+# Full roles stored for the sign-in owner and any other Core owner.
+OWNER_APP_ROLES = {
+    "core": "owner", "vibe": "admin", "pulse": "admin", "bots": "admin", "command_center": "owner", "admin": "admin",
+}
 
 _FIELDS = {"email", "username", "display_name", "core_role", "vibe_role", "projects", "apps", "active"}
 _READ_ONLY = {"id", "mfa_methods", "has_token", "has_password", "created_at", "updated_at"}  # ignored, so a GET can be sent back
@@ -47,11 +51,25 @@ def is_app(value):
     return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value) is not None
 
 
+def fill_owner_apps(user):
+    """Fill missing canonical app roles for a Core owner. An explicit grant, including none, stays."""
+    if not user or (user.get("core_role") != "owner" and user.get("id") != OWNER_ID):
+        return user
+    apps = dict(user.get("apps") or {})
+    missing = [app for app in OWNER_APP_ROLES if app not in apps]
+    if not missing:
+        return user
+    for app in missing:
+        apps[app] = {"role": OWNER_APP_ROLES[app]}
+    return {**user, "apps": apps}
+
+
 def app_grants(user):
     """Return a user's grants by app. core_role and vibe_role are the source of truth for those two apps."""
-    apps = user.get("apps") or {}
-    return {**apps, "core": {**apps.get("core", {}), "role": user["core_role"]},
-            "vibe": {**apps.get("vibe", {}), "role": user["vibe_role"]}}
+    filled = fill_owner_apps(user)
+    apps = filled.get("apps") or {}
+    return {**apps, "core": {**apps.get("core", {}), "role": filled["core_role"]},
+            "vibe": {**apps.get("vibe", {}), "role": filled["vibe_role"]}}
 
 
 def app_access(user, app):

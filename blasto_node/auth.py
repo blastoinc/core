@@ -259,6 +259,8 @@ def account(s, method, path, data, signed, privileged, lang="en", current=None):
         if error := redeem(code, username, email, lang):
             return (*error, "")
         s["owner"] = owner
+        from .access import backfill_owner_apps
+        backfill_owner_apps(s)
         if email:
             owner["email"] = email
             queue(s, "welcome_signup", "Your workspace is ready. Open Settings to finish setup.")
