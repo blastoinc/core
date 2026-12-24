@@ -150,7 +150,8 @@ function fleetApi() {
 test("model reservations cover the worker inference timeout and release capacity", async () => {
   const { api, state } = fleetApi()
   await api("config", { providers: { model_server: { model: "coder", options: { timeout: 600 } } } }, 200, "PUT")
-  const { token } = await api("nodes/tokens", { role: "worker" })
+  const { token, join_command } = await api("nodes/tokens", { role: "worker" })
+  assert.ok(join_command.startsWith("blasto-node worker "))
   await api("nodes/register", { node_id: "cpu", providers: ["model_server"] }, 200, "POST", token)
   await api("nodes/model-server", { node_id: "gpu", endpoint_url: "https://gpu.test", backend: "ollama", models: ["coder"] })
   const reserve = () => api("nodes/model-route", { model: "coder", timeout: 600 }, 200, "POST", token)

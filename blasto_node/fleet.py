@@ -1636,7 +1636,7 @@ class Fleet:
             tokens[tid] = {"hash": digest(token), "role": data.get("role"), "owner_user_id": current}
             result = {"token_id": tid, "token": token, "control_plane": base}
             if data.get("role") not in ("model_server", "file_server"):
-                result["join_command"] = f"blasto worker --control-plane {shlex.quote(base)} --token {token} --execute"
+                result["join_command"] = f"blasto-node worker --control-plane {shlex.quote(base)} --token {token} --execute"
             return result
         if path == "/api/tasks/submit":
             strings(data.get("labels", []))

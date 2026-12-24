@@ -1600,7 +1600,7 @@ export class Fleet {
         token: d.value,
         control_plane: base,
         join_command: ["model_server", "file_server"].includes(d.role) ? undefined :
-          "blasto worker --control-plane '" + base + "' --token " + d.value + " --execute",
+          "blasto-node worker --control-plane '" + base + "' --token " + d.value + " --execute",
       })
     }
     if (path === "/api/tasks/submit") {

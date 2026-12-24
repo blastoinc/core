@@ -41,6 +41,7 @@ class FleetTests(RepoTestCase):
         minted = self.api("nodes/tokens", {})
         token = minted["token"]
         self.assertIn(token, minted["join_command"])
+        self.assertTrue(minted["join_command"].startswith("blasto-node worker "))
         self.api("nodes/register", {"node_id": name, "providers": ["codex"], "max_concurrency": 2}, token)
         return token
 
