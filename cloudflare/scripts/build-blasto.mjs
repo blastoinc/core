@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Resolve blasto/ and generated/ relative to this Worker, whatever the caller's working directory.
+process.chdir(fileURLToPath(new URL("..", import.meta.url)));
 
 // Use BLASTO_BIN when set, otherwise "blasto" on PATH. Never pick a compiler
 // from a fixed temporary path. This repo's Python package also installs a
