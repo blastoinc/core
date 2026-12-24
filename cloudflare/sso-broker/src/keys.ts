@@ -1,5 +1,7 @@
 import { check, now, required, type Data, type Store } from "./store"
 
+/** Each Worker asks its own Blasto program, so this file never loads one. */
+export type Allows = (op: string, value: unknown) => boolean
 export const issuer = "https://auth.blasto.dev"
 const encoder = new TextEncoder()
 export const bytes = (s: string) => encoder.encode(s)
@@ -13,11 +15,11 @@ const ec = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" }
 const encode = (value: Data) => b64(bytes(JSON.stringify(value)).buffer as ArrayBuffer)
 const parse = (s: string) => JSON.parse(new TextDecoder().decode(decode(s)))
 
-export async function verifyJWT(jwt: string, keys: (kid: string) => Promise<Data[]>, upstream = false) {
+export async function verifyJWT(jwt: string, keys: (kid: string) => Promise<Data[]>, allows: Allows, upstream = false) {
   const parts = jwt.split(".")
   check(parts.length === 3 && parts.every(p=>/^[\w-]+$/.test(p)))
   const header = parse(parts[0]), kid = required(header.kid), alg = header.alg
-  check(!("crit" in header) && (alg === "RS256" || alg === "EdDSA" || upstream && alg === "ES256"))
+  check(allows("tokenHeader",{ crit:"crit" in header, kid, alg, upstream }))
   const matches = (await keys(kid)).filter(k=>k.kid === kid && (!k.use || k.use === "sig") && (!k.alg || k.alg === alg))
   check(matches.length === 1)
   const jwk = matches[0]
@@ -25,10 +27,8 @@ export async function verifyJWT(jwt: string, keys: (kid: string) => Promise<Data
   check(alg === "RS256" ? jwk.kty === "RSA" : jwk.crv === (alg === "ES256" ? "P-256" : "Ed25519"))
   const key = await crypto.subtle.importKey("jwk", jwk as JsonWebKey, algorithm, false, ["verify"])
   check(await crypto.subtle.verify(algorithm, key, decode(parts[2]), bytes(parts[0]+"."+parts[1])))
-  const claims = parse(parts[1]), time = now()
-  check(Number.isSafeInteger(claims.exp) && claims.exp > time && Number.isSafeInteger(claims.iat) &&
-    claims.iat <= time+30 && claims.iat < claims.exp &&
-    (claims.nbf === undefined || Number.isSafeInteger(claims.nbf) && claims.nbf <= time+30))
+  const claims = parse(parts[1])
+  check(allows("tokenTimes",{ exp:claims.exp, iat:claims.iat, nbf:claims.nbf, now:now() }))
   return { header, claims }
 }
 

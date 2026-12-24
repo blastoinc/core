@@ -3,6 +3,8 @@ import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
+import { faultBlastoOps } from "./fixtures/blasto_fault.mjs"
+import "./fixtures/program.mjs"
 
 const build = entry => buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
   alias, external: ["cloudflare:workers"] }).outputFiles[0].text
@@ -67,4 +69,22 @@ test("authenticated help, provider isolation and custom product grounding", asyn
   assert.match(fallback.answer, /fragmentos/)
   assert.equal(fallback.citations[0].id, "vault")
   assert.equal(calls.length, 1)
+})
+
+test("policy runtime failures in help answers propagate instead of a documentation fallback", async () => {
+  const scope = "service:owner", secret = "BLASTO_AI_" + Buffer.from(scope).toString("hex")
+  const env = { [secret]: JSON.stringify({ provider: "openai", api_key: "private", model: "example" }) }
+  const body = { product: "bots", messages: [{ role: "user", content: "Reports" }], docs: [{ id: "report", title: "Reports", body: "Choose Export." }] }
+  const original = globalThis.fetch
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: "Choose Export. [report]" } }] })
+  try {
+    assert.equal((await help.ask(env, scope, "en", body)).ai_configured, true)
+    const restore = faultBlastoOps(["helpProvider"])
+    try {
+      await assert.rejects(help.ask(env, scope, "en", body), error => error.name === "BlastoRuntimeError")
+    } finally { restore() }
+    // An ordinary provider failure still falls back to documentation excerpts.
+    globalThis.fetch = async () => { throw new Error("offline") }
+    assert.equal((await help.ask(env, scope, "en", body)).ai_configured, false)
+  } finally { globalThis.fetch = original }
 })

@@ -1,14 +1,14 @@
 // Shared wire format and clock rules with blasto_node/schedules.py.
+import { allows, ask, textKinds } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { hasPermission, type User } from "./rbac"
 import { Reject } from "./trust"
-import { requirements, SPEED_MODES, WORK_TYPES } from "./routing"
+import { requirements, SPEED_MODES } from "./routing"
 import { migratedPick } from "./tenants"
 
 type Data = Record<string, any>
 export const base = "/api/v1/schedules"
 const options = ["labels", "risk_tier", "usage", "org_id", "store_id"]
-const taskFields = ["prompt", "title", "stream", "role", "tags", "kind", "repo", "depends_on", "difficulty",
-  "provider", "model", "speed_mode", "work_type", ...Object.keys(requirements({})), ...options]
 const sourceFields = ["bot_id", "conversation_id", "vibe_project_id", "workspace_id", "repo"]
 const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
 const stamp = (ms: number) => new Date(ms).toISOString()
@@ -47,26 +47,21 @@ export function nextRun(trigger: Data, now: number) {
   throw new Reject()
 }
 
+// Large application data stays here. The policy only needs to know that it is an object.
+const shape = (value: unknown) => object(value) ? {} : value
+
 function normalize(value: Data) {
-  check(object(value))
+  check(object(value) && allows("scheduleTrigger", { ...value, ...("filter" in value && { filter: shape(value.filter) }) }))
   const { kind } = value
-  if (kind === "interval") {
-    check("every_seconds" in value || typeof value.every_minutes === "number")
-    const seconds = "every_seconds" in value ? value.every_seconds : value.every_minutes * 60
-    check(Number.isFinite(seconds) && seconds >= 60)
-    return { kind, every_seconds: seconds }
-  }
-  if (kind === "daily") {
-    const time = text(value.time), timezone = text(value.timezone === undefined ? "UTC" : value.timezone)
-    check(/^([01]\d|2[0-3]):[0-5]\d$/.test(time) && /^[A-Za-z][A-Za-z0-9_+./-]*$/.test(timezone))
-    return { kind, time, timezone }
-  }
-  check(kind === "event" && (!("filter" in value) || object(value.filter)))
+  if (kind === "interval") return { kind, every_seconds: "every_seconds" in value ? value.every_seconds : value.every_minutes * 60 }
+  if (kind === "daily") return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
   return { kind, event_type: text(value.event_type), ...("filter" in value && { filter: value.filter }) }
 }
 
 function source(value: Data = {}) {
-  check(object(value) && (!("metadata" in value) || object(value.metadata)))
+  check(object(value))
+  const fields = Object.fromEntries(["kind", ...sourceFields].filter(k => value[k] !== undefined).map(k => [k, value[k]]))
+  check(allows("scheduleSource", { ...fields, ...("metadata" in value && { metadata: shape(value.metadata) }) }))
   return { kind: text(value.kind === undefined ? "core" : value.kind),
     ...Object.fromEntries(sourceFields.filter(k => k in value).map(k => [k, text(value[k])])),
     ...("metadata" in value && { metadata: value.metadata }) }
@@ -77,15 +72,10 @@ function task(value: Data | string): Data {
   check(object(value))
   const { id, owner_user_id, spec, spec_url, ...item } = value
   item.prompt = text("prompt" in item ? item.prompt : spec ?? spec_url)
-  for (const key of ["tags", "labels", "depends_on"])
-    check(!(key in item) || Array.isArray(item[key]) && item[key].every((v: unknown) => typeof v === "string"))
-  if ("stream" in item) text(item.stream)
-  check((item.title == null || typeof item.title === "string") && (item.role == null || typeof item.role === "string"))
-  check(Object.keys(item).every(k => taskFields.includes(k)))
-  check(item.speed_mode == null || SPEED_MODES.includes(item.speed_mode))
-  check(["code", "research", "plan"].includes(item.kind ?? "code") &&
-    ["auto", "low", "medium", "high"].includes(item.difficulty ?? "auto") &&
-    ["auto", ...WORK_TYPES].includes(item.work_type ?? "auto"))
+  const { prompt, title, role, stream, kind, difficulty, work_type, speed_mode, tags, labels, depends_on } = item
+  check(allows("scheduleTask", { prompt, title, role, stream, kind, difficulty, work_type, speed_mode,
+    speed_known: SPEED_MODES.includes(speed_mode), fields: Object.keys(item),
+    tags: textKinds(tags), labels: textKinds(labels), depends_on: textKinds(depends_on) }))
   requirements(item)
   return item
 }
@@ -118,6 +108,8 @@ export function fire(state: Data, record: Data, now: number, manual: boolean, su
       Object.assign(run, { job_id: id, status: "submitted" })
     }
   } catch (e) {
+    // A policy runtime failure must propagate so the scheduled submission is not committed as failed.
+    if (isBlastoRuntimeError(e)) throw e
     run.error = e instanceof Reject ? e.code : "invalid_request"
   }
   record.last_run = run
@@ -130,14 +122,16 @@ export function fire(state: Data, record: Data, now: number, manual: boolean, su
 export function route(state: Data, user: User, current: string, created: string | null, method: string,
   url: URL, data: Data, now: number, submit: Submit) {
   const records = state.schedules ??= {}, write = method !== "GET"
-  const permitted = (project: string) => hasPermission(user, write ? "project:write" : "project:read", project)
+  const known = new Map<string, boolean>()
+  const once = (key: string, find: () => boolean) => known.get(key) ?? (known.set(key, find()), known.get(key)!)
+  const permitted = (project: string) =>
+    once("project " + project, () => hasPermission(user, write ? "project:write" : "project:read", project))
   function visible(record: Data) {
-    const project = record.project
-    if (!permitted(project)) return false
-    if (record.owner_user_id === current) return true
+    const project = record.project, owner = record.owner_user_id === current
     const shares = state.project_shares?.[project] ?? {}
     const role = Object.hasOwn(shares, current) ? shares[current].role : current === user.id && user.projects[project]
-    return role && (!write || role !== "viewer")
+    const evidence = { permitted: permitted(project), owner, role: role || "", write }
+    return once("record " + JSON.stringify(evidence), () => allows("scheduleVisible", evidence))
   }
   const params = url.searchParams
   function matches(record: Data) {
@@ -148,25 +142,25 @@ export function route(state: Data, user: User, current: string, created: string 
   const migrated = (r: Data) => ({ ...r, task: migratedPick(state, r.owner_user_id, r.task) })
   const reply = (result: Data, status = 200) => Response.json({ ok: true, api_version: "v1", ...result },
     { status, headers: { "Cache-Control": "no-store" } })
-  if (url.pathname === base && !write)
+  const { action, id }: { action: string, id: string } = JSON.parse(ask("scheduleRoute", method + " " + url.pathname))
+  if (action === "list")
     return reply({ schedules: Object.values<Data>(records).filter(r => visible(r) && matches(r)).map(migrated) })
-  const creating = url.pathname === base && method === "POST"
-  const [id, action, ...extra] = url.pathname.slice(base.length + 1).split("/")
+  const creating = action === "create"
   let record = records[id]
-  check(!extra.length && (creating || Object.hasOwn(records, id) && visible(record)), "not_found")
-  if (!write && action === "runs") return reply({ runs: state.schedule_runs?.[id] ?? [] })
-  if (!write && !action) return reply({ schedule: migrated(record) })
-  if (method === "DELETE" && !action) {
+  check(action && (creating || Object.hasOwn(records, id) && visible(record)), "not_found")
+  if (action === "runs") return reply({ runs: state.schedule_runs?.[id] ?? [] })
+  if (action === "read") return reply({ schedule: migrated(record) })
+  if (action === "delete") {
     delete records[id]
     delete state.schedule_runs?.[id]
     return reply({ deleted: true, id })
   }
-  if (method === "POST" && action === "run") {
+  if (action === "run") {
     const run = fire(state, record, now, true, submit)
     return reply({ schedule: migrated(record), run })
   }
   const at = stamp(now)
-  if (creating || method === "PATCH" && !action) {
+  if (creating || action === "update") {
     const fields = { ...record, ...data }
     const project = text("project" in fields ? fields.project : params.get("project") || "default")
     check(Object.hasOwn(state.projects, project))
@@ -178,11 +172,8 @@ export function route(state: Data, user: User, current: string, created: string 
     const name = text("name" in fields ? fields.name : Array.from(saved.prompt).slice(0, 80).join(""))
     Object.assign(record, { name, task: saved, trigger, source: source(fields.source) })
     if (creating || "trigger" in data) record.next_run_at = record.status === "active" ? following : null
-  } else if (method === "POST" && (action === "pause" || action === "resume")) {
-    if (action === "pause") Object.assign(record, { status: "paused", next_run_at: null })
-    else if (record.status === "paused")
-      Object.assign(record, { status: "active", next_run_at: nextRun(record.trigger, now) })
-  } else throw new Reject("not_found")
+  } else if (action === "pause") Object.assign(record, { status: "paused", next_run_at: null })
+  else if (record.status === "paused") Object.assign(record, { status: "active", next_run_at: nextRun(record.trigger, now) })
   record.updated_at = at
   record = migrated(record)
   records[record.id] = record

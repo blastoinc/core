@@ -1,3 +1,8 @@
+// The host fills in every field, so missing text is "" and a missing flag is false.
+interface ReturnUrl { protocol: string; origin: string; credentials: boolean; fragment: boolean; allowed: string[]; }
+interface Start { configured: boolean; client_state: boolean; challenge: string; method: string; tenanted: boolean; tenant: string; }
+interface Claims { expires: float; now: float; provider: string; expected: string; }
+
 function route(request: string): string {
     if (request === "GET /health") { return "health"; }
     if (request === "GET /providers") { return "providers"; }
@@ -16,6 +21,32 @@ function target(origin: string): boolean {
         return parts[0] === "localhost" || parts[0] === "127.0.0.1";
     }
     return origin.startsWith("https://") && origin.endsWith(".blasto.dev");
+}
+
+/// Return only to Blasto, a loopback app, or an HTTPS origin the operator allowed.
+function returnUrl(u: ReturnUrl): boolean {
+    if (u.credentials || u.fragment || (u.protocol !== "https:" && u.protocol !== "http:")) { return false; }
+    if (u.protocol === "https:" && u.allowed.includes(u.origin)) { return true; }
+    return target(u.origin);
+}
+
+function start(s: Start): boolean {
+    return s.configured && s.client_state && challenge(s.challenge) && s.method === "S256" && (!s.tenanted || tenant(s.tenant));
+}
+
+function tenant(value: string): boolean {
+    return matches(value, "abcdefghijklmnopqrstuvwxyz0123456789-");
+}
+
+/// A verified state still has to be fresh and belong to the provider that calls back.
+function claims(c: Claims): boolean {
+    return c.expires > c.now && c.provider === c.expected;
+}
+
+/// Nothing when the provider returned a code. Otherwise pass on the error of the provider, or report a denial.
+function denial(reply: string): string {
+    if (reply === "code") { return ""; }
+    return reply === "error" ? "provider" : "access_denied";
 }
 
 function challenge(value: string): boolean {
@@ -42,10 +73,54 @@ test(target("http://localhost.example") === false);
 test(challenge("abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE") === true);
 test(challenge("abcdefghijklmnopqrstuvwxyz0123456789_-ABCD+") === false);
 
+function sampleUrl(protocol: string, origin: string, allowed: string): boolean {
+    const url: ReturnUrl = { protocol: protocol, origin: origin, credentials: false, fragment: false, allowed: allowed.split(" ") };
+    return returnUrl(url);
+}
+function sampleStart(method: string, tenanted: boolean, name: string): boolean {
+    const request: Start = { configured: true, client_state: true, challenge: "abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE",
+        method: method, tenanted: tenanted, tenant: name };
+    return start(request);
+}
+function sampleClaims(expires: float, provider: string): boolean {
+    const state: Claims = { expires: expires, now: 100.0, provider: provider, expected: "google" };
+    return claims(state);
+}
+function sampleSecret(credentials: boolean, fragment: boolean): boolean {
+    const url: ReturnUrl = { protocol: "https:", origin: "https://core.blasto.dev", credentials: credentials, fragment: fragment, allowed: ["https://core.test"] };
+    return returnUrl(url);
+}
+test(sampleSecret(false, false) === true);
+test(sampleSecret(true, false) === false);
+test(sampleSecret(false, true) === false);
+test(sampleUrl("https:", "https://core.blasto.dev", "") === true);
+test(sampleUrl("https:", "https://core.test", "https://a.test https://core.test") === true);
+test(sampleUrl("https:", "https://core.test", "") === false);
+test(sampleUrl("http:", "http://core.test", "http://core.test") === false);
+test(sampleUrl("javascript:", "null", "null") === false);
+test(sampleStart("S256", false, "") === true);
+test(sampleStart("plain", false, "") === false);
+test(sampleStart("S256", true, "acme-1") === true);
+test(sampleStart("S256", true, "acme/evil") === false);
+test(sampleStart("S256", true, "") === false);
+test(sampleClaims(101.0, "google") === true);
+test(sampleClaims(100.0, "google") === false);
+test(sampleClaims(101.0, "github") === false);
+test(denial("code") === "");
+test(denial("error") === "provider");
+test(denial("none") === "access_denied");
+
 function main(op: string, value: string): void {
     if (op === "route") { console.log(route(value)); }
-    else if (op === "target") { console.log(target(value)); }
-    else if (op === "challenge") { console.log(challenge(value)); }
-    else if (op === "tenant") { console.log(matches(value, "abcdefghijklmnopqrstuvwxyz0123456789-")); }
+    else if (op === "return") {
+        const url: ReturnUrl = JSON.parse(value);
+        console.log(returnUrl(url));
+    } else if (op === "start") {
+        const request: Start = JSON.parse(value);
+        console.log(start(request));
+    } else if (op === "claims") {
+        const state: Claims = JSON.parse(value);
+        console.log(claims(state));
+    } else if (op === "denial") { console.log(denial(value)); }
     else if (op === "health") { console.log("{\"ok\":true,\"service\":\"blasto-oauth-broker\"}"); }
 }

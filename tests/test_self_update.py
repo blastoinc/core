@@ -188,7 +188,7 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(re.search(r'VERSION = "(.*?)"', source)[1], __version__)
         # Authorization comes before every update route.
         handler = source[source.index("async handle("):]
-        self.assertLess(handler.index("if (!admin)"), handler.index("/api/update"))
+        self.assertLess(handler.index("if (!admin)"), handler.index("updateRoute"))
         self.assertIn("CORE_RELEASES_TOKEN", source)
         self.assertNotIn("res = await github(path)", source)
 

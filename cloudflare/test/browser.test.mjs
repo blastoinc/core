@@ -11,7 +11,7 @@ const script = buildSync({
   bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 const { meets, selectWorker, workerReport } = await import("data:text/javascript," + encodeURIComponent(buildSync({
-  entryPoints: ["src/routing.ts"], bundle: true, format: "esm", write: false,
+  entryPoints: ["src/routing.ts"], bundle: true, format: "esm", write: false, alias,
 }).outputFiles[0].text))
 
 const GIB = 2 ** 30

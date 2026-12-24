@@ -1,5 +1,6 @@
 import { metadata } from "./contract"
 import { equal } from "./auth"
+import { allows, ask, decide, urlFacts } from "./blasto-policy"
 import type { Fleet } from "./fleet"
 import { selectWorker } from "./routing"
 
@@ -49,7 +50,6 @@ export interface BrowserDriver {
   close(session: Session): Promise<void>
 }
 
-const ACTIONS = ["navigate", "click", "type", "key", "scroll", "screenshot", "dom_snapshot", "back", "forward", "reload"]
 const BLANK = "about:blank"
 const MAX_ACTIONS = 50  // recent actions kept per session
 const MAX_CLOSED = 20  // closed sessions kept for inspection
@@ -133,32 +133,19 @@ class Refused extends Error {
 const valid = (condition: unknown) => {
   if (!condition) throw Error("invalid")
 }
-const text = (v: unknown, limit = 200) => {
-  valid(typeof v === "string" && v && v.length <= limit)
-  return v as string
-}
-const number = (v: unknown) => {
-  valid(Number.isFinite(v))
-  return v as number
-}
-const name = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(v)
+const actionFacts = ({ action, url, selector, x, y, text, key }: Data) =>
+  ({ action, address: url, url: urlFacts(url), selector, x, y, text, key })
 
-function checkUrl(value: unknown) {
-  if (value === BLANK) return BLANK
-  const url = new URL(text(value, 10000))
-  valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
-  return value as string
-}
-
-/** Return only the validated parameters of an action. */
+/** Return only the parameters of an action that browserAction has checked. */
 function actionParams(action: string, d: Data): Data {
-  const target = d.selector == null ? {} : { selector: text(d.selector, 1000) }
+  valid(allows("browserAction", actionFacts({ ...d, action })))
+  const target = d.selector == null ? {} : { selector: d.selector }
   switch (action) {
-    case "navigate": return { url: checkUrl(d.url) }
-    case "click": return "selector" in target ? target : { x: number(d.x), y: number(d.y) }
-    case "type": return { ...target, text: text(d.text, 100000) }
-    case "key": return { key: text(d.key) }
-    case "scroll": return { x: number(d.x ?? 0), y: number(d.y ?? 0) }
+    case "navigate": return { url: d.url }
+    case "click": return "selector" in target ? target : { x: d.x, y: d.y }
+    case "type": return { ...target, text: d.text }
+    case "key": return { key: d.key }
+    case "scroll": return { x: d.x ?? 0, y: d.y ?? 0 }
   }
   return {}
 }
@@ -213,17 +200,15 @@ export class BrowserSessions {
   }
 
   private checkTurn(session: Session, actor: Controller) {
-    if (session.controller !== actor)
-      throw new Refused(409, actor === "ai" ? "paused_for_human" : "controlled_by_ai",
-        { controller: session.controller, session_id: session.id })
+    const refused = decide("browserTurn", { controller: session.controller, actor })
+    if (refused)
+      throw new Refused(409, refused, { controller: session.controller, session_id: session.id })
   }
 
   private create(d: Data, current: string) {
     const { bot_id = null, workspace_id = null, worker_id = null, initial_url, viewport } = d
-    valid([bot_id, workspace_id, worker_id].every((v) => v === null || name(v)))
-    const url = checkUrl(initial_url || BLANK)
-    const { width = 1280, height = 720 } = viewport ?? {}
-    valid([width, height].every((v) => Number.isInteger(v) && v >= 1 && v <= 4096))
+    const url = initial_url || BLANK, { width = 1280, height = 720 } = viewport ?? {}
+    valid(allows("browserOpen", { bot_id, workspace_id, worker_id, address: url, url: urlFacts(url), width, height }))
     return this.exclusive(async () => {
       const doc = this.read()
       const { nodes, workspaces } = this.fleet.placement()
@@ -262,8 +247,7 @@ export class BrowserSessions {
   }
 
   private control(id: string, { controller, actor = null, reason = null }: Data) {
-    valid(["ai", "human"].includes(controller))
-    for (const note of [actor, reason]) if (note !== null) text(note, 500)
+    valid(allows("browserControl", { controller, actor, reason }))
     return this.edit(id, async (session) => {
       // Only a person ends their own takeover.
       if (controller === "ai" && actor === "ai") this.checkTurn(session, "ai")
@@ -275,7 +259,6 @@ export class BrowserSessions {
 
   private act(id: string, d: Data) {
     const action: string = d.action
-    valid(ACTIONS.includes(action))
     const actor = d.actor === "human" ? "human" : "ai"
     const params = actionParams(action, d)
     return this.edit(id, async (session) => {
@@ -342,15 +325,14 @@ export class BrowserSessions {
 
   /** Serve /api/browser/sessions*. Streams also accept a view token instead of an administrator. */
   async handle(url: URL, method: string, d: Data, admin: boolean, current = "owner"): Promise<Response> {
-    const match = url.pathname.match(/^\/api\/browser\/sessions(?:\/([\w-]+)(?:\/(control|action|stream))?)?$/)
-    const id = match?.[1] ?? "", verb = match?.[2]
-    const route = method + " " + (id && (verb ?? "session"))
+    const { known, id, route }: { known: boolean; id: string; route: string } =
+      JSON.parse(ask("browserRoute", method + " " + url.pathname))
     let token = route === "GET stream" ? url.searchParams.get("view_token") ?? "" : ""
     if (!token || !(await this.mayView(id, token))) {
       if (!admin) return reply({}, 401)
       token = ""
     }
-    if (!match) return reply({}, 404)
+    if (!known) return reply({}, 404)
     const send = (data: Data) => reply(this.fleet.connections("", current).redact(data))
     try {
       // Session IDs and owners are immutable. Only a verified stream token bypasses ownership.

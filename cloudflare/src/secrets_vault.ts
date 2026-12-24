@@ -1,3 +1,5 @@
+import { allows, textKinds } from "./blasto-policy"
+
 export type Data = Record<string, any>
 export function check(v: unknown): asserts v {
   if (!v) throw Error("Invalid request")
@@ -62,9 +64,8 @@ export function host(url: string) {
 }
 export function matches(i: Data, url: string) {
   const h = host(url)
-  return [...(i.domains ?? []), ...(i.urls ?? [])]
-    .map(host)
-    .some((d) => d && (d === h || h.endsWith("." + d)))
+  const domains = [...new Set([...(i.domains ?? []), ...(i.urls ?? [])].map(host))].filter(Boolean)
+  return !!domains.length && allows("secretHost", { host: h, domains })
 }
 function metadata({
   id,
@@ -127,11 +128,8 @@ export function vault(
   const id = b.id || "core-" + crypto.randomUUID()
   check(!b.id || Object.hasOwn(items, id))
   const item = { domains: [], urls: [], ...items[id], ...b, id, workspace, updated_at: now }
-  check(
-    ["login", "api_key", "note"].includes(item.kind) &&
-      item.label.trim() &&
-      [item.domains, item.urls].every((a) => Array.isArray(a) && a.every((x) => typeof x === "string")),
-  )
+  check(allows("secretItem",
+    { kind: item.kind, label: item.label, domains: textKinds(item.domains), urls: textKinds(item.urls) }))
   items[id] = item
   return { secret: metadata(item) }
 }

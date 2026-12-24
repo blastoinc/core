@@ -1,0 +1,143 @@
+// Trust and guardrails, kept the same as blasto_node/trust.py. src/trust.ts applies each decision in one transaction.
+import {
+    parsed, text, yes, given, isNull, unset, isText, isNumber, isRecord, amount, whole, within, units, choice, item, alnum,
+    isAlnum, trimmed, numeric, methodOf, pathOf, quoted
+} from "./facts.blasto";
+
+/// A bot, store or service name of up to 128 characters.
+export function trustName(value: string): boolean {
+    return value.chars() <= 128 && alnum(value, "_.:@-") && isAlnum(value.slice(0, 1));
+}
+
+export function trustContext(value: string): boolean {
+    const m = parsed(value);
+    for (const field of ["/bot_id", "/store_id", "/org_id"]) {
+        if (given(m, field) && !trustName(text(m, field))) { return false; }
+    }
+    const task = text(m, "/task_id");
+    const first = task.slice(0, 1);
+    return !given(m, "/task_id") || (alnum(task, "_.:@-") && (isAlnum(first) || first === "_"));
+}
+
+/// CarPlay restrictions win over every other surface. An unknown surface counts as the API.
+export function trustSurface(value: string): string {
+    const m = parsed(value);
+    let found = "";
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const name = trimmed(text(m, item("", i))).toLowerCase();
+        if (name === "carplay") { return name; }
+        if (found === "" && ["web", "desktop", "mobile", "admin", "api", "worker", "pulse", "vibe"].includes(name)) { found = name; }
+    }
+    return found === "" ? "api" : found;
+}
+
+export function tierRank(name: string): i64 {
+    return name === "read" ? 0 : name === "write_reversible" ? 1 : name === "high_risk" ? 2 : -1;
+}
+
+/// A caller may raise the risk of an action, but never lower it. Unknown actions are high risk.
+export function trustTier(value: string): string {
+    const m = parsed(value);
+    const floor = tierRank(text(m, "/floor")) < 0 ? "high_risk" : text(m, "/floor");
+    if (unset(m, "/requested")) { return floor; }
+    if (tierRank(text(m, "/requested")) < 0) { return ""; }
+    return tierRank(text(m, "/requested")) > tierRank(floor) ? text(m, "/requested") : floor;
+}
+
+/// Usage figures are never negative, and spending has at most six decimals.
+export function trustMetrics(value: string): boolean {
+    const m = parsed(value);
+    if (!isRecord(m, "")) { return false; }
+    for (const key of m.keys()) {
+        if (key === "") { continue; }
+        const spending = key === "/spend_usd";
+        if (!spending && key !== "/tokens" && key !== "/tool_calls" && key !== "/outbound_actions") { return false; }
+        const factor = spending ? 1000000.0 : 1.0;
+        const figure = amount(m, key, -1.0);
+        if (!isNumber(m, key) || figure < 0.0) { return false; }
+        const scaled = figure * factor;
+        const count = Math.floor(scaled) + (scaled - Math.floor(scaled) >= 0.5 ? 1.0 : 0.0);
+        if (count > 9007199254740991.0 || count / factor !== figure) { return false; }
+    }
+    return true;
+}
+
+/// One line per cap: units left, then whether it is used up, exceeded, and past 75 and 90 percent.
+export function trustCaps(value: string): string {
+    const m = parsed(value);
+    let result = "";
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const used = whole(m, item("", i) + "/used", 0);
+        const next = whole(m, item("", i) + "/next", 0);
+        const ceiling = whole(m, item("", i) + "/ceiling", 0);
+        const left = ceiling > used ? ceiling - used : 0;
+        const row = "[" + left.toString() + "," + capFlag(used >= ceiling) + "," + capFlag(next > ceiling) + "," +
+            capFlag(used * 100 >= ceiling * 75) + "," + capFlag(used * 100 >= ceiling * 90) + "]";
+        result += (result === "" ? "" : ",") + row;
+    }
+    return "[" + result + "]";
+}
+
+export function capFlag(on: boolean): string {
+    return on ? "true" : "false";
+}
+
+/// The changes that a CarPlay session may make.
+export function carplayAllows(path: string): boolean {
+    if (["/api/trust/evaluate", "/api/trust/dry-run", "/api/trust/actions/commit", "/api/trust/kill-switch/pause",
+        "/api/trust/redact", "/api/trust/usage/check"].includes(path)) { return true; }
+    const base = "/api/trust/approvals/";
+    const parts: string[] = path.stripPrefix(base).slice(0, 1000).split("/");
+    const verb = parts.at(1) ?? "";
+    return path.startsWith(base) && parts.length === 2 && (parts.at(0) ?? "") !== "" && (verb === "approve" || verb === "deny");
+}
+
+/// {"route":"METHOD path","id":"..."} below /api/trust, with the ID replaced by a colon.
+export function trustRoute(request: string): string {
+    const method = methodOf(request);
+    const parts: string[] = pathOf(request).slice(0, 1000).split("/");
+    const kind = parts.at(0) ?? "";
+    const id = parts.at(1) ?? "";
+    const verb = parts.at(2) ?? "";
+    const named = method === "POST" && parts.length === 3 && id !== "" && ["approvals/approve", "approvals/deny", "audit/undo",
+        "leases/revoke", "breakers/reset"].includes(kind + "/" + verb);
+    if (named) { return "{\"route\":" + quoted("POST " + kind + "/:/" + verb) + ",\"id\":" + quoted(id) + "}"; }
+    return "{\"route\":" + quoted(request) + ",\"id\":\"\"}";
+}
+
+export function stopResult(code: string, target: string, id: string): string {
+    return "{\"code\":" + quoted(code) + ",\"target\":" + quoted(target) + ",\"id\":" + quoted(id) + "}";
+}
+
+/// What an emergency stop covers. Only the owner stops everything, and nobody stops another user.
+export function trustStop(value: string): string {
+    const m = parsed(value);
+    const scope = text(m, "/scope");
+    const user = text(m, "/user");
+    if (!choice(m, "/scope", "bot user store org global tenant")) { return stopResult("invalid_request", "", ""); }
+    if (scope === "global" && user !== "owner") { return stopResult("forbidden", "", ""); }
+    if (scope === "user" || scope === "tenant" || scope === "global") {
+        const own = scope === "global" ? "global" : user;
+        if (given(m, "/scope_id") && text(m, "/scope_id") !== own) { return stopResult("forbidden", "", ""); }
+        return stopResult("", own, scope);
+    }
+    const target = unset(m, "/scope_id") ? text(m, "/context/" + scope + "_id") : text(m, "/scope_id");
+    if (!trustName(target)) { return stopResult("invalid_request", "", ""); }
+    return stopResult("", target, scope + ":" + target);
+}
+
+/// A breaker trips after 1 to 10,000 signals within a day at most.
+export function breakerRule(value: string): boolean {
+    const m = parsed(value);
+    return within(m, "/threshold", 1, 10000) && within(m, "/window_seconds", 1, 86400);
+}
+
+/// A connector lease lasts 1 to 900 seconds.
+export function leaseTerm(value: string): boolean {
+    return within(parsed(value), "", 1, 900);
+}
+
+/// Audit searches return 1 to 1,000 rows.
+export function auditLimit(value: string): boolean {
+    return numeric(value) && value.chars() <= 4 && i64(value) >= 1 && i64(value) <= 1000;
+}

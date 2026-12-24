@@ -1,0 +1,82 @@
+// The MFA policy, the authenticator rules and the attempt limit. src/mfa.ts does the cryptography.
+import {
+    parsed, text, yes, isList, listHas, listOf, units, item, whole, amount, onlyFields, given, isText, quoted
+} from "./facts.blasto";
+
+export function methods(): string { return "totp security_key passkey"; }
+
+export function mfaPolicy(value: string): string {
+    const m = parsed(value);
+    if (!onlyFields(m, "", "mode required_roles allowed_methods required_methods")) { return "Invalid MFA policy"; }
+    const mode = text(m, "/mode");
+    if (mode !== "optional" && mode !== "required" && mode !== "required_for_roles") { return "Invalid MFA mode"; }
+    if (!listOf(m, "/required_roles", "owner admin member viewer none") || !listOf(m, "/allowed_methods", methods()) ||
+        !listOf(m, "/required_methods", methods())) { return "Invalid MFA policy"; }
+    if (units(m, "/allowed_methods") === 0) { return "Allow at least one MFA method"; }
+    for (let i: i64 = 0; i < units(m, "/required_methods"); i++) {
+        if (!listHas(m, "/allowed_methods", text(m, item("/required_methods", i)))) { return "Required methods must be allowed"; }
+    }
+    if (mode === "required_for_roles" && units(m, "/required_roles") === 0) { return "Choose the roles that need MFA"; }
+    return "";
+}
+
+/// Whether a user may continue. verified is the ID or type of a method they just used.
+/// Any one of the required methods is enough, and an unreadable method list counts as none.
+export function mfaDecision(value: string): string {
+    const m = parsed(value);
+    const mode = text(m, "/mode");
+    const required = mode === "required" || (mode === "required_for_roles" && listHas(m, "/required_roles", text(m, "/role")));
+    const accepted = units(m, "/required_methods") > 0 ? "/required_methods" : "/allowed_methods";
+    const verified = text(m, "/verified");
+    let count: i64 = 0;
+    let proven = false;
+    if (isList(m, "/methods")) {
+        for (let i: i64 = 0; i < units(m, "/methods"); i++) {
+            const id = text(m, item("/methods", i) + "/id");
+            const kind = text(m, item("/methods", i) + "/type");
+            if (!listHas(m, accepted, kind)) { continue; }
+            count += 1;
+            if (verified !== "" && (id === verified || kind === verified)) { proven = true; }
+        }
+    }
+    const permitted = !required || proven;
+    const reason = permitted ? "permitted" : count > 0 ? "verification_required" : "enrollment_required";
+    return "{\"required\":" + required.toString() + ",\"enrolled\":" + (count > 0).toString() +
+        ",\"enrollment_required\":" + (required && count === 0).toString() + ",\"method_accepted\":" + proven.toString() +
+        ",\"permitted\":" + permitted.toString() + ",\"reason\":" + quoted(reason) + "}";
+}
+
+export function bit(flags: i64, value: i64): boolean {
+    return (flags / value) % 2 === 1;
+}
+
+/// Authenticator data flags: user present, user verified, backup eligible, attested credential.
+export function mfaFlags(value: string): string {
+    const m = parsed(value);
+    const flags = whole(m, "/flags", 0);
+    const passkey = text(m, "/type") === "passkey";
+    if (!bit(flags, 1)) { return "User presence is required"; }
+    if (passkey && !bit(flags, 4)) { return "User verification is required"; }
+    if (!given(m, "/size")) { return ""; }
+    if (!bit(flags, 64) || whole(m, "/size", 0) <= 55) { return "Missing credential"; }
+    if (!passkey && bit(flags, 8)) { return "Synced credentials must be added as a passkey"; }
+    return "";
+}
+
+/// Authenticators without a counter always send 0. Otherwise a repeated count means a cloned key.
+export function mfaCounter(value: string): boolean {
+    const m = parsed(value);
+    const count = whole(m, "/count", 0 - 1);
+    const stored = whole(m, "/stored", 0 - 1);
+    if (stored < 0) { return false; }
+    return count > stored || (count === 0 && stored === 0);
+}
+
+/// Count a code before checking it. Five failures lock the account for five minutes.
+export function mfaAttempt(value: string): string {
+    const m = parsed(value);
+    if (amount(m, "/until", 0.0) > amount(m, "/now", 0.0)) { return "{\"blocked\":true,\"count\":0,\"lock_seconds\":0}"; }
+    const count = whole(m, "/count", 0) + 1;
+    if (count >= 5) { return "{\"blocked\":false,\"count\":0,\"lock_seconds\":300}"; }
+    return "{\"blocked\":false,\"count\":" + count.toString() + ",\"lock_seconds\":0}";
+}

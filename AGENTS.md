@@ -136,4 +136,13 @@ Keep first-owner setup and the no-owner password route synchronized across runti
 Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.
 
 ## Language Requirement (Blasto Only)
-All Cloudflare Worker application logic in this repository must stay written in the **Blasto programming language** (`.blasto` source files compiled to `program.wasm`). Do not rewrite or regress Worker business logic back into TypeScript or JavaScript; keep TypeScript/JavaScript strictly limited to the minimal Cloudflare Worker / WASI runtime bridge and build/test tooling.
+All Cloudflare Worker business logic MUST stay in the **Blasto programming language**: `.blasto` source compiled to `program.wasm`, with its SHA-256 recorded in `SHA256SUMS`. This covers the main Worker (`cloudflare/`) and all three sub-workers (`cloudflare/oauth-broker`, `cloudflare/sso-broker` and `cloudflare/telemetry-tail`). It MUST NOT regress to TypeScript or JavaScript.
+
+- Write every new or changed rule in the Worker's `blasto/` directory: validation, routing and dispatch, authorization, limits, state transitions and protocol checks.
+- Keep TypeScript and JavaScript as the thin runtime bridge: Cloudflare and Durable Object bindings, storage and network I/O, WebCrypto, HTML and UI rendering, build scripts and tests.
+- Some older rules are still in TypeScript, such as model routing, worker selection and help retrieval. Move them to Blasto when you change them, and never add to them.
+- Send a policy only the evidence it needs, normally through `blasto-policy.ts`. Send the length or presence of a password, key or token, never its value.
+- Fail closed. A Blasto runtime failure must never allow a request. Report it as 503.
+- Give every operation a `test(...)` in `blasto/main.blasto`. The Node tests replay those against the committed `program.wasm`, and fail when an operation has none.
+- After a change, run `npm run test:blasto` and `npm run build:blasto` in that Worker and commit `program.wasm` and `SHA256SUMS` with the source. A program can use at most 32 `.blasto` files, and the main Worker already has 32.
+- Keep `sso-broker/blasto/facts.blasto` identical to `blasto/facts.blasto`.

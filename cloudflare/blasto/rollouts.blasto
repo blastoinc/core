@@ -1,0 +1,252 @@
+// Worker update policy, kept the same as blasto_node/worker_updates.py.
+import {
+    parsed, text, yes, given, isNull, isText, isFlag, isList, isRecord, isNumber, isWhole, amount, whole, within, units,
+    filled, trimmed, choice, item, onlyFields, alnum, numeric, listHas, methodOf, pathOf, quoted, part
+} from "./facts.blasto";
+
+/// {"route":"...","worker_id":"..."} for a path under /api/updates. Unknown requests have no route.
+export function rolloutRoute(request: string): string {
+    const method = methodOf(request);
+    const path = pathOf(request);
+    const known = ["GET status", "GET policy", "PUT policy", "POST check", "POST rollout", "POST pause", "POST resume",
+        "POST override", "POST signals"].includes(request);
+    let name = known ? path : "";
+    let worker = "";
+    if (method === "POST" && path.startsWith("workers/") && path.endsWith("/rollback")) {
+        const id = path.stripPrefix("workers/").stripSuffix("/rollback");
+        if (alnum(id, "_.-")) {
+            name = "rollback";
+            worker = id;
+        }
+    }
+    return "{\"route\":" + quoted(name) + ",\"worker_id\":" + quoted(worker) + "}";
+}
+
+export function knownClasses(m: Map<string,string>, key: string): boolean {
+    if (!isList(m, key) || units(m, key) > 2) { return false; }
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (!choice(m, item(key, i), "regular ai")) { return false; }
+    }
+    return units(m, key) < 2 || text(m, item(key, 0)) !== text(m, item(key, 1));
+}
+
+export function risingWaves(m: Map<string,string>, key: string): boolean {
+    if (!isList(m, key) || units(m, key) < 1 || units(m, key) > 20) { return false; }
+    let last: i64 = 0;
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (!within(m, item(key, i), last + 1, 100)) { return false; }
+        last = whole(m, item(key, i), 0);
+    }
+    return last === 100;
+}
+
+export function maintenanceWindow(m: Map<string,string>, key: string): boolean {
+    if (isNull(m, key)) { return true; }
+    if (!onlyFields(m, key, "days start_hour end_hour") || !isList(m, key + "/days") || units(m, key + "/days") < 1) { return false; }
+    for (let i: i64 = 0; i < units(m, key + "/days"); i++) {
+        if (!within(m, item(key + "/days", i), 0, 6)) { return false; }
+    }
+    return within(m, key + "/start_hour", 0, 23) && within(m, key + "/end_hour", 1, 24) &&
+        whole(m, key + "/start_hour", 0) !== whole(m, key + "/end_hour", 0);
+}
+
+/// The field that makes a list of component versions invalid, or nothing. A manifest entry may be a signed release.
+export function versionFault(m: Map<string,string>, key: string, manifest: boolean): string {
+    if (!isRecord(m, key)) { return "versions"; }
+    const prefix = key + "/";
+    for (const path of m.keys()) {
+        if (!path.startsWith(prefix)) { continue; }
+        const name = path.stripPrefix(prefix);
+        if (name.includes("/")) { continue; }
+        if (trimmed(name) === "") { return "component"; }
+        if (manifest && isRecord(m, path)) {
+            if (!onlyFields(m, path, "version checksum signature") || !filled(m, path + "/version") ||
+                (given(m, path + "/checksum") && !filled(m, path + "/checksum")) ||
+                (given(m, path + "/signature") && !filled(m, path + "/signature"))) { return "release"; }
+        } else if (!filled(m, path)) { return "version"; }
+    }
+    return "";
+}
+
+export function rolloutVersions(value: string): string {
+    const m = parsed(value);
+    return versionFault(m, "/values", yes(m, "/manifest"));
+}
+
+export function optionalWithin(m: Map<string,string>, key: string, high: i64): boolean {
+    return isNull(m, key) || within(m, key, 1, high);
+}
+
+/// The first invalid field of a complete update policy, or nothing.
+export function rolloutPolicy(value: string): string {
+    const m = parsed(value);
+    if (!onlyFields(m, "", "mode channel worker_classes max_concurrent_updates drain_timeout_seconds health_check_timeout_seconds rollback_on_failure pinned_versions maintenance_window rollout_paused staged_rollout rollout_waves wave_interval_seconds start_jitter_seconds rollout_ring max_update_starts update_start_window_seconds circuit_breaker breaker_min_samples breaker_failure_percent breaker_health_percent breaker_rollback_percent breaker_server_error_percent breaker_server_load_percent breaker_check_in_seconds check_in_interval_seconds check_in_jitter_seconds")) {
+        return "policy";
+    }
+    if (!choice(m, "/mode", "auto manual pinned")) { return "mode"; }
+    if (!choice(m, "/channel", "stable beta pinned")) { return "channel"; }
+    if (!knownClasses(m, "/worker_classes")) { return "worker_classes"; }
+    for (const k of ["max_concurrent_updates", "drain_timeout_seconds", "health_check_timeout_seconds"]) {
+        if (!isWhole(m, "/" + k) || whole(m, "/" + k, 0) < 1) { return k; }
+    }
+    for (const k of ["rollback_on_failure", "rollout_paused", "staged_rollout", "circuit_breaker"]) {
+        if (!isFlag(m, "/" + k)) { return k; }
+    }
+    for (const k of ["wave_interval_seconds", "update_start_window_seconds"]) {
+        if (!within(m, "/" + k, 1, 2592000)) { return k; }
+    }
+    for (const k of ["breaker_min_samples", "breaker_failure_percent", "breaker_health_percent", "breaker_rollback_percent",
+        "breaker_server_error_percent", "breaker_server_load_percent"]) {
+        if (!within(m, "/" + k, 1, 100)) { return k; }
+    }
+    if (!within(m, "/start_jitter_seconds", 0, 2592000)) { return "start_jitter_seconds"; }
+    if (!within(m, "/check_in_jitter_seconds", 0, 3600)) { return "check_in_jitter_seconds"; }
+    if (!optionalWithin(m, "/rollout_ring", 20)) { return "rollout_ring"; }
+    if (!optionalWithin(m, "/max_update_starts", 10000)) { return "max_update_starts"; }
+    if (!optionalWithin(m, "/check_in_interval_seconds", 3600)) { return "check_in_interval_seconds"; }
+    if (!optionalWithin(m, "/breaker_check_in_seconds", 3600)) { return "breaker_check_in_seconds"; }
+    if (!risingWaves(m, "/rollout_waves")) { return "rollout_waves"; }
+    const fault = versionFault(m, "/pinned_versions", false);
+    if (fault !== "") { return fault; }
+    return maintenanceWindow(m, "/maintenance_window") ? "" : "maintenance_window";
+}
+
+/// The first invalid field of a worker's own report, or nothing.
+export function updateReport(value: string): string {
+    const m = parsed(value);
+    if (given(m, "/healthy") && !isFlag(m, "/healthy") && !choice(m, "/healthy", "healthy unhealthy")) { return "healthy"; }
+    if (given(m, "/worker_classes") && !knownClasses(m, "/worker_classes")) { return "worker_classes"; }
+    if (given(m, "/update_result") && !(isRecord(m, "/update_result") && filled(m, "/update_result/id") &&
+        choice(m, "/update_result/status", "applied failed") &&
+        (!given(m, "/update_result/error") || isText(m, "/update_result/error")))) { return "update_result"; }
+    return "";
+}
+
+export function bareNumber(value: string): string {
+    let at: i64 = 0;
+    while (at < value.chars() - 1 && value.slice(at, at + 1) === "0") { at += 1; }
+    return value.slice(at, value.chars());
+}
+
+/// Compare digits of any length.
+export function lessDigits(left: string, right: string): boolean {
+    const a = bareNumber(left);
+    const b = bareNumber(right);
+    return a.chars() !== b.chars() ? a.chars() < b.chars() : a < b;
+}
+
+/// The parts of a version such as v1.2.3-rc.1+build as "1/2/3/rc.1", or nothing when it is not one.
+export function versionParts(value: string): string {
+    if (value === "" || value.chars() > 1000) { return ""; }
+    const built: string[] = value.split("+");
+    if (built.length > 2 || (built.length === 2 && !alnum(built.at(1) ?? "", "_.-"))) { return ""; }
+    const release = built.at(0) ?? "";
+    const dash = i64(release.indexOf("-") ?? u32(release.chars()));
+    const numbers: string[] = release.slice(0, dash).stripPrefix("v").split(".");
+    if (numbers.length > 3) { return ""; }
+    for (const n of numbers) {
+        if (!numeric(n)) { return ""; }
+    }
+    const tag = release.slice(dash, release.chars());
+    if (tag !== "" && !alnum(tag.stripPrefix("-"), "_.-")) { return ""; }
+    return (numbers.at(0) ?? "0") + "/" + (numbers.at(1) ?? "0") + "/" + (numbers.at(2) ?? "0") + "/" + tag.stripPrefix("-");
+}
+
+export function earlierTag(left: string, right: string): boolean {
+    const a: string[] = left.split(".");
+    const b: string[] = right.split(".");
+    for (let i: i64 = 0; i < i64(a.length) && i < i64(b.length); i++) {
+        const x = a.at(i) ?? "";
+        const y = b.at(i) ?? "";
+        if (x === y) { continue; }
+        if (numeric(x) !== numeric(y)) { return numeric(x); }
+        if (!numeric(x)) { return x < y; }
+        return lessDigits(x, y);
+    }
+    return a.length < b.length;
+}
+
+/// True when a worker should move from its current version to the target.
+export function versionNewer(value: string): boolean {
+    const m = parsed(value);
+    const current = text(m, "/current");
+    const target = text(m, "/target");
+    const a = versionParts(current);
+    const b = versionParts(target);
+    if (a === "" || b === "") { return !isText(m, "/current") || current !== target; }
+    for (let i: i64 = 0; i < 3; i++) {
+        const x = part(a, "/", i);
+        const y = part(b, "/", i);
+        if (bareNumber(x) !== bareNumber(y)) { return lessDigits(x, y); }
+    }
+    const left = part(a, "/", 3);
+    const right = part(b, "/", 3);
+    return left === "" || right === "" ? left !== "" : earlierTag(left, right);
+}
+
+/// Weekday 0 is Monday. A window that crosses midnight belongs to the day it starts.
+export function updateWindow(value: string): boolean {
+    const m = parsed(value);
+    if (isNull(m, "/window")) { return true; }
+    const day = whole(m, "/day", 0);
+    const hour = whole(m, "/hour", 0);
+    const start = whole(m, "/window/start_hour", 0);
+    const end = whole(m, "/window/end_hour", 0);
+    if (start > end && hour < end) { return hasDay(m, "/window/days", (day + 6) % 7); }
+    return hasDay(m, "/window/days", day) && hour >= start && (start > end || hour < end);
+}
+
+export function hasDay(m: Map<string,string>, key: string, day: i64): boolean {
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (whole(m, item(key, i), -1) === day) { return true; }
+    }
+    return false;
+}
+
+export function overShare(m: Map<string,string>, count: string, limit: string): boolean {
+    const samples = whole(m, "/samples", 0);
+    return samples >= whole(m, "/policy/breaker_min_samples", 1) &&
+        whole(m, "/" + count, 0) * 100 >= whole(m, "/policy/breaker_" + limit + "_percent", 101) * samples;
+}
+
+/// Why the circuit breaker opens now, or nothing.
+export function breakerReason(value: string): string {
+    const m = parsed(value);
+    if (overShare(m, "failures", "failure")) { return "failure_rate"; }
+    if (overShare(m, "health_failures", "health")) { return "health_failure_rate"; }
+    if (overShare(m, "rollbacks", "rollback")) { return "rollback_rate"; }
+    for (const name of ["server_error", "server_load"]) {
+        if (amount(m, "/signals/" + name + "_percent", -1.0) >= amount(m, "/policy/breaker_" + name + "_percent", 101.0)) { return name; }
+    }
+    return "";
+}
+
+export function rolloutSignals(value: string): boolean {
+    const m = parsed(value);
+    if (!onlyFields(m, "", "server_error_percent server_load_percent") || units(m, "") < 1) { return false; }
+    for (const k of ["/server_error_percent", "/server_load_percent"]) {
+        if (given(m, k) && !(isNumber(m, k) && amount(m, k, -1.0) >= 0.0 && amount(m, k, 101.0) <= 100.0)) { return false; }
+    }
+    return true;
+}
+
+/// An operator may move one channel to any wave while staged rollouts are on.
+export function rolloutOverride(value: string): boolean {
+    const m = parsed(value);
+    return onlyFields(m, "/data", "channel wave") && yes(m, "/staged") && choice(m, "/channel", "stable beta") &&
+        within(m, "/wave", 1, whole(m, "/waves", 0));
+}
+
+export function rolloutRequest(value: string): boolean {
+    const m = parsed(value);
+    if (!choice(m, "/scope", "all regular ai") || !yes(m, "/workers")) { return false; }
+    if ((given(m, "/force") && !isFlag(m, "/force")) || (given(m, "/dry_run") && !isFlag(m, "/dry_run"))) { return false; }
+    for (let i: i64 = 0; i < units(m, "/fields"); i++) {
+        if (!choice(m, item("/fields", i), "scope worker_ids dry_run force")) { return false; }
+    }
+    return isList(m, "/fields");
+}
+
+export function workerKind(name: string): string {
+    return name.startsWith("ai:") || ["claude_cli", "codex_cli", "grok_cli", "blasto_cli"].includes(name) ? "ai" : "regular";
+}

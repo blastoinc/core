@@ -21,16 +21,16 @@ test("model windows and configured windows", () => {
     ["openai/o3", "openrouter", 200_000], ["o4-mini", "", 200_000], ["grok-4.3", "grok", 128_000],
     ["qwen3", "ollama", 32_000], ["custom", "model_server", 32_000], ["@cf/zai-org/glm-5.3", "workers_ai", 32_000],
     ["phi-4", "", 32_000], ["unknown", "", 128_000], [null, "", 128_000],
-  ]) assert.equal(limit.contextWindow(model, kind), expected, kind + "/" + model)
-  assert.equal(limit.contextWindow("qwen3", "ollama", { context_window: 64_000 }), 64_000)
-  assert.equal(limit.contextWindow("qwen3", "ollama", { max_context_tokens: 50_000 }), 50_000)
+  ]) assert.equal(limit.contextLimits("", model, kind).context_window, expected, kind + "/" + model)
+  assert.equal(limit.contextLimits("", "qwen3", "ollama", { context_window: 64_000 }).context_window, 64_000)
+  assert.equal(limit.contextLimits("", "qwen3", "ollama", { max_context_tokens: 50_000 }).context_window, 50_000)
 })
 
 test("reply budget, token estimate and ceiling", () => {
   for (const [window, expected] of [[200_000, 16_384], [128_000, 16_384], [32_000, 6_400], [10_000, 4_096], [4_000, 2_000]])
-    assert.equal(limit.replyBudget(window), expected)
+    assert.equal(limit.contextLimits("", "", "", { context_window: window }).reply_budget, expected)
   for (const [text, expected] of [["", 0], ["a", 1], ["a".repeat(40), 11], ["é".repeat(10), 11], ["😀".repeat(5), 11]])
-    assert.equal(limit.estimateTokens(text), expected)
+    assert.equal(limit.contextLimits(text).estimated_tokens, expected)
   const options = { context_window: 10_000 } // 5,904 tokens for the prompt
   limit.enforceContext("a".repeat(21_469), "m", "", options)
   assert.throws(() => limit.enforceContext("a".repeat(21_470), "m", "", options), { code: "CONTEXT_LIMIT_EXCEEDED",

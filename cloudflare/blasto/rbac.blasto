@@ -1,6 +1,11 @@
-// Owner app-role policy. The TypeScript host stores users and asks this module
+import {
+    parsed, text, yes, given, unset, isText, isFlag, isRecord, isList, units, filled, hasControl, trimmed, hasSpace,
+    alnum, safeId, onlyFields, item, listHas, wellFormed, factKind, quoted
+} from "./facts.blasto";
+
+// Users, roles and permissions, plus the owner app-role policy. The TypeScript host stores users and asks this module
 // which canonical grants to fill or withdraw. Client data never selects a role.
-// Inputs are line-oriented so this library adds no interfaces to the Worker program.
+// Inputs are lines or typed evidence, so this library adds no interfaces to the Worker program.
 
 export function ownerRole(app: string): string {
     if (app === "core" || app === "command_center") { return "owner"; }
@@ -38,4 +43,253 @@ export function withdrawOwnerApps(value: string): string {
         keep.push(JSON.stringify(app));
     }
     return "[" + keep.join(",") + "]";
+}
+
+// The permissions of every role, highest role first.
+
+export function firstWords(all: string, count: u32): string {
+    const parts: string[] = all.split(" ");
+    return parts.slice(0, count).join(" ");
+}
+
+export function corePermissions(): string {
+    return "tasks:read tasks:write settings:read settings:write fleet:manage users:manage mfa:policy";
+}
+export function vibePermissions(): string { return "vibe:read vibe:chat vibe:code vibe:admin"; }
+export function projectPermissions(): string { return "project:read project:write project:approve project:manage"; }
+
+export function appRoles(app: string): string {
+    if (app === "core") { return "owner admin member viewer none"; }
+    if (app === "vibe") { return "admin developer viewer none"; }
+    if (app === "bots") { return "admin member viewer none"; }
+    if (app === "pulse") { return "admin analyst viewer none"; }
+    if (app === "command_center") { return "owner admin manager operator viewer none"; }
+    if (app === "admin") { return "admin operator none"; }
+    if (app === "project") { return "owner maintainer contributor viewer"; }
+    return "";
+}
+
+export function knownRole(app: string, role: string): boolean {
+    const roles: string[] = appRoles(app).split(" ");
+    return role !== "" && roles.includes(role);
+}
+
+/// The permissions of a role in an app, separated by spaces. Unknown roles have none.
+export function rolePermissions(app: string, role: string): string {
+    if (!knownRole(app, role) || role === "none") { return ""; }
+    if (app === "core") {
+        const count: u32 = role === "owner" ? 7 : role === "admin" ? 6 : role === "member" ? 3 : 1;
+        return firstWords(corePermissions(), count);
+    }
+    if (app === "vibe") { return firstWords(vibePermissions(), role === "admin" ? 4 : role === "developer" ? 3 : 1); }
+    if (app === "bots") {
+        return firstWords("bots:read bots:chat bots:manage bots:admin", role === "admin" ? 4 : role === "member" ? 3 : 1);
+    }
+    if (app === "pulse") {
+        return firstWords("pulse:read pulse:research pulse:manage pulse:admin", role === "admin" ? 4 : role === "analyst" ? 2 : 1);
+    }
+    if (app === "command_center") {
+        const count: u32 = role === "owner" || role === "admin" ? 4 : role === "manager" ? 3 : role === "operator" ? 2 : 1;
+        return firstWords("command_center:read command_center:operate command_center:manage command_center:admin", count);
+    }
+    if (app === "admin") { return firstWords("admin:read admin:operate admin:manage admin:admin", role === "admin" ? 4 : 2); }
+    return firstWords(projectPermissions(), role === "owner" ? 4 : role === "maintainer" ? 3 : role === "contributor" ? 2 : 1);
+}
+
+export function roleCatalog(): string {
+    let apps: string[] = [];
+    for (const app of ["core", "vibe", "bots", "pulse", "command_center", "admin", "project"]) {
+        let roles: string[] = [];
+        for (const role of appRoles(app).split(" ")) {
+            let held: string[] = [];
+            for (const permission of rolePermissions(app, role).split(" ")) {
+                if (permission !== "") { held.push(quoted(permission)); }
+            }
+            roles.push(quoted(role) + ":[" + held.join(",") + "]");
+        }
+        apps.push(quoted(app) + ":{" + roles.join(",") + "}");
+    }
+    return "{" + apps.join(",") + "}";
+}
+
+/// The role a user has in an app. Owners hold the top role of every canonical app.
+/// An explicit "none" can only narrow the apps other than Core, Vibe and Admin.
+export function roleIn(m: Map<string,string>, app: string, grant: string): string {
+    const core = text(m, "/core_role");
+    let role = "none";
+    if (app === "core") { role = core; }
+    else if (app === "vibe") { role = text(m, "/vibe_role"); }
+    else if (isText(m, grant + "/role")) { role = text(m, grant + "/role"); }
+    else if (!isRecord(m, grant) && (core === "owner" || text(m, "/id") === "owner") && ownerRole(app) !== "") {
+        role = ownerRole(app);
+    }
+    if (core === "owner" && ownerRole(app) !== "" && (app === "core" || app === "admin" || app === "vibe" || role !== "none")) {
+        return ownerRole(app);
+    }
+    return role;
+}
+
+/// The permissions of the role, plus allow, minus deny, as a JSON list without its brackets.
+export function heldIn(m: Map<string,string>, app: string, grant: string, known: string): string {
+    const always = text(m, "/core_role") === "owner" && (app === "core" || app === "admin");
+    const scope: string[] = known.split(" ");
+    let held: string[] = [];
+    for (const permission of rolePermissions(app, roleIn(m, app, grant)).split(" ")) {
+        if (permission !== "") { held.push(permission); }
+    }
+    for (let i: i64 = 0; i < units(m, grant + "/allow"); i++) {
+        const permission = text(m, item(grant + "/allow", i));
+        if (!held.includes(permission)) { held.push(permission); }
+    }
+    let out: string[] = [];
+    for (const permission of held) {
+        if (!always && (!isList(m, grant + "/deny") && !unset(m, grant + "/deny"))) { continue; }
+        if (!always && listHas(m, grant + "/deny", permission)) { continue; }
+        if (known === "" || scope.includes(permission)) { out.push(quoted(permission)); }
+    }
+    return out.join(",");
+}
+
+/// What a user may do in one app: evidence is the user's roles and their grant for that app.
+export function appAccess(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/active")) { return "{\"allowed\":false,\"role\":\"none\",\"permissions\":[]}"; }
+    const app = text(m, "/app");
+    const role = roleIn(m, app, "/grant");
+    const held = heldIn(m, app, "/grant", "");
+    const allowed = role !== "none" || held !== "" ? "true" : "false";
+    return "{\"allowed\":" + allowed + ",\"role\":" + quoted(role) + ",\"permissions\":[" + held + "]}";
+}
+
+/// Everything an active user may do in Core, with project permissions when a project is given.
+/// Custom grants never reach project permissions, which need a role on that project.
+export function permissions(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/active")) { return "[]"; }
+    let parts: string[] = [];
+    const core = heldIn(m, "core", "/core", corePermissions());
+    const vibe = heldIn(m, "vibe", "/vibe", vibePermissions());
+    if (core !== "") { parts.push(core); }
+    if (vibe !== "") { parts.push(vibe); }
+    if (yes(m, "/project")) {
+        const known = text(m, "/core_role") === "owner" || text(m, "/core_role") === "admin";
+        for (const permission of rolePermissions("project", known ? "owner" : text(m, "/project_role")).split(" ")) {
+            if (permission !== "") { parts.push(quoted(permission)); }
+        }
+    }
+    return "[" + parts.join(",") + "]";
+}
+
+export function gains(m: Map<string,string>, after: string, before: string): boolean {
+    const known: string[] = (corePermissions() + " " + vibePermissions() + " " + projectPermissions()).split(" ");
+    for (let i: i64 = 0; i < units(m, after); i++) {
+        const permission = text(m, item(after, i));
+        if (known.includes(permission) && !listHas(m, "/held", permission) && !listHas(m, before, permission)) { return true; }
+    }
+    return false;
+}
+
+/// Managers who are not owners may not hand out or take over access they do not have themselves.
+export function accessChange(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/owner")) { return ""; }
+    if (text(m, "/role") === "owner" || text(m, "/operator_before") !== text(m, "/operator_after")) {
+        return "Only an owner can change this access";
+    }
+    return gains(m, "/after", "/before") ? "You cannot grant a permission you do not have" : "";
+}
+
+/// Whether a manager may change the password, token or methods of another user.
+export function credentialChange(value: string): boolean {
+    const m = parsed(value);
+    if (yes(m, "/owner") || yes(m, "/own")) { return true; }
+    return !yes(m, "/operator") && !gains(m, "/after", "/none");
+}
+
+/// Refuse a change that takes owner access from the sign-in account or the last active owner.
+export function keepsOwner(value: string): boolean {
+    const m = parsed(value);
+    return !yes(m, "/before") || yes(m, "/after") || (!yes(m, "/sign_in") && yes(m, "/others"));
+}
+
+export function lowerId(value: string): boolean {
+    if (value === "" || value.chars() > 32 || !alnum(value, "_-")) { return false; }
+    const c = value.slice(0, 1);
+    return value === value.toLowerCase() && c >= "a" && c <= "z";
+}
+
+export function appId(value: string): boolean { return lowerId(value); }
+
+export function userId(value: string): string {
+    const m = parsed(value);
+    if (!isText(m, "/id") || units(m, "/id") > 64 || !safeId(text(m, "/id"))) { return "Invalid user ID"; }
+    if (!yes(m, "/same")) { return "Invalid user field"; }
+    if (!onlyFields(m, "/fields", "email username display_name core_role vibe_role projects apps active")) {
+        return "Invalid user field";
+    }
+    return "";
+}
+
+export function permissionList(m: Map<string,string>, key: string): boolean {
+    if (!given(m, key)) { return true; }
+    if (!isList(m, key) || units(m, key) > 100) { return false; }
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        const entry = item(key, i);
+        if (!wellFormed(m, entry) || units(m, entry) < 1 || units(m, entry) > 100) { return false; }
+        const value = text(m, entry);
+        for (let j = 0; j < value.length; j++) {
+            const c = value.charAt(j);
+            if (c < "!" || c > "~") { return false; }
+        }
+    }
+    return true;
+}
+
+export function appGrant(value: string): string {
+    const m = parsed(value);
+    const app = text(m, "/app");
+    if (!lowerId(app) || factKind(m, "/grant").toLowerCase() !== "o") { return "Invalid app grant"; }
+    const role = given(m, "/grant/role") ? text(m, "/grant/role") : "none";
+    if (!onlyFields(m, "/grant", "role allow deny scopes derived") || (given(m, "/grant/role") && !isText(m, "/grant/role")) ||
+        (given(m, "/grant/derived") && !yes(m, "/grant/derived"))) { return "Invalid app role"; }
+    if (ownerRole(app) !== "" ? !knownRole(app, role) : !lowerId(role)) { return "Invalid app role"; }
+    if (!yes(m, "/scopes")) { return "Invalid app scopes"; }
+    return permissionList(m, "/grant/allow") && permissionList(m, "/grant/deny") ? "" : "Invalid app permission";
+}
+
+export function nameOk(m: Map<string,string>, key: string, limit: i64): boolean {
+    if (unset(m, key) || (isText(m, key) && units(m, key) === 0)) { return true; }
+    if (!filled(m, key)) { return false; }
+    const value = text(m, key);
+    if (value === "" || hasControl(value)) { return false; }
+    return units(m, key) - (value.chars() - trimmed(value).chars()) <= limit;
+}
+
+export function emailOk(value: string): boolean {
+    const parts: string[] = value.split("@");
+    return parts.length === 2 && (parts[0] ?? "") !== "" && (parts[1] ?? "") !== "" && !hasSpace(value);
+}
+
+export function userRecord(value: string): string {
+    const m = parsed(value);
+    if (!nameOk(m, "/email", 254) || !nameOk(m, "/username", 100) || !nameOk(m, "/display_name", 100)) {
+        return "Invalid name or email";
+    }
+    const email = trimmed(text(m, "/email"));
+    if (email !== "" && !emailOk(email)) { return "Invalid email"; }
+    if (email === "" && text(m, "/username") === "") { return "Email or username is required"; }
+    if (!knownRole("core", text(m, "/core_role")) || !knownRole("vibe", text(m, "/vibe_role")) || !isFlag(m, "/active")) {
+        return "Invalid role";
+    }
+    return "";
+}
+
+/// Every role a user has on a project is a known one. The host confirms that the projects exist.
+export function projectRoles(value: string): boolean {
+    const m = parsed(value);
+    if (!yes(m, "/projects") || !isList(m, "/roles")) { return false; }
+    for (let i: i64 = 0; i < units(m, "/roles"); i++) {
+        if (!knownRole("project", text(m, item("/roles", i)))) { return false; }
+    }
+    return true;
 }

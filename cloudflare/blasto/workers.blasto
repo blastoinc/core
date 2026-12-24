@@ -1,0 +1,67 @@
+// What a job needs from a worker, what a worker reports and when routing picks the model.
+import {
+    parsed, text, yes, given, unset, isText, isNull, isNumber, isFlag, isRecord, isWhole, whole, isList, units, item, truthy, listHas,
+    onlyTexts, safeId, numeric
+} from "./facts.blasto";
+
+export function versionText(value: string): boolean {
+    if (value === "") { return false; }
+    for (const part of value.split(".")) { if (!numeric(part)) { return false; } }
+    return true;
+}
+
+/// Requirements of a job after the most specific level has set each field.
+export function workerNeeds(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "/tools")) { return false; }
+    for (let i: i64 = 0; i < units(m, "/tools"); i++) {
+        if (!safeId(text(m, item("/tools", i)))) { return false; }
+    }
+    if (given(m, "/versions")) {
+        if (!isList(m, "/versions")) { return false; }
+        for (let i: i64 = 0; i < units(m, "/versions"); i++) {
+            if (!versionText(text(m, item("/versions", i)))) { return false; }
+        }
+    }
+    if (!onlyTexts(m, "/capabilities", false) || !onlyTexts(m, "/features", false) || !isFlag(m, "/needs_browser")) { return false; }
+    for (const key of ["/preferred_worker_id", "/workspace_affinity"]) {
+        if (!isNull(m, key) && !safeId(text(m, key))) { return false; }
+    }
+    return isNull(m, "/min_disk_free_bytes") || whole(m, "/min_disk_free_bytes", 0 - 1) >= 0;
+}
+
+export function textOrNothing(m: Map<string,string>, key: string): boolean {
+    return isText(m, key) || !truthy(m, key);
+}
+
+/// Capabilities and telemetry in a heartbeat. Missing parts are left as they were.
+export function workerReport(value: string): boolean {
+    const m = parsed(value);
+    if (!unset(m, "/capabilities")) {
+        const c = "/capabilities";
+        if (!isRecord(m, c) || !onlyTexts(m, c + "/toolchains", true) || !onlyTexts(m, c + "/features", true) ||
+            !textOrNothing(m, c + "/os") || !textOrNothing(m, c + "/arch")) { return false; }
+    }
+    if (unset(m, "/telemetry")) { return true; }
+    const t = "/telemetry";
+    if (!isRecord(m, t) || !textOrNothing(m, t + "/hostname") || !textOrNothing(m, t + "/collected_at")) { return false; }
+    for (const name of ["disk_total_bytes", "disk_used_bytes", "disk_free_bytes", "disk_free_pct", "mem_total_bytes",
+        "mem_free_bytes", "cpu_count", "uptime_seconds", "active_workspaces", "active_browser_sessions"]) {
+        if (!unset(m, t + "/" + name) && !isNumber(m, t + "/" + name)) { return false; }
+    }
+    if (unset(m, t + "/load_avg")) { return true; }
+    if (!isList(m, t + "/load_avg")) { return false; }
+    for (let i: i64 = 0; i < units(m, t + "/load_avg"); i++) {
+        const entry = item(t + "/load_avg", i);
+        if (!isNull(m, entry) && !isNumber(m, entry)) { return false; }
+    }
+    return true;
+}
+
+/// "true" or "false" for a task's own setting, "null" to follow the saved router settings.
+/// Blasto Bots turns without an explicit pick turn automatic selection on.
+export function smartRouting(value: string): string {
+    const m = parsed(value);
+    if (!unset(m, "/own")) { return isFlag(m, "/own") ? yes(m, "/own").toString() : "invalid"; }
+    return (yes(m, "/bots") || yes(m, "/rated")) && !yes(m, "/picked") ? "true" : "null";
+}

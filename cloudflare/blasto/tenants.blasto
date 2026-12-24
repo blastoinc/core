@@ -1,0 +1,28 @@
+// Identities and project shares. src/tenants.ts applies these rules to the fleet document.
+import { parsed, factKind, units, text, hasControl, trimmed, alnum } from "./facts.blasto";
+
+/// A user ID that is safe in keys and paths. Text with lone surrogates is refused.
+export function tenantUser(value: string): boolean {
+    const m = parsed(value);
+    const id = text(m, "");
+    return factKind(m, "") === "s" && trimmed(id) !== "" && id.chars() <= 128 && !hasControl(id) &&
+        !id.includes("/") && !id.includes("\\") && !id.includes("..");
+}
+
+export function tenantRoute(request: string): string {
+    const short = request.slice(0, 4000);
+    if (short === "GET /api/tenants/me") { return "me"; }
+    if (short === "GET /api/projects/shared") { return "shared"; }
+    if (short === "POST /api/tenants/provision") { return "provision"; }
+    const at = short.indexOf(" ") ?? 0;
+    const parts: string[] = short.slice(i64(at) + 1, short.chars()).slice(0, 1000).split("/");
+    if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api" || (parts[3] ?? "") === "") { return ""; }
+    if (short.startsWith("GET ") && parts.length === 5 && parts[2] === "users" && parts[4] === "workspaces") { return "workspaces"; }
+    if (parts[2] !== "projects" || (parts[4] ?? "") !== "shares" || !alnum(parts[3], "_.-")) { return ""; }
+    if (parts.length === 5) { return "shares"; }
+    return parts.length === 6 && (parts[5] ?? "") !== "" ? "share" : "";
+}
+
+export function shareRole(value: string): boolean {
+    return value === "viewer" || value === "collaborator" || value === "editor" || value === "admin";
+}

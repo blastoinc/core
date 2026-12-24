@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import test from "node:test"
-import ts from "typescript"
+import { buildSync } from "esbuild"
+import { rmSync, writeFileSync } from "node:fs"
+import "./fixtures/program.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const source = readFileSync(new URL("../src/system_context.ts", import.meta.url), "utf8")
-const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
-const { systemContext, autoLearnFromJob } = await import("data:text/javascript," + encodeURIComponent(outputText))
+const { text } = buildSync({ entryPoints: ["src/system_context.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0]
+const { systemContext, autoLearnFromJob } = await import("data:text/javascript;base64," + Buffer.from(text).toString("base64"))
 
 function context() {
   const storage = new Map()
@@ -81,4 +82,27 @@ test("only successful routing choices are learned, with no prompts or reports", 
   assert.equal(learned[0].source_ref, "T")
   store.state.auto_learn = false
   assert.equal((await autoLearnFromJob(store, job).json()).skipped, true)
+})
+
+test("policy runtime failures propagate as BlastoRuntimeError instead of HTTP 400", async () => {
+  const loader = "src/.system-context-trap-test.mjs"
+  writeFileSync(loader, "export default globalThis.BLASTO_PROGRAM\n")
+  // A module whose _start traps with unreachable.
+  globalThis.BLASTO_PROGRAM = new WebAssembly.Module(Buffer.from(
+    "0061736d01000000010c0260047f7f7f7f017f600000030201010503010002071302066d656d6f72790200065f737461727400000a05010300000b", "hex"))
+  try {
+    const trapped = buildSync({ entryPoints: ["src/system_context.ts"], bundle: true, format: "esm", write: false,
+      alias: { ...alias, "#blasto-program": "./" + loader } }).outputFiles[0].text
+    const broken = await import("data:text/javascript;base64," + Buffer.from(trapped).toString("base64"))
+    const store = { get: () => null, put() {} }
+    for (const [method, path, body] of [["GET", "", undefined], ["PUT", "/settings", { auto_learn: false }],
+      ["POST", "/learn", { entry: { content: "Run tests" } }], ["POST", "/sync", { entries: [], revision: 0 }]]) {
+      assert.throws(() => broken.systemContext(store, method, new URL("https://core.test/api/context/system" + path), body),
+        error => error.name === "BlastoRuntimeError", method + " " + path)
+    }
+    assert.throws(() => broken.autoLearnFromJob(store, { task_id: "T", status: "review", result_provider: "local" }),
+      error => error.name === "BlastoRuntimeError")
+  } finally { rmSync(loader, { force: true }) }
+  // Malformed requests are still invalid requests.
+  await context()("POST", "/learn", [], 400)
 })

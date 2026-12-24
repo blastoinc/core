@@ -1,4 +1,6 @@
 import { address } from "./email"
+import { allows, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import { resolveLanguage, type Language } from "./languages"
 
@@ -33,19 +35,19 @@ async function admin(env: SignupEnv, path: string, payload: object, lang: Langua
       method: "POST", redirect: "manual", headers: outbound,
       body: JSON.stringify(payload), signal: AbortSignal.timeout(15000),
     })
-    if (path === "invites/redeem") {
-      if (response.status === 401 || response.status === 503)
-        return failure(503, "INVITE_SERVICE_UNAVAILABLE", lang, "signup_unavailable")
-      if (response.status === 429) return failure(429, "RATE_LIMITED", lang, "signup_unavailable")
-    }
-    const body = await response.json<Record<string, any>>()
-    if (response.status >= 400 && body?.ok === false && typeof body.error === "string")
-      return Response.json(body, { status: response.status, headers })
-    const data = body?.data
-    if (response.status === 200 && body?.ok === true && (path === "invites/redeem"
-      ? data?.redeemed === true : data?.request?.id && data.request.status === "pending"))
-      return Response.json(body, { headers })
-  } catch { /* Never expose transport details. */ }
+    const body = await response.json<Record<string, any>>().catch(() => null), data = body?.data
+    const reply = decide("signupReply", { redeem: path === "invites/redeem", status: response.status,
+      body: { ok: body?.ok, error: body?.error, data: { redeemed: data?.redeemed,
+        request: { id: data?.request?.id, status: data?.request?.status } } } })
+    if (reply === "unavailable") return failure(503, "INVITE_SERVICE_UNAVAILABLE", lang, "signup_unavailable")
+    if (reply === "limited") return failure(429, "RATE_LIMITED", lang, "signup_unavailable")
+    if (reply === "refused") return Response.json(body, { status: response.status, headers })
+    if (reply === "accepted") return Response.json(body, { headers })
+  } catch (e) {
+    // A local policy runtime failure is not an Admin outage.
+    if (isBlastoRuntimeError(e)) throw e
+    /* Never expose transport details. */
+  }
   return failure(502, "ADMIN_UNAVAILABLE", lang, "signup_unavailable", headers)
 }
 
@@ -57,7 +59,7 @@ export async function redeem(env: SignupEnv, code: string, username: string, ema
     overrideWarned = true
     console.warn("BLASTO_INVITE_CODES offline/CI override bypasses Admin redemption")
   }
-  if (codes) return codes.split(",").some(item => item.trim().toUpperCase() === code)
+  if (codes) return allows("offlineInvite", { codes: codes.toUpperCase(), code })
     ? null : failure(404, "INVITE_INVALID", lang, "signup_invalid")
   const result = await admin(env, "invites/redeem", { code, username, email, product: "core" }, lang)
   return result.ok ? null : result

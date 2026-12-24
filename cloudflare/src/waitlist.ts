@@ -1,13 +1,12 @@
 /** Owner waitlist review. Public joins still forward to Admin. */
 
 import { address, configured, send, type MailEnv } from "./email"
+import { allows, ask, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import { normalizeLanguage, type Language } from "./languages"
 
 export const PAGE_SIZE = 20
-const MAX_PAGE = 100
-const MAX_BULK = 100
-const APPROVE = /^\/api\/waitlist\/([\w.-]+)\/approve$/
 
 export type WaitlistEntry = {
   id: string
@@ -57,28 +56,28 @@ export function record(store: Store, data: Record<string, unknown>, requestId: s
   return current
 }
 
-function pageOf(url: URL) {
-  const paginate = url.searchParams.has("page") || url.searchParams.has("limit")
-  const page = Math.max(1, Number(url.searchParams.get("page") || 1))
-  const limit = Number(url.searchParams.get("limit") || PAGE_SIZE)
-  if (!Number.isInteger(page) || !Number.isInteger(limit) || limit < 1) throw Error("invalid pagination")
-  return { paginate, page, limit: Math.min(limit, MAX_PAGE) }
+interface Page {
+  page: number
+  page_size: number
+  total_pages: number
+  has_next: boolean
+  has_prev: boolean
+}
+
+function pageOf(url: URL, total: number): Page {
+  const params = url.searchParams
+  const page = decide("waitlistPage", { paginate: params.has("page") || params.has("limit"), total,
+    page: Number(params.get("page") || 1), limit: Number(params.get("limit") || PAGE_SIZE) })
+  if (!page) throw Error("invalid pagination")
+  return JSON.parse(page)
 }
 
 export function listing(store: Store, url: URL) {
   let list = rows(store).slice().sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""))
   const status = url.searchParams.get("status")
   if (status) list = list.filter(row => row.status === status)
-  const { paginate, page, limit } = pageOf(url)
-  const total = list.length
-  const size = paginate ? limit : Math.max(total, 1)
-  const current = paginate ? page : 1
-  const sliced = paginate ? list.slice((current - 1) * size, current * size) : list
-  const pages = paginate ? Math.max(1, Math.ceil(total / size) || 1) : 1
-  return {
-    ok: true, requests: sliced, total, page: current, page_size: paginate ? size : total,
-    total_pages: pages, has_next: current < pages, has_prev: current > 1,
-  }
+  const total = list.length, { page, page_size, ...rest } = pageOf(url, total)
+  return { ok: true, requests: list.slice((page - 1) * page_size, page * page_size), total, page, page_size, ...rest }
 }
 
 async function notify(env: MailEnv, store: Store, entry: WaitlistEntry, origin: string) {
@@ -95,10 +94,11 @@ async function notify(env: MailEnv, store: Store, entry: WaitlistEntry, origin: 
 export async function approve(env: MailEnv, store: Store, id: string, origin: string) {
   const list = rows(store)
   const row = list.find(item => item.id === id)
+  const decision = decide("waitlistApproval", { found: !!row, status: row?.status })
   if (!row) return Response.json({ ok: false, error: "Not found" }, { status: 404 })
-  if (row.status === "approved")
+  if (decision === "already")
     return Response.json({ ok: true, request: row, email: "skipped", already_approved: true })
-  if (row.status !== "pending") return Response.json({ ok: false, error: "Invalid input" }, { status: 409 })
+  if (decision !== "approve") return Response.json({ ok: false, error: "Invalid input" }, { status: 409 })
   row.status = "approved"
   row.updated_at = now()
   store.put("waitlist", list)
@@ -107,7 +107,7 @@ export async function approve(env: MailEnv, store: Store, id: string, origin: st
 
 export async function bulk(env: MailEnv, store: Store, data: Record<string, unknown>, origin: string) {
   const ids = data.ids
-  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BULK || ids.some(item => typeof item !== "string" || !item))
+  if (!allows("waitlistIds", { ids }))
     return Response.json({ ok: false, error: "Invalid input" }, { status: 400 })
   const approved: string[] = [], already: string[] = [], failed: string[] = []
   let emails_sent = 0, email_errors = 0
@@ -132,16 +132,17 @@ export async function bulk(env: MailEnv, store: Store, data: Record<string, unkn
 }
 
 export async function route(env: MailEnv, store: Store, method: string, url: URL, data: Record<string, any>) {
-  const path = url.pathname
-  if (method === "GET" && path === "/api/waitlist") {
+  const [action, id] = ask("waitlistRoute", method + " " + url.pathname).split(" ")
+  if (action === "list") {
     try {
       return Response.json(listing(store, url))
-    } catch {
+    } catch (e) {
+      // A policy runtime failure is a service failure, not invalid pagination.
+      if (isBlastoRuntimeError(e)) throw e
       return Response.json({ ok: false, error: "Invalid input" }, { status: 400 })
     }
   }
-  if (method === "POST" && path === "/api/waitlist/bulk-approve") return bulk(env, store, data, url.origin)
-  const match = path.match(APPROVE)
-  if (method === "POST" && match) return approve(env, store, match[1], url.origin)
+  if (action === "bulk") return bulk(env, store, data, url.origin)
+  if (action === "approve") return approve(env, store, id, url.origin)
   return Response.json({ ok: false, error: "Not found" }, { status: 404 })
 }

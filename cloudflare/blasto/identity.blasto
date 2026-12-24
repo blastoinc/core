@@ -1,0 +1,137 @@
+// Core as the OpenID Connect provider of its own stack, kept the same as blasto_node/idp.py.
+import {
+    parsed, amount, text, yes, given, isNull, isText, isFlag, isList, isWhole, within, units, choice, item, alnum, numeric, isAlnum,
+    trimmed, hasControl, listHas, madeOf, safeId, methodOf, pathOf
+} from "./facts.blasto";
+import { appId } from "./rbac.blasto";
+
+
+/// The endpoint behind a request, "method" when the path exists for another method, or nothing.
+export function idpRoute(request: string): string {
+    const method = methodOf(request);
+    const path = pathOf(request);
+    let name = "";
+    let methods = "POST";
+    if (path === "/.well-known/openid-configuration") { name = "configuration"; methods = "GET"; }
+    if (path === "/.well-known/jwks.json") { name = "keys"; methods = "GET"; }
+    if (path === "/userinfo") { name = "userinfo"; methods = "GET"; }
+    if (path === "/authorize") { name = "authorize"; methods = "GET POST"; }
+    if (path === "/logout") { name = "logout"; methods = "GET POST"; }
+    if (path === "/token") { name = "token"; }
+    if (path === "/introspect") { name = "introspect"; }
+    if (path === "/revoke") { name = "revoke"; }
+    if (name === "") { return ""; }
+    const allowed: string[] = methods.split(" ");
+    return allowed.includes(method) ? name : "method";
+}
+
+/// Client and session management under /api/admin/sso, with at most one ID.
+export function idpManages(path: string): boolean {
+    for (const base of ["/api/admin/sso/clients", "/api/admin/sso/sessions"]) {
+        if (path === base) { return true; }
+        const id = path.stripPrefix(base + "/");
+        if (path.startsWith(base + "/") && id !== "" && !id.includes("/")) { return true; }
+    }
+    return false;
+}
+
+export function loopbackPort(uri: string, host: string): boolean {
+    const start = "http://" + host + ":";
+    if (!uri.startsWith(start) || !uri.endsWith("/auth/callback")) { return false; }
+    const port = uri.stripPrefix(start).stripSuffix("/auth/callback");
+    return numeric(port) && !port.startsWith("0") && port.chars() <= 5 && i64(port) <= 65535;
+}
+
+/// An exactly registered URI, or any port of a registered loopback pattern.
+export function redirectRegistered(value: string): boolean {
+    const m = parsed(value);
+    const uri = text(m, "/uri");
+    if (uri === "" || uri.includes("*")) { return false; }
+    if (listHas(m, "/uris", uri)) { return true; }
+    for (const host of ["127.0.0.1", "localhost"]) {
+        if (loopbackPort(uri, host) && listHas(m, "/uris", "http://" + host + ":*/auth/callback")) { return true; }
+    }
+    return false;
+}
+
+/// A local host name such as localhost or app.localhost.
+export function localName(host: string): boolean {
+    if (host === "127.0.0.1" || host === "localhost") { return true; }
+    if (!host.endsWith(".localhost")) { return false; }
+    const labels: string[] = host.stripSuffix(".localhost").split(".");
+    for (const label of labels) {
+        if (!madeOf(label, "abcdefghijklmnopqrstuvwxyz0123456789-")) { return false; }
+    }
+    return true;
+}
+
+export function visible(value: string): boolean {
+    if (value === "") { return false; }
+    for (let i = 0; i < value.length; i++) {
+        const c = value.charAt(i);
+        if (c <= " " || c > "~") { return false; }
+    }
+    return true;
+}
+
+export function appLink(uri: string): boolean {
+    if (!uri.startsWith("blasto-") || !uri.endsWith("://auth/callback")) { return false; }
+    const name = uri.stripPrefix("blasto-").stripSuffix("://auth/callback");
+    return name.chars() <= 40 && madeOf(name, "abcdefghijklmnopqrstuvwxyz-");
+}
+
+/// Client addresses use TLS, or plain HTTP on this machine. Redirects may also open a Blasto app.
+export function clientUris(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "/uris") || units(m, "/uris") > 50) { return false; }
+    for (let i: i64 = 0; i < units(m, "/uris"); i++) {
+        const key = item("/uris", i);
+        const uri = text(m, key + "/uri");
+        if (yes(m, "/redirects") && (uri === "http://127.0.0.1:*/auth/callback" || uri === "http://localhost:*/auth/callback" ||
+            appLink(uri))) { continue; }
+        const protocol = text(m, key + "/url/protocol");
+        if (!visible(uri) || uri.chars() > 2000 || uri.includes("*") || uri.includes("#") || uri.includes("\\") ||
+            yes(m, key + "/url/credentials") || !(protocol === "https:" || (protocol === "http:" && localName(text(m, key + "/url/hostname"))))) { return false; }
+    }
+    return true;
+}
+
+/// The reason to refuse a client's details, or nothing. The secret is only described by its length.
+export function clientRecord(value: string): string {
+    const m = parsed(value);
+    if (!safeId(text(m, "/client_id")) || units(m, "/client_id") > 100) { return "Invalid client ID"; }
+    if (!isText(m, "/app") || !appId(text(m, "/app")) || !isFlag(m, "/public")) { return "Invalid client app"; }
+    if (!isNull(m, "/name") && (trimmed(text(m, "/name")) === "" || units(m, "/name") > 100 || hasControl(text(m, "/name")))) {
+        return "Invalid client name";
+    }
+    if (given(m, "/secret") && (yes(m, "/public") || !within(m, "/secret", 16, 200))) { return "Use a client secret of 16 to 200 characters"; }
+    const digest = text(m, "/secret_hash");
+    if (given(m, "/secret_hash") && (digest.chars() !== 64 || !madeOf(digest, "0123456789abcdef"))) { return "Invalid client secret hash"; }
+    return "";
+}
+
+export function appSurface(value: string): boolean {
+    return ["web", "mobile", "desktop", "carplay"].includes(value);
+}
+
+/// The OAuth error for a sign-in request from a registered client, or nothing.
+export function authorizeRequest(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/response_type") !== "code") { return "unsupported_response_type"; }
+    const challenge = text(m, "/code_challenge");
+    const prompts: string[] = text(m, "/prompt").slice(0, 1000).split(" ");
+    if (text(m, "/code_challenge_method") !== "S256" || challenge.chars() !== 43 || !alnum(challenge, "_-") ||
+        (prompts.includes("none") && prompts.length > 1) || (units(m, "/surface") > 0 && !appSurface(text(m, "/surface")))) {
+        return "invalid_request";
+    }
+    const scope = text(m, "/scope");
+    return units(m, "/scope") > 0 && !(" " + scope + " ").includes(" openid ") ? "invalid_scope" : "";
+}
+
+/// A PKCE verifier of 43 to 128 unreserved characters.
+/// The host keeps the verifier and reports its UTF-16 length and whether every character is unreserved.
+export function codeVerifier(value: string): boolean {
+    const m = parsed(value);
+    const length = i64(amount(m, "/length", 0.0));
+    return length >= 43 && length <= 128 && yes(m, "/charset");
+}

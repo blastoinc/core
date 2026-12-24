@@ -427,17 +427,17 @@ or GitHub operations you choose.
 
 ## Build and test the Cloudflare Workers
 
-Core, the SSO broker and the OAuth broker each run `blasto/main.blasto` through a WASI bridge. Normal tests and Wrangler use the committed `generated/blasto/program.wasm` in each Worker directory. TypeScript handles Cloudflare bindings and I/O.
+Core, the SSO broker, the OAuth broker and the telemetry tail each run `blasto/main.blasto` through a WASI bridge. Business rules belong in Blasto. TypeScript handles Cloudflare bindings, storage, network I/O, cryptography and page rendering. Normal tests and Wrangler use the committed `generated/blasto/program.wasm` in each Worker directory, and CI checks its SHA-256 against `SHA256SUMS`.
 
 To change Blasto logic, use Node.js 22 or newer and a Blasto compiler with the `wasm32-wasip1` target. Set `BLASTO_BIN` to the compiler path or put `blasto` on your PATH. From the repository root, run
 
 ```sh
-for worker in cloudflare cloudflare/sso-broker cloudflare/oauth-broker; do
+for worker in cloudflare cloudflare/sso-broker cloudflare/oauth-broker cloudflare/telemetry-tail; do
   (cd "$worker" && npm run test:blasto && npm run build:blasto) || exit 1
 done
 ```
 
-Commit each updated Wasm file with its source. The SSO broker uses the parent directory's npm dependencies.
+Commit each updated Wasm file and `SHA256SUMS` with its source. Every operation needs a `test(...)` in `blasto/main.blasto`. The SSO broker uses the parent directory's npm dependencies.
 
 ## Quickstart
 

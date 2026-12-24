@@ -2,14 +2,16 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
+import { replay } from "../../test/fixtures/blasto_tests.mjs"
 
 // The production bridge runs the same compiled Blasto program under Node.
 const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL("../src/index.ts", import.meta.url))],
+  stdin: { contents: 'export { default } from "./index"; export { invoke } from "./blasto-runtime"',
+    resolveDir: fileURLToPath(new URL("../src/", import.meta.url)) },
   alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
   external: ["file:*"], bundle: true, format: "esm", write: false,
 })
-const { default: worker } = await import("data:text/javascript;base64," +
+const { default: worker, invoke } = await import("data:text/javascript;base64," +
   Buffer.from(outputFiles[0].contents).toString("base64"))
 
 const env = {
@@ -305,4 +307,20 @@ test("health requires no configuration, and other paths and methods are closed",
     assert.deepEqual(await response.json(), { ok: false, code: "NOT_FOUND" })
   }
   assert.deepEqual(calls, [])
+})
+
+test("the shipped program answers every policy operation", () => {
+  const core = { protocol: "https:", credentials: false, token: true }, source = { account: true, token: true, scripts: 1 }
+  const defaults = JSON.parse(invoke("policy", "{}"))
+  assert.equal(defaults.scripts.length, 10)
+  const { operations } = replay(new URL("../", import.meta.url), invoke, { cases: {
+    core: [[core, true], [{ ...core, protocol: "http:" }, false], [{ ...core, credentials: true }, false], [{ ...core, token: false }, false]],
+    source: [[source, true], [{ ...source, account: false }, false], [{ ...source, token: false }, false], [{ ...source, scripts: 0 }, false]],
+    delivery: [["events", 200, true], ["events", 299, true], ["events", 300, false], ["events", 404, false], ["signal", 404, true], ["signal", 500, false]]
+      .map(([kind, status, answer]) => [{ kind, status }, answer]),
+    health: [["", '{"ok":true,"service":"blasto-cf-telemetry-tail"}']],
+    policy: [[{ TELEMETRY_SCRIPTS: "a, b", MAX_BATCH_SIZE: "99" }, JSON.stringify({ ...defaults, scripts: ["a", "b"], max_batch: 25 })]],
+    plan: [[{ policy: defaults, source: "cf_tail", samples: [] }, '{"batches":[],"accepted":0}']],
+  } })
+  assert.equal(operations.length, 8)
 })

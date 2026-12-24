@@ -1,0 +1,96 @@
+// Email delivery settings. src/email.ts holds the credentials and sends the messages.
+import {
+    parsed, text, yes, isNumber, amount, spaces, trimmed, methodOf, pathOf
+} from "./facts.blasto";
+
+/// One address without a display name, after trimming.
+export function mailAddress(value: string): boolean {
+    const address = trimmed(value);
+    for (let i = 0; i < spaces().length; i++) {
+        if (address.includes(spaces().charAt(i))) { return false; }
+    }
+    for (const c of ["<", ">", ",", ";"]) {
+        if (address.includes(c)) { return false; }
+    }
+    const at = i64(address.indexOf("@") ?? 0);
+    const domain = address.slice(at + 1, address.chars());
+    return at > 0 && !domain.includes("@") && domain.chars() > 2 && domain.slice(1, domain.chars() - 1).includes(".");
+}
+
+/// The provider that the environment configures, or nothing. The facts only say which settings exist.
+export function mailSelect(value: string): string {
+    const m = parsed(value);
+    const provider = trimmed(text(m, "/provider")).toLowerCase();
+    if (provider === "gmail" && (yes(m, "/google_token") || yes(m, "/app_password"))) { return provider; }
+    if (provider === "microsoft" && (yes(m, "/microsoft_token") || yes(m, "/app_password") || yes(m, "/smtp_password"))) { return provider; }
+    if (provider === "apple" && (yes(m, "/username") || yes(m, "/from")) && yes(m, "/app_password")) { return provider; }
+    if (provider === "smtp" && yes(m, "/smtp_host") && (yes(m, "/smtp_password") || yes(m, "/app_password"))) { return provider; }
+    return yes(m, "/binding") || (yes(m, "/account_id") && yes(m, "/cloudflare_token") && yes(m, "/from")) ? "cloudflare" : "";
+}
+
+/// True when a provider has everything it needs to send.
+export function mailReady(value: string): boolean {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const from = yes(m, "/from");
+    const secret = yes(m, "/password") || yes(m, "/app_password");
+    if (provider === "cloudflare") {
+        return yes(m, "/binding") || (yes(m, "/account_id") && (yes(m, "/api_token") || yes(m, "/token")) && (from || yes(m, "/default_from")));
+    }
+    if (provider === "gmail" || provider === "microsoft") {
+        return yes(m, "/token") || (yes(m, "/password") && (yes(m, "/username") || from || yes(m, "/default_from")));
+    }
+    if (provider === "apple") { return (yes(m, "/username") || from) && secret; }
+    return provider === "smtp" && yes(m, "/smtp_host") && secret;
+}
+
+/// SMTP when there is only a password, and otherwise the provider's own API.
+export function mailTransport(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    if (provider !== "gmail" && provider !== "microsoft") { return ""; }
+    if (yes(m, "/password") && !yes(m, "/token")) { return "smtp"; }
+    return provider === "gmail" ? "api" : "graph";
+}
+
+/// A mail server outside this machine and its private network.
+export function mailHost(value: string): boolean {
+    const name = trimmed(value).toLowerCase().stripSuffix(".");
+    for (let i = 0; i < spaces().length; i++) {
+        if (name.includes(spaces().charAt(i))) { return false; }
+    }
+    return name !== "" && !name.includes("/") && !name.includes("\\") && name !== "localhost" && !name.endsWith(".localhost") &&
+        !name.endsWith(".local") && !name.endsWith(".internal");
+}
+
+export function mailPort(value: string): boolean {
+    const m = parsed(value);
+    return isNumber(m, "") && amount(m, "", 0.0) >= 1.0 && amount(m, "", 0.0) <= 65535.0;
+}
+
+export function mailProvider(name: string): boolean {
+    return ["cloudflare", "gmail", "microsoft", "apple", "smtp"].includes(name);
+}
+
+/// The operation behind a mail, notification or setup request, or nothing.
+export function mailRoute(request: string): string {
+    const method = methodOf(request);
+    const path = pathOf(request);
+    if (method === "POST") {
+        if (path === "/api/auth/forgot-password") { return "forgot"; }
+        if (path === "/api/auth/reset-password") { return "reset"; }
+        if (path === "/api/auth/verify-email/request") { return "verify-request"; }
+        if (path === "/api/auth/verify-email/confirm") { return "verify-confirm"; }
+        if (path === "/api/email/event") { return "event"; }
+        if (path === "/api/email/test") { return "test"; }
+        return path === "/api/setup/walkthrough/progress" ? "progress" : "";
+    }
+    if (path === "/api/email/config") { return method === "GET" ? "config" : method === "PUT" ? "save" : ""; }
+    if (path === "/api/notifications/email/preferences") {
+        return method === "GET" ? "preferences" : method === "PUT" ? "save-preferences" : "";
+    }
+    if (method !== "GET") { return ""; }
+    if (path === "/api/capabilities") { return "capabilities"; }
+    if (path === "/api/email/status") { return "status"; }
+    return path === "/api/setup/walkthrough" ? "walkthrough" : "";
+}

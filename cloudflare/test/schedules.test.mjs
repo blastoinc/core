@@ -176,3 +176,23 @@ test("personal tokens ignore delegation and project editors run as the schedule 
   await api("/api/users/sam", { active: false }, { user: "owner", method: "PATCH" })
   assert.equal((await api(path + "/run", {}, { user: "bob" })).run.error, "forbidden")
 })
+
+test("policy runtime failures during scheduled submission propagate instead of a failed run", async () => {
+  await import("./fixtures/program.mjs")
+  const schedules = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/schedules.ts"], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const { BlastoRuntimeError } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/blasto-runtime.ts"], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const record = { id: "s1" }
+  const state = {}
+  assert.throws(() => schedules.fire(state, record, Date.now(), true, () => { throw new BlastoRuntimeError("trap") }),
+    error => error.name === "BlastoRuntimeError")
+  assert.equal(record.last_run, undefined)
+  assert.equal(state.schedule_runs, undefined)
+  const run = schedules.fire(state, record, Date.now(), true, () => { throw new Error("bad") })
+  assert.equal(run.error, "invalid_request")
+})

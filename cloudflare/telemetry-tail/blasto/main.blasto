@@ -22,6 +22,9 @@ interface Event {
 }
 interface Signal { bot_id: string; service: string; source: string; signal: string; }
 interface Batch { events: Event[]; signals: Signal[]; }
+interface Core { protocol: string; credentials: boolean; token: boolean; }
+interface Source { account: boolean; token: boolean; scripts: u32; }
+interface Delivery { kind: string; status: u32; }
 interface Plan { batches: Batch[]; accepted: u32; }
 
 function route(request: string): string {
@@ -32,6 +35,20 @@ function route(request: string): string {
 
 function health(): string {
     return "{\"ok\":true,\"service\":\"blasto-cf-telemetry-tail\"}";
+}
+
+/// Send telemetry only over HTTPS and only with a token.
+function coreReady(core: Core): boolean {
+    return core.protocol === "https:" && !core.credentials && core.token;
+}
+
+function sourceReady(source: Source): boolean {
+    return source.account && source.token && source.scripts > 0;
+}
+
+/// Core has no matching breaker rule until the operator registers one, so a signal may get a 404.
+function delivered(d: Delivery): boolean {
+    return (d.status >= 200 && d.status < 300) || (d.kind === "signal" && d.status === 404);
 }
 
 function positive(raw: string, fallback: u32, ceiling: u32): u32 {
@@ -272,6 +289,32 @@ test(batch_decision(1,1,3,2) === "flush");
 test(batch_decision(2,0,3,2) === "flush");
 test(batch_decision(3,0,3,2) === "drop");
 
+function sampleCore(protocol: string, credentials: boolean, token: boolean): boolean {
+    const core: Core = { protocol: protocol, credentials: credentials, token: token };
+    return coreReady(core);
+}
+function sampleSource(account: boolean, token: boolean, scripts: u32): boolean {
+    const source: Source = { account: account, token: token, scripts: scripts };
+    return sourceReady(source);
+}
+function sampleDelivery(kind: string, status: u32): boolean {
+    const d: Delivery = { kind: kind, status: status };
+    return delivered(d);
+}
+test(sampleCore("https:", false, true) === true);
+test(sampleCore("http:", false, true) === false);
+test(sampleCore("https:", true, true) === false);
+test(sampleCore("https:", false, false) === false);
+test(sampleSource(true, true, 1) === true);
+test(sampleSource(false, true, 1) === false);
+test(sampleSource(true, false, 1) === false);
+test(sampleSource(true, true, 0) === false);
+test(sampleDelivery("events", 202) === true);
+test(sampleDelivery("events", 404) === false);
+test(sampleDelivery("signal", 404) === true);
+test(sampleDelivery("signal", 500) === false);
+test(sampleDelivery("signal", 302) === false);
+
 function main(op: string, value: string): void {
     if (op === "route") { console.log(route(value)); }
     else if (op === "health") { console.log(health()); }
@@ -279,6 +322,15 @@ function main(op: string, value: string): void {
     else if (op === "policy") {
         const env: Map<string,string> = JSON.parse(value);
         console.log(JSON.stringify(policy(env)));
+    } else if (op === "core") {
+        const core: Core = JSON.parse(value);
+        console.log(coreReady(core));
+    } else if (op === "source") {
+        const source: Source = JSON.parse(value);
+        console.log(sourceReady(source));
+    } else if (op === "delivery") {
+        const delivery: Delivery = JSON.parse(value);
+        console.log(delivered(delivery));
     } else if (op === "plan") {
         const input: Input = JSON.parse(value);
         console.log(JSON.stringify(plan(input)));

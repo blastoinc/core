@@ -1,0 +1,73 @@
+// Which upstream identities and tokens the broker trusts, and which people a client admits.
+import { parsed, text, units, given, yes, isText, isWhole, whole, unset, truthy, item, listHas, hasSpace, madeOf } from "./facts.blasto";
+import { bounded } from "./clients.blasto";
+
+export function claimed(m: Map<string,string>, key: string): boolean {
+    return yes(m, key) || text(m, key) === "true";
+}
+
+/// Whether an email is usable, verified, and proven by the provider that owns its domain.
+export function identityAuthority(value: string): string {
+    const m = parsed(value);
+    const idp = text(m, "/idp");
+    const email = text(m, "/email");
+    if (idp === "x" || idp === "instagram" || idp === "tiktok" || (isText(m, "/email") && units(m, "/email") === 0)) {
+        return `{"valid":true,"email":false,"verified":false,"authoritative":false}`;
+    }
+    const parts: string[] = email.split("@");
+    const domain: string = parts.at(1) ?? "";
+    if (parts.length !== 2 || domain === "" || email.startsWith("@") || hasSpace(email)) {
+        return `{"valid":false,"email":false,"verified":false,"authoritative":false}`;
+    }
+    const tenant = claimed(m, "/xms_edov");
+    const verified = claimed(m, "/email_verified") || (idp === "microsoft" && tenant);
+    const owned = (idp === "google" && (domain === "gmail.com" || (isText(m, "/hd") && domain === text(m, "/hd")))) ||
+        (idp === "microsoft" && (tenant || ["outlook.com", "hotmail.com", "live.com"].includes(domain))) ||
+        (idp === "apple" && ["icloud.com", "me.com", "mac.com", "privaterelay.appleid.com"].includes(domain));
+    return `{"valid":true,"email":true,"verified":${verified},"authoritative":${verified && owned}}`;
+}
+
+/// The host looks people up in the client's lists. The client's policy decides here.
+export function admission(value: string): boolean {
+    const m = parsed(value);
+    if (!yes(m, "/provider") || (yes(m, "/require_mfa") && !yes(m, "/mfa"))) { return false; }
+    const domain = truthy(m, "/email_verified");
+    if (yes(m, "/domains") && !(domain && yes(m, "/domain_listed"))) { return false; }
+    if (yes(m, "/provider_domains") && !(domain && yes(m, "/provider_domain_listed"))) { return false; }
+    return !yes(m, "/members") || yes(m, "/member");
+}
+
+/// Only signature algorithms the broker supports, and no critical extensions. ES256 is for upstream providers.
+export function tokenHeader(value: string): boolean {
+    const m = parsed(value);
+    const alg = text(m, "/alg");
+    return !yes(m, "/crit") && bounded(m, "/kid") && (alg === "RS256" || alg === "EdDSA" || (yes(m, "/upstream") && alg === "ES256"));
+}
+
+/// An unexpired token issued at most 30 seconds ahead of this clock.
+export function tokenTimes(value: string): boolean {
+    const m = parsed(value);
+    const now = whole(m, "/now", 0);
+    return isWhole(m, "/exp") && isWhole(m, "/iat") && whole(m, "/exp", 0) > now && whole(m, "/iat", 0) <= now + 30 &&
+        whole(m, "/iat", 0) < whole(m, "/exp", 0) && (!given(m, "/nbf") || (isWhole(m, "/nbf") && whole(m, "/nbf", 0) <= now + 30));
+}
+
+export function tenantId(value: string): boolean {
+    return value.chars() === 36 && madeOf(value, "abcdefABCDEF0123456789-");
+}
+
+/// An upstream ID token must name this issuer, this app, this sign-in, and be at most 11 minutes old.
+export function upstreamClaims(value: string): boolean {
+    const m = parsed(value);
+    const app = text(m, "/client_id");
+    let issuer = text(m, "/issuer");
+    if (text(m, "/idp") === "microsoft") {
+        const tenant = text(m, "/tid");
+        if (!tenantId(tenant)) { return false; }
+        const at = issuer.indexOf("{tenantid}") ?? 0;
+        if (issuer.includes("{tenantid}")) { issuer = issuer.slice(0, i64(at)) + tenant + issuer.slice(i64(at) + 10, issuer.chars()); }
+    }
+    const party = given(m, "/azp") ? text(m, "/azp") === app : units(m, "/aud") === 1;
+    return bounded(m, "/issuer") && isText(m, "/iss") && text(m, "/iss") === issuer && app !== "" && listHas(m, "/aud", app) &&
+        isText(m, "/nonce") && text(m, "/nonce") === text(m, "/expected_nonce") && whole(m, "/iat", 0) >= whole(m, "/now", 0) - 660 && party;
+}
