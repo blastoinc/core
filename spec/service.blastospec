@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 19,
+  "revision": 20,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -182,6 +182,11 @@
     {
       "id": "blasto-branding",
       "rule": "User-facing surfaces use Blasto Core branding, never personal GitHub handles or legacy branding.",
+      "severity": "must"
+    },
+    {
+      "id": "login-error-banner",
+      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner.",
       "severity": "must"
     },
     {
@@ -997,7 +1002,7 @@
           "method": "POST",
           "path": "/api/auth/login",
           "auth": "none",
-          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays. Login is rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays. Login is rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. Failed browser login shows a prominent red alert banner on the login card."
         },
         {
           "method": "POST",
@@ -2224,7 +2229,7 @@
           "method": "POST",
           "path": "/authorize",
           "auth": "none",
-          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code. Password posts are rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code. Password posts are rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. Failed sign-in, MFA and Turnstile checks show a prominent red alert banner on the authorize card."
         },
         {
           "method": "POST",

@@ -141,7 +141,12 @@ class IdentityProviderTests(unittest.TestCase):
         self.assertEqual(self.error(self.authorize("vibe", prompt="none")), "login_required")
         form = {**self.query, **self.sam}
         form.pop("prompt")
-        self.assertEqual(self.call("/authorize", {**form, "password": "wrong"})[0], 401)
+        failed = self.call("/authorize", {**form, "password": "wrong"})
+        self.assertEqual(failed[0], 401)
+        self.assertIn('id="loginError"', str(failed[1]))
+        self.assertIn('role="alert"', str(failed[1]))
+        self.assertIn('aria-live="assertive"', str(failed[1]))
+        self.assertIn("login-error", str(failed[1]))
         self.assertEqual(self.call("/authorize", form, origin="https://other.example.org")[0], 403)
         code, url, cookies = self.call("/authorize", {**form, "username": "SAM@example.org"})
         self.assertEqual(code, 302)

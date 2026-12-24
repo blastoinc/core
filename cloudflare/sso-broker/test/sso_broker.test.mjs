@@ -110,7 +110,13 @@ test("interactive OAuth, browser binding, silent SSO, token lifecycle and signed
   const start=await get(db,"/authorize",{...params,idp:"github"})
   const state=location(start).searchParams.get("state")
   const callback={code:"upstream",state}
-  assert.equal((await get(db,"/callback/github",callback)).status,400)
+  const failed = await get(db,"/callback/github",callback)
+  assert.equal(failed.status,400)
+  const failedPage = await failed.text()
+  assert.match(failedPage,/id="loginError"/)
+  assert.match(failedPage,/role="alert"/)
+  assert.match(failedPage,/aria-live="assertive"/)
+  assert.match(failedPage,/login-error/)
   let logout
   t.mock.method(globalThis,"fetch",async (url,opts)=>{
     if (url==="https://github.com/login/oauth/access_token") return Response.json({ access_token:"provider" })
