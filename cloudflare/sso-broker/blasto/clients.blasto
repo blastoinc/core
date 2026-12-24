@@ -1,5 +1,5 @@
 // Which clients, addresses, redirects and connections the broker accepts.
-import { parsed, text, units, given, yes, isText, isNull, isList, isRecord, unset, truthy, nonEmpty, wellFormed, whole, item, onlyTexts, onlyFields, choice, hasSpace, alnum, isAlnum, numeric, madeOf, lowerNumeric, spaces, trimmed, listHas, listOf } from "./facts.blasto";
+import { parsed, amount, text, units, given, yes, isText, isNull, isList, isRecord, unset, truthy, nonEmpty, wellFormed, whole, item, onlyTexts, onlyFields, choice, hasSpace, alnum, isAlnum, numeric, madeOf, lowerNumeric, spaces, trimmed, listHas, listOf } from "./facts.blasto";
 
 /// Text the broker stores or compares: not empty and at most 4,096 UTF-16 units.
 export function bounded(m: Map<string,string>, key: string): boolean {
@@ -69,7 +69,8 @@ export function signInRequest(value: string): boolean {
 
 export function exchangeRequest(value: string): boolean {
     const m = parsed(value);
-    return text(m, "/grant_type") === "authorization_code" && pkceVerifier(text(m, "/code_verifier"));
+    const length = i64(amount(m, "/verifier_length", 0.0));
+    return text(m, "/grant_type") === "authorization_code" && length >= 43 && length <= 128 && yes(m, "/verifier_charset");
 }
 
 /// Only standard OAuth errors return to the client.

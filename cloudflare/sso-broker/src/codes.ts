@@ -19,7 +19,11 @@ export async function issue(db: Store, client: Data, q: Data, session: string) {
 }
 
 export async function redeem(db: Store, client: Data, input: Data) {
-  check(allows("exchangeRequest",{ grant_type:input.grant_type, code_verifier:input.code_verifier }))
+  // The PKCE verifier stays here. The policy gets only its length and whether it uses allowed characters.
+  const verifier = input.code_verifier
+  check(allows("exchangeRequest",{ grant_type:input.grant_type,
+    verifier_length:typeof verifier === "string" ? verifier.length : 0,
+    verifier_charset:typeof verifier === "string" && /^[A-Za-z0-9_\-.~]+$/.test(verifier) }))
   const challenge = await digest(input.code_verifier)
   const key = "code:"+await digest(required(input.code))
   const grant = db.get(key)
