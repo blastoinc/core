@@ -329,14 +329,18 @@ def local_update(root, record):
     deliver(state.get("_mail", []), state)
 
 
-def issue(state, kind):
+def issue(state, kind, to=None):
     owner = state["owner"]
     now = time.time()
     if owner.get(kind, {}).get("issued", 0) > now - 60:
         return
     code = secrets.token_urlsafe(32)
     owner[kind] = dict(issued=now, expires=now + 1800, digest=hashlib.sha256(code.encode()).hexdigest())
-    queue(state, kind, "Enter this one-time code in Blasto Core within 30 minutes: " + code)
+    message = "Enter this one-time code in Blasto Core within 30 minutes: " + code
+    if to and to != address(owner.get("email")):
+        state.setdefault("_mail", []).append((to, kind, message))
+    else:
+        queue(state, kind, message)
 
 
 def handle(state, method, path, data, admin, connected, stored, owner_user_id="owner"):
@@ -345,10 +349,14 @@ def handle(state, method, path, data, admin, connected, stored, owner_user_id="o
     email = owner.get("email")
     if method == "POST" and path in ("/api/auth/forgot-password", "/api/auth/verify-email/request"):
         reset = path.endswith("forgot-password")
-        if email and email == address(data.get("email")) and (reset or not owner.get("verified")):
-            issue(state, "password_reset" if reset else "email_verification")
+        # Accept the email on the owner user record as well as the saved recovery email.
+        account_email = address((state.get("users") or {}).get("owner", {}).get("email"))
+        requested = address(data.get("email"))
+        target = requested if requested and requested in (address(email), account_email) else None
+        if target and (reset or not owner.get("verified")):
+            issue(state, "password_reset" if reset else "email_verification", target)
         if reset:
-            return {"ok": True, "mail_configured": configured(state), "recovery_email_set": bool(email)}
+            return {"ok": True, "mail_configured": configured(state), "recovery_email_set": bool(email or account_email)}
         return {"ok": True}
     if method == "POST" and path in ("/api/auth/reset-password", "/api/auth/verify-email/confirm"):
         reset = path.endswith("reset-password")

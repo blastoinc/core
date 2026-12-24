@@ -3,6 +3,7 @@ import type { Fleet } from "./fleet"
 import { databaseChoice, metadata } from "./contract"
 import catalog from "../../blasto_node/catalog.json"
 import { seal, unseal } from "./secrets_vault"
+import { OWNER_ID, usersOf } from "./rbac"
 
 type Payload = { to: string, from: { email: string, name: string }, replyTo: string,
   subject: string, html: string, text: string }
@@ -331,7 +332,10 @@ export async function send(env: MailEnv, to: string, kind: keyof typeof subjects
       return true
     }
     return await transport.smtp(config, payload)
-  } catch {
+  } catch (error) {
+    // Log the failure, but never the recipient, the message, or any code.
+    const detail = error instanceof Error ? error.name + ": " + error.message : String(error)
+    console.error("Core email delivery failed", { provider: config.provider, kind, detail: detail.replace(/[^\s@]+@[^\s@]+/g, "[address]").slice(0, 300) })
     return false
   }
 }
@@ -377,13 +381,19 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     const reset = path.endsWith("-password")
     const kind = reset ? "password_reset" : "email_verification"
     if (path.endsWith("forgot-password") || path.endsWith("/request")) {
-      if (owner?.email && owner.email === address(data.email) && (reset || !owner.verified)) {
+      // The owner signs in with the email on the owner user record, which can differ
+      // from the recovery email saved on the owner account. Accept either one.
+      const accountEmail = address(usersOf(fleet)[OWNER_ID]?.email)
+      const requested = address(data.email)
+      const recoveryEmail = address(owner?.email)
+      const target = requested && (requested === recoveryEmail || requested === accountEmail) ? requested : undefined
+      if (owner && target && (reset || !owner.verified)) {
         const message = await issue(owner, kind)
-        if (message && save()) notify(owner, kind, message)
+        if (message && save()) notify({ ...owner, email: target }, kind, message)
       }
       if (path.endsWith("forgot-password"))
         return Response.json({ ok: true, mail_configured: await configured(env, fleet),
-          recovery_email_set: !!owner?.email })
+          recovery_email_set: !!(owner?.email || accountEmail) })
       return ok()
     }
     if (!owner || !owner[kind] || owner[kind].expires <= Date.now() ||

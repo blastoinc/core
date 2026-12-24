@@ -175,3 +175,20 @@ test("gmail, graph, apple and smtp sending paths", async () => {
   assert.equal(delivered.at(-1).host, "smtp.example.org")
   assert.equal(JSON.stringify(fleet.get("email_provider")).includes("smtp-secret"), false)
 })
+
+test("password reset accepts the owner user email when it differs from the saved recovery email", async () => {
+  const { fleet, call } = workspace()
+  fleet.put("owner", { email: "recovery@example.org" })
+  fleet.put("users", { owner: { id: "owner", email: "signin@example.org" } })
+  outbox.length = 0
+  const body = await (await call("auth/forgot-password", { email: "signin@example.org" })).json()
+  assert.equal(body.ok, true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(outbox.length, 1)
+  assert.equal(outbox[0].to, "signin@example.org")
+  assert.equal(outbox[0].kind, "password_reset")
+  const unknown = await (await call("auth/forgot-password", { email: "stranger@example.org" })).json()
+  assert.equal(unknown.ok, true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(outbox.length, 1)
+})
