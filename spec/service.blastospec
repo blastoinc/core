@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 20,
+  "revision": 21,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -186,7 +186,7 @@
     },
     {
       "id": "login-error-banner",
-      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner.",
+      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner. SSO cancel or provider error redirects to the originating login page with sso=denied, sso=login_required or sso=error so the same banner can show.",
       "severity": "must"
     },
     {
@@ -2182,7 +2182,7 @@
           "method": "GET",
           "path": "/api/auth/sso/callback",
           "auth": "none",
-          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff."
+          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff. A provider error or cancel redirects to the originating login or native return URL with a user-facing sso flag. Missing or expired state falls back to /?sso=error."
         },
         {
           "method": "POST",

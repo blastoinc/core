@@ -97,6 +97,16 @@ class Connectors(unittest.TestCase):
                     ),
                 )
                 self.api("oauth/google/callback", cb, status=400)
+            start = self.api("oauth/google/start", {})
+            cancelled = self.fleet.handle(
+                "GET",
+                "/api/connectors/oauth/google/callback?error=access_denied&state=" + start["state"],
+                {},
+                "Bearer admin",
+                "https://core.blasto.dev",
+            )
+            self.assertEqual(cancelled[0], 302)
+            self.assertEqual(cancelled[1], "/?oauth=connect#settings")
                 self.api("oauth/google/refresh", dict(account_id=account["id"]))
                 self.assertEqual(
                     send.call_args.args[1]["refresh_token"], "refresh-test"

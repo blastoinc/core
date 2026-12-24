@@ -812,7 +812,9 @@ function action(element,fn){
 const ssoPath='/api/auth/sso/', configPath='/api/admin/sso/config'
 const langParam='ui_locales='+document.documentElement.lang
 const ssoStatus=new URLSearchParams(location.search).get('sso')
-if(ssoStatus==='error')showLoginError(t('sso_error'))
+if(ssoStatus==='denied')showLoginError(t('sso_denied'))
+else if(ssoStatus==='login_required')showLoginError(t('sso_login_required'))
+else if(ssoStatus==='error')showLoginError(t('sso_error'))
 if(new URLSearchParams(location.search).get('oauth')==='error')showLoginError(t('oauth_login_failed'))
 if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
   if(!c.sso_broker_enabled)return
@@ -991,6 +993,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button></header>
+<div id="connectError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="connectErrorText"></strong></div>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
 <div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
@@ -1349,6 +1352,10 @@ language.onchange=async()=>{
 }
 const $=id=>document.getElementById(id)
 const project=new URLSearchParams(location.search).get('project')||'default'
+if(new URLSearchParams(location.search).get('oauth')==='connect'){
+  $('connectErrorText').textContent=t('connect_failed')
+  $('connectError').hidden=false
+}
 let page='general', cfg
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 const detailSeparator=document.documentElement.lang==='es'?' · ':' - '

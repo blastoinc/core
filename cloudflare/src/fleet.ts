@@ -509,7 +509,7 @@ export class Fleet {
 
   private pending(flow: string, url: URL, request: Request) {
     const pending = this.get(flow)
-    if (!pending || !url.searchParams.get("code") || pending.expires <= Date.now() ||
+    if (!pending || pending.expires <= Date.now() ||
         pending.state !== cookie(request, flow) || pending.state !== url.searchParams.get("state")) return
     return pending
   }
@@ -554,6 +554,11 @@ export class Fleet {
       const pending = this.pending(flow, url, request)
       if (!pending || (admin && (pending.owner_user_id ?? "owner") !== current)) return fail(403)
       current = pending.owner_user_id ?? "owner"
+      const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
+      if (url.searchParams.get("error") || !url.searchParams.get("code")) {
+        this.put(flow, null)
+        return redirect("/" + project + (project ? "&" : "?") + "oauth=connect#settings", setCookie(flow, "", 0))
+      }
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
       this.put(flow, null)
@@ -564,7 +569,6 @@ export class Fleet {
       vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: grant.access_token }, oauth: grant },
         undefined, true)
       await this.saveConnections(vault)
-      const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
     if (method === "GET" && path === "/api/connections/catalog")
@@ -667,6 +671,7 @@ export class Fleet {
         const pending = this.get(flow)
         if (!pending || cookie(request, flow) !== pending.state || pending.expires < Date.now() ||
             !equal(url.searchParams.get("state") ?? "", pending.state)) return deny(403)
+        if (url.searchParams.get("error") || !url.searchParams.get("code")) return deny(403)
         return continueWithPost()
       }
       const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
@@ -695,6 +700,7 @@ export class Fleet {
           )
             return deny(403)
           this.put(flow, null)
+          if (url.searchParams.get("error") || !url.searchParams.get("code")) return deny(403)
           const result = await fetch("https://github.com/login/oauth/access_token", {
             method: "POST",
             redirect: "manual",

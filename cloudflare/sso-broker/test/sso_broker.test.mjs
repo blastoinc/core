@@ -197,7 +197,10 @@ test("Apple form_post, enterprise discovery, SP metadata and fail-closed ACS",as
   assert.match(await (await get(db,"/saml/alpha.saml-hr/metadata")).text(),/WantAssertionsSigned="true"/)
   const result=await get(db,"/authorize",{...params,idp:"saml-hr"})
   const relay=(await result.text()).match(/name="RelayState" value="([^"]+)"/)[1]
-  assert.equal((await post(db,"/saml/alpha.saml-hr/acs",{RelayState:relay,SAMLResponse:"bad"},{Cookie:cookie(result)})).status,400)
+  const failed=await post(db,"/saml/alpha.saml-hr/acs",{RelayState:relay,SAMLResponse:"bad"},{Cookie:cookie(result)})
+  assert.equal(failed.status,302)
+  assert.equal(location(failed).searchParams.get("error"),"server_error")
+  assert.equal(location(failed).searchParams.get("state"),params.state)
 })
 
 test("a shared browser can reach a sibling app only through its own policy and grant",async()=>{
@@ -269,6 +272,73 @@ test("custom OIDC accepts only signed upstream claims for the configured issuer,
   await assert.rejects(api.finish("oidc-work",{...app,issuer:"https://other.example.org"},flow,"code"))
   token=token.slice(0,token.lastIndexOf(".")+1)+"AA"
   await assert.rejects(api.finish("oidc-work",app,flow,"code"))
+})
+
+test("every upstream provider redirects cancel and completes a bound callback",async t=>{
+  const names=[...api.social,"oidc-work"]
+  const apps=Object.fromEntries(names.map(name=>[name,{client_id:"app",client_secret:"test",
+    issuer:name==="oidc-work"?"https://hr.example.com":undefined}]))
+  const db=new Store(), keysDb=new Store()
+  await api.jwks(keysDb)
+  db.put("client:alpha",{...client,providers:[...names,"saml-hr"],connections:{"saml-hr":{
+    sso_url:"https://hr.example.com/sso",certs:["pin"],entity_id:"work"}}})
+  const envApps={APPS:JSON.stringify(apps)}
+  const go=(path,query={},cookie="")=>api.handle(new Request(api.issuer+path+"?"+new URLSearchParams(query),
+    {headers:{Cookie:cookie}}),envApps,db)
+  t.mock.method(globalThis,"fetch",async url=>{
+    const href=String(url)
+    if (href.includes("/.well-known/openid-configuration")) {
+      const issuer=href.includes("microsoftonline.com")?"https://login.microsoftonline.com/{tenantid}/v2.0":href.split("/.well-known")[0]
+      return Response.json({issuer,authorization_endpoint:href.split("/.well-known")[0]+"/auth",
+        token_endpoint:href.split("/.well-known")[0]+"/token",jwks_uri:href.split("/.well-known")[0]+"/keys"})
+    }
+    if (href.endsWith("/token") || href.includes("access_token") || href.includes("/oauth/token") || href.includes("/oauth2/token"))
+      return Response.json({access_token:"provider",id_token:token})
+    if (href.endsWith("/keys") || href.endsWith("/certs")) return Response.json(await api.jwks(keysDb))
+    if (href.includes("/user/emails") || href.endsWith("/emails"))
+      return Response.json(href.includes("bitbucket")?{values:[{is_primary:true,is_confirmed:true,email:"a@example.org"}]}:
+        [{primary:true,verified:true,email:"a@example.org"}])
+    if (href.includes("tiktok")) return Response.json({data:{user:{open_id:"oid"}}})
+    if (href.includes("instagram")) return Response.json({user_id:"ig"})
+    if (href.includes("/2/users/me")) return Response.json({data:{id:"x"}})
+    if (href.includes("bitbucket.org/2.0/user")) return Response.json({uuid:"bb"})
+    return Response.json({id:"123",email:"a@example.org",verified:true})
+  })
+  let token
+  for (const name of names) {
+    const started=await go("/authorize",{...params,idp:name})
+    assert.equal(started.status,302,name)
+    const state=location(started).searchParams.get("state")
+    const cancelled=await go("/callback/"+name,{error:"access_denied",error_description:"denied",state},cookie(started))
+    assert.equal(cancelled.status,302,name)
+    assert.equal(location(cancelled).origin+location(cancelled).pathname,redirect_uri)
+    assert.equal(location(cancelled).searchParams.get("error"),"access_denied")
+    assert.equal(location(cancelled).searchParams.get("state"),params.state)
+    const again=await go("/authorize",{...params,idp:name,state:params.state+name})
+    const next=location(again).searchParams.get("state")
+    if (name==="apple") continue
+    const flow=[...db.rows.keys()].find(k=>k==="flow:"+next)
+    const nonce=db.get(flow).nonce
+    const issuer=name==="google"?"https://accounts.google.com":
+      name==="microsoft"?"https://login.microsoftonline.com/{tenantid}/v2.0":
+      name==="oidc-work"?"https://hr.example.com":
+      name==="apple"?"https://appleid.apple.com":
+      name==="linkedin"?"https://www.linkedin.com/oauth":
+      name==="gitlab"?"https://gitlab.com":
+      name==="slack"?"https://slack.com":""
+    token=issuer?await api.sign(keysDb,{iss:name==="microsoft"?issuer.replace("{tenantid}","aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"):issuer,
+      aud:"app",nonce,sub:"user",iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+300,
+      tid:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",email:"a@example.org",email_verified:true}):undefined
+    const ok=await go("/callback/"+name,{code:"upstream",state:next},cookie(again))
+    assert.equal(ok.status,302,name+" "+(await ok.clone().text()))
+    assert.ok(location(ok).searchParams.get("code"),name)
+  }
+  const samlStart=await go("/authorize",{...params,idp:"saml-hr"})
+  const relay=(await samlStart.text()).match(/name="RelayState" value="([^"]+)"/)[1]
+  const denied=await api.handle(new Request(api.issuer+"/saml/alpha.saml-hr/acs",{method:"POST",
+    headers:{Cookie:cookie(samlStart)},body:new URLSearchParams({RelayState:relay})}),envApps,db)
+  assert.equal(denied.status,302)
+  assert.equal(location(denied).searchParams.get("error"),"access_denied")
 })
 
 test("optional Turnstile protects the broker email form",async t=>{

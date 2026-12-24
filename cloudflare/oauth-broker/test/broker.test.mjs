@@ -11,6 +11,7 @@ const { default: broker } = await import(
 )
 const catalog = JSON.parse(readFileSync(new URL("../../../blasto_node/catalog.json", import.meta.url)))
 const env = { BROKER_STATE_SECRET: "test-state", GOOGLE_CLIENT_ID: "client" }
+for (const item of catalog.filter((p) => p.oauth)) env[item.provider.toUpperCase() + "_CLIENT_ID"] = "client"
 const run = (path, config = env) => broker.fetch(new Request("https://oauth.blasto.dev/" + path), config)
 const start = (return_url) =>
   run(
@@ -44,11 +45,36 @@ test("catalog drives discovery and broker redirects", async () => {
   const result = new URL((await run(path)).headers.get("location"))
   assert.equal(result.searchParams.get("state"), "original")
   assert.equal(result.searchParams.get("code"), "returned")
+  const cancelled = new URL((await run("callback/google?error=access_denied&state=" + state)).headers.get("location"))
+  assert.equal(cancelled.searchParams.get("state"), "original")
+  assert.equal(cancelled.searchParams.get("error"), "access_denied")
+  assert.equal(cancelled.searchParams.get("code"), null)
   const now = Date.now
   try {
     Date.now = () => now() + 601000
     assert.equal((await run(path)).status, 400)
   } finally {
     Date.now = now
+  }
+})
+test("every catalog provider returns cancel to the signed Core callback", async () => {
+  for (const item of catalog.filter((p) => p.oauth)) {
+    const started = await run(
+      "start/" + item.provider + "?" + new URLSearchParams({
+        return_url: "https://core.blasto.dev/api/connections/oauth/" + item.provider + "/callback",
+        client_state: "original",
+        code_challenge: "a".repeat(43),
+        code_challenge_method: "S256",
+      }),
+    )
+    assert.equal(started.status, 302, item.provider)
+    const state = new URL(started.headers.get("location")).searchParams.get("state")
+    const cancelled = await run("callback/" + item.provider + "?error=access_denied&state=" + state)
+    assert.equal(cancelled.status, 302, item.provider)
+    const dest = new URL(cancelled.headers.get("location"))
+    assert.equal(dest.searchParams.get("error"), "access_denied")
+    assert.equal(dest.searchParams.get("state"), "original")
+    const ok = await run("callback/" + item.provider + "?code=returned&state=" + state)
+    assert.equal(new URL(ok.headers.get("location")).searchParams.get("code"), "returned")
   }
 })

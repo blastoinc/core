@@ -26,6 +26,9 @@ const json = (data: Data, status=200) => Response.json(data,{ status, headers })
 const redirect = (Location: string, cookie?: string) => new Response(null,{ status:302,
   headers:{ ...headers, Location, ...(cookie && { "Set-Cookie":cookie }) } })
 const q_login = (input: Data) => typeof input.login_hint === "string" && !!input.login_hint
+const oauthErrors = new Set(["access_denied","consent_required","login_required","interaction_required",
+  "temporarily_unavailable","server_error","invalid_request"])
+const safeError = (value: unknown) => typeof value === "string" && oauthErrors.has(value) ? value : "access_denied"
 function params(p: URLSearchParams): Data {
   const obj = Object.fromEntries(p)
   for (const key of Object.keys(obj)) check(p.getAll(key).length === 1)
@@ -77,6 +80,9 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
     page('<form method="post" action="'+saml.escape(target)+'"><input type="hidden" name="SAMLRequest" value="'+
       btoa(String.fromCharCode(...bytes(xml)))+'"><input type="hidden" name="RelayState" value="'+state+
       '"><button>'+t.continue+'</button></form>',200,cookie)
+  let recover: Data | undefined
+  const target = (q: Data, result: Record<string,string>) => q.redirect_uri+"?"+
+    new URLSearchParams({ state:q.state, ...result }).toString()
   try {
     check(url.origin === issuer && (post || r.method === "GET"))
     if (!post && path === "/.well-known/openid-configuration") return json(discovery)
@@ -129,8 +135,6 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       if (slo) return samlForm(slo.url,saml.request(slo.base,slo.url,random(),slo),random(),clear)
       return page(t.done,200,clear)
     }
-    const target = (q: Data, result: Record<string,string>) => q.redirect_uri+"?"+
-      new URLSearchParams({ state:q.state, ...result }).toString()
     if (path === "/authorize") {
       if (post) check(r.headers.get("Origin") === issuer)
       if (post && q_login(input)) {
@@ -187,6 +191,11 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       const { q,name } = flow, c = db.get("client:"+q.client_id)
       check(c && c.revision === flow.revision)
       authorize(c,q)
+      recover = q
+      if (input.error || !(sp ? input.SAMLResponse : input.code)) {
+        audit(db,"denied",c.client_id,name)
+        return redirect(target(q,{ error:safeError(input.error) }))
+      }
       const app = providers.appFor(env,c,name)
       const { user,slo } = sp ? await saml.consume(env,saml.sp(c,name),app,flow,input.SAMLResponse) :
         { user:await providers.finish(name,app,flow,input.code), slo:undefined }
@@ -199,6 +208,9 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
     return json({ error:"invalid_request" },404)
   } catch {
     audit(db,"denied")
+    if (recover?.redirect_uri && recover.state) {
+      try { return redirect(target(recover,{ error:"server_error" })) } catch { /* Fall through to the local error page. */ }
+    }
     return /^\/(authorize|saml|callback|logout)/.test(path) ? page(t.error,400) :
       json({ error:path === "/token" ? "invalid_grant" : "invalid_request" },400)
   }

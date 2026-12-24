@@ -345,7 +345,9 @@ async function authorize(c: Context, request: Request, data: Data) {
   const form = (body: string, button: Text) => `<form method="post" action="/authorize">${hidden(params)}${body}
 <button>${text(button)}</button></form>`
   const again = "/authorize?" + new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([key]) => key !== "prompt")))
-  const signIn = (error = false, alert = "", status = error ? 401 : 200) => {
+  const ssoAlert = data.sso === "denied" ? t("sso_denied", lang) : data.sso === "login_required" ? t("sso_login_required", lang) :
+    data.sso === "error" ? t("sso_error", lang) : ""
+  const signIn = (error = false, alert = ssoAlert, status = error ? 401 : 200) => {
     const sso = fleet.get("sso"), enabled = !!sso?.sso_broker_enabled
     return page(lang, "sign_in", `<p>${text("idp_continue", { app: client.name || client.app })}</p>` +
       (alert || error ? banner(alert ? escape(alert) : text("check_your_credentials_or_sign")) : "") +

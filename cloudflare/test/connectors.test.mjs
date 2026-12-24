@@ -54,6 +54,12 @@ for (const mode of ["broker", "direct"])
     const { account } = await api("oauth/google/callback", { code: "code", state })
     assert.match(calls[0][1], /code_verifier=/)
     await api("oauth/google/callback", { code: "code", state }, 400)
+    const again = await api("oauth/google/start", {})
+    const cancelled = await mf.dispatchFetch("https://core.blasto.dev/api/connectors/oauth/google/callback?error=access_denied&state=" + again.state, {
+      headers: { Authorization: "Bearer admin" },
+    })
+    assert.equal(cancelled.status, 302)
+    assert.equal(cancelled.headers.get("location"), "/?oauth=connect#settings")
     const account_id = account.id
     await api("accounts/" + account_id + "/test", {})
     await api("oauth/google/refresh", { account_id })
