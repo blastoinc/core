@@ -1,6 +1,7 @@
 """Signed Blasto entitlements and online payment checks."""
 import base64
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -15,6 +16,9 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+CLOCK_SKEW_SECONDS = 300
 
 
 def _state(mode, status, valid=False, **fields):
@@ -66,7 +70,8 @@ def _manifest(signed, public, tenant, now, denied=False):
     if expiry is not None:
         limit = min(limit, _timestamp(expiry))
     valid = (not denied and claims.get("access") == "active" and
-             claims.get("state") in ("active", "grace") and _timestamp(claims["issuedAt"]) <= now < limit)
+             claims.get("state") in ("active", "grace") and
+             _timestamp(claims["issuedAt"]) <= now + CLOCK_SKEW_SECONDS and now < limit)
     status = ("active" if now < due else "grace") if valid else "suspended_unpaid"
     state = _state("online", status, valid, expires_at=expiry)
     for field in ("plan", "is_comped", "is_trial", "trial_days_remaining", "entitlements", "renewUrl"):
@@ -91,11 +96,13 @@ def _post(url, action, body):
         if exc.code == 402 and action == "checkin":
             try:
                 return {"ok": False, "signed": json.loads(exc.read()).get("signed")}
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 return {"valid": False}
-        if exc.code < 500:
-            return {"valid": False}
-        raise
+        if 300 <= exc.code < 400 or exc.code in (408, 429) or exc.code >= 500:
+            raise
+        return {"valid": False}
+    except http.client.HTTPException as exc:
+        raise OSError() from exc
 
 
 class LicenseManager:
@@ -130,6 +137,8 @@ class LicenseManager:
     def status(self, *, periodic=False):
         with self.lock:
             state = self._check(periodic=periodic)
+            if state["status"] == "unavailable":
+                return dict(state, code="LICENSE_UNAVAILABLE")
             return state if state["valid"] else suspended(state)
 
     def activate(self, key):
@@ -170,7 +179,7 @@ class LicenseManager:
                 return invalid
             checked = saved.get("checked", 0)
             until = checked + int(hours) * 3600
-            cached = not candidate and checked <= now < until and saved.get("signed")
+            cached = not candidate and checked <= now + CLOCK_SKEW_SECONDS and now < until and saved.get("signed")
             mode = "online"
             data = None
             if not (cached and periodic and now - checked < 60):
@@ -181,9 +190,10 @@ class LicenseManager:
                     data = _post(url, "checkin", body) or {}
                 except OSError:
                     mode = "grace"
+                    invalid = _state("online", "unavailable")
             now = time.time()
             if data is None:
-                if not cached or not checked <= now < until:
+                if not cached or checked > now + CLOCK_SKEW_SECONDS or now >= until:
                     return invalid
                 state, limit = _manifest(saved["signed"], public, tenant, now)
                 if not state["valid"]:
@@ -202,6 +212,7 @@ class LicenseManager:
             return dict(state, grace_until=deadline)
         except (InvalidSignature, UnsupportedAlgorithm, KeyError, ValueError, AttributeError,
                 TypeError, OverflowError, OSError):
-            if saved.get("checked") and (not candidate or candidate == (saved.get("activated") or configured)):
+            if (invalid["status"] != "unavailable" and "checked" in saved and
+                    (not candidate or candidate == (saved.get("activated") or configured))):
                 self._save(dict(scope=scope, activated=saved.get("activated")))
             return invalid

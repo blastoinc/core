@@ -52,3 +52,69 @@ globalThis.fetch = (input, init) => {
   return url === "https://license.test/api/v1/licenses/checkin"
     ? Promise.resolve(Response.json(active)) : nativeFetch(input, init)
 }
+
+// This fixture is also imported by other suites. Register tests only when run directly.
+if (process.argv[1] === import.meta.filename) {
+  const { default: test } = await import("node:test")
+  const { default: assert } = await import("node:assert/strict")
+  const { buildSync } = await import("esbuild")
+  const { alias } = await import("./fixtures/sql.mjs")
+  const bundle = buildSync({ entryPoints: ["src/licensing.ts"], alias, bundle: true, format: "esm", write: false })
+  const { Licensing } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))
+
+  test("issued and cached times allow at most five minutes of skew", async t => {
+    let now = Date.UTC(2026, 0, 1)
+    t.mock.method(Date, "now", () => now)
+    let token
+    const ADMIN = { fetch: async () => Response.json({ signed: token }) }
+    const licensing = new Licensing({ ...licenseEnv, ADMIN }, licenseStorage())
+    const status = async () => (await licensing.handle("GET", "/api/license/status", {})).json()
+    for (const offset of [1, 60_000, 300_000, 300_001]) {
+      token = signed({ issuedAt: new Date(now + offset).toISOString() })
+      assert.equal((await status()).valid, offset <= 300_000)
+    }
+    const deadline = new Date(now).toISOString()
+    for (const claims of [{ expires_at: deadline }, { nextCheckInAt: deadline, offlineGraceHours: 0 }]) {
+      token = signed(claims)
+      assert.equal((await status()).valid, false)
+    }
+    token = signed()
+    assert.equal((await status()).valid, true)
+    ADMIN.fetch = async () => { throw new Error("timeout") }
+    now -= 300_000
+    assert.equal((await status()).mode, "grace")
+    now--
+    assert.equal((await status()).code, "LICENSE_UNAVAILABLE")
+  })
+
+  test("Admin binding preserves signed approval during outages and clears it on 402", async t => {
+    let now = Date.UTC(2026, 0, 1)
+    t.mock.method(Date, "now", () => now)
+    let status = 200
+    const ADMIN = { fetch: t.mock.fn(async () => Response.json(active, { status })) }
+    const storage = licenseStorage()
+    const licensing = new Licensing({ ...licenseEnv, ADMIN }, storage)
+    assert.equal(await licensing.gate(), undefined)
+    const [url, init] = ADMIN.fetch.mock.calls[0].arguments
+    assert.equal(url, "https://license.test/api/v1/licenses/checkin")
+    assert.equal(init.redirect, "manual")
+    assert.deepEqual(JSON.parse(init.body), { license_key: key })
+    const saved = await storage.get("blasto-license")
+    now += 60_000
+    for (status of [302, 408, 429, 503]) {
+      const result = await licensing.periodicStatus()
+      assert.equal(result.valid, true)
+      assert.equal(result.mode, "grace")
+      assert.deepEqual(await storage.get("blasto-license"), saved)
+    }
+    status = 402
+    const denied = await licensing.gate()
+    assert.equal(denied.status, 402)
+    assert.equal((await denied.json()).code, "LICENSE_SUSPENDED")
+    assert.equal((await storage.get("blasto-license")).signed, undefined)
+    status = 503
+    const unavailable = await licensing.gate()
+    assert.equal(unavailable.status, 503)
+    assert.equal((await unavailable.json()).code, "LICENSE_UNAVAILABLE")
+  })
+}

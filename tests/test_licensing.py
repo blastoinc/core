@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -65,6 +66,37 @@ class LicenseTests(unittest.TestCase):
         self.assertEqual((self.root / "license.json").stat().st_mode & 0o777, 0o600)
         self.assertNotIn("BLASTO_LICENSE_KEY", execution_env(os.environ))
 
+    @patch("blasto_node.licensing.time.time", return_value=0)
+    @patch("blasto_node.licensing._post")
+    def test_clock_skew(self, post, clock):
+        for stamp, valid in [("00:00.001", True), ("01:00", True), ("05:00", True), ("05:00.001", False)]:
+            with self.subTest(stamp=stamp):
+                post.return_value = {"signed": signed(issuedAt=f"1970-01-01T00:{stamp}Z")}
+                self.assertEqual(self.manager.status()["valid"], valid)
+        clock.return_value = 301
+        post.return_value = {"signed": signed()}
+        self.assertTrue(self.manager.status()["valid"])
+        post.side_effect = TimeoutError()
+        clock.return_value = 1
+        self.assertTrue(self.manager.status()["valid"])
+        clock.return_value = 0
+        self.assertEqual(self.manager.status()["code"], "LICENSE_UNAVAILABLE")
+
+    @patch("urllib.request.build_opener")
+    def test_transient_checkin_preserves_cache(self, opener):
+        request = opener.return_value.open
+        request.return_value.__enter__.return_value.read.return_value = json.dumps({"signed": signed()}).encode()
+        self.assertTrue(self.manager.status()["valid"])
+        saved = self.manager.path.read_bytes()
+        for code in (302, 408, 429, 503):
+            with self.subTest(code=code):
+                request.side_effect = HTTPError("https://admin.test", code, "offline", {}, None)
+                result = LicenseManager(self.root).status()
+                self.assertTrue(result["valid"])
+                self.assertEqual(result["mode"], "grace")
+                self.assertEqual(self.manager.path.read_bytes(), saved)
+                self.assertEqual(LicenseManager().status()["code"], "LICENSE_UNAVAILABLE")
+
     @patch("blasto_node.licensing._post")
     def test_grace_and_revocation(self, post):
         with patch("blasto_node.licensing.time.time", return_value=1000) as clock:
@@ -100,9 +132,29 @@ class LicenseTests(unittest.TestCase):
         body = json.dumps({"ok": False, "code": "LICENSE_SUSPENDED",
                            "signed": signed(access="suspended_unpaid", state="suspended_unpaid")})
         request.side_effect = HTTPError(url, 402, "blocked", {}, io.BytesIO(body.encode()))
-        self.assertEqual(self.manager.status()["renewUrl"], "https://admin.test/pay")
+        denied = self.manager.status()
+        self.assertEqual(denied["renewUrl"], "https://admin.test/pay")
+        self.assertEqual(denied["code"], "LICENSE_SUSPENDED")
+        self.assertNotIn("signed", LicenseManager(self.root).cache)
         request.side_effect = TimeoutError()
         self.assertFalse(self.manager.status()["valid"])
+
+    @patch("blasto_node.licensing._post")
+    def test_registration_distinguishes_denial_from_outage(self, post):
+        os.environ["BLASTO_CORE_SAFETY_REQUIRED"] = "false"
+        with patch("blasto_node.ui.ThreadingHTTPServer") as factory:
+            server(SimpleNamespace(state=SimpleNamespace(root=self.root), license=self.manager))
+            handler = factory.call_args.args[1]
+        post.side_effect = [{"ok": False, "signed": signed()}, TimeoutError()]
+        for status, code in [(402, "LICENSE_SUSPENDED"), (503, "LICENSE_UNAVAILABLE")]:
+            sock = Mock()
+            sock.makefile.return_value = io.BytesIO(
+                b"POST /api/nodes/register HTTP/1.0\r\nHost: example.test\r\nContent-Type: application/json\r\n"
+                b"Content-Length: 2\r\n\r\n{}")
+            handler(sock, ("127.0.0.1", 12), Mock())
+            headers, body = b"".join(call.args[0] for call in sock.sendall.call_args_list).split(b"\r\n\r\n", 1)
+            self.assertIn(f" {status} ".encode(), headers)
+            self.assertEqual(json.loads(body)["code"], code)
 
     def test_installer(self):
         root = Path(__file__).resolve().parents[1]

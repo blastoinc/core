@@ -186,7 +186,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def send(self, body, mime="application/json", code=200, cookie="", headers=None):
             if (code >= 400 and code != 402
                     and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/"))
-                    and body.get("code") != "safety_attestation_required"):
+                    and body.get("code") not in ("safety_attestation_required", "LICENSE_UNAVAILABLE")):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -258,7 +258,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
                 state = license_request("CHECK", path, {})
                 if not state["valid"]:
-                    self.send(state, code=402)
+                    self.send(state, code=503 if state.get("status") == "unavailable" else 402)
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -330,7 +330,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                                               auth.mfa_header(self.headers), uid)
                     state = license_request("CHECK", path, {})
                     if not state["valid"]:
-                        self.send(dict(code="LICENSE_SUSPENDED", renewUrl=state.get("renewUrl")), code=402)
+                        self.send(dict(code=state["code"], renewUrl=state.get("renewUrl")),
+                                  code=503 if state["status"] == "unavailable" else 402)
                     else:
                         self.send(switcher(state, users_of(fleet.peek()).get(current), os.environ,
                                           self.headers.get("Host", "")))
