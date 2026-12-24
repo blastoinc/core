@@ -1,12 +1,14 @@
 import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
+import { clientIp, guard, type TurnstileEnv } from "./turnstile"
+import { resolveLanguage } from "./languages"
 import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
 export { ForemanState }
 
-export interface Env extends MailEnv, SignupEnv, SafetyEnv {
+export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
   LICENSE_TENANT_ID?: string
@@ -73,8 +75,21 @@ export default {
   async fetch(request: Request, env: Env) {
     const failure = await safetyFailure(request, env)
     if (failure) return failure
-    if (["POST", "OPTIONS"].includes(request.method) && ["/api/v1/waitlist", "/api/waitlist"].includes(new URL(request.url).pathname))
+    if (["POST", "OPTIONS"].includes(request.method) && ["/api/v1/waitlist", "/api/waitlist"].includes(new URL(request.url).pathname)) {
+      if (request.method === "POST") {
+        const url = new URL(request.url), data = await request.clone().json<Record<string, unknown>>().catch(() => null)
+        const lang = resolveLanguage(typeof data?.language === "string" ? data.language : null, request.headers.get("Accept-Language"))
+        const blocked = await guard(url.pathname, data, env, clientIp(request), url.hostname, lang, "waitlist")
+        if (blocked) {
+          const headers = new Headers(blocked.headers)
+          headers.set("Access-Control-Allow-Origin", "*")
+          headers.set("Access-Control-Allow-Methods", "POST, OPTIONS")
+          headers.set("Access-Control-Allow-Headers", "Content-Type")
+          return new Response(blocked.body, { status: blocked.status, headers })
+        }
+      }
       return waitlist(request, env)
+    }
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)

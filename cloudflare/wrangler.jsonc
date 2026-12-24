@@ -6,6 +6,9 @@
   "compatibility_date": "2026-01-01",
   // The Hyperdrive drivers need Node APIs. Keep this flag when you maintain your own copy of this file.
   "compatibility_flags": ["nodejs_compat"],
+  // Optional Turnstile bot protection. Leave unset to disable. Set both keys together.
+  // Store TURNSTILE_SECRET_KEY with wrangler secret put. Partial config fails closed.
+  // "vars": {"TURNSTILE_SITE_KEY": "YOUR_TURNSTILE_SITE_KEY"},
   // Optional: run npx wrangler email sending enable blasto.dev and verify DNS before uncommenting.
   // "send_email": [{ "name": "EMAIL" }],
   "observability": {"enabled": true},

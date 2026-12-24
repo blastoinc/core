@@ -11,6 +11,7 @@ import type { Env } from "./index"
 import type { Language } from "./languages"
 import { APP_ID, OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
 import { passwordAllowed } from "./sso"
+import { clientIp, guard, idpCsp, mode, widget, type TurnstileEnv } from "./turnstile"
 import { decode, digest, jwt, random } from "../sso-broker/src/keys"
 
 type Data = Record<string, any>
@@ -292,13 +293,13 @@ h1{margin:.25em 0}label{display:block;margin:.8em 0}
 input,button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
 button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}a{color:LinkText}`
 
-function page(lang: Language, title: Text, body: string, status = 200, cookies: string[] = []) {
+function page(lang: Language, title: Text, body: string, status = 200, cookies: string[] = [], env: TurnstileEnv = {}) {
   const text = (key: Text) => escape(t(key, lang))
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     // No form-action: browsers apply it to the redirect back to the app as well.
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    "Content-Security-Policy": idpCsp(env),
   })
   for (const value of cookies) headers.append("Set-Cookie", value)
   return new Response(`<!doctype html><html lang="${lang}" dir="ltr"><meta charset="utf-8">
@@ -328,7 +329,7 @@ async function authorize(c: Context, request: Request, data: Data) {
   const client = Object.hasOwn(all, data.client_id) ? all[data.client_id] : null, uri = data.redirect_uri
   // Never redirect to an address that the client did not register.
   if (!client || !registered(client.redirect_uris, uri) || !data.state)
-    return page(lang, "idp_invalid", `<p>${text("idp_invalid_body")}</p>`, 400)
+    return page(lang, "idp_invalid", `<p>${text("idp_invalid_body")}</p>`, 400, [], c.env)
   const answer = (params: Record<string, string>) => redirect(uri, { ...params, state: data.state }, cookies)
   const prompts = (data.prompt ?? "").split(" "), silent = prompts.includes("none")
   if (data.response_type !== "code") return answer({ error: "unsupported_response_type" })
@@ -345,12 +346,14 @@ async function authorize(c: Context, request: Request, data: Data) {
       (error ? `<p role="alert">${text("check_your_credentials_or_sign")}</p>` : "") +
       (enabled ? `<p><a href="/api/auth/sso/start?${escape(new URLSearchParams({ next: again }).toString())}">${text("sso_sign")}</a></p>` : "") +
       (enabled && sso.sso_only ? "" : form(`<label>${text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
-<label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>`, "sign_in")),
-      error ? 401 : 200)
+<label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>${widget(c.env, "authorize")}`, "sign_in")),
+      error ? 401 : 200, [], c.env)
   }
 
   let { session } = c, { verified } = c
   if (post && data.username !== undefined) {
+    const blocked = await guard("/authorize", data, c.env, clientIp(request), new URL(c.origin).hostname, lang, "core", true)
+    if (blocked) return page(lang, "sign_in", `<p role="alert">${escape(t(blocked.status === 503 ? "turnstile_misconfigured" : blocked.status === 429 ? "too_many_attempts" : "turnstile_failed", lang))}</p>`, blocked.status, [], c.env)
     const user = await passwordAllowed(fleet.get("sso"), data) ? await authenticate(fleet, data.username, data.password) : null
     if (!user) return signIn(true)
     const started = await startSession(fleet, user.id, ["pwd"], session)
@@ -373,7 +376,7 @@ async function authorize(c: Context, request: Request, data: Data) {
   if (denied)
     return page(lang, "idp_denied", `<p>${text("idp_denied_body", { user: user.username || user.email!, app: client.name || client.app })}</p>
 <p><a href="/">${text("idp_back")}</a></p><form method="post" action="/logout">
-${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_out")}</button></form>`, 403, cookies)
+${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_out")}</button></form>`, 403, cookies, c.env)
 
   let status = access.status(user, verified), wrong = false
   if (!status.permitted && post && data.mfa_code) {
@@ -393,7 +396,7 @@ ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_ou
     const totp = status.enrolled && user.mfa.some((method) => method.type === "totp" && status.accepted_methods.includes("totp"))
     return page(lang, "idp_mfa", (wrong ? `<p role="alert">${text("idp_mfa_wrong")}</p>` : "") + (totp
       ? form(`<label>${text("idp_mfa_code")}<input name="mfa_code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>`, "sign_in")
-      : `<p>${text("idp_mfa_body")}</p><p><a href="/">${text("idp_back")}</a></p>`), wrong ? 401 : 403, cookies)
+      : `<p>${text("idp_mfa_body")}</p><p><a href="/">${text("idp_back")}</a></p>`), wrong ? 401 : 403, cookies, c.env)
   }
 
   const code = random(), key = await digest(code)
@@ -429,6 +432,10 @@ async function token(c: Context, request: Request, data: Data) {
     return issued ? json(issued) : fail("invalid_grant")
   }
   if (data.grant_type !== "password") return fail("unsupported_grant_type")
+  if (mode(c.env) !== "disabled") {
+    const blocked = await guard("/token", data, c.env, clientIp(request), new URL(c.origin).hostname, c.lang, "core", true)
+    if (blocked) return blocked
+  }
   if (client.public || !calling.proven) return fail("unauthorized_client")
   if (data.surface && !SURFACES.includes(data.surface)) return fail("invalid_request")
   const user = await passwordAllowed(fleet.get("sso"), {})

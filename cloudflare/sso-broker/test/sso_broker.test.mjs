@@ -264,3 +264,28 @@ test("custom OIDC accepts only signed upstream claims for the configured issuer,
   token=token.slice(0,token.lastIndexOf(".")+1)+"AA"
   await assert.rejects(api.finish("oidc-work",app,flow,"code"))
 })
+
+test("optional Turnstile protects the broker email form",async t=>{
+  const db=new Store()
+  db.put("client:alpha",{ ...client, provider_domains:{ github:["example.org"] } })
+  const open={ ...env, TURNSTILE_SITE_KEY:"site-key", TURNSTILE_SECRET_KEY:"secret-key" }
+  const page=await (await api.handle(new Request(api.issuer+"/authorize?"+new URLSearchParams(params)),open,db)).text()
+  assert.match(page,/cf-turnstile/)
+  assert.match(page,/data-action="sso"/)
+  const post=(body,status,bindings=open)=>{
+    return api.handle(new Request(api.issuer+"/authorize",{ method:"POST", body:new URLSearchParams(body),
+      headers:{ Origin:api.issuer, "Content-Type":"application/x-www-form-urlencoded" } }),bindings,db)
+      .then(async response=>{ assert.equal(response.status,status); return response })
+  }
+  await post({ ...params, login_hint:"me@example.org" },400)
+  t.mock.method(globalThis,"fetch",async url=>{
+    assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify")
+    return Response.json({ success:true, hostname:"auth.blasto.dev", action:"sso" })
+  })
+  const started=await post({ ...params, login_hint:"me@example.org", "cf-turnstile-response":"ok" },302)
+  assert.equal(new URL(started.headers.get("Location")).origin,"https://github.com")
+  await api.handle(new Request(api.issuer+"/authorize",{ method:"POST", body:new URLSearchParams({ ...params, login_hint:"me@example.org" }),
+    headers:{ Origin:api.issuer } }),{ ...env, TURNSTILE_SITE_KEY:"site-key" },db).then(response=>assert.equal(response.status,503))
+  const disabled=await (await api.handle(new Request(api.issuer+"/authorize?"+new URLSearchParams(params)),env,db)).text()
+  assert.doesNotMatch(disabled,/cf-turnstile/)
+})

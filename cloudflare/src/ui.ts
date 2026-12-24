@@ -1994,7 +1994,7 @@ setInterval(refresh,5000)
 </script></html>
 `
 
-export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__"><meta charset="utf-8">
+export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-turnstile="__TURNSTILE__"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>[[blasto_core]]</title>
 <style>
 :root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
@@ -2002,7 +2002,7 @@ h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
 label,output,code{display:block;margin:.8em 0}input:not([type=checkbox]),button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
 button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}button:disabled{opacity:.5}
 section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
-[hidden]{display:none!important}
+[hidden]{display:none!important}.cf-turnstile:empty{display:none}
 </style><body>
 <strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1><p role="status" id="message"></p>
@@ -2027,6 +2027,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <div id="access" hidden><label>[[team_domain]]<input id="domain" placeholder="[[team_cloudflareaccess_com]]"></label>
 <label>[[aud_tag]]<input id="aud"></label><label>[[allowed_email]]<input type="email" id="email"></label></div></section>
 </div>
+<div class="cf-turnstile" data-action="login"></div>
 <button id="submit"></button></form>
 <details hidden id="waitlist"><summary>[[signup_toggle]]</summary>
 <form id="waitForm">
@@ -2034,6 +2035,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[email]]<input name="email" type="email" autocomplete="email" required></label>
 <label>[[signup_company]]<input name="company" autocomplete="organization"></label>
 <label>[[signup_use]]<input name="use_case"></label>
+<div class="cf-turnstile" data-action="waitlist"></div>
 <button>[[signup_send]]</button></form>
 <p role="status" id="waitStatus"></p>
 <a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
@@ -2043,7 +2045,8 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <button id="confirmEmail">[[verify_email]]</button>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button id="resetPassword">[[reset_password]]</button></details>
+<button id="resetPassword">[[reset_password]]</button>
+<div class="cf-turnstile" data-action="recovery"></div></details>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
@@ -2119,17 +2122,45 @@ function options(){
   return {github:$('gh').checked?{id:$('client').value,secret:$('secret').value,user:$('user').value}:null,
     access:$('cf').checked?{domain:$('domain').value,aud:$('aud').value,email:$('email').value}:null}
 }
+const turnstileSite=document.documentElement.dataset.turnstile
+function turnstileToken(root){
+  return turnstileSite?(root.querySelector('[name="cf-turnstile-response"]')||{}).value||'':''
+}
+function resetTurnstile(root){
+  if(!turnstileSite||!window.turnstile)return
+  const node=root.querySelector('.cf-turnstile')
+  if(node)try{turnstile.reset(node)}catch{}
+}
+function withTurnstile(root,data){
+  return turnstileSite?{...data,'cf-turnstile-response':turnstileToken(root)}:data
+}
+if(turnstileSite){
+  if(setup)$('account').querySelector('.cf-turnstile').dataset.action='setup'
+  const script=document.createElement('script')
+  script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+  script.async=true
+  script.onload=()=>{
+    for(const node of document.querySelectorAll('.cf-turnstile'))
+      turnstile.render(node,{sitekey:turnstileSite,action:node.dataset.action})
+  }
+  document.head.append(script)
+}
 async function request(path,data){
   $('message').textContent=''
   const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
-  if(!res.ok&&(path==='/auth/setup'||path==='/api/v1/waitlist')){
+  if(!res.ok){
     const result=await res.clone().json().catch(()=>({}))
-    if(path==='/api/v1/waitlist')throw Error(t(res.status===400?'signup_fields':'signup_unavailable'))
-    if(result.error==='INVITE_REQUIRED')throw Error(t('signup_required'))
-    if(result.error?.startsWith('INVITE_'))throw Error(t('signup_invalid'))
-    if(res.status>=500)throw Error(t('signup_unavailable'))
+    if(result.code==='TURNSTILE_FAILED')throw Error(t('turnstile_failed'))
+    if(result.code==='TURNSTILE_MISCONFIGURED')throw Error(t('turnstile_misconfigured'))
+    if(res.status===429)throw Error(t('too_many_attempts'))
+    if(path==='/auth/setup'||path==='/api/v1/waitlist'){
+      if(path==='/api/v1/waitlist')throw Error(t(res.status===400?'signup_fields':'signup_unavailable'))
+      if(result.error==='INVITE_REQUIRED')throw Error(t('signup_required'))
+      if(result.error?.startsWith('INVITE_'))throw Error(t('signup_invalid'))
+      if(res.status>=500)throw Error(t('signup_unavailable'))
+    }
+    if(res.status===403&&result.mfa)throw Error(t('verify_with_two_factor_authentication_on'))
   }
-  if(res.status===403&&(await res.json().catch(()=>({}))).mfa)throw Error(t('verify_with_two_factor_authentication_on'))
   if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
 }
@@ -2138,7 +2169,7 @@ function action(element,fn){
     e.preventDefault()
     const button=e.submitter||element
     button.disabled=true
-    try{await fn()}catch(err){$('message').textContent=err.message}
+    try{await fn()}catch(err){$('message').textContent=err.message;resetTurnstile(element.tagName==='FORM'?element:element.closest('details')||document)}
     finally{button.disabled=false}
   }
 }
@@ -2206,26 +2237,26 @@ action($('waitForm'),async()=>{
   const form=$('waitForm'), status=$('waitStatus')
   status.textContent=''
   try{
-    await request('/api/v1/waitlist',{...Object.fromEntries(new FormData(form)),language:document.documentElement.lang,source:'core'})
+    await request('/api/v1/waitlist',withTurnstile(form,{...Object.fromEntries(new FormData(form)),language:document.documentElement.lang,source:'core'}))
     form.reset()
     status.textContent=t('signup_sent')
-  }catch(err){status.textContent=err instanceof TypeError?t('signup_unavailable'):err.message}
+  }catch(err){status.textContent=err instanceof TypeError?t('signup_unavailable'):err.message;resetTurnstile(form)}
 })
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 $('recovery').hidden=setup
 for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
   action($(id),async()=>{
-    await request('/api/auth/'+path,{email:$('recoveryEmail').value})
+    await request('/api/auth/'+path,withTurnstile($('recovery'),{email:$('recoveryEmail').value}))
     $('message').textContent=t('if_eligible_check_your_email_for')
   })
 }
 action($('confirmEmail'),async()=>{
-  await request('/api/auth/verify-email/confirm',{token:$('code').value.trim()})
+  await request('/api/auth/verify-email/confirm',withTurnstile($('recovery'),{token:$('code').value.trim()}))
   $('message').textContent=t('email_verified')
   $('code').value=''
 })
 action($('resetPassword'),async()=>{
-  await request('/api/auth/reset-password',{token:$('code').value.trim(),password:$('replacement').value})
+  await request('/api/auth/reset-password',withTurnstile($('recovery'),{token:$('code').value.trim(),password:$('replacement').value}))
   location.replace('/')
 })
 action($('account'),async()=>{
@@ -2233,7 +2264,7 @@ action($('account'),async()=>{
   if($('recoveryKey').value)data.break_glass=$('recoveryKey').value
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
   if(setup)Object.assign(data,options(),{invite_code:$('inviteCode').value,setup_token:$('setupToken').value,email:$('ownerEmail').value})
-  await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',data)
+  await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',settings?data:withTurnstile($('account'),data))
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })
 function tokenStatus(active){

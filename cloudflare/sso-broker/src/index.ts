@@ -9,8 +9,9 @@ import * as sessions from "./sessions"
 import * as providers from "./providers/index"
 import * as saml from "./providers/saml"
 import { en, es, language } from "./i18n"
+import { csp, verifyTurnstile, widget, type TurnstileEnv } from "./turnstile"
 
-type Env = providers.Env & { BROKER: DurableObjectNamespace }
+type Env = providers.Env & TurnstileEnv & { BROKER: DurableObjectNamespace }
 const discovery = {
   issuer, authorization_endpoint:issuer+"/authorize", token_endpoint:issuer+"/token",
   jwks_uri:issuer+"/.well-known/jwks.json", userinfo_endpoint:issuer+"/userinfo",
@@ -24,6 +25,7 @@ const headers = { "Cache-Control":"no-store", "Referrer-Policy":"no-referrer", "
 const json = (data: Data, status=200) => Response.json(data,{ status, headers })
 const redirect = (Location: string, cookie?: string) => new Response(null,{ status:302,
   headers:{ ...headers, Location, ...(cookie && { "Set-Cookie":cookie }) } })
+const q_login = (input: Data) => typeof input.login_hint === "string" && !!input.login_hint
 function params(p: URLSearchParams): Data {
   const obj = Object.fromEntries(p)
   for (const key of Object.keys(obj)) check(p.getAll(key).length === 1)
@@ -64,7 +66,7 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
   const page = (content: string, status=200, cookie?: string) => new Response(
     '<!doctype html><html lang="'+lang+'" dir="ltr"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'+
     '<title>Blasto</title><main>'+content+'</main></html>',{ status, headers:{ ...headers,
-      "Content-Type":"text/html; charset=utf-8", "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "Content-Type":"text/html; charset=utf-8", "Content-Security-Policy":csp(env),
       ...(cookie && { "Set-Cookie":cookie }) } })
   const samlForm = (target: string, xml: string, state: string, cookie: string) =>
     page('<form method="post" action="'+saml.escape(target)+'"><input type="hidden" name="SAMLRequest" value="'+
@@ -126,6 +128,11 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       new URLSearchParams({ state:q.state, ...result }).toString()
     if (path === "/authorize") {
       if (post) check(r.headers.get("Origin") === issuer)
+      if (post && q_login(input)) {
+        const blocked = await verifyTurnstile(input["cf-turnstile-response"], env, r.headers.get("CF-Connecting-IP") || "",
+          "sso", url.hostname)
+        if (blocked) return page(t.error, blocked)
+      }
       const q = input, c = db.get("client:"+required(q.client_id))
       check(c)
       authorize(c,q)
@@ -144,7 +151,8 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
         const buttons = c.providers.filter((id: string)=>c.connections?.[id] || JSON.parse(env.APPS ?? "{}")[id])
           .map((id: string)=>'<button name="idp" value="'+id+'">'+(t[id as keyof typeof t] || t.enterprise+" "+id)+'</button>')
         return page('<h1>'+t.title+'</h1><form>'+fields+buttons.join(" ")+'</form><form method="post">'+fields+
-          '<label>'+t.email+'<input type="email" required name="login_hint"></label><button>'+t.continue+'</button></form>')
+          '<label>'+t.email+'<input type="email" required name="login_hint"></label>'+widget(env)+
+          '<button>'+t.continue+'</button></form>')
       }
       const app = providers.appFor(env,c,name)
       const state = random(), binding = random()

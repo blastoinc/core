@@ -6,6 +6,8 @@
   "compatibility_date": "2026-04-26",
   "workers_dev": false,
   "preview_urls": false,
+  // Optional Turnstile. Leave unset to disable. Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY together.
+  // Store the secret with wrangler secret put. Partial config fails closed.
   "durable_objects": { "bindings": [{ "name": "BROKER", "class_name": "Broker" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Broker"] }]
 }
