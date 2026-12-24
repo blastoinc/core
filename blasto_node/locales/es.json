@@ -345,6 +345,8 @@
   "rejected": "Solicitud rechazada",
   "no_releases": "Aún no se ha publicado ninguna versión",
   "release_error": "No se pudieron consultar las versiones en GitHub",
+  "release_token_missing": "Configure CORE_RELEASES_TOKEN con acceso de solo lectura a Contents en blastoinc/core, o conecte un token de GitHub en Conexiones y secretos.",
+  "release_token_denied": "El token de versiones de GitHub no puede leer blastoinc/core. Conceda a CORE_RELEASES_TOKEN o al token de GitHub conectado acceso de solo lectura a Contents.",
   "now_running": "Versión actual: {{version}}",
   "installing": "Instalando {{version}}",
   "installed": "Versión {{version}} instalada, reiniciando",
