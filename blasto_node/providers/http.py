@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from .. import ai_keys
 from ..events import current_sink
 from ..i18n import t
 from ..model_servers import endpoint_url
@@ -130,6 +131,10 @@ class ChatProvider(CodingProvider):
     def build_command(self, prompt):
         raise NotImplementedError("HTTP provider")
 
+    def _speed_headers(self):
+        mode = self.config.options.get("speed_mode")
+        return {"X-Blasto-Speed-Mode": mode} if mode in ("fast", "speed") else {}
+
     @abstractmethod
     def _request(self, payload, timeout, cancel):
         """Return (content, reasoning) or a failed ProviderResult."""
@@ -169,6 +174,9 @@ class ChatProvider(CodingProvider):
         messages = [{"role": "system", "content": instruction},
                     {"role": "user", "content": prompt + "\nWorktree:\n" + context}]
         payload = {"model": self.config.model, "messages": messages}
+        if (self.config.options.get("speed_mode") in ("fast", "speed")
+                and urlsplit(self.config.options.get("base_url", "")).hostname == "api.openai.com"):
+            payload["service_tier"] = "priority"
         response = self._request(payload, min(timeout or self.timeout, self.timeout), cancel)
         if isinstance(response, ProviderResult):
             return response
@@ -207,7 +215,7 @@ class OpenAICompatibleProvider(ChatProvider):
         headers = opts.get("headers", {})
         if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
             raise ValueError("expected a map of HTTP headers")
-        self.headers = {**self.headers, **headers}
+        self.headers = {**self.headers, **headers, **self._speed_headers()}
         if any(re.search("authorization|api[-_]?key|cookie|token", k, re.I) for k in self.headers):
             raise ValueError("use api_key_env for credentials")
 
@@ -215,18 +223,28 @@ class OpenAICompatibleProvider(ChatProvider):
         # The Cloudflare preset needs its API token, which is withheld from child processes.
         if self.secrets and self.secrets.isolated:
             return self.secrets.env.get(self.key_env)
+        if self.secrets and self.secrets.local_ai_keys and (target := ai_keys.target(self.config)):
+            if key := self.secrets.local_ai_keys.get((self.config.name, target)):
+                return key
         if self.key_env == "CLOUDFLARE_API_TOKEN":
             env = self.secrets.env if self.secrets else {}
             return env.get(self.key_env) or self.config.env.get(self.key_env) or os.getenv(self.key_env)
         return self.build_env().get(self.key_env) if self.key_env else None
 
+    def _proxied(self):
+        return bool(self.secrets and self.secrets.lease_id and self.secrets.ai_api
+                    and self.config.name in self.secrets.ai_providers)
+
     def has_credentials(self):
-        return not self.key_env or bool(self._key())
+        return self._proxied() or not self.key_env or bool(self._key())
 
     def check_available(self):
         return bool(self.config.model and self.has_credentials())
 
     def _request(self, payload, timeout, cancel):
+        if self._proxied():
+            request = dict(payload, provider=self.config.name, lease_id=self.secrets.lease_id)
+            return _message(self.secrets.ai_api("nodes/ai-chat", request, timeout=timeout))
         key = self._key()
         return _post(self.url, payload, timeout, key, self.headers)
 
@@ -256,7 +274,7 @@ class WorkersAIProvider(ChatProvider):
                 payload = dict(payload, lease_id=self.secrets.lease_id)
             return _message(self.api("nodes/workers-ai", payload, timeout=timeout))
         url = workers_ai_url(os.environ["CLOUDFLARE_ACCOUNT_ID"])
-        return _post(url, payload, timeout, os.environ["CLOUDFLARE_API_TOKEN"])
+        return _post(url, payload, timeout, os.environ["CLOUDFLARE_API_TOKEN"], self._speed_headers())
 
 
 class ModelServerProvider(ChatProvider):
@@ -286,7 +304,7 @@ class ModelServerProvider(ChatProvider):
                 tried.append(server["node_id"])
                 failed = True
                 base = endpoint_url(server["endpoint_url"]).removesuffix("/v1")
-                response = _post(base + "/v1/chat/completions", payload, timeout)
+                response = _post(base + "/v1/chat/completions", payload, timeout, headers=self._speed_headers())
                 if not isinstance(response, ProviderResult):
                     failed = False
                     return response

@@ -17,6 +17,7 @@ from .models import (
     load_tasks,
     parse_tasks,
 )
+from .presets import SPEED_MODES, canonical_model, migrate_config, speed_mode
 from .providers import CodingProvider, ProviderRegistry
 from .router import TaskRouter
 from .runner import QueueRunner
@@ -35,13 +36,17 @@ __all__ = [
     "QueueConfig",
     "QueueRunner",
     "RouteRule",
+    "SPEED_MODES",
     "Task",
     "TaskRouter",
     "ToolchainRegistry",
     "Workspace",
     "WorkspaceManager",
+    "canonical_model",
     "discover_toolchains",
     "load_config",
     "load_tasks",
+    "migrate_config",
     "parse_tasks",
+    "speed_mode",
 ]

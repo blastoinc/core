@@ -65,8 +65,11 @@ class TaskSecrets:
 
     lease_id = None
     isolated = False
+    ai_api = None
+    ai_providers: tuple[str, ...] = ()
 
     def __init__(self, env, prompt_snippet="", known=()):
+        self.local_ai_keys: dict[tuple[str, str], str] = {}
         self.env = dict(env)
         if token := self.env.get("GITHUB_TOKEN"):
             self.env["GH_TOKEN"] = token  # gh prefers this alias over GITHUB_TOKEN
@@ -92,7 +95,7 @@ class CodingProvider(ABC):
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
         if self.option_names is not None and (
-            unknown := config.options.keys() - self.option_names - {"tier_models", *OPTIONS}  # read by Core
+            unknown := config.options.keys() - self.option_names - {"tier_models", "speed_mode", *OPTIONS}
         ):
             raise ValueError(
                 f"provider {config.name}: unknown options: {', '.join(sorted(unknown))}"
@@ -131,6 +134,7 @@ class CodingProvider(ABC):
         if config.included_only:
             for key in self.api_key_vars:
                 env.pop(key, None)
+        env["BLASTO_NODE_SPEED_MODE"] = config.options.get("speed_mode", "standard")
         return execution_env(env, self.control_token_env)
 
     def check_available(self) -> bool:

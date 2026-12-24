@@ -1,0 +1,53 @@
+{
+  "spec_version": 5,
+  "name": "Blasto Core AI models and provider keys",
+  "api_version": "v1",
+  "registries": {
+    "models": "../blasto_node/ai_models.json",
+    "providers": "../blasto_node/ai_keys.json",
+    "tiers": "blasto_node/presets.py and cloudflare/src/routing.ts"
+  },
+  "discovery": "GET /api/capabilities reports ai_model_catalog, model_migration, speed_modes and ai_key_overrides. GET /api/ai/models and GET /api/config model_catalog return the same authenticated catalog.",
+  "contracts": {
+    "Catalog": {
+      "providers": "Provider[]",
+      "auto_model_selection": "boolean",
+      "speed_modes": "standard, fast, speed",
+      "model_aliases": "map from legacy ID to canonical model ID",
+      "canonical_model": "optional lookup result for GET /api/ai/models?model=ID&provider=NAME"
+    },
+    "Provider": {
+      "provider": "configured name", "type": "adapter type", "connected": "boolean",
+      "default_model": "string or null", "models": "Model[]",
+      "online": "boolean", "status": "online | offline", "speed_mode": "string", "speed_modes": "string[]"
+    },
+    "Model": {
+      "model": "canonical ID", "tiers": "zero or more of low, medium, high",
+      "family": "string", "speed": "fast | standard | deep", "allowed": "boolean",
+      "online": "boolean", "status": "online | offline", "speed_mode": "string", "speed_modes": "string[]"
+    },
+    "KeyStatus": {
+      "ok": "true", "scope": "global | user", "provider": "canonical provider ID",
+      "configured": "boolean", "source": "user | global | none",
+      "hint": "null when absent, otherwise **** plus at most four trailing characters. Hide all characters of keys shorter than six.",
+      "global_configured": "boolean, includes deployment environment",
+      "user_override": "boolean, includes a selected personal project connection. Always false for global status."
+    }
+  },
+  "model_selection": [
+    "The CLI and HTTP catalogs offer Luna, Sol, Astra, Claude Haiku, Sonnet and Opus including 5.5 and 5.6, Grok 4.x including 4.7 and Gemini Flash Lite, Neon, Carbon and Fable. Keep other provider presets and their custom tiers. Explicit options may have no automatic tier. Codex automatic high keeps Sol and its reasoning effort.",
+    "canonical_model and canonicalModel resolve aliases, including known snapshot suffixes, before provider inference, cost and context checks. Preserve qualified vendor names and dotted OpenRouter versions. Leave unrecognized IDs, free variants, local model servers and Azure deployment names unchanged. GET /api/ai/models accepts the optional configured provider name to disambiguate local IDs. A malformed model or unknown provider returns 400.",
+    "migrate_config and migrateConfig copy saved provider models, tier_models and voice model values. Preserve voice entry IDs, default references, prompts and historical results. canonical_pick and canonicalPick use the configured adapter. migrated_pick and migratedPick resolve projects including GET /api/projects/shared for the reader, and schedules for their owner. Read pending picks canonically. Run scheduled tasks and bot submissions through ordinary task routing. Update stored settings on writes. Private Help selections use the same migration within their separate identity scope.",
+    "Preserve work classification, family affinity, provider preferences and fallbacks, quotas, voice and payment checks. Reject ambiguous or unknown model-only picks as before. Use the canonical model for the existing context ceiling and respect provider overrides.",
+    "speed_mode resolution follows task, submission, project, provider options, then standard. Reject invalid choices. Keep inferred speed independent. The dashboard shows provider and model availability and offers speed controls in settings and schedules. Expose the mode on predicted routes and worker results. Workers request options with GET /api/config?speed_modes=1 and register speed_modes true. Older workers receive compatible settings.",
+    "Fast and speed request priority when supported. Codex uses the fast service tier unless explicitly set. OpenAI HTTP uses priority. CLI providers receive BLASTO_NODE_SPEED_MODE and command templates can use {speed_mode}. Direct HTTP and managed AI key requests send X-Blasto-Speed-Mode for fast and speed. Other adapters may treat the mode as a hint. A speed preference never selects a different model or guarantees latency.",
+    "List every configured provider even with zero workers. model_catalog and modelCatalog mark availability from eligible worker advertisements, credentials and cooldowns. Pool models also need a serving backend. Preserve the separate allowed cost flag. GET /api/state, GET /api/projects and GET /api/health/fleet include provider details with settings:read."
+  ],
+  "credential_resolution": [
+    "GET, PUT and DELETE /api/ai/keys/{scope}/{provider} always return KeyStatus on success. A provider is a registered HTTP provider, alias or its canonical environment variable. Reject arbitrary environment names. PUT accepts a nonblank printable api_key up to 8192 characters. DELETE removes only the selected stored value and recomputes status.",
+    "Global access requires an owner without delegation. Personal overrides require settings:read and the authenticated identity. Only service or installation bearers may delegate an explicitly validated identity. A body field cannot select a user. Honor origin, MFA, licensing and CarPlay restrictions.",
+    "Prefer the encrypted personal override, then the selected private connection for the project, then the encrypted organization default, then its deployment environment variable. Existing owner vault entries remain private to owner. Never promote personal credentials. Deleting a user clears the user's explicit overrides. Native subscription sessions, Help and Workers AI retain their dedicated scopes.",
+    "Use the existing encrypted store. Never return raw keys on status, list or settings routes. Redact worker output and errors. Keep managed secrets outside task processes. Only exact preset destinations and matching key names can use managed defaults. Azure also requires the deployment's AZURE_OPENAI_BASE_URL.",
+    "Workers register ai_proxy true to use managed keys. POST /api/nodes/secrets can include ai_providers with eligible names. Keep legacy environment delivery for ordinary private project connections and an empty env for bots. POST /api/nodes/ai-chat resolves the live lease, owner, eligible provider, model, cost policy, speed mode and credential at dispatch. Use the server destination and reject redirects. Never honor a request-supplied key, URL, owner or billing preference."
+  ]
+}

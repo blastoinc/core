@@ -54,13 +54,14 @@ class HelpTests(RepoTestCase):
         sam, lee = [self.api(f"users/{name}/token", {})["token"] for name in ("sam", "lee")]
         scope = self.api("help/docs", None, sam)["user_id"]
         secret = "BLASTO_AI_" + scope.encode().hex()
-        config = dict(provider="openai", model="example", api_key="private")
+        config = dict(provider="openai", model="gpt-4o", api_key="private")
         body = dict(product="pulse", messages=[dict(role="user", content="Reports")],
                     docs=[dict(id="report", title="Reports", body="Choose Export.")])
         with patch.dict(os.environ, {secret: json.dumps(config)}), patch.object(help_docs, "complete") as call:
             call.return_value = "Choose Export. [report]"
             result = self.api("help/ask", body, sam)
             self.assertTrue(result["ai_configured"])
+            self.assertEqual((result["model"], call.call_args.args[0]["model"]), ("gpt-6.3-astra",) * 2)
             self.assertNotIn("private", json.dumps(result))
             self.assertEqual(json.loads(call.call_args.args[2])["index"], [["report", "Reports"]])
             other = self.api("help/ask", dict(body, user_id=scope), lee)

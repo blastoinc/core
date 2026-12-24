@@ -68,6 +68,7 @@ class WorkTypeTests(unittest.TestCase):
         task = Task("T", "x", work_type="voice")
         self.assertEqual(r.preview(task)[0], "xai")
         self.assertEqual(r.resolve("xai", task), {
+            "speed_mode": "standard",
             "provider": "xai", "model": "grok-voice-fast-1.0", "family": "Grok", "speed": "fast", "work_type": "voice"})
 
 
@@ -82,19 +83,22 @@ class ResolvedTests(RepoTestCase):
         ):
             with self.subTest(provider=spec, config=config):
                 self.assertEqual(router({spec: config}, router={}).resolve(spec, task), {
+                    "speed_mode": "standard",
                     "provider": spec, "model": model, "family": family, "speed": speed, "work_type": "backend_code"})
         quick = Task("T", "Fix typo in the README")
         self.assertEqual(router(PAIR).resolve("claude", quick), {
+            "speed_mode": "standard",
             "provider": "claude", "model": "haiku", "family": "Claude", "speed": "fast", "work_type": "quick_edit"})
 
     def test_run_records_the_route(self):
         runner = self.runner({"a": agent(EDIT, model="m")})
-        [planned] = runner.run([Task("T", "x")])
-        [record] = runner.run([Task("T", "x")], execute=True)
+        [planned] = runner.run([Task("T", "x", speed_mode="speed")])
+        [record] = runner.run([Task("T", "x", speed_mode="speed")], execute=True)
         self.assertEqual(record.resolved, planned.resolved)
+        self.assertEqual(record.resolved["speed_mode"], "speed")
         self.assertEqual((record.resolved["provider"], record.resolved["model"]), ("a", "m"))
-        self.assertEqual({k: record.attempts[0][k] for k in ("family", "speed")},
-                         {k: record.resolved[k] for k in ("family", "speed")})
+        self.assertEqual({k: record.attempts[0][k] for k in ("family", "speed", "speed_mode")},
+                         {k: record.resolved[k] for k in ("family", "speed", "speed_mode")})
         self.assertEqual(runner.state.load("T").resolved, record.resolved)
 
     def test_typescript_has_the_same_tiers(self):
@@ -122,7 +126,8 @@ class FleetTests(RepoTestCase):
     def test_submission_shows_the_route(self):
         self.api("config", {"providers": PAIR, "router": AUTO}, method="PUT")
         result = self.api("tasks/submit", {"id": "ui", "spec": "Restyle the login button"})
-        route = {"provider": "claude", "model": "sonnet", "family": "Claude", "speed": "standard", "work_type": "ui_ux"}
+        route = {"provider": "claude", "model": "sonnet", "family": "Claude", "speed": "standard",
+                 "speed_mode": "standard", "work_type": "ui_ux"}
         self.assertEqual(result, {"task_ids": ["ui"], "routes": [{"task_id": "ui", **route}]})
         self.assertEqual(self.api("jobs/ui")["resolved"], route)
         self.assertEqual(self.api("state")["jobs"][0]["resolved"], route)

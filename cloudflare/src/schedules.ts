@@ -1,13 +1,14 @@
 // Shared wire format and clock rules with blasto_node/schedules.py.
 import { hasPermission, type User } from "./rbac"
 import { Reject } from "./trust"
-import { requirements, WORK_TYPES } from "./routing"
+import { requirements, SPEED_MODES, WORK_TYPES } from "./routing"
+import { migratedPick } from "./tenants"
 
 type Data = Record<string, any>
 export const base = "/api/v1/schedules"
 const options = ["labels", "risk_tier", "usage", "org_id", "store_id"]
 const taskFields = ["prompt", "title", "stream", "role", "tags", "kind", "repo", "depends_on", "difficulty",
-  "provider", "model", "work_type", ...Object.keys(requirements({})), ...options]
+  "provider", "model", "speed_mode", "work_type", ...Object.keys(requirements({})), ...options]
 const sourceFields = ["bot_id", "conversation_id", "vibe_project_id", "workspace_id", "repo"]
 const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value)
 const stamp = (ms: number) => new Date(ms).toISOString()
@@ -81,6 +82,7 @@ function task(value: Data | string): Data {
   if ("stream" in item) text(item.stream)
   check((item.title == null || typeof item.title === "string") && (item.role == null || typeof item.role === "string"))
   check(Object.keys(item).every(k => taskFields.includes(k)))
+  check(item.speed_mode == null || SPEED_MODES.includes(item.speed_mode))
   check(["code", "research", "plan"].includes(item.kind ?? "code") &&
     ["auto", "low", "medium", "high"].includes(item.difficulty ?? "auto") &&
     ["auto", ...WORK_TYPES].includes(item.work_type ?? "auto"))
@@ -143,23 +145,26 @@ export function route(state: Data, user: User, current: string, created: string 
     return ["project", "source_kind", "bot_id", "conversation_id", "vibe_project_id", "status"]
       .every(k => !params.get(k) || params.get(k) === fields[k])
   }
+  const migrated = (r: Data) => ({ ...r, task: migratedPick(state, r.owner_user_id, r.task) })
   const reply = (result: Data, status = 200) => Response.json({ ok: true, api_version: "v1", ...result },
     { status, headers: { "Cache-Control": "no-store" } })
   if (url.pathname === base && !write)
-    return reply({ schedules: Object.values<Data>(records).filter(r => visible(r) && matches(r)) })
+    return reply({ schedules: Object.values<Data>(records).filter(r => visible(r) && matches(r)).map(migrated) })
   const creating = url.pathname === base && method === "POST"
   const [id, action, ...extra] = url.pathname.slice(base.length + 1).split("/")
   let record = records[id]
   check(!extra.length && (creating || Object.hasOwn(records, id) && visible(record)), "not_found")
   if (!write && action === "runs") return reply({ runs: state.schedule_runs?.[id] ?? [] })
-  if (!write && !action) return reply({ schedule: record })
+  if (!write && !action) return reply({ schedule: migrated(record) })
   if (method === "DELETE" && !action) {
     delete records[id]
     delete state.schedule_runs?.[id]
     return reply({ deleted: true, id })
   }
-  if (method === "POST" && action === "run")
-    return reply({ schedule: record, run: fire(state, record, now, true, submit) })
+  if (method === "POST" && action === "run") {
+    const run = fire(state, record, now, true, submit)
+    return reply({ schedule: migrated(record), run })
+  }
   const at = stamp(now)
   if (creating || method === "PATCH" && !action) {
     const fields = { ...record, ...data }
@@ -179,6 +184,7 @@ export function route(state: Data, user: User, current: string, created: string 
       Object.assign(record, { status: "active", next_run_at: nextRun(record.trigger, now) })
   } else throw new Reject("not_found")
   record.updated_at = at
+  record = migrated(record)
   records[record.id] = record
   return reply({ schedule: record }, creating ? 201 : 200)
 }

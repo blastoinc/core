@@ -1,5 +1,5 @@
 // Voice AI models for downstream apps. Keep in sync with blasto_node/voice.py.
-import { SPEEDS, family, speed } from "./routing"
+import { SPEEDS, canonicalModel, family, speed } from "./routing"
 
 type Data = Record<string, any>
 
@@ -42,6 +42,7 @@ function entry(raw: unknown): VoiceModel {
     ...voicePresets.find((p) => p.id === given.id), ...given }
   check(named(m.provider))
   check(typeof m.model === "string" && m.model.length <= 200 && /^[^\s-]\S*$/.test(m.model))
+  m.model = canonicalModel(m.model, m.provider)
   m.family ??= family(m.model, "", m.provider)
   m.speed ??= speed(m.model)
   check(text(m.label) && text(m.family) && SPEEDS.includes(m.speed))

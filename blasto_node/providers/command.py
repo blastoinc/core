@@ -6,7 +6,7 @@ from .base import CodingProvider
 
 
 class CommandProvider(CodingProvider):
-    """Runs any CLI from an argv template containing {prompt} and optionally {model}."""
+    """Runs a CLI template containing {prompt} and optionally {model} and {speed_mode}."""
 
     option_names = frozenset()
     default_command: ClassVar[list[str] | None] = None
@@ -25,6 +25,7 @@ class CommandProvider(CodingProvider):
 
     def build_command(self, prompt: str) -> list[str]:
         # One pass, so placeholders inside the prompt itself stay untouched.
-        values = {"{prompt}": prompt, "{model}": self.config.model or ""}
-        cmd = [re.sub(r"\{(?:prompt|model)\}", lambda m: values[m[0]], a) for a in self.template]
+        values = {"{prompt}": prompt, "{model}": self.config.model or "",
+                  "{speed_mode}": self.config.options.get("speed_mode", "standard")}
+        cmd = [re.sub(r"\{(?:prompt|model|speed_mode)\}", lambda m: values[m[0]], a) for a in self.template]
         return [*cmd, *self.config.extra_args]

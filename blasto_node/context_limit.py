@@ -13,7 +13,7 @@ DEFAULT_WINDOW = 128_000
 WINDOWS = [(re.compile(pattern, re.I | re.A), window) for pattern, window in (
     (r"claude|anthropic", 200_000),
     (r"llama|mistral|mixtral|qwen|gemma|deepseek|local|model_server|(?:^|[/-])phi-?\d|@cf/", 32_000),
-    (r"gpt-4\.1|gpt-5|(?:^|/)o[34](?![a-z\d])|gemini-2\.[05]", 200_000),
+    (r"gpt-4\.1|gpt-[56]|(?:^|/)o[34](?![a-z\d])|gemini-(?:2\.[05]|3\.5|4)", 200_000),
     (r"grok", 128_000),
 )]
 

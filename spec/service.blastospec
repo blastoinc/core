@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 22,
+  "revision": 23,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -148,7 +148,12 @@
     },
     {
       "id": "work-type-routing-metadata",
-      "rule": "Job metadata records the work type and the resolved provider and model.",
+      "rule": "Job metadata records work type, provider, model, family, inferred speed and optional speed_mode. Preserve smart routing, work detection, affinity, tier fallback, quota, billing, voice and manual choices. See spec/ai-models.blastospec.",
+      "severity": "must"
+    },
+    {
+      "id": "ai-provider-defaults",
+      "rule": "Core resolves approved AI API keys for the live job owner. A personal override takes priority over a private project connection, then the encrypted organization default, then deployment environment. An owner account connection is private. Only owners can manage organization defaults. Never expose the keys in settings, status, logs or task payloads. See spec/ai-models.blastospec.",
       "severity": "must"
     },
     {
@@ -208,7 +213,7 @@
     },
     {
       "id": "tenant-isolation",
-      "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Only platform OAuth application configuration (including oauth.blasto.dev) and public health and capability metadata are shared across these boundaries.",
+      "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Shared resources are limited to platform OAuth application configuration (including oauth.blasto.dev), public health and capability metadata and server-side use of designated organization AI API defaults. Never share another user's credentials.",
       "severity": "must"
     },
     {
@@ -265,6 +270,10 @@
       "capabilities": [
         "work_type_routing",
         "resolved_model_metadata",
+        "ai_model_catalog",
+        "model_migration",
+        "speed_modes",
+        "ai_key_overrides",
         "job_submission",
         "job_status",
         "state_snapshot",
@@ -369,7 +378,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
         },
         {
           "method": "GET",
@@ -404,6 +413,10 @@
             },
             "provider_metrics": {
               "type": "object"
+            },
+            "providers": {
+              "type": "object",
+              "description": "Preserves local and synchronized providers. With settings:read includes the caller's configured providers and model availability, including offline entries."
             },
             "jobs": {
               "type": "array"
@@ -498,7 +511,12 @@
             "model": {
               "type": "string",
               "required": false,
-              "description": "Without provider, uses the project provider, else the only configured provider that offers the model and may run it. Unknown or ambiguous models return 400."
+              "description": "Canonicalize legacy IDs before matching. Without provider, uses the project provider, else the only configured provider that offers the model and may run it. Unknown or ambiguous unqualified selections return 400."
+            },
+            "speed_mode": {
+              "type": "string",
+              "required": false,
+              "description": "standard, fast or speed. Task overrides submission, project, provider options and finally standard. Omission preserves existing behavior."
             },
             "repo": {
               "type": "string",
@@ -543,7 +561,7 @@
             },
             "routes": {
               "type": "array",
-              "description": "Predicted provider, model, family, speed and work_type per task_id."
+              "description": "Predicted provider, canonical model, family, speed, speed_mode and work_type per task_id."
             }
           },
           "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting."
@@ -564,14 +582,76 @@
             },
             "model_catalog": {
               "type": "object",
-              "description": "auto_model_selection and providers. Each provider has provider, type, connected, default_model and models with model, tiers, family, speed and allowed. Omitted for workers."
+              "description": "Same as GET /api/ai/models. Includes auto_model_selection, model_aliases, speed_modes and providers with type, connected, default_model and models with model, tiers, family, speed and allowed. Providers and models include online, status, speed_mode and speed_modes. Omitted for workers."
             },
             "voice_models": {
               "type": "object",
               "description": "Workers only, when config omits it."
             }
           },
-          "notes": "Implemented. Requires settings:read, or a worker token. Unwrapped response. Settings and catalog belong to the authenticated user, or to the user a service bearer selects with X-Blasto-User-Id. Never includes credentials."
+          "notes": "Implemented. Requires settings:read, or a worker token. Unwrapped response. Settings and catalog belong to the authenticated user, or to the user a service bearer selects with X-Blasto-User-Id. Never includes credentials. A worker requests provider speed options with speed_modes=1."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/config",
+          "auth": "bearer_or_session",
+          "notes": "Requires settings:write. Accept the existing config directly or under config. Normalize model and options.tier_models, validate optional provider options.speed_mode, increment config_version and return the same settings shape as GET."
+        },
+        {
+          "method": "GET",
+          "path": "/api/ai/models",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": { "type": "string", "required": false },
+            "model": { "type": "string", "required": false },
+            "provider": { "type": "string", "required": false }
+          },
+          "response_fields": {
+            "providers": { "type": "array" },
+            "auto_model_selection": { "type": "boolean" },
+            "speed_modes": { "type": "array" },
+            "model_aliases": { "type": "object" },
+            "canonical_model": { "type": "string", "description": "Present when model is supplied." }
+          },
+          "notes": "Requires settings:read. Unwrapped model catalog of the authenticated tenant, even without a live worker. Query a model for its canonical ID. Optional provider must be configured. See spec/ai-models.blastospec."
+        },
+        {
+          "method": "GET",
+          "path": "/api/ai/keys/global/{provider}",
+          "auth": "bearer_or_session",
+          "notes": "Owner only, without delegation. Return the organization KeyStatus from spec/ai-models.blastospec, including environment fallback."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/ai/keys/global/{provider}",
+          "auth": "bearer_or_session",
+          "request_fields": { "api_key": { "type": "string", "required": true } },
+          "notes": "Owner only, without delegation. Set or rotate the encrypted organization key and return masked KeyStatus."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/ai/keys/global/{provider}",
+          "auth": "bearer_or_session",
+          "notes": "Owner only, without delegation. Delete only the explicit organization key. Return masked KeyStatus after fallback."
+        },
+        {
+          "method": "GET",
+          "path": "/api/ai/keys/user/{provider}",
+          "auth": "bearer_or_session",
+          "notes": "Requires settings:read. Return effective KeyStatus for the authenticated user and optional project, as defined in spec/ai-models.blastospec."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/ai/keys/user/{provider}",
+          "auth": "bearer_or_session",
+          "request_fields": { "api_key": { "type": "string", "required": true } },
+          "notes": "Requires settings:read. Set or rotate only the current user's encrypted override. Return masked KeyStatus."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/ai/keys/user/{provider}",
+          "auth": "bearer_or_session",
+          "notes": "Requires settings:read. Delete only the current user's explicit override. Return masked KeyStatus after fallback."
         },
         {
           "method": "GET",
@@ -708,7 +788,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Unwrapped response with projects, active_project and providers. Lists only projects the caller can read. Used by Blasto Vibe."
+          "notes": "Implemented. Unwrapped response with projects, active_project and providers. Lists only projects the caller can read. With settings:read providers include configured models and their online status. Used by Blasto Vibe."
         },
         {
           "method": "POST",
@@ -754,7 +834,8 @@
               "type": "string",
               "required": false,
               "description": "Default model; needs a provider."
-            }
+            },
+            "speed_mode": { "type": "string", "required": false, "description": "Optional project speed preference." }
           },
           "notes": "Implemented. Creates and returns an unwrapped project. 409 when the id exists. Used by Blasto Vibe."
         },
@@ -797,7 +878,8 @@
               "type": "string",
               "required": false,
               "description": "Default model; needs a provider."
-            }
+            },
+            "speed_mode": { "type": "string", "required": false, "description": "Optional project speed preference. Null restores inheritance." }
           },
           "notes": "Implemented. Updates the supplied fields and returns the unwrapped project. Requires project:manage. Used by Blasto Vibe."
         },
@@ -1459,7 +1541,32 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/claim",
+          "auth": "worker_token",
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/complete",
+          "auth": "worker_token",
+          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/ai-chat",
+          "auth": "worker_token",
+          "request_fields": {
+            "lease_id": { "type": "string", "required": true },
+            "provider": { "type": "string", "required": true },
+            "model": { "type": "string", "required": true },
+            "messages": { "type": "array", "required": true }
+          },
+          "response_fields": { "choices": { "type": "array" } },
+          "notes": "Serve approved HTTP providers through Core using a live lease and the job owner's effective credential. Restrict destinations, models and permissions and reserve model.infer usage before dispatch. See spec/ai-models.blastospec."
         },
         {
           "method": "POST",
@@ -1633,7 +1740,7 @@
           "method": "POST",
           "path": "/api/nodes/secrets",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A node fetches its secrets."
+          "notes": "Implemented in both runtimes. A node fetches its secrets using the live lease. Optional ai_providers lists provider names available via /api/nodes/ai-chat. Never include managed AI keys. Bot jobs receive an empty env."
         },
         {
           "method": "POST",
@@ -1669,7 +1776,7 @@
           "method": "GET",
           "path": "/api/health/fleet",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Returns fleet health."
+          "notes": "Implemented in both runtimes. Returns fleet health. With settings:read the providers map includes configured models and availability even when offline."
         },
         {
           "method": "GET",

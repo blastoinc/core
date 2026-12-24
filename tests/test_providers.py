@@ -45,6 +45,19 @@ class CommandTests(unittest.TestCase):
             ["codex", "exec", "--sandbox", "workspace-write", "--", "x"],
         )
 
+    def test_speed_modes_do_not_change_model_or_replace_explicit_tier(self):
+        for mode in ("standard", "fast", "speed"):
+            options = {"speed_mode": mode}
+            codex = make("codex", model="gpt-5.4", options=options).build_command("x")
+            self.assertIn("gpt-6.3-astra", codex)
+            self.assertEqual('service_tier="fast"' in codex, mode != "standard")
+            pinned = make("codex", options={**options, "service_tier": "explicit"})
+            self.assertIn('service_tier="explicit"', pinned.build_command("x"))
+            for kind in ("claude", "codex", "grok", "gemini_cli"):
+                self.assertEqual(make(kind, options=options).build_env()["BLASTO_NODE_SPEED_MODE"], mode)
+            template = make("command", command=["cli", "{speed_mode}", "{prompt}"], options=options)
+            self.assertEqual(template.build_command("{speed_mode}"), ["cli", mode, "{speed_mode}"])
+
     def test_claude(self):
         provider = make("claude", model="sonnet", options={"effort": "high", "permission_mode": "plan"})
         self.assertEqual(
@@ -123,6 +136,24 @@ class FleetProviderTests(unittest.TestCase):
             for option in ("api_key_env", "base_url", "headers"):
                 with self.subTest(name=name, option=option), self.assertRaises(ValueError):
                     make(name, options={option: "custom"})
+
+    @mock.patch("urllib.request.urlopen")
+    def test_speed_hint_and_openai_service_tier(self, send):
+        for host in ("api.openai.com", "api.x.ai", "localhost"):
+            for mode in ("standard", "fast", "speed"):
+                with self.subTest(host=host, mode=mode):
+                    options = {"base_url": f"https://{host}/v1", "speed_mode": mode}
+                    provider = make("openai_compatible", model="demo", options=options)
+                    send.return_value = io.BytesIO(json.dumps(self.reply).encode())
+                    self.assertTrue(provider.run_task("plan", "plan", self.root).ok)
+                    request = send.call_args.args[0]
+                    self.assertEqual(request.get_header("X-blasto-speed-mode"), mode if mode != "standard" else None)
+                    data = json.loads(request.data)
+                    if host == "api.openai.com" and mode != "standard":
+                        self.assertEqual(data["service_tier"], "priority")
+                    else:
+                        self.assertNotIn("service_tier", data)
+                    self.assertNotIn("speed_mode", data)
 
     @mock.patch.dict(os.environ, clear=True)
     @mock.patch("urllib.request.urlopen")

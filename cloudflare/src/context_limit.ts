@@ -10,7 +10,7 @@ const DEFAULT_WINDOW = 128_000
 const windows: [RegExp, number][] = [
   [/claude|anthropic/i, 200_000],
   [/llama|mistral|mixtral|qwen|gemma|deepseek|local|model_server|(?:^|[/-])phi-?\d|@cf\//i, 32_000],
-  [/gpt-4\.1|gpt-5|(?:^|\/)o[34](?![a-z\d])|gemini-2\.[05]/i, 200_000],
+  [/gpt-4\.1|gpt-[56]|(?:^|\/)o[34](?![a-z\d])|gemini-(?:2\.[05]|3\.5|4)/i, 200_000],
   [/grok/i, 128_000],
 ]
 

@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import voice
 from .context_limit import OPTIONS
-from .presets import TIERS
+from .presets import TIERS, canonical_model, speed_mode
 from .sources import read_text
 
 POLICIES = ("round_robin", "weighted", "least_busy")
@@ -99,10 +99,13 @@ class Project:
     max_active_tasks: int | None = None  # running fleet tasks across all nodes, None for no cap
     provider: str | None = None  # default for the project's work
     model: str | None = None
+    speed_mode: str | None = None
 
     def __post_init__(self) -> None:
         _check_name("project", self.id)
         check_pick(self.provider, self.model)
+        if self.speed_mode is not None:
+            self.speed_mode = speed_mode(self.speed_mode)
         cap = self.max_active_tasks
         if cap is not None and (type(cap) is not int or cap < 1):
             raise ValueError("max_active_tasks must be a positive integer")
@@ -207,6 +210,7 @@ class Task:
     min_disk_free_bytes: int | None = None
     work_type: str = "auto"  # auto or one of WORK_TYPES; used by router.auto_model_selection
     auto_model_selection: bool | None = None  # overrides router.auto_model_selection for this task
+    speed_mode: str | None = None  # None inherits the selected provider's mode
 
     @property
     def pick(self) -> str | None:
@@ -214,6 +218,8 @@ class Task:
 
     def __post_init__(self) -> None:
         check_pick(self.provider, self.model)
+        if self.speed_mode is not None:
+            self.speed_mode = speed_mode(self.speed_mode)
         if self.repo is not None:
             check_repo(self.repo)
         _check_dependencies(self.depends_on)
@@ -292,6 +298,12 @@ class ProviderConfig:
             isinstance(m, str) and m.strip() for m in tiers.values()
         ):
             raise ValueError("tier_models must map low, medium or high to model names")
+        self.model = self.canonical_model(self.model)
+        if tiers:
+            tiers = {tier: self.canonical_model(model) for tier, model in tiers.items()}
+            self.options = {**self.options, "tier_models": tiers}
+        if "speed_mode" in self.options:
+            self.options = {**self.options, "speed_mode": speed_mode(self.options["speed_mode"])}
         for key in OPTIONS:
             window = self.options.get(key, 1)
             if type(window) is not int or window < 1:
@@ -322,11 +334,21 @@ class ProviderConfig:
         if self.max_concurrency < 1 or self.weight <= 0:
             raise ValueError(f"provider {self.name}: max_concurrency and weight must be positive")
 
+    def canonical_model(self, model):
+        return canonical_model(model, self.type, self.options.get("base_url"))
+
     def with_model(self, model: str) -> "ProviderConfig":
         cost = self.cost
         if self.type == "openrouter":  # the model decides whether this is billed
             cost = "free" if model.endswith(":free") else "paid"
         return replace(self, model=model, cost=cost)
+
+    def for_task(self, task: Task) -> "ProviderConfig":
+        """Keep the requested speed on fallback, but only pin the model on the picked provider."""
+        provider = self.with_model(task.model) if task.model and task.provider == self.name else self
+        if task.speed_mode is not None:
+            return replace(provider, options={**provider.options, "speed_mode": task.speed_mode})
+        return provider
 
 
 @dataclass(slots=True)
@@ -481,11 +503,8 @@ class QueueConfig:
                 raise ValueError(f"config: policy must be one of {', '.join(POLICIES)}")
 
     def resolve(self, name: str, task: Task | None = None) -> ProviderConfig:
-        """Return the provider's settings, with the task's model if it picked this provider."""
         provider = self.providers[name]
-        if task is not None and task.model and task.provider == name:
-            return provider.with_model(task.model)
-        return provider
+        return provider.for_task(task) if task else provider
 
     def permits(self, name: str, task: Task | None = None) -> bool:
         return self.affords(self.resolve(name, task))
@@ -595,6 +614,8 @@ def parse_tasks(data: Any) -> list[Task]:
         if isinstance(item, dict) and "id" not in item:
             slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(item.get("stream", "DEFAULT")))
             item = {"id": f"{slug}-{i:03d}", **item}
+        if isinstance(item, dict) and "speed_mode" in options:
+            item = {"speed_mode": options["speed_mode"], **item}
         task = _build(Task, item, f"task {i}")
         if task.id in seen:
             raise ValueError(f"task {i}: duplicate id {task.id}")

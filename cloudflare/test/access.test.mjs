@@ -222,7 +222,7 @@ test("Submissions and voice settings show the resolved model", async t => {
   const { api } = server(t)
   await api("/api/config", { providers: { claude: {}, codex: {} }, router: { auto_model_selection: true } }, { method: "PUT" })
   const { routes } = await api("/api/tasks/submit", { id: "ui", spec: "Restyle the login button" })
-  const route = { provider: "claude", model: "sonnet", family: "Claude", speed: "standard", work_type: "ui_ux" }
+  const route = { provider: "claude", model: "sonnet", family: "Claude", speed: "standard", speed_mode: "standard", work_type: "ui_ux" }
   assert.deepEqual(routes, [{ task_id: "ui", ...route }])
   assert.deepEqual((await api("/api/jobs/ui")).resolved, route)
   assert.deepEqual((await api("/api/state")).jobs[0].resolved, route)

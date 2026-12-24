@@ -139,6 +139,25 @@ class ModelServerTests(RepoTestCase):
         self.api("nodes/model-release", {"reservation_id": route["reservation_id"]}, token)
         self.assertIsNotNone(self.api("nodes/worker/claim", {}, token)["task"])
 
+    def test_model_catalog_marks_only_available_models_online(self):
+        cfg = {"providers": {"model_server": {"model": "coder", "options": {
+            "tier_models": {"high": "gpt-4o"}}}}}
+        self.api("config", cfg, method="PUT")
+        self.register("worker", providers=["model_server"])
+
+        def check(online, models):
+            [provider] = self.api("config")["model_catalog"]["providers"]
+            self.assertIs(provider["online"], online)
+            self.assertEqual({m["model"]: m["online"] for m in provider["models"]}, models)
+
+        check(False, {"coder": False, "gpt-4o": False})
+        token = self.register("backend", **SERVER)
+        check(True, {"coder": True, "gpt-4o": False})
+        self.api("nodes/backend/heartbeat", dict(models=["gpt-4o"], active_requests=0), token)
+        check(True, {"coder": False, "gpt-4o": True})
+        self.api("nodes/backend/revoke", {})
+        check(False, {"coder": False, "gpt-4o": False})
+
     def execute(self, provider, model):
         local = self.tmp / "local.json"
         local.write_text(json.dumps({"repo": str(self.repo)}))

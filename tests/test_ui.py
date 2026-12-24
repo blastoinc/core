@@ -42,6 +42,9 @@ class ModelControlsTests(unittest.TestCase):
         tag, attrs = controls["providerModel"]
         self.assertEqual(tag, "input")  # custom IDs as well as the suggested models
         self.assertEqual(controls[attrs["list"]][0], "datalist")
+        self.assertEqual(controls["providerSpeed"][0], "select")
+        self.assertEqual(controls["scheduleSpeed"][0], "select")
+        self.assertIn("providerStatus", controls)
         self.assertEqual(controls["aiToken"][1]["type"], "password")
         self.assertEqual(controls["aiToken"][1]["autocomplete"], "off")
         self.assertEqual(controls["aiDisconnect"][0], "button")

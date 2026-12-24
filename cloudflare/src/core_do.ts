@@ -538,6 +538,12 @@ export class ForemanState extends DurableObject<Env> {
       if (caller && !oauthCallback && path.startsWith("/api/")) {
         this.access.authorize(caller, request.method, path, pid, verified)
         if (bound && !get && !trust) throw new Reject("carplay_forbidden")
+        const key = path.match(/^\/api\/ai\/keys\/(global|user)\/([\w.-]+)$/)
+        if (key) {
+          if (key[1] === "global" && (caller.user.core_role !== "owner" || current !== caller.user.id)) return refuse(403)
+          if (!get && source === "carplay") throw new Reject("carplay_forbidden")
+          if (!["GET", "PUT", "DELETE"].includes(request.method)) return refuse(405)
+        }
         if (path === "/api/files" || path.startsWith("/api/files/"))
           return await this.files(request, path, current, lang)
         if (bundles) {
@@ -587,6 +593,7 @@ export class ForemanState extends DurableObject<Env> {
           const prepared = await prepare(bot ? { ...command, bot_id: bot } : command)
           this.fleet.trust(current, source, policy => policy.gate(command, prepared, bot))
         }
+        if (key) return await this.fleet.keySettings(request.method, key[2], body, pid, key[1] === "user" ? current : undefined)
         if (help) {
           let identity = caller.kind === "service" ? "service:owner" : caller.user.id
           if (caller.kind !== "service" && caller.user.created_at) identity += ":" + caller.user.created_at
@@ -772,6 +779,7 @@ export class ForemanState extends DurableObject<Env> {
           current, owner?.username,
           lang,
           request.headers.get("X-Blasto-Surface") ?? "",
+          !!caller && hasPermission(caller.user, "settings:read"),
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
@@ -805,6 +813,7 @@ export class ForemanState extends DurableObject<Env> {
         }
       }
       if (admin && get && path === "/api/events") return this.subscribe(pid)
+      if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.fleet.providerChat(body, lang)
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body, lang, body.owner_user_id)
       if (res?.ok && post && path === "/api/nodes/container" && this.fleet.containerBinding) {
         const { node } = await res.clone().json<{ node: Record<string, unknown> }>()

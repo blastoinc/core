@@ -31,4 +31,4 @@ include = ["blasto_node*", "agent_foreman*"]
 Repository = "https://github.com/blastoinc/core"
 
 [tool.setuptools.package-data]
-blasto_node = ["catalog.json", "trust.json", "toolchains.json", "locales/*.json"]
+blasto_node = ["catalog.json", "ai_keys.json", "ai_models.json", "trust.json", "toolchains.json", "locales/*.json"]

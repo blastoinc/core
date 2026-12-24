@@ -74,6 +74,17 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((failed["status"], failed["error"], failed["job_id"]), ("failed", "paused", None))
         self.assertEqual(self.api(path + "/runs")["runs"], [failed, first])
 
+    def test_scheduled_pick_migrates_on_submission_and_keeps_speed_mode(self):
+        task = dict(prompt="Review changes", provider="codex", model="gpt-5.4", speed_mode="speed")
+        self.api(data=dict(BODY, task=dict(task, speed_mode="turbo")), status=400)
+        item = self.api(data=dict(BODY, task=task), status=201)["schedule"]
+        self.assertEqual(item["task"]["model"], "gpt-6.3-astra")
+        self.assertEqual(self.api("/" + item["id"])["schedule"]["task"], item["task"])
+        run = self.api("/" + item["id"] + "/run", {})["run"]
+        job = self.fleet.peek()["queues"]["default"][run["job_id"]]
+        self.assertEqual((job["model"], job["speed_mode"], job["owner_user_id"]),
+                         ("gpt-6.3-astra", "speed", "alice"))
+
     def test_tick_rechecks_under_lock_and_submits_as_owner(self):
         self.api("/api/projects", dict(id="demo", name="Demo", repos=["org/repo"]))
         with patch("time.time", return_value=1800000000):

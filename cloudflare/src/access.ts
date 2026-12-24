@@ -87,6 +87,8 @@ function needs(method: string, path: string, pid: string): [string, string[] | n
   if (area === "admin" && key === "sso" && ["clients", "sessions"].includes(action)) return [pid, ["settings:write"]]
   if (["rbac/roles", "rbac/check", "auth/me"].includes(route)) return [pid, []]
   if (route === "mfa/policy") return [pid, read ? [] : ["mfa:policy"]]
+  if (area === "ai" && key === "keys" && action === "user") return [pid, ["settings:read"]]
+  if (route === "ai/models" && read) return [pid, ["settings:read"]]
   if (route === "connections/context" && read) return [pid, tasks]
   if (["connections", "secrets"].includes(area)) return [pid, ["settings:write"]]
   if (["config", "voice-models", "update"].includes(area)) return [pid, [read ? "settings:read" : "settings:write"]]
@@ -225,6 +227,7 @@ export class Access {
       }
       if (method === "DELETE") {
         deleteUser(users, id)
+        this.fleet.clearAIKeys(id)
         this.save(users)
         endSessions(this.fleet, (s) => s.user_id === id)
         for (const name of ["mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"]) {

@@ -241,6 +241,7 @@ class ContractTests(ServerTests):
                 "component_auto_updates": True, "versioned_migrations": True, "crash_recovery_rollback": True,
                 "health_recovery": True, "state_sync": True, "storage_policy": True,
                 "model_servers": True, "file_servers": True, "workers_ai": True, "in_app_docs": True, "help_assistant": True,
+                "ai_model_catalog": True, "model_migration": True, "speed_modes": True, "ai_key_overrides": True,
                 "worker_telemetry": True, "capability_routing": True, "browser_control": True,
                 "human_takeover": True, "browser_stream": True,
                 "multi_tenant_workspaces": True, "project_sharing": True, "system_wide_bots": True,

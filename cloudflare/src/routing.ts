@@ -1,4 +1,6 @@
-// Predicts what a worker will choose. Keep in sync with auto.py, router.py and presets.py. No imports: tests load it alone.
+// Predicts what a worker will choose. Keep in sync with auto.py, router.py and presets.py.
+import catalog from "../../blasto_node/ai_models.json"
+
 type Data = Record<string, any>
 type Tiers = Record<string, string>
 type Voice = { default_model: string; models: { id: string; provider: string; model: string }[] } | null
@@ -8,11 +10,76 @@ export interface Route {
   model: string
   family: string
   speed: string
+  speed_mode?: string // Older worker results omit this preference.
   work_type: string
 }
 
 const TIERS = ["low", "medium", "high"]
 export const SPEEDS = ["fast", "standard", "deep"]
+export const SPEED_MODES = catalog.speed_modes
+export const MODEL_ALIASES: Record<string, string> = {}
+const providerModels = new Map<string, string[]>()
+const qualified: string[] = []
+const currentModels = new Set<string>()
+for (const { providers, namespace, models } of catalog.families) {
+  for (const key of providers) providerModels.set(key, Object.keys(models))
+  for (const [model, aliases] of Object.entries(models)) {
+    if (!Array.isArray(aliases)) continue
+    const id = namespace + "/" + (namespace === "anthropic" ? model.replace(/-(\d+)-(\d+)$/, "-$1.$2") : model)
+    currentModels.add(model).add(id)
+    qualified.push(id)
+    for (const alias of aliases) MODEL_ALIASES[alias] = model
+    for (const alias of [...aliases, model]) {
+      const key = namespace + "/" + alias
+      if (key !== id) MODEL_ALIASES[key] = id
+    }
+  }
+}
+
+/** Requested execution mode is independent of the router's fast/standard/deep classification. */
+export function speedMode(value?: unknown): string {
+  if (value == null) return "standard"
+  if (typeof value !== "string" || !SPEED_MODES.includes(value)) throw Error("invalid speed_mode")
+  return value
+}
+
+/** Upgrade only known aliases. Keep local IDs, custom deployments and unknown revisions. */
+export function canonicalModel(model: string, type?: string, baseUrl?: string): string
+export function canonicalModel(model: string | null, type?: string, baseUrl?: string): string | null
+export function canonicalModel(model: string | null, type = "", baseUrl?: string): string | null {
+  if (typeof model !== "string") return model
+  const host = hostname(baseUrl)
+  if (["ollama", "model_server", "workers_ai", "command"].includes(type) ||
+      ["localhost", "127.0.0.1", "::1"].includes(host) || host.endsWith(".openai.azure.com")) return model
+  const key = model.toLowerCase()
+  if (key.startsWith("us.openai.gpt-")) {
+    const pick = canonicalModel(model.slice(10))
+    return pick === model.slice(10) ? model : "us.openai." + pick
+  }
+  const base = key.replace(/-(?:latest|20\d\d-?\d\d-?\d\d|00[12])$/, "")
+  if (Object.hasOwn(MODEL_ALIASES, key)) return MODEL_ALIASES[key]
+  if (Object.hasOwn(MODEL_ALIASES, base)) return MODEL_ALIASES[base]
+  return currentModels.has(base) ? base : model
+}
+
+export function canonicalPick(c: Data, provider: string | null, model: string | null) {
+  const p = provider ? c.providers?.[provider] : undefined
+  return canonicalModel(model, p?.type ?? provider ?? "", p?.options?.base_url)
+}
+
+/** Migrate saved choices on a copy. Never rewrite prompts, historical results or voice entry IDs. */
+export function migrateConfig(config: Data): Data {
+  const result = structuredClone(config)
+  for (const [name, p] of Object.entries<Data>(result.providers ?? {})) {
+    const canonical = (m: string) => canonicalModel(m, p.type ?? name, p.options?.base_url)
+    if (p.model) p.model = canonical(p.model)
+    const tiers = p.options?.tier_models ?? {}
+    for (const key of Object.keys(tiers)) tiers[key] = canonical(tiers[key])
+  }
+  for (const entry of result.voice_models?.models ?? [])
+    if (entry.model) entry.model = canonicalModel(entry.model, entry.provider)
+  return result
+}
 export const WORK_TYPES = ["ui_ux", "backend_code", "quick_edit", "review_analysis", "chat", "voice"]
 
 // Models per tier for providers without tier_models, by type or API host. The Python tests compare it with presets.py.
@@ -37,10 +104,10 @@ export const defaultTiers: Record<string, string[]> = {
 }
 
 const families: [string, RegExp][] = [
-  ["Claude", /claude|anthropic|haiku|sonnet|opus|fable/i],
+  ["Claude", /claude|anthropic|haiku|sonnet|opus/i],
   ["Codex / OpenAI", /codex|openai|gpt|\bo[1-9]\b/i],
   ["Grok", /grok|\bxai\b/i],
-  ["Gemini", /gemini|gemma|google/i],
+  ["Gemini", /gemini|gemma|google|fable/i],
   ["DeepSeek", /deepseek/i],
   ["Mistral", /mistral|codestral|devstral/i],
   ["Qwen", /qwen/i],
@@ -153,7 +220,8 @@ function pickTier(tiers: Data, difficulty: string) {
 
 function tierModels(type: string, p: Data): Tiers {
   const own = p.options?.tier_models ?? {}
-  if (Object.keys(own).length) return own
+  if (Object.keys(own).length) return Object.fromEntries(Object.entries<string>(own)
+    .map(([key, model]) => [key, canonicalModel(model, type, p.options?.base_url)]))
   if (type === "openrouter" && configuredCost(type, p) !== "paid") return {}
   const key = type === "openai_compatible" ? hostname(p.options?.base_url) : type
   const models = Object.hasOwn(defaultTiers, key) ? defaultTiers[key] : []
@@ -162,10 +230,15 @@ function tierModels(type: string, p: Data): Tiers {
 
 /** The models a provider is set up to run, each with the tiers it serves. */
 export function offered(name: string, p: Data): Map<string, string[]> {
-  const models = new Map<string, string[]>(p.model ? [[p.model, []]] : [])
-  const tiers = tierModels(p.type ?? name, p)
+  const type = p.type ?? name
+  const models = new Map<string, string[]>()
+  if (p.model) models.set(canonicalModel(p.model, type, p.options?.base_url), [])
+  const tiers = tierModels(type, p)
   for (const tier of TIERS)
     if (tiers[tier]) models.set(tiers[tier], [...(models.get(tiers[tier]) ?? []), tier])
+  const key = type === "openai_compatible" ? hostname(p.options?.base_url) : type
+  const extra = type === "openrouter" && configuredCost(type, p) === "paid" ? qualified : providerModels.get(key)
+  for (const model of extra ?? []) if (!models.has(model)) models.set(model, [])
   return models
 }
 
@@ -176,20 +249,28 @@ const affords = (c: Data, name: string, model: string) => {
 
 /** The only provider that offers a model and may run it, or null if none or several do. */
 export function inferProvider(c: Data, model: string): string | null {
-  const names = Object.entries<Data>(c.providers)
-    .filter(([name, p]) => offered(name, p).has(model) && affords(c, name, model)).map(([name]) => name)
+  const names = Object.entries<Data>(c.providers).filter(([name, p]) => {
+    const pick = canonicalModel(model, p.type ?? name, p.options?.base_url)
+    return offered(name, p).has(pick) && affords(c, name, pick)
+  }).map(([name]) => name)
   return names.length === 1 ? names[0] : null
 }
 
 /** Describe every configured provider and its models. Keep in sync with auto.py. */
-export function modelCatalog(c: Data, connected: (name: string) => boolean) {
+export function modelCatalog(c: Data, connected: (name: string, model?: string) => boolean) {
   return Object.entries<Data>(c.providers).map(([name, p]) => {
     const type = p.type ?? name
+    const modes = { speed_modes: SPEED_MODES, speed_mode: speedMode(p.options?.speed_mode) }
+    const online = connected(name)
+    const availability = (live: boolean) => ({ online: live, status: live ? "online" : "offline" })
+    const tiersByModel = tierModels(type, p)
     return {
-      provider: name, type, connected: connected(name), default_model: p.model || null,
+      provider: name, type, connected: online, ...availability(online), ...modes,
+      default_model: canonicalModel(p.model, type, p.options?.base_url) || null,
       models: Array.from(offered(name, p), ([model, tiers]) => ({
+        ...modes, ...availability(online && (type !== "model_server" || connected(name, model))),
         model, tiers, family: family(model, type, name, p.options?.base_url),
-        speed: speed(model, p.options, tierModels(type, p)), allowed: affords(c, name, model),
+        speed: speed(model, p.options, tiersByModel), allowed: affords(c, name, model),
       })),
     }
   })
@@ -245,21 +326,22 @@ export function candidates(c: Data, j: Data) {
     ? [j.provider || planner]
     : rule?.providers ?? (c.default_providers?.length ? c.default_providers : Object.keys(c.providers))
   const pool = [...primary]
-  if (!j.provider) {
-    if (!planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
-    for (const name of primary) {
-      const order = c.providers[name].fallback_order
-      if (Array.isArray(order)) pool.push(...order)
-    }
+  if (!j.provider && !planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
+  // A pinned provider can still name its own fallback chain, as in TaskRouter._tiers.
+  for (const name of primary) {
+    const order = c.providers[name]?.fallback_order
+    if (Array.isArray(order)) pool.push(...order)
   }
   return { primary, pool, policy: rule?.policy ?? c.policy ?? "round_robin" }
 }
 
 export function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {
   const type = p.type ?? name, paid = configuredCost(type, p) === "paid"
-  const base: { model?: string; options: Data; paid: boolean } = { model: p.model, options: p.options ?? {}, paid }
+  const canonical = (m: string) => canonicalModel(m, type, p.options?.base_url)
+  const base = { model: p.model ? canonical(p.model) : undefined,
+    options: { ...p.options, speed_mode: speedMode(j.speed_mode ?? p.options?.speed_mode) } as Data, paid }
   const use = (model: string, options = base.options) =>
-    ({ model, options, paid: type === "openrouter" ? billed(model) : paid })
+    ({ model: canonical(model), options, paid: type === "openrouter" ? billed(model) : paid })
   if (j.model && j.provider === name) return use(j.model)
   if (!auto) return base
   const difficulty = classify(j), tiers = tierModels(type, p), options = { ...base.options }
@@ -277,6 +359,7 @@ function describe(name: string, p: Data, model: string | null | undefined, optio
     model: model || "default",
     family: family(model, type, name, p.options?.base_url),
     speed: speed(model, options, tierModels(type, p)),
+    speed_mode: speedMode(j.speed_mode ?? options.speed_mode),
     work_type: detectWork(j) ?? "backend_code",
   }
 }

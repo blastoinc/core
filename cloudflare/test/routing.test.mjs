@@ -1,10 +1,8 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import test from "node:test"
-import ts from "typescript"
+import { buildSync } from "esbuild"
 
-const source = readFileSync(new URL("../src/routing.ts", import.meta.url), "utf8")
-const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } })
+const outputText = buildSync({ entryPoints: ["src/routing.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
 const { classify, detectWork, isPaid, resolveRoute } = await import("data:text/javascript," + encodeURIComponent(outputText))
 
 const mixed = {

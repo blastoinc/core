@@ -35,6 +35,7 @@ def command_gate(command: str | list[str]) -> QuotaGate:
 
     def gate(provider: ProviderConfig, task: Task) -> bool:
         env = execution_env(os.environ)
+        env["BLASTO_NODE_SPEED_MODE"] = provider.options.get("speed_mode", "standard")
         for prefix in ("BLASTO_NODE_", "AGENT_FOREMAN_"):
             env[prefix + "PROVIDER"] = provider.name
             env[prefix + "MODEL"] = provider.model or ""
@@ -90,10 +91,9 @@ class TaskRouter:
 
     def effective(self, name: str, task: Task, difficulty: str | None = None) -> ProviderConfig:
         """Return the settings task would run with, including an automatically selected model's cost."""
-        spec = self.config.resolve(name, task)
         if not self.automatic(task):
-            return spec
-        return auto.select(spec, task, difficulty or auto.classify(task), self.config.voice_models)
+            return self.config.resolve(name, task)
+        return auto.select(self.config.providers[name], task, difficulty or auto.classify(task), self.config.voice_models)
 
     def resolve(self, name: str, task: Task) -> dict[str, str]:
         """Return the provider, model, family, speed and work type of a route, automatic or not."""
@@ -153,7 +153,7 @@ class TaskRouter:
         with self._cond:
             active = self.states[name].active
         quota = auto.read_quota(self.quota.get(name))
-        return auto.route(self.config.resolve(name, task), task, quota, active, self.config.voice_models)
+        return auto.route(self.config.providers[name], task, quota, active, self.config.voice_models)
 
     def preview(self, task: Task) -> list[str]:
         """Return the expected provider order, ignoring caps, cooldowns and the gate."""
