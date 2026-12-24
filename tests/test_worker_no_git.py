@@ -18,6 +18,7 @@ from blasto_node.fleet import Worker, request_json
 from blasto_node.i18n import t
 from blasto_node.models import ProviderConfig
 from blasto_node.providers.codex import CodexProvider
+from blasto_node.pulls import sync_clone
 from blasto_node.runner import StateStore
 from blasto_node.ui import server
 
@@ -157,12 +158,34 @@ class WorkerWithoutGitTests(RepoTestCase):
         self.assertEqual([(clone, inode)], [(path, path.stat().st_ino) for path in self.clones(worker)])
         self.assertEqual(1, len(self.git("worktree", "list", cwd=clone).splitlines()))
 
-    def test_clones_are_separate_for_tenants_and_bots(self):
+    def test_clones_are_separate_for_tenants(self):
         self.remote()
         worker = self.worker()
-        for job in ({}, {"owner_user_id": "alice"}, {"owner_user_id": "bob"}, {"bot_id": "helper"}):
+        for job in ({}, {"owner_user_id": "alice"}, {"owner_user_id": "bob"}) * 2:
             self.assertEqual("review", self.execute(worker, repo="team/demo", kind="research", **job)["status"])
-        self.assertEqual(4, len(self.clones(worker)))
+        self.assertEqual(3, len(self.clones(worker)))
+
+    def test_isolated_jobs_never_share_git_objects(self):
+        self.remote()
+        # Report whether the output of an earlier job is in the object database, then leave the same output.
+        worker = self.worker("""import subprocess
+open('output.txt', 'w').write('private output')
+blob = subprocess.check_output(['git', 'hash-object', 'output.txt'], text=True).strip()
+found = subprocess.run(['git', 'cat-file', '-e', blob], stderr=subprocess.DEVNULL).returncode == 0
+open('found.txt', 'w').write(f'found={found}')""")
+        isolated = ({"bot_id": "one"}, {"bot_id": "two"}, {"bot_id": "two"}, {"intake_id": "a"}, {"intake_id": "b"},
+                    {"owner_user_id": "alice", "bot_id": "one"})
+        with patch("blasto_node.fleet.sync_clone", side_effect=sync_clone) as sync:
+            for job, found in (({}, False), ({}, True), *((job, False) for job in isolated)):
+                with self.subTest(job, found=found):
+                    result = self.execute(worker, repo="team/demo", **job)
+                    self.assertEqual("review", result["status"], result)
+                    self.assertIn(f"+found={found}", result["patch"])
+        self.assertEqual(1 + len(isolated), len({call.args[0] for call in sync.call_args_list}))
+        # Only the reusable clone is left, also after a failed fetch.
+        self.assertEqual("blocked", self.execute(worker, repo="team/gone", bot_id="one")["status"])
+        self.assertEqual(1, len(self.clones(worker)))
+        self.assertEqual([], list((self.tmp / "leases").glob("*/repos")))
 
     def test_clone_token_stays_out_of_arguments_files_and_errors(self):
         self.remote()

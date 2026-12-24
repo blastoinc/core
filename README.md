@@ -491,7 +491,8 @@ For autonomous growth, include a plan directly in the watched task list.
 A worker can also start in an empty or non-git directory. Chat, review, research, plan and bot
 tasks then run in a temporary copy of its files. Fleet tasks that select a GitHub repository run
 from a clone that the worker keeps in its state directory. It fetches with the GitHub account
-connected to the project before each run and removes clones unused for a day. Other tasks that
+connected to the project before each run and removes clones unused for a day. Each bot or intake
+task gets its own clone, which is deleted when the task ends. Other tasks that
 need a repository are blocked with an error that says how to fix it.
 
 Each provider starts in its own detached worktree. A `code` job saves `change.patch` if

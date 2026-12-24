@@ -2417,14 +2417,22 @@ class Worker(NodeClient):
             return self._execute(job, runner, cancel)
         except GitError as exc:
             return {"status": "blocked", "error": scrub(str(exc))}
+        finally:
+            shutil.rmtree(runner.state.root / "repos", ignore_errors=True)  # the lease's own clone, see clone()
 
-    def clone(self, job, token, isolated):
-        """Return an up to date clone of the job's repo, kept in the worker's state directory for later jobs."""
+    def clone(self, job, runner, token):
+        """Return an up to date clone of the job's repo.
+
+        Task output ends up in a clone's object database. So every bot or intake job gets its own clone in its
+        lease directory, deleted when the job ends. Other jobs of the same user reuse one that the worker keeps.
+        """
         repo = job["repo"]
-        # Jobs share a clone's git directory, so keep tenants and isolated bot jobs apart.
-        scope = digest(json.dumps([job.get("owner_user_id", "owner"), isolated]))[:16]
-        path = self.runner.state.root / "repos" / scope / repo
-        with self.clone_locks[path]:
+        if job.get("bot_id") or job.get("intake_id"):
+            path, lock = runner.state.root / "repos" / repo, contextlib.nullcontext()
+        else:
+            path = self.runner.state.root / "repos" / digest(job.get("owner_user_id", "owner"))[:16] / repo
+            lock = self.clone_locks[path]
+        with lock:
             try:
                 sync_clone(path, repo, token)
             except GitError as exc:
@@ -2453,7 +2461,7 @@ class Worker(NodeClient):
         if clone:
             # Only the owner's own jobs may use the credentials of this machine.
             host_token = None if isolated else os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
-            runner.repo = self.clone(job, github_token or host_token, isolated)
+            runner.repo = self.clone(job, runner, github_token or host_token)
             has_git = True
         if re.fullmatch(r"https://\S+", task.prompt.strip()):
             from .sources import read_text

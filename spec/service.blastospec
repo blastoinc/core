@@ -190,7 +190,7 @@
     },
     {
       "id": "multi-repo-worker",
-      "rule": "A worker that registers without a repo is not bound to one checkout and may claim jobs for any repo. A worker with another repo may not. Unless its workspace is a checkout of the job's repo, the worker runs the job from a clone of the GitHub repository in its state directory. It fetches with the job's own GitHub credential before each run, and blocks the job if that fails. Only the owner's jobs without a bot or intake may fall back to the machine's GitHub token. Tenants and isolated jobs never share a clone. Tokens never appear in arguments, URLs, git configuration, errors or logs. An idle worker removes clones unused for 24 hours. Chat and voice jobs without a repo never open a pull request.",
+      "rule": "A worker that registers without a repo is not bound to one checkout and may claim jobs for any repo. A worker with another repo may not. Unless its workspace is a checkout of the job's repo, the worker runs the job from a clone of the GitHub repository in its state directory. It fetches with the job's own GitHub credential before each run, and blocks the job if that fails. Only the owner's jobs without a bot or intake may fall back to the machine's GitHub token. Tenants never share a clone. Each bot or intake job gets its own clone, which no other job can use and which the worker deletes when the job ends. Other jobs of the same user may reuse one. Tokens never appear in arguments, URLs, git configuration, errors or logs. An idle worker removes reusable clones unused for 24 hours. Chat and voice jobs without a repo never open a pull request.",
       "severity": "must"
     },
     {
