@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { readFileSync } from "node:fs"
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
@@ -139,4 +139,36 @@ test("native handoffs require the verifier, expire and cannot be repeated",async
   const session=await (await redeem(verifier)).json()
   assert.equal((await api.identify(fleet,access,session.token)).user.id,"sam")
   assert.equal((await redeem(verifier)).status,400)
+})
+
+test("policy runtime failures in the SSO dispatcher propagate instead of HTTP 400 or a sign-in error", async () => {
+  const loader = "src/.sso-trap-test.mjs"
+  writeFileSync(loader, "export default globalThis.BLASTO_PROGRAM\n")
+  const program = globalThis.BLASTO_PROGRAM
+  // A module whose _start traps with unreachable.
+  globalThis.BLASTO_PROGRAM = new WebAssembly.Module(Buffer.from(
+    "0061736d01000000010c0260047f7f7f7f017f600000030201010503010002071302066d656d6f72790200065f737461727400000a05010300000b", "hex"))
+  try {
+    const { outputFiles } = buildSync({
+      stdin:{ contents:'export * from "./src/sso"; export {Access} from "./src/access"',
+        resolveDir:fileURLToPath(new URL("../",import.meta.url)) },bundle:true,write:false,format:"esm",
+      alias:{ ...alias, "#blasto-program":"./" + loader },
+    })
+    const broken = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"))
+    const { fleet, access } = fixture()
+    const caller = { user:{ id:"owner", core_role:"owner" }, kind:"session" }
+    const runtime = error => error.name === "BlastoRuntimeError"
+    await assert.rejects(broken.route(fleet, access, new Request("https://app.example.com" + api.adminPath,
+      { method:"PUT", body:JSON.stringify({ sso_broker_enabled:false }) }), caller, "error"), runtime)
+    // The callback match check also lets a policy runtime failure through.
+    assert.throws(() => broken.match(fleet, access, config, claims), runtime)
+  } finally {
+    rmSync(loader, { force:true })
+    globalThis.BLASTO_PROGRAM = program
+  }
+  // Actual validation failures are still reported as SSO errors.
+  const { fleet, access } = fixture()
+  const response = await api.route(fleet, access, new Request("https://app.example.com" + api.adminPath,
+    { method:"PUT", body:JSON.stringify({ default_role:"owner" }) }), { user:{ id:"owner", core_role:"owner" }, kind:"session" }, "error")
+  assert.equal(response.status, 400)
 })

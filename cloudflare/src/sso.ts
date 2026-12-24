@@ -1,6 +1,7 @@
 // Keep the local account and session rules in sync with blasto_node/sso.py.
 import type { Access, Caller } from "./access"
 import { allows, ask, textKinds, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { clearSession, cookie, equal, SESSION_COOKIE, sessionCookie, setCookie } from "./auth"
 import type { Fleet } from "./fleet"
 import { saveUser } from "./rbac"
@@ -244,7 +245,9 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     let user: string
     try {
       user = match(fleet,access,c,p,pending.explicit)
-    } catch {
+    } catch (e) {
+      // A policy runtime failure is a service failure, not a denied sign-in.
+      if (isBlastoRuntimeError(e)) throw e
       fleet.put("sso_audit",[...(fleet.get("sso_audit") ?? []),{ event:"match_denied", idp:p.idp, time:now() }].slice(-500))
       return redirect(back(pending,"error"))
     }
@@ -256,7 +259,9 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     }
     save(item)
     return redirect(pending.next ?? "/",setCookie(SESSION_COOKIE,token,86400))
-  } catch {
+  } catch (e) {
+    // A policy runtime failure is a service failure, not an invalid request or sign-in error.
+    if (isBlastoRuntimeError(e)) throw e
     if (action === "start") return redirect("/?sso=error")
     if (action === "callback") {
       fleet.put("sso_audit",[...(fleet.get("sso_audit") ?? []),{ event:"denied", time:now() }].slice(-500))
