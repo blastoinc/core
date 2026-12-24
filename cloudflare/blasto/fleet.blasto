@@ -1,0 +1,91 @@
+// Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
+// host authenticates the caller and applies the durable mutations this module
+// returns. Client data never selects a different node than the request path.
+
+export interface NodeFlag {
+    id: string; paused: boolean; health: string; reported: string;
+}
+export interface FleetView { fleet_paused: boolean; nodes: NodeFlag[]; }
+export interface ActionIn { action: string; exists: boolean; revoked: boolean; }
+export interface PauseIn { fleet: boolean; node: boolean; }
+export interface KeepIn { revoked: boolean; paused: boolean; }
+export interface ClaimIn { health: string; reported: string; paused: boolean; }
+export interface MayClaimIn { fleet_paused: boolean; health: string; reported: string; paused: boolean; }
+
+export function held(paused: boolean): boolean {
+    return paused === true;
+}
+
+export function nodePaused(fleet: boolean, node: boolean): boolean {
+    return fleet === true || held(node);
+}
+
+export function keepPaused(revoked: boolean, paused: boolean): boolean {
+    return revoked !== true && held(paused);
+}
+
+export function claimable(health: string, reported: string, paused: boolean): boolean {
+    return ["healthy", "degraded"].includes(health) && reported !== "recovering" && paused !== true;
+}
+
+export function mayClaim(fleetPaused: boolean, health: string, reported: string, paused: boolean): boolean {
+    return fleetPaused !== true && claimable(health, reported, paused);
+}
+
+export function nodeRoute(method: string, path: string): string {
+    const parts = path.split("/");
+    if (parts.length < 4 || parts[0] !== "" || parts[1] !== "api" || parts[2] !== "nodes" || parts[3] === "") { return ""; }
+    if (method === "DELETE" && parts.length === 4) { return "delete"; }
+    if (method === "POST" && parts.length === 5 && ["pause", "resume", "delete"].includes(parts[4])) { return parts[4]; }
+    return "";
+}
+
+export function nodeAction(value: string): string {
+    const d: ActionIn = JSON.parse(value);
+    if (d.exists !== true) { return "{\"status\":404,\"code\":\"not_found\",\"paused\":false,\"remove\":false}"; }
+    if (d.action === "delete") {
+        if (d.revoked !== true) { return "{\"status\":409,\"code\":\"revoke_machine_first\",\"paused\":false,\"remove\":false}"; }
+        return "{\"status\":200,\"code\":\"\",\"paused\":false,\"remove\":true}";
+    }
+    if (d.action === "pause") { return "{\"status\":200,\"code\":\"\",\"paused\":true,\"remove\":false}"; }
+    if (d.action === "resume") { return "{\"status\":200,\"code\":\"\",\"paused\":false,\"remove\":false}"; }
+    return "{\"status\":404,\"code\":\"not_found\",\"paused\":false,\"remove\":false}";
+}
+
+export function heldFlags(value: string): string {
+    const d: FleetView = JSON.parse(value);
+    let parts: string[] = [];
+    for (const n of d.nodes) {
+        parts.push(JSON.stringify(n.id) + ":" + held(n.paused).toString());
+    }
+    return "{" + parts.join(",") + "}";
+}
+
+export function claimableIds(value: string): string {
+    const d: FleetView = JSON.parse(value);
+    let ids: string[] = [];
+    for (const n of d.nodes) {
+        if (claimable(n.health, n.reported, n.paused)) { ids.push(JSON.stringify(n.id)); }
+    }
+    return "[" + ids.join(",") + "]";
+}
+
+export function mayClaimNode(value: string): string {
+    const d: MayClaimIn = JSON.parse(value);
+    return mayClaim(d.fleet_paused, d.health, d.reported, d.paused).toString();
+}
+
+export function nodePausedFlag(value: string): string {
+    const d: PauseIn = JSON.parse(value);
+    return nodePaused(d.fleet, d.node).toString();
+}
+
+export function keepPausedFlag(value: string): string {
+    const d: KeepIn = JSON.parse(value);
+    return keepPaused(d.revoked, d.paused).toString();
+}
+
+export function claimableNode(value: string): string {
+    const d: ClaimIn = JSON.parse(value);
+    return claimable(d.health, d.reported, d.paused).toString();
+}

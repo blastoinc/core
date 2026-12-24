@@ -14,7 +14,8 @@ import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
-import { claimable, heartbeat, recoverOfflineWorkers } from "./health"
+import { heartbeat, recoverOfflineWorkers } from "./health"
+import { invoke } from "./blasto-runtime"
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
@@ -265,8 +266,22 @@ function modelServer(d: Data, now: number, external: boolean) {
     providers: [], last_heartbeat: now, external }
 }
 
-const held = (n: Data) => n.paused === true
-const nodePaused = (s: Data, n: Data) => Boolean(s.paused || held(n))
+const ask = (op: string, value: string) => invoke(op, value)
+const flag = (op: string, value: string) => ask(op, value) === "true"
+const nodeView = (n: Data) => ({
+  id: String(n.node_id ?? ""), health: String(n.health ?? ""), reported: String(n.reported ?? ""), paused: n.paused === true,
+})
+const heldFlags = (nodes: Data) => JSON.parse(ask("heldFlags", JSON.stringify({
+  fleet_paused: false, nodes: Object.values<Data>(nodes).map(nodeView),
+}))) as Record<string, boolean>
+const keepPaused = (n: Data) => flag("keepPausedFlag", JSON.stringify({ revoked: n?.revoked === true, paused: n?.paused === true }))
+const nodePaused = (s: Data, n: Data) => flag("nodePausedFlag", JSON.stringify({ fleet: s.paused === true, node: n.paused === true }))
+const mayClaim = (s: Data, n: Data) => flag("mayClaimNode", JSON.stringify({
+  fleet_paused: s.paused === true, health: String(n.health ?? ""), reported: String(n.reported ?? ""), paused: n.paused === true,
+}))
+const claimableIds = (nodes: Data) => new Set(JSON.parse(ask("claimableIds", JSON.stringify({
+  fleet_paused: false, nodes: Object.values<Data>(nodes).map(nodeView),
+}))) as string[])
 
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
@@ -1480,6 +1495,7 @@ export class Fleet {
       const provider_metrics: Data = { ...legacy.provider_metrics }
       const models = modelPool(s, now, ttl)
       const sessions = sessionLoads(this.get("browser"), current)
+      const pausedFlags = heldFlags(nodes)
       const listing: Data[] = Object.values<Data>(nodes).map((n) => {
         const age = now - n.last_heartbeat
         for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
@@ -1493,7 +1509,7 @@ export class Fleet {
             ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
         return {
           ...n,
-          paused: held(n),
+          paused: pausedFlags[n.node_id] === true,
           role: n.role ?? "worker",
           status: status(n, now, ttl),
           active_requests: n.role === "model_server" ? models.active(n) : undefined,
@@ -1567,21 +1583,30 @@ export class Fleet {
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })
     }
-    const drop = (method === "DELETE" && path.match(/^\/api\/nodes\/([\w.-]+)$/))
-      || (method === "POST" && path.match(/^\/api\/nodes\/([\w.-]+)\/delete$/))
-    if (drop) {
-      const id = drop[1]
-      if (!safe(id) || !nodes[id]) return failure(404)
-      if (!nodes[id].revoked) return failure(409, t("revoke_machine_first", lang))
-      delete nodes[id]
-      this.live.delete(id)
-      delete s.worker_updates?.workers[id]
-      delete s.worker_updates?.overrides[id]
-      for (const [k, r] of Object.entries<Data>(s.reservations ?? {}))
-        if (r.worker === id || r.server === id) delete s.reservations[k]
-      for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
-      if (s.file_secrets) delete s.file_secrets[id]
-      for (const j of running) if (j.node_id === id) release(j)
+    const nodeAction = (method === "DELETE" || method === "POST") && path.startsWith("/api/nodes/")
+      && !/\/(heartbeat|claim|complete)$/.test(path) && path !== "/api/nodes/register"
+      ? ask("nodeRoute", method + " " + path) : ""
+    if (nodeAction) {
+      const id = path.split("/")[3]
+      const exists = Boolean(safe(id) && nodes[id])
+      const decision = JSON.parse(ask("nodeAction", JSON.stringify({
+        action: nodeAction, exists, revoked: exists && nodes[id].revoked === true,
+      })))
+      if (decision.status === 404) return failure(404)
+      if (decision.status === 409) return failure(409, t("revoke_machine_first", lang))
+      if (decision.remove) {
+        delete nodes[id]
+        this.live.delete(id)
+        delete s.worker_updates?.workers[id]
+        delete s.worker_updates?.overrides[id]
+        for (const [k, r] of Object.entries<Data>(s.reservations ?? {}))
+          if (r.worker === id || r.server === id) delete s.reservations[k]
+        for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
+        if (s.file_secrets) delete s.file_secrets[id]
+        for (const j of running) if (j.node_id === id) release(j)
+        return json({ ok: true })
+      }
+      nodes[id].paused = decision.paused === true
       return json({ ok: true })
     }
     if (method !== "POST") return null
@@ -1703,13 +1728,6 @@ export class Fleet {
       new Trust(s, current, now, surface(d.surface)).queued(pid, task_ids.map(id => jobs[id]), d)
       return json({ task_ids, routes: task_ids.map((task_id) => ({ task_id, ...resolved(c, jobs[task_id]) })) })
     }
-    const hold = method === "POST" && path.match(/^\/api\/nodes\/([\w.-]+)\/(pause|resume)$/)
-    if (hold) {
-      const id = hold[1]
-      if (!safe(id) || !nodes[id]) return failure(404)
-      nodes[id].paused = hold[2] === "pause"
-      return json({ ok: true })
-    }
     const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
     if (revoke) {
       const id = revoke[1]
@@ -1737,7 +1755,7 @@ export class Fleet {
       entry.role = role
       if (role === "model_server") {
         this.live.delete(name)
-        nodes[name] = { ...modelServer(d, now, false), paused: !nodes[name]?.revoked && held(nodes[name] ?? {}) }
+        nodes[name] = { ...modelServer(d, now, false), paused: keepPaused(nodes[name] ?? {}) }
         return json({ ok: true, config_version: s.config_version })
       }
       if (role === "file_server") {
@@ -1746,7 +1764,7 @@ export class Fleet {
         valid(strings(d.labels ?? []))
         nodes[name] = { node_id: name, role: "file_server", endpoint_url: String(d.endpoint_url).replace(/\/+$/, ""),
           labels: d.labels ?? [], providers: [], last_heartbeat: now, retry_at: 0,
-          paused: !nodes[name]?.revoked && held(nodes[name] ?? {}) }
+          paused: keepPaused(nodes[name] ?? {}) }
         s.file_secrets = { ...(s.file_secrets ?? {}), [name]: token }
         return json({ ok: true, config_version: s.config_version })
       }
@@ -1776,7 +1794,7 @@ export class Fleet {
         healthy: nodes[name]?.healthy,
         update_result: nodes[name]?.update_result,
         managed: nodes[name]?.managed, kind: nodes[name]?.kind,
-        paused: !nodes[name]?.revoked && held(nodes[name] ?? {}),
+        paused: keepPaused(nodes[name] ?? {}),
         hostname,
         version,
         repo,
@@ -1889,7 +1907,7 @@ export class Fleet {
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
         })
       }
-      if (claimable(n) && !s.paused && own.length < n.max_concurrency)
+      if (mayClaim(s, n) && own.length < n.max_concurrency)
         for (const j of all) {
           const project = j.project ?? "default"
           if (full.has(project) || j.status !== "waiting") continue
@@ -1902,7 +1920,8 @@ export class Fleet {
           const tier = (n: Data) => (n.health === "healthy" ? 0 : 2) + (j.repo && n.repo !== j.repo ? 1 : 0)
           if (routed || tier(n)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.
-            const ready = Object.values<Data>(nodes).filter((other) => other === n || (claimable(other) &&
+            const readyIds = claimableIds(nodes)
+            const ready = Object.values<Data>(nodes).filter((other) => other === n || (readyIds.has(other.node_id) &&
               !updates.blocked(s, other.node_id) && nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
             const pick = (level: number) =>
               selectWorker(ready.filter((other) => tier(other) === level), j, loads, homes[j.workspace_affinity])

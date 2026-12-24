@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { licenseEnv } from "./licensed.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const bundle = buildSync({ stdin: { resolveDir: process.cwd(), contents:
   ["storage", "storage_policy", "state_sync", "health", "contract", "core_do"]
     .map(name => 'export * from "./src/' + name + '"').join("\n") },

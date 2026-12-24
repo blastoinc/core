@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 32,
+  "revision": 33,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -21,7 +21,7 @@
   },
   "architecture": {
     "boundaries": [
-      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes and local origin policy. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
+      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes, local origin policy, and per-node pause, resume, delete-after-revoke and claim decisions. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
