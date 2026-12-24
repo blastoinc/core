@@ -12,6 +12,7 @@
     "Normalize BCP-47 primary subtags. Prefer the explicit preference, then negotiate Accept-Language or device locales by weight and order, falling back to en.",
     "Keep APIs backward-compatible. The optional preferred_language field and locale input alias are additive. Preserve wire timestamps and machine identifiers.",
     "Use locale-aware English and Spanish date/time formatting via Python i18n helpers or Intl.DateTimeFormat. No hardcoded English-only dates, times, month names or raw ISO display.",
-    "Keep date-only and wall-clock values stable across time zones. Sync html lang and dir with the active language."
+    "Keep date-only and wall-clock values stable across time zones. Sync html lang and dir with the active language.",
+    "Take shared control labels (theme choices, form states, retry and dismiss) from the vendored Blasto UI kit, which follows html lang. Put all other feedback copy in the catalogs."
   ]
 }

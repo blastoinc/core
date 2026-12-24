@@ -144,6 +144,7 @@ test("dashboard filters by provider and requires confirmation before merging", a
   runInNewContext("function sourceControl(){" + script + "\nsourceControl()", {
     $: element, add: (_, tag, text) => element(text || tag), URLSearchParams,
     confirm: () => confirmed,
+    onAction: (button, work) => { button.onclick = work },
     t: ((messages) => (key, vars = {}) =>
       (messages[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name]))(
       JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url), "utf8"))),

@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 from blasto_node import voice
+from blasto_node.access import theme_cookie
 from blasto_node.browser import BrowserSessions
 from blasto_node.connections import SecretStore
 from blasto_node.control_plane import browser_api, workspace_request
@@ -224,6 +225,32 @@ class IsolationCases:
         self.api("alice", "projects", project)
         with self.assertRaises(ValueError):
             self.api("bob", "projects/sample", {"provider": "alice"}, "PUT")
+
+    def test_theme_preference(self):
+        self.assertEqual(self.api("alice", "profile/theme"), {"theme_preference": "system"})
+        for bad in ("sepia", "Dark", "", None, True, ["dark"]):
+            for path in ("profile/theme", "preferences"):
+                self.assertEqual(self.api("alice", path, {"theme_preference": bad}, "POST")[0], 400)
+        self.assertEqual(self.api("alice", "profile/theme", {"theme": "dark"}, "PUT")[0], 400)
+        self.api("alice", "preferences", {"preferred_language": "es"})
+        for method, theme in (("PUT", "dark"), ("PATCH", "light"), ("POST", "dark")):
+            status, saved, _ = self.api("alice", "profile/theme", {"theme_preference": theme}, method)
+            self.assertEqual((status, saved), (200, {"theme_preference": theme}))
+        # Language and theme are saved separately.
+        self.assertEqual(self.api("alice", "preferences"), {"preferred_language": "es", "theme_preference": "dark"})
+        _, saved, cookie = self.api("alice", "preferences", {"theme_preference": "light"})
+        self.assertEqual(saved, {"preferred_language": "es", "theme_preference": "light"})
+        self.assertIn("blasto_theme_preference=light", cookie)
+        self.api("alice", "preferences", {"preferred_language": "en"})
+        self.assertEqual(self.api("alice", "profile/theme"), {"theme_preference": "light"})
+        for uid in ("bob", "owner"):
+            self.assertEqual(self.api(uid, "profile/theme"), {"theme_preference": "system"})
+
+    def test_theme_cookie(self):
+        common = "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax"
+        for base, extra in (("https://core.blasto.dev", "; Domain=.blasto.dev; Secure"), ("https://blasto.dev", "; Domain=.blasto.dev; Secure"),
+                            ("https://notblasto.dev", "; Secure"), ("http://127.0.0.1:8787", "")):
+            self.assertEqual(theme_cookie("dark", base), common + extra)
 
     def test_get_redaction_is_private(self):
         self.api("alice", "connections", dict(name="PRIVATE_KEY", value="shared-phrase"))

@@ -273,6 +273,7 @@ def _claims(c, resolved, surface):
         **({"email": email, "email_verified": verified} if email else {}), "preferred_username": username or email,
         "name": who["display_name"] or username or email, "core_role": who["core_role"], "app": app,
         "app_role": found["role"], "permissions": found["permissions"], "apps": who["apps"],
+        "theme_preference": who["theme_preference"],
         **(_command_center(found, surface) if app == "command_center" else {}),
     }
 

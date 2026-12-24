@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { Miniflare } from "./licensed.mjs"
 import { buildSync } from "esbuild"
@@ -394,6 +395,39 @@ test("a browser view token delegates only streaming", async t => {
   await request("bob", path + "/action" + query, { action: "reload" }, { status: 404 })
   await request("bob", path + query, undefined, { method: "DELETE", status: 404 })
   assert.equal((await api("alice", path)).status, "active")
+})
+
+test("the shared UI kit is public", async t => {
+  const { mf } = server(t)
+  const kit = JSON.parse(readFileSync("../blasto_node/blasto_ui.json", "utf8"))
+  for (const [name, type] of [["css", "text/css"], ["js", "text/javascript"]]) {
+    const response = await mf.dispatchFetch("https://core.blasto.dev/blasto-ui." + name + "?v=" + kit.version)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("content-type"), type + "; charset=utf-8")
+    assert.equal(await response.text(), kit[name])
+  }
+})
+
+test("the theme preference is private, validated and shared as a cookie", async t => {
+  const { api, request } = server(t)
+  const path = "profile/theme"
+  assert.deepEqual(await api("alice", path), { theme_preference: "system" })
+  for (const theme_preference of ["sepia", "Dark", "", null, true, ["dark"]])
+    for (const target of [path, "preferences"]) await request("alice", target, { theme_preference }, { status: 400 })
+  await request("alice", path, { theme: "dark" }, { method: "PUT", status: 400 })
+  await api("alice", "preferences", { preferred_language: "es" })
+  for (const [method, theme_preference] of [["PUT", "dark"], ["PATCH", "light"], ["POST", "dark"]]) {
+    const response = await request("alice", path, { theme_preference }, { method })
+    assert.match(response.headers.get("set-cookie"),
+      new RegExp("^blasto_theme_preference=" + theme_preference + "; Path=/; Max-Age=31536000; SameSite=Lax"))
+  }
+  // Language and theme are saved separately.
+  assert.deepEqual(await api("alice", "preferences"), { preferred_language: "es", theme_preference: "dark" })
+  await api("alice", "preferences", { theme_preference: "light" })
+  await api("alice", "preferences", { preferred_language: "en" })
+  assert.deepEqual(await api("alice", path), { theme_preference: "light" })
+  for (const user of ["bob", "owner", "__proto__"])
+    assert.deepEqual(await api(user, path), { theme_preference: "system" })
 })
 
 test("new users start from clean provider, voice, language and email defaults", async t => {

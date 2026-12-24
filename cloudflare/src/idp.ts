@@ -246,13 +246,13 @@ function commandCenter({ access: { role, scopes } }: Resolved, surface: string) 
 
 function claims(c: Context, found: Resolved, surface: string) {
   const { session, user, app, access } = found
-  const { id, username, email, display_name, core_role, apps } = profile(c.fleet, user)
+  const { id, username, email, display_name, core_role, apps, theme_preference } = profile(c.fleet, user)
   const owner: Owner = c.fleet.get("owner")
   const email_verified = id === OWNER_ID && !!owner.verified && email?.toLowerCase() === owner.email?.toLowerCase()
   return {
     sub: id, sid: session.sid, auth_time: session.auth_time, amr: session.amr, ...(email && { email, email_verified }),
     preferred_username: username || email, name: display_name || username || email, core_role, app, app_role: access.role,
-    permissions: access.permissions, apps, ...(app === "command_center" && commandCenter(found, surface)),
+    permissions: access.permissions, apps, theme_preference, ...(app === "command_center" && commandCenter(found, surface)),
   }
 }
 

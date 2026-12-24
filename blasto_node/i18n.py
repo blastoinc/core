@@ -15,6 +15,8 @@ CATALOGS = {
     for lang in SUPPORTED_LANGUAGES
 }
 
+UI_KIT = json.loads(Path(__file__).with_name("blasto_ui.json").read_text(encoding="utf8"))
+
 
 def normalize_language(tag):
     primary = tag.strip().lower().partition("-")[0] if isinstance(tag, str) else None
@@ -51,6 +53,7 @@ def render(template, lang=DEFAULT_LANGUAGE):
     lang = resolve_language(lang)
     page = template.replace("__LANG__", lang).replace("__LOCALE__", locale_for(lang))
     page = re.sub(r"\[\[(\w+)\]\]", lambda m: html.escape(t(m[1], lang)), page)
+    page = page.replace("__THEME_HEAD__", UI_KIT["head"])
     return page.replace("__MESSAGES__", json.dumps(CATALOGS[lang]).replace("<", r"\u003c"))
 
 

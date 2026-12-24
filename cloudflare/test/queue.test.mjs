@@ -7,6 +7,26 @@ const html = readFileSync(new URL("../src/ui.ts", import.meta.url), "utf8")
 const en = JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url)))
 const script = html.replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").match(/<script>([\s\S]*?)<\/script>/)[1]
 
+// The parts of the shared UI kit that the dashboard calls, without its rendering.
+const BlastoUI = () => ({
+  async runAction(button, task, { errorBox, onSuccess, onError } = {}) {
+    button.disabled = true
+    let result
+    try { result = { ok: true, value: await task() } }
+    catch (error) { result = { ok: false, error } }
+    button.disabled = false
+    if (result.ok) onSuccess?.(result.value)
+    else {
+      if (errorBox) errorBox.textContent = result.error.message
+      onError?.(result.error)
+    }
+    return result
+  },
+  statusStrip: { create: () => ({}), update() {} },
+  toast() {}, setFormDirty(form, state) { form.dataset.formState = state }, initNavSheet() {}, closeNavSheet() {},
+  initTheme() {}, setPreference() {}, resolveTheme: () => "light",
+})
+
 // Run the dashboard with just enough DOM for startup and hold each POST until the test resolves it.
 function dashboard(source = script) {
   const elements = {}
@@ -15,6 +35,7 @@ function dashboard(source = script) {
   }
   const posts = [], reads = []
   const context = {
+    BlastoUI: BlastoUI(),
     Option: function(text, value) { return { text, value } },
     document: { addEventListener() {},
       getElementById: id => elements[id], createElement: () => ({}),

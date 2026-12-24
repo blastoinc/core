@@ -10,6 +10,24 @@ import {
 
 type Data = Record<string, any>
 
+const THEMES = ["system", "light", "dark"]
+export const THEME_PATH = "/api/profile/theme"
+export const isTheme = (value: unknown): value is string => typeof value === "string" && THEMES.includes(value)
+export const userPreferences = (fleet: Fleet, id: string): Data => {
+  const saved = fleet.get("user_preferences") ?? {}
+  return Object.hasOwn(saved, id) ? saved[id] : {}
+}
+export const userTheme = (fleet: Fleet, id: string): string => userPreferences(fleet, id).theme_preference ?? "system"
+export function savePreference(fleet: Fleet, id: string, values: Data) {
+  fleet.put("user_preferences", { ...fleet.get("user_preferences"), [id]: { ...userPreferences(fleet, id), ...values } })
+}
+/** Share the choice with every Blasto app on this domain. The page script reads it, so it is not HttpOnly. */
+export function themeCookie(theme: string, { hostname, protocol }: URL) {
+  const shared = hostname === "blasto.dev" || hostname.endsWith(".blasto.dev")
+  return "blasto_theme_preference=" + theme + "; Path=/; Max-Age=31536000; SameSite=Lax" +
+    (shared ? "; Domain=.blasto.dev" : "") + (protocol === "https:" ? "; Secure" : "")
+}
+
 export const MFA_COOKIE = "blasto_core_mfa"
 const CHALLENGE_S = 300, SESSION_S = 43200, MAX_FAILURES = 5, LOCK_S = 300
 
@@ -52,7 +70,7 @@ export function profile(fleet: Fleet, user: User) {
   }
   const email: string | null = user.email ?? (user.id === OWNER_ID ? fleet.get("owner")?.email : null) ?? null
   return { id: user.id, username: user.username, email, display_name: user.display_name, core_role: user.core_role, apps,
-    permissions: permissions(user) }
+    permissions: permissions(user), theme_preference: userTheme(fleet, user.id) }
 }
 
 // Managers who are not owners may not hand out or take over access they do not have themselves.
@@ -144,7 +162,7 @@ export class Access {
           (path === own && (status.verified || !user.mfa.length)))
     if (kind !== "service" && !status.permitted && !open) throw new Refused("MFA required", 403, { mfa: status })
     if (path === "/api/users" || path.startsWith("/api/users/")) return // handle() decides per user
-    if ((method === "GET" && (path === "/api/help/docs" || path === "/api/app-switcher")) ||
+    if (path === THEME_PATH || (method === "GET" && (path === "/api/help/docs" || path === "/api/app-switcher")) ||
         (method === "POST" && (path === "/api/help/ask" || path === "/api/auth/sso/link/confirm"))) return
     const [project, needed] = needs(method, path, pid)
     if (!needed && user.core_role !== "owner") throw new Refused("Only an owner can do this")
@@ -228,6 +246,8 @@ export class Access {
       if (method === "DELETE") {
         deleteUser(users, id)
         this.fleet.clearAIKeys(id)
+        const { [id]: _, ...preferences } = this.fleet.get("user_preferences") ?? {}
+        this.fleet.put("user_preferences", preferences)
         this.save(users)
         endSessions(this.fleet, (s) => s.user_id === id)
         for (const name of ["mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"]) {

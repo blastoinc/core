@@ -35,7 +35,13 @@ test("catalog and template parity", () => {
       assert.ok(page.includes('<html lang="' + lang + '" dir="ltr"'))
       assert.ok(page.includes('aria-label="' + catalog(lang).language + '"'))
       assert.doesNotMatch(page, /__MESSAGES__|__LOCALE__|\[\[\w+\]\]/)
-      new Script(page.match(/<script>([\s\S]*?)<\/script>/)[1])
+      const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      assert.equal(scripts.length, 2)
+      for (const [, script] of scripts) new Script(script)
+      // The theme must apply before the first stylesheet loads.
+      assert.match(page, /<head>\s*(<!--[\s\S]*?-->\s*)?<script>/)
+      assert.ok(page.indexOf("<script>") < page.indexOf("<link"))
+      assert.match(page, /data-blasto-module="core"/)
     }
   }
 })

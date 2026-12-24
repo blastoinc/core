@@ -1125,15 +1125,36 @@ class Fleet:
         if path == "/api/preferences" and method in ("GET", "POST"):
             if not privileged:
                 raise Denied()
+            cookie = ""
             if method == "POST":
-                language = normalize_language(data.get("preferred_language", data.get("locale")))
-                if not language:
-                    raise ValueError("invalid language")
-                s.setdefault("user_preferences", {})[current] = {"preferred_language": language}
-                if current == "owner":
-                    s["preferred_language"] = language
-                lang = language
-            return {"preferred_language": lang or "en"}
+                theme = data.get("theme_preference")
+                if "theme_preference" in data and theme not in access.THEMES:
+                    return 400, {"error": t("invalid_theme", lang)}, ""
+                if "theme_preference" not in data or "preferred_language" in data or "locale" in data:
+                    language = normalize_language(data.get("preferred_language", data.get("locale")))
+                    if not language:
+                        raise ValueError("invalid language")
+                    access.save_preference(s, current, preferred_language=language)
+                    if current == "owner":
+                        s["preferred_language"] = language
+                    lang = language
+                if theme:
+                    access.save_preference(s, current, theme_preference=theme)
+                    cookie = access.theme_cookie(theme, base)
+            result = {"preferred_language": lang or "en", "theme_preference": access.user_theme(s, current)}
+            return (200, result, cookie) if cookie else result
+        if path == access.THEME_PATH:
+            if not privileged:
+                raise Denied()
+            if method == "GET":
+                return {"theme_preference": access.user_theme(s, current)}
+            if method not in ("PUT", "PATCH", "POST"):
+                return 405, {}, ""
+            theme = data.get("theme_preference")
+            if theme not in access.THEMES:
+                return 400, {"error": t("invalid_theme", lang)}, ""
+            access.save_preference(s, current, theme_preference=theme)
+            return 200, {"theme_preference": theme}, access.theme_cookie(theme, base)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             if path.startswith("/api/openrouter/") and current != "owner":
                 s = s.setdefault("user_openrouter", {}).setdefault(current, {})

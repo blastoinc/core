@@ -13,6 +13,7 @@ from test_ui import serve
 
 from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, merge_config
+from blasto_node.i18n import UI_KIT, render
 from blasto_node.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, server
 
 
@@ -245,13 +246,35 @@ class FleetTests(RepoTestCase):
         self.assertEqual(metrics["a/codex"]["quota_remaining_pct"], 64)
         self.assertIn("fallbacks", metrics["fake"])
 
+    def test_ui_kit(self):
+        for name, kind in (("css", "text/css"), ("js", "text/javascript")):
+            with urlopen(self.url + "/blasto-ui." + name, timeout=5) as response:
+                self.assertEqual(response.headers["Content-Type"], kind + "; charset=utf-8")
+                self.assertEqual(response.headers["Cache-Control"], "public, max-age=86400")
+                self.assertEqual(response.read().decode(), UI_KIT[name])
+        request = Request(self.url + "/api/profile/theme", b'{"theme_preference":"dark"}', method="PUT",
+                          headers={"Content-Type": "application/json", "Authorization": "Bearer offline-test"})
+        with urlopen(request, timeout=5) as response:
+            self.assertEqual(json.load(response), {"theme_preference": "dark"})
+            self.assertEqual(response.headers["Set-Cookie"],
+                             "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax")
+        # The theme must apply before the first stylesheet loads.
+        for template in (DASHBOARD_TEMPLATE, LOGIN_TEMPLATE):
+            page = render(template)
+            self.assertLess(page.index(UI_KIT["head"]), page.index("<link"))
+            self.assertIn('data-blasto-module="core"', page)
+            self.assertIn("/blasto-ui.css?v=" + UI_KIT["version"], page)
+        for part in ("data-blasto-theme-control", 'id="workerStrip"', 'id="navSheet"', "BlastoUI.runAction"):
+            self.assertIn(part, HTML)
+
     def test_workspace_language(self):
-        self.assertEqual(self.api("preferences"), {"preferred_language": "en"})
+        self.assertEqual(self.api("preferences"), {"preferred_language": "en", "theme_preference": "system"})
         request = Request(self.url + "/", headers={"Accept-Language": "fr,en;q=.3,es-MX;q=.9"})
         with urlopen(request, timeout=5) as response:
             self.assertIn(b'<html lang="es" dir="ltr"', response.read())
         self.rejected(401, "preferences", {"preferred_language": "es"}, "wrong")
-        self.assertEqual(self.api("preferences", {"locale": "es-419"}), {"preferred_language": "es"})
+        self.assertEqual(self.api("preferences", {"locale": "es-419"}),
+                         {"preferred_language": "es", "theme_preference": "system"})
         self.assertEqual(self.api("state")["preferred_language"], "es")
         with self.assertRaises(HTTPError) as caught:
             self.api("preferences", {"preferred_language": "fr"})

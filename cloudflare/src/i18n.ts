@@ -1,5 +1,6 @@
 import en from "../../blasto_node/locales/en.json"
 import es from "../../blasto_node/locales/es.json"
+import kit from "../../blasto_node/blasto_ui.json"
 import { DEFAULT_LANGUAGE, localeFor, type Language } from "./languages"
 
 const catalogs: Record<Language, typeof en> = { en, es }
@@ -14,5 +15,6 @@ export function render(template: string, lang: Language) {
     .replace(/\[\[(\w+)\]\]/g, (_, key: keyof typeof en) => t(key, lang)
       .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;").replaceAll("'", "&#x27;"))
+    .replace("__THEME_HEAD__", () => kit.head)
     .replace("__MESSAGES__", () => messages)
 }
