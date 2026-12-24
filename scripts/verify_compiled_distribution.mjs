@@ -68,7 +68,7 @@ function checkBundle(directory) {
   check(!/^\/\/ \S+\.(?:[cm]?[jt]sx?|json)$/m.test(script), directory, "index.js is not minified")
 }
 
-const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n")
+const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n")
 const dockerfiles = tracked.filter(file => /(^|[/.])Dockerfile$/.test(file))
 const configs = tracked.filter(file => /(^|\/)wrangler\.jsonc$/.test(file))
 for (const file of ["docker/core.Dockerfile", "docker/worker-flutter.Dockerfile", "cloudflare/container/Dockerfile"])

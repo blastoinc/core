@@ -1,0 +1,420 @@
+{
+  "limits": [
+    {
+      "name": "min_occurrences",
+      "initial": 3,
+      "low": 1,
+      "high": 1000
+    },
+    {
+      "name": "window_minutes",
+      "initial": 15,
+      "low": 1,
+      "high": 1440
+    },
+    {
+      "name": "slow_request_ms",
+      "initial": 2000,
+      "low": 1,
+      "high": 3600000
+    },
+    {
+      "name": "cpu_time_ms",
+      "initial": 1000,
+      "low": 1,
+      "high": 3600000
+    },
+    {
+      "name": "max_tasks_per_hour",
+      "initial": 2,
+      "low": 0,
+      "high": 100
+    },
+    {
+      "name": "max_tasks_per_day",
+      "initial": 5,
+      "low": 0,
+      "high": 500
+    },
+    {
+      "name": "max_open_autofix_prs",
+      "initial": 3,
+      "low": 0,
+      "high": 100
+    },
+    {
+      "name": "max_pending_queue_depth",
+      "initial": 50,
+      "low": 0,
+      "high": 250
+    },
+    {
+      "name": "storm_threshold",
+      "initial": 100,
+      "low": 1,
+      "high": 2000
+    },
+    {
+      "name": "fingerprint_cooldown_hours",
+      "initial": 24,
+      "low": 0,
+      "high": 720
+    },
+    {
+      "name": "max_stack_bytes",
+      "initial": 8192,
+      "low": 1,
+      "high": 32768
+    },
+    {
+      "name": "max_log_lines",
+      "initial": 50,
+      "low": 1,
+      "high": 250
+    },
+    {
+      "name": "ai_triage_daily_cap",
+      "initial": 0,
+      "low": 0,
+      "high": 100
+    }
+  ],
+  "choices": [
+    {
+      "name": "mode",
+      "values": [
+        "off",
+        "alert_only",
+        "pr_only"
+      ]
+    },
+    {
+      "name": "scoring_mode",
+      "values": [
+        "deterministic_only",
+        "shortlist_ai"
+      ]
+    },
+    {
+      "name": "ai_triage",
+      "values": [
+        "off",
+        "shortlist_only"
+      ]
+    }
+  ],
+  "bugs": [
+    "new",
+    "confirmed",
+    "triaged",
+    "in_progress",
+    "approved_for_pr",
+    "building",
+    "pr_opened",
+    "merged",
+    "resolved",
+    "closed",
+    "rejected"
+  ],
+  "features": [
+    "new",
+    "scored",
+    "needs_info",
+    "ready",
+    "approved_for_pr",
+    "building",
+    "pr_opened",
+    "merged",
+    "rejected"
+  ],
+  "pii": "[\\w.%+\\-]{1,128}@[\\w.\\-]+\\.[a-z]{2,}|\\b\\d{3}[- ]?\\d{2}[- ]?\\d{4}\\b|\\b(?:\\d[ -]?){12,18}\\d\\b|\\b(?:api[ _-]?key|password|token|secret)\\s+[^\\s,;]+",
+  "sensitive": "(?:api[_-]?key|authorization|cookie|password|passwd|secret|credential|private[_-]?key|token|email|(?:user|session)[_-]?id|ssn|credit.card)",
+  "modules": [
+    {
+      "name": "jobs",
+      "paths": [
+        "/api/ai/keys/global/{provider}",
+        "/api/ai/keys/user/{provider}",
+        "/api/ai/models",
+        "/api/capabilities",
+        "/api/config",
+        "/api/connections",
+        "/api/control",
+        "/api/events",
+        "/api/github/pulls",
+        "/api/github/pulls/link",
+        "/api/github/pulls/merge",
+        "/api/github/repos",
+        "/api/health",
+        "/api/help/ask",
+        "/api/help/docs",
+        "/api/jobs/{id}",
+        "/api/jobs/{id}/answer",
+        "/api/jobs/{id}/append",
+        "/api/jobs/{id}/delete",
+        "/api/jobs/{id}/pause",
+        "/api/jobs/{id}/resume",
+        "/api/jobs/{id}/stop",
+        "/api/preferences",
+        "/api/projects",
+        "/api/projects/{id}",
+        "/api/review",
+        "/api/state",
+        "/api/tasks/submit",
+        "/api/v1/core-safety/bundles/import",
+        "/api/v1/core-safety/bundles/status",
+        "/api/v1/core-safety/bundles/sync"
+      ]
+    },
+    {
+      "name": "voice",
+      "paths": [
+        "/api/voice-models"
+      ]
+    },
+    {
+      "name": "access",
+      "paths": [
+        "/api/app-switcher",
+        "/api/auth/login",
+        "/api/auth/me",
+        "/api/auth/providers",
+        "/api/auth/settings",
+        "/api/auth/token",
+        "/api/auth/verify",
+        "/api/license/activate",
+        "/api/license/redeem",
+        "/api/license/status",
+        "/api/mfa/policy",
+        "/api/openrouter/disconnect",
+        "/api/openrouter/status",
+        "/api/rbac/check",
+        "/api/rbac/roles",
+        "/api/users",
+        "/api/users/{id}",
+        "/api/users/{id}/password"
+      ]
+    },
+    {
+      "name": "workers",
+      "paths": [
+        "/api/browser/session",
+        "/api/browser/sessions",
+        "/api/browser/sessions/{id}/action",
+        "/api/browser/sessions/{id}/control",
+        "/api/browser/sessions/{id}/stream",
+        "/api/config",
+        "/api/connections/catalog",
+        "/api/connections/context",
+        "/api/connections/providers",
+        "/api/connectors/1password",
+        "/api/connectors/1password/configure",
+        "/api/connectors/1password/items",
+        "/api/connectors/1password/status",
+        "/api/connectors/1password/vaults",
+        "/api/health/fleet",
+        "/api/nodes",
+        "/api/nodes/ai-chat",
+        "/api/nodes/container",
+        "/api/nodes/model-release",
+        "/api/nodes/model-route",
+        "/api/nodes/model-server",
+        "/api/nodes/register",
+        "/api/nodes/secrets",
+        "/api/nodes/tokens",
+        "/api/nodes/workers-ai",
+        "/api/nodes/{id}/claim",
+        "/api/nodes/{id}/complete",
+        "/api/nodes/{id}/heartbeat",
+        "/api/nodes/{id}/revoke",
+        "/api/nodes/{id}/telemetry",
+        "/api/projects",
+        "/api/recovery/crash-report",
+        "/api/recovery/restore",
+        "/api/recovery/snapshots",
+        "/api/recovery/status",
+        "/api/remote-sessions",
+        "/api/remote-sessions/{id}",
+        "/api/remote-sessions/{id}/control",
+        "/api/remote-sessions/{id}/fill-credential",
+        "/api/remote-sessions/{id}/focus",
+        "/api/remote-sessions/{id}/frame",
+        "/api/remote-sessions/{id}/input",
+        "/api/remote-sessions/{id}/pending",
+        "/api/remote-sessions/{id}/webauthn/challenges",
+        "/api/remote-sessions/{id}/webauthn/challenges/{challenge_id}/respond",
+        "/api/remote-sessions/{id}/windows",
+        "/api/secrets",
+        "/api/secrets/match",
+        "/api/secrets/{id}",
+        "/api/state/checkpoints",
+        "/api/state/checkpoints/{id}/latest",
+        "/api/status",
+        "/api/sync/heartbeat",
+        "/api/toolchains",
+        "/api/update",
+        "/api/update/check",
+        "/api/update/status",
+        "/api/updates/components",
+        "/api/updates/override",
+        "/api/updates/pause",
+        "/api/updates/policy",
+        "/api/updates/resume",
+        "/api/updates/rollback",
+        "/api/updates/rollout",
+        "/api/updates/signals",
+        "/api/updates/status",
+        "/api/workers",
+        "/api/workers-ai/connect",
+        "/api/workers-ai/disconnect",
+        "/api/workers-ai/status",
+        "/api/workers/{id}/recover",
+        "/api/workspaces",
+        "/api/workspaces/{id}"
+      ]
+    },
+    {
+      "name": "storage",
+      "paths": [
+        "/api/files",
+        "/api/files/{key}",
+        "/api/storage/config",
+        "/api/storage/health",
+        "/api/storage/policy",
+        "/api/storage/test"
+      ]
+    },
+    {
+      "name": "context",
+      "paths": [
+        "/api/context/system",
+        "/api/context/system/learn",
+        "/api/context/system/settings",
+        "/api/context/system/sync",
+        "/api/context/system/{id}",
+        "/api/context/system/{id}/pin"
+      ]
+    },
+    {
+      "name": "tenants",
+      "paths": [
+        "/api/projects/shared",
+        "/api/projects/{id}/shares",
+        "/api/projects/{id}/shares/{target}",
+        "/api/spaces",
+        "/api/tenants/me",
+        "/api/tenants/provision",
+        "/api/users/{id}/workspaces"
+      ]
+    },
+    {
+      "name": "email",
+      "paths": [
+        "/api/auth/forgot-password",
+        "/api/auth/reset-password",
+        "/api/auth/verify-email/confirm",
+        "/api/auth/verify-email/request",
+        "/api/email/config",
+        "/api/email/event",
+        "/api/email/preferences",
+        "/api/email/send",
+        "/api/email/status",
+        "/api/email/test",
+        "/api/notifications/email/preferences"
+      ]
+    },
+    {
+      "name": "onboarding",
+      "paths": [
+        "/api/auth/password",
+        "/api/onboarding/status",
+        "/api/setup/walkthrough",
+        "/api/setup/walkthrough/progress",
+        "/api/v1/waitlist",
+        "/api/waitlist",
+        "/api/waitlist/bulk-approve",
+        "/api/waitlist/{id}/approve",
+        "/auth/setup"
+      ]
+    },
+    {
+      "name": "sso",
+      "paths": [
+        "/.well-known/jwks.json",
+        "/.well-known/openid-configuration",
+        "/api/admin/sso/clients",
+        "/api/admin/sso/clients/{id}",
+        "/api/admin/sso/config",
+        "/api/admin/sso/sessions",
+        "/api/admin/sso/sessions/{sid}",
+        "/api/auth/sso/backchannel-logout",
+        "/api/auth/sso/callback",
+        "/api/auth/sso/handoff",
+        "/api/auth/sso/link/confirm",
+        "/api/auth/sso/logout",
+        "/api/auth/sso/providers",
+        "/api/auth/sso/start",
+        "/authorize",
+        "/introspect",
+        "/logout",
+        "/revoke",
+        "/token",
+        "/userinfo"
+      ]
+    },
+    {
+      "name": "trust",
+      "paths": [
+        "/api/capabilities",
+        "/api/trust/actions/commit",
+        "/api/trust/approvals",
+        "/api/trust/approvals/{id}/approve",
+        "/api/trust/approvals/{id}/deny",
+        "/api/trust/audit",
+        "/api/trust/audit/export",
+        "/api/trust/audit/{id}/undo",
+        "/api/trust/breakers",
+        "/api/trust/breakers/signals",
+        "/api/trust/breakers/{id}/reset",
+        "/api/trust/caps",
+        "/api/trust/dry-run",
+        "/api/trust/evaluate",
+        "/api/trust/kill-switch",
+        "/api/trust/kill-switch/pause",
+        "/api/trust/kill-switch/resume",
+        "/api/trust/leases",
+        "/api/trust/leases/verify",
+        "/api/trust/leases/{id}/revoke",
+        "/api/trust/redact",
+        "/api/trust/usage",
+        "/api/trust/usage/check",
+        "/api/trust/usage/record"
+      ]
+    },
+    {
+      "name": "schedules",
+      "paths": [
+        "/api/v1/schedules",
+        "/api/v1/schedules/{id}",
+        "/api/v1/schedules/{id}/pause",
+        "/api/v1/schedules/{id}/resume",
+        "/api/v1/schedules/{id}/run",
+        "/api/v1/schedules/{id}/runs"
+      ]
+    },
+    {
+      "name": "intake",
+      "paths": [
+        "/api/intake/bugs",
+        "/api/intake/bugs/{id}",
+        "/api/intake/bugs/{id}/build-pr",
+        "/api/intake/feature-requests",
+        "/api/intake/feature-requests/{id}",
+        "/api/intake/feature-requests/{id}/build-pr",
+        "/api/intake/settings",
+        "/api/intake/simulate-error",
+        "/api/intake/telemetry"
+      ]
+    }
+  ]
+}

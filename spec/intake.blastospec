@@ -1,0 +1,41 @@
+{
+  "spec_version": 5,
+  "name": "Blasto Core unified intake and dual scored queues",
+  "api_version": "v1",
+  "base": "/api/intake",
+  "discovery": ["unified_intake", "dual_scored_queues"],
+  "access": [
+    "Every request passes Core safety and active license checks, including reads. Use a Core API bearer or a same-origin session. Only an installation bearer can select a validated X-Blasto-User-Id.",
+    "Use settings:read or settings:write for settings. Queue operations require tasks and default project read or write permission. CarPlay cannot mutate intake. Job ownership and isolation derive from the authenticated identity. A job share never shares the queue or its credentials.",
+    "POST /api/intake/simulate-error requires BLASTO_INTAKE_DEV=true on the development deployment and an owner or admin bearer. Ignore client error details. The generated 500 event follows normal admission and can create a real PR-only job."
+  ],
+  "storage": [
+    "Serialize changes under the fleet lock or Durable Object input gate and commit task IDs, quotas and queue records with ordinary Core jobs. The tenant key is server-derived. Store PR builder credentials separately in the encrypted AI vault.",
+    "Strip secrets and PII before storing text. Retain only digests for distinct reporter and session sets. Bound cardinalities at 128 each, recent samples at 1000 per issue and 2001 per tenant, and queue history at 500 records. Timestamps use Unix milliseconds.",
+    "An upload is an opaque private artifact. Supply sanitized screenshots and PDFs only. Store bytes under intake/<tenant digest>/<random key> in STORAGE_BUCKET or R2_BUCKET, or in the local Core data directory. Never store inline file data in a task or queue."
+  ],
+  "routes": {
+    "POST /api/intake/telemetry": "One event or events array, or OTLP HTTP JSON resourceLogs and resourceSpans. Up to 50 records per batch. Use message, exception_class, stack_trace, status_code, service, route, user_id, session_id, duration_ms, cpu_time_ms, logs and attributes. Drop healthy OTLP records. Return items and the last item or null.",
+    "POST /api/intake/bugs": "Accept title, description, route, module, severity_hint, stack_trace, repro_steps, environment, app, repo and optional attachments metadata. Never take task instructions, credentials, owners or project routing from these fields.",
+    "POST /api/intake/feature-requests": "Accept description or problem_statement, optional expected_behavior, target_module or workflow, route, acceptance_criteria and attachments. JSON attachments contain name, content_type and base64. Multipart form files are also accepted. At most five PNG, JPEG, WebP or PDF files of 5 MiB each with matching signatures. The request limit is 16000000 bytes.",
+    "GET /api/intake/settings": "Return settings and pr_builder with configured status only. Defaults and bounds are in blasto_node/intake.json, shared by both runtimes. Default mode off, deterministic_only, AI triage off and daily cap zero.",
+    "PUT /api/intake/settings": "Partial policy update. Reject unsupported settings. pr_builder accepts mode core_managed or byok, provider, model and write-only api_key. BYOK requires a configured matching Core HTTP provider for dispatch and a worker with AI proxy support. Keys are used only for an approved destination under a live lease.",
+    "GET /api/intake/bugs": "Return items with optional state, fingerprint, severity or min_severity filters. Default sort severity descending. Also accept sort=state or fingerprint and order=asc.",
+    "GET /api/intake/feature-requests": "Return items with optional state, fingerprint, score, min_score or minimum demand_count filters. Default sort score descending. Also accept sort=state or demand_count and order=asc.",
+    "PATCH /api/intake/bugs/{id}": "Accept state, notes or triage_notes and assignment or assignee. State becomes confirmed when the rolling minimum is reached. Return item.",
+    "PATCH /api/intake/feature-requests/{id}": "Accept state, notes or spec_module. States are new, scored, needs_info, ready, approved_for_pr, building, pr_opened, merged and rejected. Return item.",
+    "POST /api/intake/bugs/{id}/build-pr": "Submit only confirmed, triaged or approved_for_pr bugs that meet the rolling minimum. Automatic submission on eligible bug ingest uses the same checks.",
+    "POST /api/intake/feature-requests/{id}/build-pr": "Manually submit ready or approved_for_pr requests only. Both build routes return the updated item with task_id. Use the default project. The worker opens a pull request for review, never merges or deploys it. The linked job projects PR state on queue reads."
+  },
+  "scoring": [
+    "Derive deterministic SHA-256 fingerprints from tenant, queue, service, repository, route and status with normalized title, exception class or description. Exception groups can span multiple routes. Increment occurrences or demand_count without a model call.",
+    "Score bugs from 0 to 100 using status, failure type, sensitive routes, severity, latency, reproduction evidence, matching Core contract, frequency and distinct users, sessions and routes.",
+    "Score features from 0 to 100 using completeness, demand, detail, evidence and service contract alignment. Match paths including parameters or module names against the service contract projection. Penalize conflicting module and route hints. Localize whats_missing."
+  ],
+  "admission": [
+    "off records only. alert_only permits review without PR submission. pr_only permits PR tasks. Never enable automatic merge or deployment. Manual requests receive 409 with a machine decision when suppressed. Reject new records at pending depth with 429.",
+    "Enforce shared sliding hourly and daily task limits, open PR and in-flight build reservations, pending job depth, storm threshold across queues and per-fingerprint cooldown. Count occurrences in window_minutes and suppress tasks during storms. Preserve guardrail_decision. Bound stack bytes and log lines before persistence.",
+    "Scoring never calls AI during ingestion. Explicit PATCH with ai_triage=true queues a research task only for score >= 60 with shortlist_ai and shortlist_only enabled, non-off mode and available rolling 24-hour budget. It counts toward the shared task caps and cooldown. Read the result via triage_task_id.",
+    "Core trust, emergency stops, quota reservations, model permissions, context limits and worker lease checks remain authoritative."
+  ]
+}

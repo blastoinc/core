@@ -1,3 +1,4 @@
+import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
 import { hasPermission, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
@@ -436,6 +437,12 @@ export class Fleet {
   }
 
   clearAIKeys(user: string) {
+    const { s } = this.read()
+    if (s.intake?.[userKey("intake", user)]) {
+      delete s.intake[userKey("intake", user)]
+      this.write(JSON.stringify(s))
+    }
+    for (const id of this.aiKeys.intakeIds(user)) this.clearKey(id)
     for (const id of this.aiKeys.overrideIds(user)) this.clearKey(id)
   }
 
@@ -502,7 +509,7 @@ export class Fleet {
 
   async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language) {
     const accounts = this.connections("", owner_user_id).selected(proxy.project) ?? []
-    const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts)
+    const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts, proxy.intake_provider)
     if (!target) return reject(lang)(503)
     const payload: Data = { model, messages }
     if (target.provider.id === "openai" && ["fast", "speed"].includes(proxy.speed_mode))
@@ -962,8 +969,63 @@ export class Fleet {
   snapshot() {
     const { s } = this.read()
     this.restore(s)
-    const { projects, queues, schedules, schedule_runs } = s
-    return { state: { projects, queues, schedules, schedule_runs }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+    const { projects, queues, schedules, schedule_runs, intake } = s
+    return { state: { projects, queues, schedules, schedule_runs, intake }, health: { nodes: s.nodes, events: s.recoveries ?? [] } }
+  }
+
+  async intake(url: URL, method: string, data: Data, uid: string, user: User, bearer: boolean, lang: Language) {
+    const key = userKey("intake", uid)
+    const vault = this.connections("", uid)
+    const endpoint = new URL("/api/tasks/submit", url)
+    const execute = async () => {
+      const { s } = this.read()
+      this.restore(s)
+      const saved = s.intake?.[key] ?? {}
+      const jobs = Object.values<Data>(s.queues.default).filter(j => (j.owner_user_id ?? "owner") === uid)
+      const { attachments, ...rest } = data
+      const body = vault.redact(rest, true)
+      if (attachments !== undefined) body.attachments = attachments
+      const plan = await intakePlan(url, method, body, uid, user.core_role, this.env.BLASTO_INTAKE_DEV === "true",
+        bearer, lang, saved.settings ?? {}, saved.store ?? { rows: [], tasks: [], triage: [], hits: [] }, jobs)
+      if (method === "GET" || (!plan.store && !plan.settings)) return intakeReply(plan, lang)
+      const credential = userKey("ai_key:intake:" + plan.settings?.pr_builder.provider, uid)
+      const raw = plan.settings && data.pr_builder?.api_key
+      if (raw !== undefined && (typeof raw !== "string" || !raw.trim() || raw.length > 8192 || /\p{C}/u.test(raw)))
+        throw new Reject()
+      const sealed = raw && await this.encrypt(raw.trim())
+      const commands = await Promise.all((plan.tasks ?? []).map(async ({ body, meta }: Data) => {
+        const command = control(endpoint, "POST", body)!
+        return { body, meta, command, prepared: await prepare(command) }
+      }))
+      const cleanup = await writeUploads(plan, this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET)
+      if (!cleanup) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
+      try {
+        this.ctx.storage.transactionSync(() => {
+          for (const { body, meta, command, prepared } of commands) {
+            new Trust(s, uid, Date.now() / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
+            const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "")
+            if (!res?.ok) throw new Reject()
+            Object.assign(s.queues.default[body.id], meta)
+          }
+          if (sealed) this.put(credential, sealed)
+          if (plan.settings) for (const id of this.aiKeys.intakeIds(uid))
+            if (!plan.settings.pr_builder.configured || id !== credential) this.clearKey(id)
+          ;(s.intake ??= {})[key] = { settings: plan.settings ?? saved.settings, store: plan.store ?? saved.store }
+          this.write(JSON.stringify(s))
+        })
+        if (sealed) this.aiKeys.saved.set(credential, raw.trim())
+      } catch (error) {
+        await cleanup()
+        throw error
+      }
+      return intakeReply(plan, lang)
+    }
+    // Hold the DO input gate across WebCrypto and R2 awaits. Propagate failures
+    // outside the gate so client validation errors cannot reset the object.
+    if (method === "GET") return execute()
+    const result = await this.ctx.blockConcurrencyWhile(() => execute().catch(error => ({ error })))
+    if ("error" in result) throw result.error
+    return result
   }
 
   schedules() {
@@ -1194,7 +1256,7 @@ export class Fleet {
     for (const name of candidates(config, job).pool) {
       const spec = config.providers[name]
       if (!spec || !node.providers.includes(name)) continue
-      const target = this.aiKeys.proxy(name, spec, user, accounts)
+      const target = this.aiKeys.proxy(name, spec, user, accounts, job.intake_provider)
       if (!target) continue
       // Workers already receive selected project connections on ordinary leases.
       if (announce && !job.bot_id && target.connection &&
@@ -1208,7 +1270,7 @@ export class Fleet {
         for (const [model, tiers] of offered(name, spec)) if (tiers.length) models.add(model)
       if (!config.allow_paid_fallback || spec.included_only)
         for (const model of models) if (target.provider.id !== "openrouter" || !model.endsWith(":free")) models.delete(model)
-      if (models.size) proxies.set(name, { name, spec, project, models, speed_mode: pick.options.speed_mode })
+      if (models.size) proxies.set(name, { name, spec, project, models, intake_provider: job.intake_provider, speed_mode: pick.options.speed_mode })
     }
     return proxies
   }
@@ -1786,8 +1848,9 @@ export class Fleet {
           }
           if (n.requires_env?.[name] || ["openai_compatible", "openrouter"].includes(p.type ?? name)) {
             accounts ??= this.connections("", user).selected(j.project ?? "default") ?? []
-            if (!this.aiKeys.available(n, name, p, user, accounts, !!j.bot_id)) return false
+            if (!j.intake_provider && !this.aiKeys.available(n, name, p, user, accounts, !!j.bot_id)) return false
           }
+          if (j.intake_provider && (n.ai_proxy !== true || !this.aiKeys.proxy(name, p, user, [], j.intake_provider))) return false
           const paid = isPaid(name, p, j, auto, voice)
           return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
