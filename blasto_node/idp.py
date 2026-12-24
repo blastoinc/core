@@ -313,7 +313,15 @@ def _sign_in_alert(c, user):
 _STYLE = """:root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
 h1{margin:.25em 0}label{display:block;margin:.8em 0}
 input,button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
-button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}a{color:LinkText}"""
+button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}a{color:LinkText}
+.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
+.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
+.login-error strong{font-weight:800}"""
+
+
+def _banner(message):
+    return ('<div id="loginError" class="login-error" role="alert" aria-live="assertive">'
+            f'<span class="login-error-icon" aria-hidden="true">!</span><strong>{message}</strong></div>')
 
 
 def _page(lang, title, body):
@@ -346,7 +354,7 @@ def _authorize(c, method, data):
 
     # Never redirect to an address that the client did not register.
     if not client or not registered(client["redirect_uris"], uri) or not data.get("state"):
-        return 400, _page(lang, "idp_invalid", f"<p>{text('idp_invalid_body')}</p>"), ""
+        return 400, _page(lang, "idp_invalid", _banner(text("idp_invalid_body"))), ""
 
     def answer(**params):
         return 302, _target(uri, {**params, "state": data["state"]}), cookies
@@ -367,12 +375,12 @@ def _authorize(c, method, data):
     def form(body, button):
         return f'<form method="post" action="/authorize">{_hidden(params)}{body}\n<button>{text(button)}</button></form>'
 
-    def sign_in(error=False):
+    def sign_in(error=False, alert="", status=None):
         config = s.get("sso", {})
         broker = config.get("sso_broker_enabled")
         body = f"<p>{text('idp_continue', app=label)}</p>"
-        if error:
-            body += f'<p role="alert">{text("check_your_credentials_or_sign")}</p>'
+        if alert or error:
+            body += _banner(alert or text("check_your_credentials_or_sign"))
         if broker:
             body += f'<p><a href="/api/auth/sso/start?{escape(urlencode({"next": again}))}">{text("sso_sign")}</a></p>'
         if not (broker and config.get("sso_only")):
@@ -380,7 +388,7 @@ def _authorize(c, method, data):
 
             body += form(f"""<label>{text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
 <label>{text("password")}<input name="password" type="password" autocomplete="current-password" required></label>{widget("authorize")}""", "sign_in")
-        return 401 if error else 200, _page(lang, "sign_in", body), ""
+        return (401 if error else 200) if status is None else status, _page(lang, "sign_in", body), ""
 
     session = c.session
     if post and "username" in data:
@@ -388,7 +396,7 @@ def _authorize(c, method, data):
 
         blocked = guard("/authorize", data, c.ip, hostname_of(c.base), lang, c.scope, password_grant=True)
         if blocked:
-            return blocked[0], _page(lang, "sign_in", f'<p role="alert">{escape(blocked[1]["error"])}</p>'), ""
+            return sign_in(True, escape(blocked[1]["error"]), blocked[0])
         user = auth.authenticate(s, data["username"], data.get("password")) if sso.password_allowed(s, data) else None
         if not user:
             return sign_in(True)
@@ -414,7 +422,7 @@ def _authorize(c, method, data):
         if silent:
             return answer(error="access_denied")
         fields = _hidden({"post_logout_redirect_uri": c.base + again})
-        return 403, _page(lang, "idp_denied", f"""<p>{text("idp_denied_body", user=user["username"] or user["email"], app=label)}</p>
+        return 403, _page(lang, "idp_denied", _banner(text("idp_denied_body", user=user["username"] or user["email"], app=label)) + f"""
 <p><a href="/">{text("idp_back")}</a></p><form method="post" action="/logout">
 {fields}<button>{text("sign_out")}</button></form>"""), cookies
 
@@ -430,7 +438,7 @@ def _authorize(c, method, data):
     elif not status["permitted"] and not _resolve(c, session["sid"], client["app"]):
         if silent:
             return answer(error="interaction_required")
-        body = f'<p role="alert">{text("idp_mfa_wrong")}</p>' if wrong else ""
+        body = _banner(text("idp_mfa_wrong")) if wrong else ""
         if status["enrolled"] and "totp" in status["accepted_methods"] and any(m["type"] == "totp" for m in user["mfa"]):
             body += form(f"""<label>{text("idp_mfa_code")}<input name="mfa_code" inputmode="numeric" autocomplete="one-time-code" \
 required autofocus></label>""", "sign_in")

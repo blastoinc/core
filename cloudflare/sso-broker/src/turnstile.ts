@@ -20,8 +20,8 @@ export function mode(env: TurnstileEnv) {
 
 export function csp(env: TurnstileEnv) {
   return siteKey(env)
-    ? "default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'none'"
-    : "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+    ? "default-src 'none'; style-src 'unsafe-inline'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'none'"
+    : "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
 }
 
 export function widget(env: TurnstileEnv) {

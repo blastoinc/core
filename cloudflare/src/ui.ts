@@ -15,6 +15,9 @@ nav{align-self:start;padding:10px;position:sticky;top:12px}nav button{display:bl
 article{margin-bottom:14px}
 pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
 pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
+.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
+.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
+.login-error strong{font-weight:800}
 .badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--bg);font-weight:600;border:1px solid var(--line)}
 dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}
 button,select,input:not([type=checkbox]){min-height:44px}
@@ -379,7 +382,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <div id="mfaSetup">[[add_this_key_to_your_authenticator]]<code id="mfaSecret"></code>
 <a id="mfaUri">[[open_in_an_authenticator_app_on]]</a></div>
 <label id="mfaCodeLabel">[[6_digit_code]]<input id="mfaCode" required inputmode="numeric" autocomplete="one-time-code" pattern="\s*(\d\s*){6}"></label>
-<p class="minus" role="alert" id="mfaError"></p>
+<div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button type="button" id="mfaCancel"></button><button type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="primary" id="mfaSubmit"></button></div></form></dialog>
 <script>
@@ -1780,7 +1783,8 @@ let mfaTask=null, unlocking=null
 function openMfa(task){
   mfaTask=task
   $('mfaForm').reset()
-  $('mfaError').textContent=''
+  $('mfaError').hidden=true
+  $('mfaErrorText').textContent=''
   $('mfaTitle').textContent=task.enroll?t('add_a_2fa_method'):t('verify_it_is_you')
   $('mfaHint').textContent=task.locked?t('two_factor_authentication_is_required_to'):''
   $('mfaNew').hidden=!task.enroll
@@ -1821,7 +1825,8 @@ async function useKey(options,create){
 }
 async function submitMfa(key){
   const task=mfaTask, enroll=!!task.enroll, path='users/'+task.user+'/mfa'
-  $('mfaError').textContent=''
+  $('mfaError').hidden=true
+  $('mfaErrorText').textContent=''
   $('mfaSubmit').disabled=$('mfaKey').disabled=true
   try{
     let proof={challenge_id:task.setup?.challenge_id,code:$('mfaCode').value}
@@ -1835,7 +1840,7 @@ async function submitMfa(key){
     mfaTask=null
     $('mfaDialog').close()
     task.done()
-  }catch(error){$('mfaError').textContent=error.message}
+  }catch(error){$('mfaErrorText').textContent=error.message;$('mfaError').hidden=false;$('mfaError').scrollIntoView({block:'nearest'})}
   finally{$('mfaSubmit').disabled=$('mfaKey').disabled=false}
 }
 $('mfaForm').onsubmit=e=>{e.preventDefault();return submitMfa(false)}
@@ -2049,10 +2054,15 @@ h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
 label,output,code{display:block;margin:.8em 0}input:not([type=checkbox]),button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
 button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}button:disabled{opacity:.5}
 section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
+.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
+.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
+.login-error strong{font-weight:800}
 [hidden]{display:none!important}.cf-turnstile:empty{display:none}
 </style><body>
 <strong>[[blasto_core]]</strong>
-<select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1><p role="status" id="message"></p>
+<select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1>
+<div id="loginError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="loginErrorText"></strong></div>
+<p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
 <a hidden id="ssoSign">[[sso_sign]]</a>
 <button hidden id="emergency">[[sso_emergency]]</button>
@@ -2139,10 +2149,26 @@ language.onchange=async()=>{
     language.disabled=false
     language.value=document.documentElement.lang
     document.getElementById('error')?.replaceChildren(t('invalid_request'))
-    document.getElementById('message')?.replaceChildren(t('invalid_request'))
+    showLoginError(t('invalid_request'))
   }
 }
 const $=id=>document.getElementById(id), mode=document.documentElement.dataset.mode
+function showLoginError(text){
+  $('message').textContent=''
+  $('loginErrorText').textContent=text
+  $('loginError').hidden=false
+  $('loginError').scrollIntoView({block:'nearest'})
+}
+function clearLoginError(){
+  $('loginError').hidden=true
+  $('loginErrorText').textContent=''
+}
+function loginFailure(err){
+  if(err instanceof TypeError)return t('login_unreachable')
+  const text=typeof err==='string'?err:err&&err.message
+  if(!text||/failed to fetch|networkerror|load failed/i.test(text))return t('login_unreachable')
+  return text
+}
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
 $('title').textContent=settings?t('auth_security'):setup?t('set_up_blasto'):t('sign_in')
 $('submit').textContent=settings?t('update_username_and_password'):setup?t('create_owner'):t('sign_in')
@@ -2207,6 +2233,7 @@ async function request(path,data){
       if(res.status>=500)throw Error(t('signup_unavailable'))
     }
     if(res.status===403&&result.mfa)throw Error(t('verify_with_two_factor_authentication_on'))
+    if(res.status>=500)throw Error(t('login_server_error'))
   }
   if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
@@ -2216,14 +2243,16 @@ function action(element,fn){
     e.preventDefault()
     const button=e.submitter||element
     button.disabled=true
-    try{await fn()}catch(err){$('message').textContent=err.message;resetTurnstile(element.tagName==='FORM'?element:element.closest('details')||document)}
+    clearLoginError()
+    try{await fn()}catch(err){showLoginError(loginFailure(err));resetTurnstile(element.tagName==='FORM'?element:element.closest('details')||document)}
     finally{button.disabled=false}
   }
 }
 const ssoPath='/api/auth/sso/', configPath='/api/admin/sso/config'
 const langParam='ui_locales='+document.documentElement.lang
 const ssoStatus=new URLSearchParams(location.search).get('sso')
-if(ssoStatus==='error')$('message').textContent=t('sso_error')
+if(ssoStatus==='error')showLoginError(t('sso_error'))
+if(new URLSearchParams(location.search).get('oauth')==='error')showLoginError(t('oauth_login_failed'))
 if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
   if(!c.sso_broker_enabled)return
   $('ssoSign').hidden=false
@@ -2258,7 +2287,7 @@ if(settings){
     const {provider_domains,members,group_role_mapping,native_redirects}=c
     $('advancedPolicy').value=JSON.stringify({provider_domains,members,group_role_mapping,native_redirects},null,2)
     $('ssoConfig').hidden=false
-  }).catch(()=>{$('message').textContent=t('sso_error')})
+  }).catch(()=>{showLoginError(t('sso_error'))})
   action($('ssoConfig'),async()=>{
     try{
       const data=JSON.parse($('advancedPolicy').value)
@@ -2283,11 +2312,12 @@ $('inviteCode').required=setup
 action($('waitForm'),async()=>{
   const form=$('waitForm'), status=$('waitStatus')
   status.textContent=''
+  clearLoginError()
   try{
     await request('/api/v1/waitlist',withTurnstile(form,{...Object.fromEntries(new FormData(form)),language:document.documentElement.lang,source:'core'}))
     form.reset()
     status.textContent=t('signup_sent')
-  }catch(err){status.textContent=err instanceof TypeError?t('signup_unavailable'):err.message;resetTurnstile(form)}
+  }catch(err){showLoginError(err instanceof TypeError?t('signup_unavailable'):loginFailure(err));resetTurnstile(form)}
 })
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 $('recovery').hidden=setup
@@ -2334,7 +2364,7 @@ if(settings){
     toggle()
     tokenStatus(token)
     $('security').hidden=false
-  }).catch(err=>$('message').textContent=err.message)
+  }).catch(err=>showLoginError(loginFailure(err)))
   action($('providers'),async()=>{await request('/api/auth/providers',options());location.reload()})
   for(const id of ['rotate','revoke'])action($(id),async()=>{
     const {token}=await request('/api/auth/token',{revoke:id==='revoke'})
