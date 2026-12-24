@@ -2605,6 +2605,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <section id="recovery">
 <h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
+<div class="cf-turnstile" data-action="recovery"></div>
 <button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
@@ -2613,8 +2614,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
 <button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
 <p role="status" id="recoveryStatus"></p>
-<button type="button" class="btn btn-ghost" id="recoveryBack">[[back_to_sign_in]]</button>
-<div class="cf-turnstile" data-action="recovery"></div></section>
+<button type="button" class="btn btn-ghost" id="recoveryBack">[[back_to_sign_in]]</button></section>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
