@@ -647,6 +647,9 @@ export class Fleet {
     const owner: Owner | null = this.get("owner")
     const method = request.method
     const browser = url.pathname.startsWith("/auth/")
+    const deny = (status: number) => browser
+      ? new Response(null, { status: 302, headers: { Location: "/?oauth=error", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } })
+      : fail(status)
     const app = browser ? owner?.github : null
     const action = browser
       ? (url.pathname === "/auth/github/login" ? "oauth/start" : "oauth/" + url.pathname.slice(13))
@@ -663,7 +666,7 @@ export class Fleet {
       if (callback && request.method === "GET") {
         const pending = this.get(flow)
         if (!pending || cookie(request, flow) !== pending.state || pending.expires < Date.now() ||
-            !equal(url.searchParams.get("state") ?? "", pending.state)) return fail(403)
+            !equal(url.searchParams.get("state") ?? "", pending.state)) return deny(403)
         return continueWithPost()
       }
       const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
@@ -690,7 +693,7 @@ export class Fleet {
             pending.expires < Date.now() ||
             !equal(url.searchParams.get("state") ?? "", pending.state)
           )
-            return fail(403)
+            return deny(403)
           this.put(flow, null)
           const result = await fetch("https://github.com/login/oauth/access_token", {
             method: "POST",
@@ -709,7 +712,7 @@ export class Fleet {
         const { login } = await githubApi("user", token)
         if (browser) {
           if (!owner || !app || login.toLowerCase() !== app.user.toLowerCase() ||
-              JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return fail(403)
+              JSON.stringify(this.get("owner")) !== JSON.stringify(owner)) return deny(403)
           notify?.(owner, "security_alert", "New GitHub login to Blasto Core.")
           return redirect("/", (await startSession(this, "owner", ["fed"])).cookie)
         }

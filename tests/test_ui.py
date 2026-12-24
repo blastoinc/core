@@ -50,6 +50,13 @@ class ModelControlsTests(unittest.TestCase):
 class DashboardTests(RepoTestCase):
     def test_unified_connections(self):
         self.assertIn('href="/auth/github/login"', LOGIN)
+        self.assertIn('id="loginError"', LOGIN)
+        self.assertIn('role="alert"', LOGIN)
+        self.assertIn('aria-live="assertive"', LOGIN)
+        self.assertIn("login-error", LOGIN)
+        self.assertIn("showLoginError", LOGIN)
+        self.assertIn('id="mfaError"', HTML)
+        self.assertIn('aria-live="assertive"', HTML)
         self.assertEqual(HTML.count('id="connectionForm"'), 1)
         for control in ("category", "connectionSearch", "accountLabel", "connectionProjects",
                         "defaultAccount", "connectionOAuth", "secretName"):

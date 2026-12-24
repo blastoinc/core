@@ -443,14 +443,17 @@ class ProjectTests(RepoTestCase):
         data = dict(username="owner", password=secrets.token_hex(), invite_code="TEST", setup_token="offline-test", github=github)
         cookie = self.request("/auth/setup", data=data)[0]["Set-Cookie"].split(";")[0]
         self.assertNotIn(github["secret"], self.request("/api/auth/settings", cookie)[1])
-        for login, status in [("Jo", 403), ("sam", 302)]:
+        for login, status in [("Jo", 302), ("sam", 302)]:
             headers, _ = self.request("/auth/github/login", status=302)
             state = parse_qs(urlsplit(headers["Location"]).query)["state"][0]
             callback = "/auth/github/callback?code=test&state=" + state
-            self.request(callback, status=403)
+            failed, _ = self.request(callback, status=302)
+            self.assertEqual(failed["Location"], "/?oauth=error")
             with patch.object(auth, "exchange", return_value={"access_token": secrets.token_hex()}), \
                     patch("blasto_node.fleet.request_json", return_value={"login": login}):
                 result, _ = self.request(callback, headers["Set-Cookie"].split(";")[0], status=status)
+            if login == "Jo":
+                self.assertEqual(result["Location"], "/?oauth=error")
         self.request("/api/state", result["Set-Cookie"].split(";")[0])
         self.request("/api/auth/providers", cookie, data={})
         self.request("/auth/github/login", status=401)

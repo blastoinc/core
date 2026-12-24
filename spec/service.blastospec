@@ -190,6 +190,11 @@
       "severity": "must"
     },
     {
+      "id": "login-error-banner",
+      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner.",
+      "severity": "must"
+    },
+    {
       "id": "tenant-isolation",
       "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Only platform OAuth application configuration (including oauth.blasto.dev) and public health and capability metadata are shared across these boundaries.",
       "severity": "must"
@@ -1002,7 +1007,7 @@
           "method": "POST",
           "path": "/api/auth/login",
           "auth": "none",
-          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays. Login is rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays. Login is rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. Failed browser login shows a prominent red alert banner on the login card."
         },
         {
           "method": "POST",
@@ -2388,7 +2393,7 @@
           "method": "POST",
           "path": "/authorize",
           "auth": "none",
-          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code. Password posts are rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code. Password posts are rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. Failed sign-in, MFA and Turnstile checks show a prominent red alert banner on the authorize card."
         },
         {
           "method": "POST",

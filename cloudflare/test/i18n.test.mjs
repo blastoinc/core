@@ -20,6 +20,12 @@ test("catalog and template parity", () => {
     assert.ok(en[key].trim() && es[key].trim(), key)
     assert.deepEqual(placeholders(en[key]), placeholders(es[key]), key)
   }
+  assert.match(api.loginPage, /id="loginError"/)
+  assert.match(api.loginPage, /role="alert"/)
+  assert.match(api.loginPage, /aria-live="assertive"/)
+  assert.match(api.loginPage, /showLoginError/)
+  assert.match(api.html, /id="mfaError"/)
+  assert.match(api.html, /aria-live="assertive"/)
   for (const template of [api.html, api.loginPage]) {
     for (const [, key] of template.matchAll(/\bt\(\s*['"]([\w.:-]+)['"]\s*[,)]/g)) assert.ok(en[key], key)
     for (const lang of api.SUPPORTED_LANGUAGES) {

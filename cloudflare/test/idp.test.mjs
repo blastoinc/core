@@ -137,7 +137,11 @@ test("Sign in on the authorize page, exchange the code with PKCE and refresh", a
   assert.equal(errorOf((await authorize("vibe", { extra: { prompt: "none" } })).location), "login_required")
 
   const fields = { ...query("vibe", verifier), ...sam }
-  await request("/authorize", { form: { ...fields, password: "wrong" }, status: 401 })
+  const failed = await request("/authorize", { form: { ...fields, password: "wrong" }, status: 401 })
+  assert.match(failed.text, /id="loginError"/)
+  assert.match(failed.text, /role="alert"/)
+  assert.match(failed.text, /aria-live="assertive"/)
+  assert.match(failed.text, /login-error/)
   await request("/authorize", { form: fields, headers: { Origin: "https://other.test" }, status: 403 })
   const signed = await request("/authorize", { form: { ...fields, username: "SAM@example.org" }, status: 302 })
   assert.match(signed.cookie, /^blasto_core=[\w-]+\.\d+\.[^.]+$/)

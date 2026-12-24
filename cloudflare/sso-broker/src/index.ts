@@ -65,7 +65,12 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
   const t = lang === "es" ? es : en
   const page = (content: string, status=200, cookie?: string) => new Response(
     '<!doctype html><html lang="'+lang+'" dir="ltr"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'+
-    '<title>Blasto</title><main>'+content+'</main></html>',{ status, headers:{ ...headers,
+    '<title>Blasto</title><style>body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}'+
+    '.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}'+
+    '.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}'+
+    '.login-error strong{font-weight:800}</style><main>'+
+    (status >= 400 ? '<div id="loginError" class="login-error" role="alert" aria-live="assertive"><span class="login-error-icon" aria-hidden="true">!</span><strong>'+content+'</strong></div>' : content)+
+    '</main></html>',{ status, headers:{ ...headers,
       "Content-Type":"text/html; charset=utf-8", "Content-Security-Policy":csp(env),
       ...(cookie && { "Set-Cookie":cookie }) } })
   const samlForm = (target: string, xml: string, state: string, cookie: string) =>

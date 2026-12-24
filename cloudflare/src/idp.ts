@@ -291,7 +291,12 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (char) => "&#" + char.
 const STYLE = `:root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
 h1{margin:.25em 0}label{display:block;margin:.8em 0}
 input,button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
-button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}a{color:LinkText}`
+button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}a{color:LinkText}
+.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
+.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
+.login-error strong{font-weight:800}`
+const banner = (message: string) =>
+  `<div id="loginError" class="login-error" role="alert" aria-live="assertive"><span class="login-error-icon" aria-hidden="true">!</span><strong>${message}</strong></div>`
 
 function page(lang: Language, title: Text, body: string, status = 200, cookies: string[] = [], env: TurnstileEnv = {}) {
   const text = (key: Text) => escape(t(key, lang))
@@ -329,7 +334,7 @@ async function authorize(c: Context, request: Request, data: Data) {
   const client = Object.hasOwn(all, data.client_id) ? all[data.client_id] : null, uri = data.redirect_uri
   // Never redirect to an address that the client did not register.
   if (!client || !registered(client.redirect_uris, uri) || !data.state)
-    return page(lang, "idp_invalid", `<p>${text("idp_invalid_body")}</p>`, 400, [], c.env)
+    return page(lang, "idp_invalid", banner(text("idp_invalid_body")), 400, [], c.env)
   const answer = (params: Record<string, string>) => redirect(uri, { ...params, state: data.state }, cookies)
   const prompts = (data.prompt ?? "").split(" "), silent = prompts.includes("none")
   if (data.response_type !== "code") return answer({ error: "unsupported_response_type" })
@@ -340,20 +345,20 @@ async function authorize(c: Context, request: Request, data: Data) {
   const form = (body: string, button: Text) => `<form method="post" action="/authorize">${hidden(params)}${body}
 <button>${text(button)}</button></form>`
   const again = "/authorize?" + new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([key]) => key !== "prompt")))
-  const signIn = (error = false) => {
+  const signIn = (error = false, alert = "", status = error ? 401 : 200) => {
     const sso = fleet.get("sso"), enabled = !!sso?.sso_broker_enabled
     return page(lang, "sign_in", `<p>${text("idp_continue", { app: client.name || client.app })}</p>` +
-      (error ? `<p role="alert">${text("check_your_credentials_or_sign")}</p>` : "") +
+      (alert || error ? banner(alert ? escape(alert) : text("check_your_credentials_or_sign")) : "") +
       (enabled ? `<p><a href="/api/auth/sso/start?${escape(new URLSearchParams({ next: again }).toString())}">${text("sso_sign")}</a></p>` : "") +
       (enabled && sso.sso_only ? "" : form(`<label>${text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
 <label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>${widget(c.env, "authorize")}`, "sign_in")),
-      error ? 401 : 200, [], c.env)
+      status, [], c.env)
   }
 
   let { session } = c, { verified } = c
   if (post && data.username !== undefined) {
     const blocked = await guard("/authorize", data, c.env, clientIp(request), new URL(c.origin).hostname, lang, "core", true)
-    if (blocked) return page(lang, "sign_in", `<p role="alert">${escape(t(blocked.status === 503 ? "turnstile_misconfigured" : blocked.status === 429 ? "too_many_attempts" : "turnstile_failed", lang))}</p>`, blocked.status, [], c.env)
+    if (blocked) return signIn(true, t(blocked.status === 503 ? "turnstile_misconfigured" : blocked.status === 429 ? "too_many_attempts" : "turnstile_failed", lang), blocked.status)
     const user = await passwordAllowed(fleet.get("sso"), data) ? await authenticate(fleet, data.username, data.password) : null
     if (!user) return signIn(true)
     const started = await startSession(fleet, user.id, ["pwd"], session)
@@ -374,8 +379,8 @@ async function authorize(c: Context, request: Request, data: Data) {
   const user = access.users()[session.user_id], denied = !appAccess(user, client.app).allowed
   if (denied && silent) return answer({ error: "access_denied" })
   if (denied)
-    return page(lang, "idp_denied", `<p>${text("idp_denied_body", { user: user.username || user.email!, app: client.name || client.app })}</p>
-<p><a href="/">${text("idp_back")}</a></p><form method="post" action="/logout">
+    return page(lang, "idp_denied", banner(text("idp_denied_body", { user: user.username || user.email!, app: client.name || client.app })) +
+`<p><a href="/">${text("idp_back")}</a></p><form method="post" action="/logout">
 ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_out")}</button></form>`, 403, cookies, c.env)
 
   let status = access.status(user, verified), wrong = false
@@ -394,7 +399,7 @@ ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_ou
   } else if (!status.permitted && !resolve(c, session.sid, client.app)) {
     if (silent) return answer({ error: "interaction_required" })
     const totp = status.enrolled && user.mfa.some((method) => method.type === "totp" && status.accepted_methods.includes("totp"))
-    return page(lang, "idp_mfa", (wrong ? `<p role="alert">${text("idp_mfa_wrong")}</p>` : "") + (totp
+    return page(lang, "idp_mfa", (wrong ? banner(text("idp_mfa_wrong")) : "") + (totp
       ? form(`<label>${text("idp_mfa_code")}<input name="mfa_code" inputmode="numeric" autocomplete="one-time-code" required autofocus></label>`, "sign_in")
       : `<p>${text("idp_mfa_body")}</p><p><a href="/">${text("idp_back")}</a></p>`), wrong ? 401 : 403, cookies, c.env)
   }

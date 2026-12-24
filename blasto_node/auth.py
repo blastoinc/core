@@ -365,7 +365,7 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data, lan
         return 302, target, header
     done = finish(s, flow, query, cookies) if path == prefix + "callback" else None
     if not done:
-        return 403, {}, ""
+        return (302, "/?oauth=error", "") if github else (403, {}, "")
     pending, code = done
     if github:
         client_id, client_secret = client["id"], client["secret"]
@@ -375,7 +375,7 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data, lan
         profile = request_json("https://api.github.com/user", token)
         user = profile["login"]
         if user.lower() != client["user"].lower():
-            return 403, {}, ""
+            return 302, "/?oauth=error", ""
         from .email_service import queue
         queue(s, "security_alert", "New GitHub login to Blasto Core.")
         return 302, "/", start_session(s, "owner", ["fed"], current)[1]
