@@ -56,6 +56,10 @@ Follow [the ceiling rules](AGENTS.md#context-window-ceiling) in both runtimes. C
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.blastospec) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
 
+## Worker auto-updates
+
+Follow [the worker update rules](AGENTS.md#worker-auto-updates) in both runtimes. Keep the worker ID hash, policy defaults, pause and circuit breaker identical, and keep every policy field additive.
+
 ## Core safety
 
 Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
