@@ -14,7 +14,7 @@ import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
-import { heartbeat, recoverOfflineWorkers } from "./health"
+import { claimable, heartbeat, recoverOfflineWorkers } from "./health"
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
@@ -1856,7 +1856,7 @@ export class Fleet {
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
         })
       }
-      if (n.health === "healthy" && !s.paused && own.length < n.max_concurrency)
+      if (claimable(n) && !s.paused && own.length < n.max_concurrency)
         for (const j of all) {
           const project = j.project ?? "default"
           if (full.has(project) || j.status !== "waiting") continue
@@ -1864,11 +1864,14 @@ export class Fleet {
           if (j.depends_on?.some((id: string) => !["review", "completed"].includes(queue[id]?.status))) continue
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
-          if (isRouted(j)) {
+          const routed = isRouted(j)
+          if (routed || n.health === "degraded") {
             // Leave the job to a better worker, but not for long in case it is not claiming.
-            const ready = Object.values<Data>(nodes).filter((other) =>
-              other === n || (nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
-            const best = selectWorker(ready, j, loads, homes[j.workspace_affinity])
+            const ready = Object.values<Data>(nodes).filter((other) => other === n || (claimable(other) &&
+              !updates.blocked(s, other.node_id) && nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
+            const pick = (pool: Data[]) => selectWorker(pool, j, loads, homes[j.workspace_affinity])
+            // Any healthy worker with a free slot comes before every degraded one.
+            const best = pick(ready.filter((other) => other.health === "healthy")) ?? (routed ? pick(ready) : n)
             if (best !== n && now - (j.deferred_at ??= now) < DEFER_S) continue
           }
           const policy = new Trust(s, j.owner_user_id ?? "owner", now, "worker", v => scrub(vault.redact(v, true)))

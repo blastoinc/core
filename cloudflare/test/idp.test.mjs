@@ -352,6 +352,14 @@ test("Users sign in to Core with their own password, which is never returned", a
   assert.match(upgraded.cookie, /^blasto_core=[\w-]+\.\d+\.[^.]+$/)
 })
 
+test("The owner signs in with the email on the owner user record", async t => {
+  const { request, api, login, owner } = await start(t)
+  await api("users/owner", { email: "signin@example.org" }, "PATCH")
+  const cookie = await login({ ...owner, username: "SignIn@example.org" })
+  assert.equal((await request("/api/auth/me", { headers: { Cookie: cookie } })).body.user.id, "owner")
+  await request("/auth/login", { data: { username: "signin@example.org", password: "wrong" }, status: 401 })
+})
+
 test("Clients keep their secret private and can come from the environment", async t => {
   const secret = randomBytes(24).toString("hex")
   const { request, api, secrets } = await start(t, { SSO_APP_CLIENTS: JSON.stringify([

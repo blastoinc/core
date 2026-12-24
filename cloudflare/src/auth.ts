@@ -172,7 +172,9 @@ export async function authenticate(fleet: Fleet, login: unknown, password: unkno
   const name = login.trim().toLowerCase(), named = (value?: string | null) => value?.trim().toLowerCase() === name
   const find = () => {
     const now: Owner = fleet.get("owner"), users = usersOf(fleet)
-    if (named(now.username) || named(now.email)) return { user: users[OWNER_ID], salt: now.salt, password: now.password }
+    // The owner user record can hold a different email from the recovery email. Password reset accepts both.
+    if (named(now.username) || named(now.email) || named(users[OWNER_ID].email))
+      return { user: users[OWNER_ID], salt: now.salt, password: now.password }
     const user = Object.values(users).find((u) => u.id !== OWNER_ID && u.active && u.password && u.salt &&
       (named(u.username) || named(u.email)))
     return user && { user, salt: user.salt!, password: user.password! }

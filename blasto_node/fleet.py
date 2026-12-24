@@ -36,7 +36,7 @@ from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
 from .presets import MODEL_ALIASES, SPEED_MODES, canonical_pick, migrate_config
 from .contract import DATABASE_OPTIONS, metadata
-from .health import heartbeat, recover_offline_workers, worker_metrics
+from .health import claimable, heartbeat, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
@@ -1856,7 +1856,7 @@ class Fleet:
         if worker[2] == "claim":
             if worker_updates.blocked(s, node_id):
                 return {"task": None}
-            if node["health"] == "healthy" and not paused and len(own) < node.get("max_concurrency", 1):
+            if claimable(node) and not paused and len(own) < node.get("max_concurrency", 1):
                 @functools.lru_cache(maxsize=None)
                 def job_router(uid):
                     return TaskRouter(QueueConfig.from_dict(user_config(s, uid)))
@@ -1869,6 +1869,7 @@ class Fleet:
                 }
                 loads = Counter(j["node_id"] for j in running)
                 homes = s.setdefault("workspaces", {})  # workspace -> the worker that last ran it
+                issuers = {t["node_id"]: t.get("owner_user_id", "owner") for t in tokens.values() if t.get("node_id")}
 
                 def has_model(router, worker_node, p, task):
                     needed, own = p in worker_node.get("requires_model", []), task.auto_model_selection
@@ -1924,11 +1925,18 @@ class Fleet:
                     if not can_run(node, j):
                         continue
                     workspace = j.get("workspace_affinity")
-                    if any(j.get(k) for k in REQUIREMENTS):
+                    routed = any(j.get(k) for k in REQUIREMENTS)
+                    if routed or node["health"] == "degraded":
                         # Leave the job to a better worker, but not for long in case it is not claiming.
-                        ready = [n for n in nodes.values()
-                                 if n is node or node_status(n, now, self.ttl) == "online" and can_run(n, j)]
-                        best = select_worker(ready, j, loads, homes.get(workspace))
+                        ready = [n for n in nodes.values() if n is node or (
+                            claimable(n) and not worker_updates.blocked(s, n["node_id"])
+                            and node_status(n, now, self.ttl) == "online"
+                            and issuers.get(n["node_id"], "owner") in ("owner", j.get("owner_user_id", "owner"))
+                            and can_run(n, j))]
+                        # Any healthy worker with a free slot comes before every degraded one.
+                        best = select_worker([n for n in ready if n["health"] == "healthy"], j, loads, homes.get(workspace))
+                        if not best:
+                            best = select_worker(ready, j, loads, homes.get(workspace)) if routed else node
                         if best is not node and now - j.setdefault("deferred_at", now) < _DEFER_S:
                             continue
                     policy = trust.Trust(s, j.get("owner_user_id", "owner"), now, "worker",

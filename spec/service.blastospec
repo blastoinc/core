@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 29,
+  "revision": 30,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -149,6 +149,11 @@
       "severity": "must"
     },
     {
+      "id": "owner-sign-in",
+      "rule": "In both runtimes the owner signs in with the owner username, the recovery email or the email on the owner user record, ignoring case, and always with the owner password. Password reset accepts the same two emails. The owner wins a tie with another user. Inactive users never sign in, and unknown names cost the same as wrong passwords.",
+      "severity": "must"
+    },
+    {
       "id": "connector-safety",
       "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.blastospec. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
       "severity": "must"
@@ -176,6 +181,11 @@
     {
       "id": "worker-without-git",
       "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo, other code tasks, and code tasks under auto_pr without a stated work type complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
+      "severity": "must"
+    },
+    {
+      "id": "degraded-worker-dispatch",
+      "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. A degraded worker leaves a job to an online healthy worker that can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
       "severity": "must"
     },
     {
@@ -1633,7 +1643,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/claim",
           "auth": "worker_token",
-          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers may claim but yield to capable healthy workers first; see degraded-worker-dispatch. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
         },
         {
           "method": "POST",

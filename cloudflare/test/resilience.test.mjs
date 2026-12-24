@@ -133,12 +133,12 @@ function fleetApi() {
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
   const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...licenseEnv })
-  async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token") {
+  async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token", user) {
     const res = await handler.fetch(new Request("https://example.test/api/" + path, { method,
-      body: JSON.stringify(body), headers: { Authorization: "Bearer " + token } }))
+      body: JSON.stringify(body), headers: { Authorization: "Bearer " + token, ...(user && { "X-Blasto-User-Id": user }) } }))
     assert.equal(res.status, status, path)
     const result = await res.json()
-    if (path === "config" || /^(nodes|tasks)\//.test(path)) return result
+    if (["config", "control"].includes(path) || /^(nodes|tasks|updates)\//.test(path)) return result
     assert.equal(result.ok, status === 200)
     assert.equal(result.api_version, metadata.api_version)
     assert.deepEqual(result.capabilities, metadata.capabilities)
@@ -191,4 +191,98 @@ test("Worker endpoint envelopes and authorization", async () => {
   await api("state/checkpoints/t/latest", undefined, 404)
   await api("state/checkpoints", { scope_id: "t", diff: "edit" })
   assert.equal((await api("state/checkpoints/t/latest")).diff, "edit")
+})
+
+// These mirror the dispatch tests in tests/test_resilience.py.
+const degraded = { ram_pressure_pct: 90 }
+
+function dispatcher() {
+  const { api, state } = fleetApi()
+  /** Register a worker, report its health and return its claim, which gives a task ID or undefined. */
+  const worker = async (node_id, health = {}, { user, versions, ...fields } = {}) => {
+    const { token } = await api("nodes/tokens", {}, 200, "POST", "admin-token", user)
+    const post = (path, data) => api(path, data, 200, "POST", token)
+    await post("nodes/register", { node_id, providers: ["codex"], ...fields })
+    await post("nodes/" + node_id + "/heartbeat", { health, installed_versions: versions })
+    return async () => (await post("nodes/" + node_id + "/claim", {})).task?.id
+  }
+  const submit = (id, fields) => api("tasks/submit", { id, prompt: "work", ...fields })
+  /** Start updating the workers that reported version 1. */
+  const update = async () => {
+    await api("updates/policy", { manifest: { stable: { node: "2" } } }, 200, "PUT")
+    await api("updates/rollout", { worker_ids: ["updating"] })
+    assert.deepEqual((await api("updates/status")).active_rollouts, ["updating"])
+  }
+  return { api, state, worker, submit, update }
+}
+
+test("a lone degraded worker claims within its concurrency limit", async () => {
+  for (const health of [degraded, { disk_free_pct: 9 }, { failure_streak: 1 }, "degraded"]) {
+    const { api, worker, submit } = dispatcher(), claim = await worker("a", health)
+    await submit("t")
+    await submit("more")
+    assert.equal((await api("health/fleet")).workers[0].health, "degraded")
+    assert.equal(await claim(), "t")
+    assert.equal(await claim(), undefined)
+  }
+})
+
+test("healthy workers come before degraded ones until they are full", async () => {
+  const { worker, submit } = dispatcher(), weak = await worker("a", degraded), strong = await worker("b")
+  await submit("one")
+  await submit("two")
+  assert.equal(await weak(), undefined)
+  assert.equal(await strong(), "one")
+  assert.equal(await weak(), "two")
+})
+
+test("a degraded worker takes over after the deferral window", async t => {
+  const { state, worker, submit } = dispatcher(), weak = await worker("a", degraded)
+  await worker("b")
+  await submit("t")
+  const start = Date.now()
+  let wait = 0
+  t.mock.method(Date, "now", () => start + wait * 1000)
+  for (const [seconds, expected] of [[0], [29], [31, "t"]]) {
+    wait = seconds
+    assert.equal(await weak(), expected, "after " + seconds + " seconds")
+  }
+  assert.equal("deferred_at" in state().queues.default.t, false)
+})
+
+test("a degraded worker skips healthy ones that cannot take the job", async () => {
+  const { api, worker, submit, update } = dispatcher(), labels = ["gpu"], weak = await worker("a", degraded, { labels })
+  await worker("label")
+  await worker("tenant", {}, { labels, user: "alice" })
+  await worker("recovering", "recovering", { labels })
+  await worker("updating", {}, { labels, versions: { node: "1" } })
+  await update()
+  await api("nodes/model-server", { node_id: "models", endpoint_url: "https://gpu.test", backend: "ollama", models: ["coder"] })
+  await submit("t", { labels })
+  assert.equal(await weak(), "t")
+})
+
+test("a degraded preferred worker does not hold up a healthy one", async () => {
+  const { worker, submit } = dispatcher(), weak = await worker("a", degraded), strong = await worker("b")
+  await submit("t", { preferred_worker_id: "a" })
+  assert.equal(await weak(), undefined)
+  assert.equal(await strong(), "t")
+  await submit("next", { preferred_worker_id: "a" })
+  assert.equal(await weak(), "next")
+})
+
+test("unhealthy, offline, recovering, draining and paused workers get nothing", async () => {
+  const { api, worker, submit, update } = dispatcher()
+  await submit("t")
+  for (const [i, health] of [{ ram_pressure_pct: 95 }, "unhealthy", "offline", "recovering",
+    { ...degraded, status: "recovering" }].entries())
+    assert.equal(await (await worker("n" + i, health))(), undefined, JSON.stringify(health))
+  const draining = await worker("updating", degraded, { versions: { node: "1" } })
+  await update()
+  assert.equal(await draining(), undefined)
+  const weak = await worker("weak", degraded)
+  await api("control", { action: "pause" })
+  assert.equal(await weak(), undefined)
+  await api("control", { action: "resume" })
+  assert.equal(await weak(), "t")
 })

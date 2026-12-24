@@ -720,6 +720,8 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   show current health. Mutations such as heartbeats and claims persist recovery.
   `POST /api/workers/:id/recover` releases leases manually. A healthy worker
   matching the task requirements picks up released work on its next claim.
+  A degraded worker can still claim jobs. It leaves each job to a capable healthy
+  worker with a free slot for up to 30 seconds, then takes it.
 * `POST /api/state/checkpoints` accepts `scope_id` plus one or more of
   `task_state`, `context_summary`, `workspace`, `session` and `diff`. A worker
   must own the active `project:task` scope and supply its `lease_id` on writes.
@@ -922,7 +924,7 @@ Fleet workers report their OS, architecture, tools, features, disk, memory and l
   matches `browser`, `docker` and `gpu` only.
 - `required_toolchains` is a list of names, or names with minimum versions.
 - `preferred_worker_id` and `workspace_affinity` (the worker that last ran that workspace) choose among
-  capable workers with a free slot. Otherwise the least busy one is chosen.
+  capable workers with a free slot. Otherwise the least busy one is chosen. Healthy workers come before degraded ones.
 - A task with any of these waits up to 30 seconds for the best worker, then goes to the next capable one that asks.
 
 `GET /api/capabilities` returns the `api_version` and supported features. Worker and browser session
