@@ -11,7 +11,7 @@ button,input,select,textarea{background:var(--card);color:inherit;border:1px sol
 button,summary{cursor:pointer}button:hover,.selected{color:var(--accent);border-color:var(--accent)}.primary{background:#ac4628;color:white;border-color:transparent}.primary:hover{color:white;filter:brightness(1.13)}
 textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--muted)}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 .layout{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 3vw}
-nav{align-self:start;padding:10px;position:sticky;top:12px}nav button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
+nav{align-self:start;padding:10px;position:sticky;top:60px}nav button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
 article{margin-bottom:14px}
 pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
 pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}#rolloutOptions{width:100%}#rolloutOptions input[type=number]{width:110px}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
@@ -49,10 +49,58 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 #menu,[hidden]{display:none!important}#error{padding:0 3vw}
 @media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
 @media(max-width:620px){header{gap:5px}strong{font-size:16px}button{padding:8px}}
+header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom:1px solid #d9d9cf;position:sticky;top:0;z-index:100}
+.dark header.appBar{border-color:#3a3936}
+#menu{padding:4px 8px}
+#license{scroll-margin-top:56px}
+#appActions{display:flex;align-items:center;gap:6px;margin-left:auto;white-space:nowrap;overflow:auto}
+#appActions>*{padding:4px 8px;font-size:14px}
+#apps{position:relative;min-width:0;flex-shrink:0;max-width:min(240px,55vw);font:500 14px/20px Inter,system-ui,sans-serif;--ink:#1f1e1d;--muted:#5b5c53;--line:#d9d9cf;--soft:#fff1e6;--shade:31,30,29;--hover:#f2f1ed;--pressed:#e9e8e4;color:var(--ink)}
+.dark #apps{--ink:#f7f6f2;--muted:#a9a79d;--line:#3a3936;--soft:#2e2521;--shade:0,0,0;--hover:#343331;--pressed:#3d3c3a}
+#apps img{width:20px;height:20px;border-radius:21.875%;flex:none}
+.dark #apps img{box-shadow:0 0 0 1px rgba(169, 167, 157, 0.70)}
+#apps .mark{height:32px;display:flex;align-items:center;gap:8px;border-radius:9999px;padding:0 10px 0 6px;font-weight:600;border:1px solid transparent;background:transparent;color:inherit}
+#apps span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#apps svg{flex:none;color:var(--muted);transition:transform 120ms}
+#apps button.mark:hover,#apps .choice:hover{background:var(--hover)}
+#apps button.mark:active,#apps .choice:active{background:var(--pressed)}
+#apps .mark[aria-expanded=true],#appMenu [aria-current]{background:var(--soft)}
+#apps .mark[aria-expanded=true] svg{transform:rotate(180deg);color:var(--accent)}
+#apps :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#appMenu,#appJump{background:var(--card);border:1px solid var(--line);color:inherit;box-shadow:0 8px 24px rgba(var(--shade),.12),0 2px 6px rgba(var(--shade),.08);overflow:auto}
+.dark #appMenu,.dark #appJump{box-shadow:0 8px 24px rgba(0,0,0,.48),0 2px 6px rgba(0,0,0,.32)}
+#appMenu{position:absolute;z-index:1000;left:0;top:calc(100% + 6px);width:240px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 72px);border-radius:10px;padding:6px}
+#appMenu small{display:block;padding:6px 10px 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+#apps .choice{display:flex;align-items:center;color:inherit;text-decoration:none;padding:0 10px;gap:10px;border-radius:6px;height:40px;margin-top:2px;cursor:pointer}
+#apps .choice:focus-visible,#apps [aria-selected=true]{outline:2px solid var(--accent);outline-offset:-2px;background:var(--soft)}
+#apps [aria-current]{font-weight:600}
+#apps b{margin-left:auto;color:var(--accent);font-size:16px}
+#appMenu footer{border-top:1px solid var(--line);margin-top:6px;padding:8px 10px 2px;color:var(--muted);font-size:12px}
+#apps kbd{float:right;border:1px solid var(--muted);border-radius:4px;padding:1px 5px;font:11px/16px monospace;color:var(--muted)}
+#appJump{width:480px;max-width:calc(100vw - 32px);margin:max(48px,12vh) auto 0;padding:0;border-radius:16px;max-height:80dvh;z-index:1101}
+#appJump::backdrop{background:rgba(31,30,29,.40)}
+.dark #appJump::backdrop{background:rgba(0,0,0,.56)}
+#appJump label{display:flex;align-items:center;height:48px;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
+#appJump input{border:none;min-width:0;flex:1;font-size:15px;padding:5px}
+#appJump input::placeholder{color:var(--muted)}
+#appResults{padding:6px}
+#appJump .choice{height:44px;gap:12px;padding:0 12px}
+#appJump [role=status]:not(:empty){text-align:center;color:var(--muted);padding:16px}
+@media(max-width:767px){header.appBar{padding-left:12px}#appMenu footer{display:none}}
+@media(prefers-reduced-motion:no-preference){
+  #apps button.mark{transition:background-color 120ms ease-out}
+  #appMenu:not([hidden]){animation:appMenuIn 120ms cubic-bezier(.2,0,0,1)}
+  #appJump[open]{animation:appJumpIn 140ms ease-out}
+}
+@keyframes appMenuIn{from{opacity:0;transform:translateY(-4px)}}
+@keyframes appJumpIn{from{opacity:0;transform:scale(.98)}}
+@media(prefers-reduced-motion:reduce){#apps svg{transition:none}}
 </style>
-<header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
+<header class="appBar">
+<div id="apps"><div class="mark"><img src="/repo-icons/core.svg" alt=""><span>[[blasto_core]]</span></div></div>
+<button id="menu" aria-label="[[menu]]">☰</button><div id="appActions">
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
-<a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button></header>
+<a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button></div></header>
 <div id="connectError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="connectErrorText"></strong></div>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
@@ -464,7 +512,9 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
+  if(r.status===402)switcherUI.suspend()
   if(r.status===401){
+    switcherUI.clear()
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
     await new Promise(()=>{})
   }
@@ -595,6 +645,169 @@ for(const button of $('nav').children)button.onclick=()=>{
   return refresh()
 }
 const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
+function appSwitcher(){
+  const host=$('apps'), brand=host.firstElementChild
+  let controls, revision, sequence=0, last=0, stopped=false
+  function clear(){
+    sequence++
+    controls?.abort()
+    controls=null
+    revision=undefined
+    host.replaceChildren(brand)
+  }
+  function suspend(){
+    clear()
+    $('licenseStatus').textContent=t('license_suspended')
+    if($('license').closest('[hidden]'))openPage('general')
+    $('license').scrollIntoView({block:'center'})
+  }
+  function display({entitled_apps:apps,revision:next}){
+    if(controls&&next!==undefined&&revision===next)return
+    clear()
+    revision=next
+    if(apps.length<=1)return
+    controls=new AbortController()
+    const {signal}=controls
+    host.innerHTML='<button type="button" class="mark" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenu" aria-label="[[switcher_aria_label]]"></button>'+
+      '<div hidden id="appMenu" role="menu" aria-label="[[switcher_menu_label]]"><small>[[switcher_menu_label]]</small><footer>[[switcher_shortcut_hint]]<kbd></kbd></footer></div>'+
+      '<dialog id="appJump" role="dialog" aria-modal="true" aria-label="[[switcher_sheet_title]]"><label>'+
+      '<svg aria-hidden="true" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="m11 11 4 4"/></svg>'+
+      '<input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="appResults" aria-label="[[switcher_search_placeholder]]" placeholder="[[switcher_search_placeholder]]"><kbd>Esc</kbd></label>'+
+      '<div id="appResults" role="listbox" aria-label="[[switcher_menu_label]]"></div><div role="status"></div></dialog>'
+    const trigger=host.firstElementChild, menu=$('appMenu'), dialog=$('appJump')
+    signal.addEventListener('abort',()=>{if(dialog.open)dialog.close()})
+    const search=dialog.querySelector('input'), results=$('appResults')
+    trigger.innerHTML=brand.innerHTML+'<svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3 5 4 4 4-4"/></svg>'
+    menu.querySelector('kbd').textContent=/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K'
+    let previous, filtered, selected
+    function close(restore=true){
+      const target=dialog.open?previous:trigger
+      if(dialog.open)dialog.close()
+      menu.hidden=true
+      trigger.setAttribute('aria-expanded','false')
+      if(restore)target?.focus()
+    }
+    function choose(app,newTab){
+      close(app.id!=='core')
+      if(app.id==='core')trigger.focus()
+      else if(newTab)window.open(app.web_url,'_blank','noopener,noreferrer')
+      else location.assign(app.web_url)
+    }
+    function row(app,quick){
+      const item=document.createElement('div'), current=app.id==='core'
+      item.className='choice'
+      item.setAttribute('role',quick?'option':'menuitemradio')
+      if(quick)item.id='jump-'+app.id
+      else{
+        item.tabIndex=-1
+        item.setAttribute('aria-checked',String(current))
+      }
+      item.innerHTML='<img alt=""><span></span>'
+      item.firstElementChild.src='/repo-icons/'+app.icon_key+'.svg'
+      item.lastElementChild.textContent=app.name
+      if(current){
+        item.setAttribute('aria-current','page')
+        item.setAttribute('aria-label',app.name+', '+t('switcher_current_badge'))
+        item.insertAdjacentHTML('beforeend','<b aria-hidden="true">✓</b>')
+      }
+      item.onmousedown=e=>e.preventDefault()
+      item.onclick=e=>choose(app,e.metaKey||e.ctrlKey)
+      item.onauxclick=e=>{if(e.button===1)choose(app,true)}
+      return item
+    }
+    const rows=apps.map(app=>row(app,false))
+    menu.lastElementChild.before(...rows)
+    function open(index){
+      menu.hidden=false
+      trigger.setAttribute('aria-expanded','true')
+      rows.at(index).focus()
+    }
+    trigger.onclick=()=>menu.hidden?open(0):close()
+    trigger.onkeydown=e=>{
+      if(['ArrowDown','ArrowUp'].includes(e.key)){
+        e.preventDefault()
+        open(e.key==='ArrowUp'?-1:0)
+      }
+    }
+    function move(key,index,n){
+      if(key==='Home')return 0
+      if(key==='End')return n-1
+      if(key==='ArrowDown')return (index+1)%n
+      if(key==='ArrowUp')return (index+n-1)%n
+    }
+    menu.onkeydown=e=>{
+      const index=rows.indexOf(e.target), next=move(e.key,index,rows.length)
+      if(next!==undefined)rows[next].focus()
+      else if(e.key==='Enter'||e.key===' ')choose(apps[index],e.metaKey||e.ctrlKey)
+      else if(e.key==='Escape')close()
+      else if(e.key==='Tab'){close();return}
+      else return
+      e.preventDefault()
+    }
+    function select(index){
+      selected=index
+      Array.from(results.children).forEach((item,i)=>item.setAttribute('aria-selected',String(i===index)))
+      const active=results.children[index]
+      if(active){
+        search.setAttribute('aria-activedescendant',active.id)
+        active.scrollIntoView({block:'nearest'})
+      }else search.removeAttribute('aria-activedescendant')
+    }
+    search.oninput=()=>{
+      filtered=apps.filter(app=>app.name.toLowerCase().includes(search.value.trim().toLowerCase()))
+      results.replaceChildren(...filtered.map(app=>row(app,true)))
+      dialog.lastElementChild.textContent=filtered.length?'':t('switcher_no_results')
+      select(0)
+    }
+    dialog.onkeydown=e=>{
+      const next=filtered.length?move(e.key,selected,filtered.length):undefined
+      if(next!==undefined)select(next)
+      else if(e.key==='Enter'&&filtered.length)choose(filtered[selected],e.metaKey||e.ctrlKey)
+      else if(e.key==='Escape')close()
+      else if(e.key==='Tab')search.focus()
+      else return
+      e.preventDefault()
+    }
+    dialog.onclick=e=>{if(e.target===dialog)close()}
+    dialog.oncancel=e=>{e.preventDefault();close()}
+    document.addEventListener('click',e=>{
+      if(!menu.hidden&&!host.contains(e.target))close()
+    },{signal})
+    document.addEventListener('keydown',e=>{
+      if(e.defaultPrevented||e.altKey||e.shiftKey||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='k')return
+      if(document.querySelector('dialog[open]'))return
+      e.preventDefault()
+      if(!menu.hidden)close()
+      previous=document.activeElement
+      dialog.showModal()
+      search.value=''
+      search.focus()
+      search.oninput()
+    },{signal})
+  }
+  async function refresh(force=false){
+    if(stopped||(!force&&Date.now()-last<15000))return
+    last=Date.now()
+    const ticket=++sequence
+    try{
+      const response=await fetch('/api/app-switcher',{cache:'no-store'})
+      if(ticket!==sequence)return
+      if(response.status===402)return suspend()
+      if(!response.ok){clear();last=0;return}
+      const {switcher}=await response.json()
+      if(ticket===sequence)display(switcher)
+    }catch{if(ticket===sequence){clear();last=0}}
+  }
+  window.addEventListener('focus',()=>refresh())
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
+  window.addEventListener('pagehide',clear)
+  window.addEventListener('pageshow',e=>{if(e.persisted)refresh(true)})
+  window.addEventListener('blasto:entitlements',()=>refresh(true))
+  refresh()
+  return {refresh,clear,suspend,logout(){stopped=true;clear()}}
+}
+const switcherUI=appSwitcher()
+
 const schedulesPath='v1/schedules'
 let editingSchedule, scheduleRequest=0, lastSchedules=''
 function scheduleFields(){
@@ -696,6 +909,7 @@ function rowAction(row,label,action){
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
 $('logout').onclick=async()=>{
+  switcherUI.logout()
   await fetch('/auth/logout',{method:'POST'})
   sessionStorage.removeItem('blasto_core')
   sessionStorage.removeItem('foreman')
@@ -1656,7 +1870,7 @@ async function licensePanel(action='status',data){
   try{
     const s=await api('license/'+action,data)
     if(s.code==='LICENSE_SUSPENDED'){
-      $('licenseStatus').textContent=t('license_suspended')
+      switcherUI.suspend()
       note.textContent=''
       return
     }
@@ -1666,6 +1880,7 @@ async function licensePanel(action='status',data){
     }
     $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+
       t('trial_days_remaining')+(s.trial_days_remaining??'-')
+    if(action!=='status')switcherUI.refresh(true)
     note.textContent=action==='status'?'':t('license_activated')
   }catch(e){note.textContent=e.message}
   finally{buttons.forEach(b=>b.disabled=false)}
@@ -1991,6 +2206,7 @@ async function submitMfa(key){
     }
     if(enroll)proof.label=$('mfaName').value.trim()
     await api(enroll?path:path+'/verify',proof)
+    switcherUI.refresh(true)
     mfaTask=null
     $('mfaDialog').close()
     task.done()

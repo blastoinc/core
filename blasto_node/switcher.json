@@ -1,0 +1,44 @@
+[
+  {
+    "id": "command-center",
+    "name": "Command Center",
+    "icon_key": "command-center",
+    "uri_scheme": "blasto-command-center://",
+    "sso_handoff": true
+  },
+  {
+    "id": "core",
+    "name": "Blasto Core",
+    "icon_key": "core",
+    "uri_scheme": null,
+    "sso_handoff": true
+  },
+  {
+    "id": "vibe",
+    "name": "Blasto Vibe",
+    "icon_key": "vibe",
+    "uri_scheme": "blasto-vibe://",
+    "sso_handoff": true
+  },
+  {
+    "id": "pulse",
+    "name": "Blasto Pulse",
+    "icon_key": "pulse",
+    "uri_scheme": "blasto-pulse://",
+    "sso_handoff": true
+  },
+  {
+    "id": "bots",
+    "name": "Blasto Bots",
+    "icon_key": "bots",
+    "uri_scheme": "blasto-bots://",
+    "sso_handoff": true
+  },
+  {
+    "id": "admin",
+    "name": "Blasto Admin",
+    "icon_key": "admin",
+    "uri_scheme": null,
+    "sso_handoff": true
+  }
+]

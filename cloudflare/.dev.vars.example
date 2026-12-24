@@ -1,0 +1,8 @@
+# Optional app switcher origins. Leave unconfigured destinations empty.
+COMMAND_CENTER_PUBLIC_URL=
+VIBE_PUBLIC_URL=
+PULSE_PUBLIC_URL=
+BOTS_PUBLIC_URL=
+CORE_PUBLIC_URL=
+ADMIN_PUBLIC_URL=
+BLASTO_LOCAL_MODE=false

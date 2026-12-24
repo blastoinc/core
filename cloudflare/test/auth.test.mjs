@@ -253,3 +253,16 @@ test("public waitlist preflight and URL-encoded setup", async t => {
   })
   assert.equal(response.status, 200)
 })
+
+test("switcher authenticates before checking the license and serves verified apps only", async t => {
+  const request = server(t, { CORE_API_TOKEN: "fixture", CORE_PUBLIC_URL: origin, VIBE_URL: "https://vibe.test" })
+  await request("/api/app-switcher", undefined, {}, 401)
+  const response = await request("/api/app-switcher", undefined, bearer("fixture"))
+  assert.equal(response.headers.get("cache-control"), "no-store")
+  const body = await response.json()
+  assert.equal(body.api_version, "1")
+  assert.deepEqual(body.switcher.entitled_apps.map(app => app.id), ["core", "admin"])
+  const suspended = server(t, { CORE_API_TOKEN: "fixture", BLASTO_LICENSE_KEY: "" })
+  const blocked = await suspended("/api/app-switcher", undefined, bearer("fixture"), 402)
+  assert.equal((await blocked.json()).code, "LICENSE_SUSPENDED")
+})

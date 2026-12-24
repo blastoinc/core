@@ -72,6 +72,12 @@ jobs:
             npx wrangler deploy --dry-run --minify --config sso-broker/wrangler.jsonc --outdir "$RUNNER_TEMP/bundles/sso-broker"
           fi
           node "$GITHUB_WORKSPACE/scripts/verify_compiled_distribution.mjs" "$RUNNER_TEMP"/bundles/*
+      - name: Check dashboard app switcher
+        if: matrix.directory == 'cloudflare'
+        working-directory: cloudflare
+        run: |
+          npm install --no-save --ignore-scripts --package-lock=false jsdom@26.1.0
+          node --test switcher-dom.mjs
 
   database:
     runs-on: ubuntu-latest

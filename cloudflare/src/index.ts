@@ -13,6 +13,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   LICENSE_ED25519_PUBLIC_KEY?: string
   LICENSE_TENANT_ID?: string
   ADMIN_PUBLIC_URL?: string
+  [name: `${string}_URL`]: string | undefined
   LICENSE_OFFLINE_GRACE_HOURS?: string
   BLASTO_LOCAL_MODE?: string
   BLASTO_DATABASE?: string

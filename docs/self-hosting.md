@@ -278,3 +278,20 @@ Admin and refresh `GET /api/license/status`. Owners can also use
 `POST /api/license/activate` with a replacement `license_key` or
 `POST /api/license/redeem` with a `code`. Admin redemption must return a
 license key for check-in. No data restore is required.
+
+## Dashboard app switcher
+
+Set the public origins for installed apps in the Core environment or Worker variables.
+Use `BLASTO_PUBLIC_URL` or `CORE_PUBLIC_URL` for Core, plus `COMMAND_CENTER_PUBLIC_URL`,
+`VIBE_PUBLIC_URL`, `PULSE_PUBLIC_URL`, `BOTS_PUBLIC_URL` and `ADMIN_PUBLIC_URL`.
+Use HTTPS without credentials, paths, queries or fragments. With `BLASTO_LOCAL_MODE=true`,
+HTTP also works on localhost and 127.0.0.1. Signed `entitlements.instance_urls`
+entries keyed by app ID take precedence. An invalid entry hides that destination.
+Admin requires operator access and an explicit destination. Its public URL also
+configures license check-ins.
+
+The dashboard reads `GET /api/app-switcher` on sign-in, after MFA, on foreground
+resume and on the `blasto:entitlements` window event. The signed license and any
+Core or Command Center `product_scopes` determine the product list. With two or
+more destinations, use the top-left menu or Cmd/Ctrl + K. Press Cmd/Ctrl + Enter
+to open the selection in a new tab. The destination handles sign-in through SSO.
