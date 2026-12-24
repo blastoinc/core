@@ -3,7 +3,10 @@ import assert from "node:assert/strict"
 import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import { buildSync } from "esbuild"
 import { webcrypto } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { alias } from "./fixtures/sql.mjs"
+
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 
 const source = buildSync({
   stdin: {

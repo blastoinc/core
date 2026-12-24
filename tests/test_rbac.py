@@ -75,6 +75,7 @@ class UserApiTests(RepoTestCase):
     def test_crud(self):
         [owner] = self.api("users")["users"]
         self.assertEqual((owner["id"], owner["core_role"], owner["active"]), ("owner", "owner", True))
+        self.assertEqual({app: owner["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
         user = self.api("users", {"email": "sam@example.org", "projects": {"demo": "viewer"}})
         self.assertEqual((user["core_role"], user["vibe_role"], user["mfa_methods"]), ("member", "none", []))
         path = "users/" + user["id"]
@@ -97,6 +98,22 @@ class UserApiTests(RepoTestCase):
             self.rejected(409, "users/owner", change, "offline-test", "PATCH")
         self.assertEqual(self.api("users/owner", {"display_name": "Boss"}, method="PATCH")["display_name"], "Boss")
         self.assertEqual(self.api("users/owner")["core_role"], "owner")
+
+    def test_demoting_a_secondary_owner_revokes_derived_apps(self):
+        self.api("users", {"id": "pat", "username": "pat", "core_role": "owner"})
+        owner = self.api("users/pat")
+        self.assertEqual({app: owner["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
+        demoted = self.api("users/pat", {"core_role": "viewer"}, method="PATCH")
+        self.assertEqual(demoted["core_role"], "viewer")
+        for app in ("admin", "command_center", "bots"):
+            self.assertNotIn(app, demoted["apps"])
+            self.assertFalse(self.api("rbac/check", {"user_id": "pat", "app": app,
+                                                    "permission": rbac.APP_ROLES[app][rbac.OWNER_APP_ROLES[app]][0]})["allowed"])
+        self.api("users", {"id": "kim", "username": "kim", "core_role": "owner"})
+        self.api("users/kim", {"apps": {"admin": {"role": "admin"}, "bots": {"role": "admin"}}}, method="PATCH")
+        kept = self.api("users/kim", {"core_role": "viewer"}, method="PATCH")
+        self.assertEqual((kept["apps"]["admin"]["role"], kept["apps"]["bots"]["role"]), ("admin", "admin"))
+        self.assertNotIn("command_center", kept["apps"])
 
     def test_member_is_limited_to_their_projects(self):
         token = self.user("sam", projects={"demo": "contributor"})

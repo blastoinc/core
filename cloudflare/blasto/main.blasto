@@ -1,6 +1,7 @@
 import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
 import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
+import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 function route(request: string): string {
     if (request === "GET /api/capabilities") { return "capabilities"; }
     if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
@@ -89,6 +90,13 @@ test(switcherMenu("{\"ids\":[]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\
 test(switcherMenu("{\"ids\":[\"vibe\",\"core\"]}") === "{\"jump\":true,\"rows\":[{\"id\":\"vibe\",\"current\":false},{\"id\":\"core\",\"current\":true}]}");
 test(switcherMenu("{\"ids\":[\"core\"]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\",\"current\":true}]}");
 
+test(ownerRole("command_center") === "owner");
+test(ownerRole("admin") === "admin");
+test(fillOwnerApps("ann\nowner\ncore,pulse") === "[{\"app\":\"vibe\",\"role\":\"admin\"},{\"app\":\"bots\",\"role\":\"admin\"},{\"app\":\"command_center\",\"role\":\"owner\"},{\"app\":\"admin\",\"role\":\"admin\"}]");
+test(fillOwnerApps("ann\nviewer\n") === "[]");
+test(withdrawOwnerApps("viewer\ntrue\n\nadmin\tadmin\ttrue\ttrue\nbots\tviewer\tfalse\ttrue") === "[\"bots\"]");
+test(withdrawOwnerApps("viewer\ntrue\nadmin\nadmin\tadmin\ttrue\ttrue") === "[\"admin\"]");
+
 function main(op: string, value: string): void {
     if (op === "intakeRoute") { console.log(intakePermission(value)); }
     else if (op === "decodeIntake") { console.log(decodeIntake(value)); }
@@ -112,4 +120,7 @@ function main(op: string, value: string): void {
     else if (op === "switcherOrigin") { console.log(switcherOrigin(value)); }
     else if (op === "switcherSibling") { console.log(switcherSibling(value)); }
     else if (op === "switcherMenu") { console.log(switcherMenu(value)); }
+    else if (op === "fillOwnerApps") { console.log(fillOwnerApps(value)); }
+    else if (op === "withdrawOwnerApps") { console.log(withdrawOwnerApps(value)); }
+    else if (op === "ownerRole") { console.log(ownerRole(value)); }
 }

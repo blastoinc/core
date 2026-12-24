@@ -1,12 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const build = (entry, options = {}) =>
-  buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, ...options }).outputFiles[0].text
+  buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" }, ...options }).outputFiles[0].text
 const load = entry => import("data:text/javascript;base64," + Buffer.from(build(entry)).toString("base64"))
 const script = build("src/index.ts", { alias, external: ["cloudflare:workers"] })
 const mfa = await load("src/mfa.ts")
@@ -133,6 +136,24 @@ test("Roles, project roles and the last owner", () => {
   rbac.saveUser(users, "b", { active: true }, {}, "now")
   rbac.deleteUser(users, "a")
   assert.deepEqual(Object.keys(users), ["b"])
+})
+
+test("Demoting a secondary owner withdraws derived app grants", () => {
+  const users = { owner: person("owner", "owner"), pat: person("pat", "member") }
+  rbac.saveUser(users, "pat", { core_role: "owner" }, {}, "now")
+  assert.equal(users.pat.apps.admin.role, "admin")
+  assert.equal(users.pat.apps.admin.derived, true)
+  rbac.saveUser(users, "pat", { core_role: "viewer" }, {}, "now")
+  for (const app of ["admin", "command_center", "bots"]) {
+    assert.equal(users.pat.apps[app], undefined)
+    assert.equal(rbac.appAccess(users.pat, app).allowed, false)
+  }
+  rbac.saveUser(users, "kim", { username: "kim", core_role: "owner" }, {}, "now")
+  rbac.saveUser(users, "kim", { apps: { admin: { role: "admin" } } }, {}, "now")
+  rbac.saveUser(users, "kim", { core_role: "viewer" }, {}, "now")
+  assert.equal(users.kim.apps.admin.role, "admin")
+  assert.equal(rbac.appAccess(users.kim, "admin").allowed, true)
+  assert.equal(rbac.appAccess(users.kim, "bots").allowed, false)
 })
 
 test("Users, tokens and permissions over the API", async t => {

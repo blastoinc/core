@@ -1,4 +1,5 @@
 // Users, roles and permissions. Keep in sync with blasto_node/rbac.py.
+import { invoke } from "./blasto-runtime"
 import type { Owner } from "./auth"
 import type { Fleet } from "./fleet"
 import type { Method } from "./mfa"
@@ -11,6 +12,7 @@ export interface AppGrant {
   allow?: string[]
   deny?: string[]
   scopes?: Data
+  derived?: boolean
 }
 export interface User {
   id: string
@@ -63,6 +65,10 @@ export const APP_ROLES: Record<string, Roles> = {
   admin: { admin: operate, operator: operate.slice(0, 2), none: [] },
 }
 export const APP_ID = /^[a-z][a-z0-9_-]{0,31}$/
+/** Full roles stored for the sign-in owner and any other Core owner. */
+export const OWNER_APP_ROLES: Record<string, string> = {
+  core: "owner", vibe: "admin", pulse: "admin", bots: "admin", command_center: "owner", admin: "admin",
+}
 
 /** A request that is understood but not allowed. The control plane answers with status and body. */
 export class Refused extends Error {
@@ -82,21 +88,76 @@ export const projectRole = (user: User, id: string): string | undefined =>
   ["owner", "admin"].includes(user.core_role) ? "owner"
     : Object.hasOwn(user.projects, id) ? user.projects[id] : undefined
 
+const storedGrant = ({ derived, ...grant }: AppGrant): AppGrant => grant
+
+/** Fill missing canonical app roles for a Core owner. An explicit grant, including none, stays. */
+export function fillOwnerApps(user: User): User {
+  const missing: { app: string; role: string }[] = JSON.parse(invoke("fillOwnerApps",
+    [user.id, user.core_role, Object.keys(user.apps ?? {}).join(",")].join("\n")))
+  if (!missing.length) return user
+  const apps = { ...user.apps }
+  for (const { app, role } of missing) apps[app] = { role, derived: true }
+  return { ...user, apps }
+}
+
+function persistApps(user: User, previous?: User, explicit: string[] = []): Record<string, AppGrant> {
+  let apps: Record<string, AppGrant> = { ...user.apps }
+  if (user.id === OWNER_ID || user.core_role === "owner") apps = fillOwnerApps({ ...user, apps }).apps ?? apps
+  const synced: Record<string, AppGrant> = {
+    ...apps, core: { ...apps.core, role: user.core_role },
+    vibe: { ...apps.vibe, role: user.vibe_role },
+  }
+  if (user.id === OWNER_ID) {
+    return Object.fromEntries(Object.entries(synced).map(([app, grant]) => [app, storedGrant(grant)]))
+  }
+  if (user.core_role === "owner") return synced
+  const keep: string[] = JSON.parse(invoke("withdrawOwnerApps", [
+    user.core_role, previous?.core_role === "owner", explicit.join(","),
+    ...Object.entries(synced).map(([app, grant]) => [app, grant.role, grant.derived === true,
+      Object.keys(grant).every((key) => key === "role" || key === "derived")].join("\t")),
+  ].join("\n")))
+  const kept = Object.fromEntries(keep.map((app) => [app, storedGrant(synced[app])]))
+  return { ...kept, core: { ...kept.core, role: user.core_role }, vibe: { ...kept.vibe, role: user.vibe_role } }
+}
+
 /** Users by ID. The account that signs in is always listed, as an active owner. */
 export function usersOf(fleet: Fleet): Users {
   const users: Users = fleet.get("users") ?? {}, owner: Owner | null = fleet.get("owner")
   const saved: Partial<User> | undefined = users[OWNER_ID]
-  users[OWNER_ID] = {
+  users[OWNER_ID] = fillOwnerApps({
     id: OWNER_ID, email: null, display_name: null, projects: {}, created_at: null, updated_at: null, mfa: [],
     ...saved, username: owner?.username ?? OWNER_ID, core_role: "owner", vibe_role: "admin", active: true,
-  }
+  })
+  for (const user of Object.values(users))
+    if (user.id !== OWNER_ID && user.core_role === "owner") users[user.id] = fillOwnerApps(user)
   return users
 }
 
+/** Persist missing owner app roles so existing installs match a fresh bootstrap. */
+export function backfillOwnerApps(fleet: Fleet) {
+  if (!fleet.get("owner")) return
+  const stored: Users = fleet.get("users") ?? {}, users = usersOf(fleet)
+  let dirty = !stored[OWNER_ID]
+  const next: Users = { ...stored }
+  for (const user of Object.values(users)) {
+    if (user.core_role !== "owner") continue
+    const before = stored[user.id]?.apps ?? {}
+    if (!stored[user.id] || Object.keys(OWNER_APP_ROLES).some((app) => !Object.hasOwn(before, app))) {
+      next[user.id] = { ...stored[user.id], ...user, apps: persistApps(user) }
+      dirty = true
+    }
+  }
+  if (dirty) fleet.put("users", next)
+}
+
 /** A user's grants by app. core_role and vibe_role are the source of truth for those two apps. */
-export const appGrants = (user: User): Record<string, AppGrant> => ({
-  ...user.apps, core: { ...user.apps?.core, role: user.core_role }, vibe: { ...user.apps?.vibe, role: user.vibe_role },
-})
+export function appGrants(user: User): Record<string, AppGrant> {
+  const filled = fillOwnerApps(user)
+  return {
+    ...filled.apps, core: { ...filled.apps?.core, role: filled.core_role },
+    vibe: { ...filled.apps?.vibe, role: filled.vibe_role },
+  }
+}
 
 /** What a user may do in an app: the permissions of their role, plus allow, minus deny. */
 export function appAccess(user: User | undefined, appId: string) {
@@ -144,8 +205,8 @@ const isMap = (value: unknown): value is Data => !!value && typeof value === "ob
 
 function appGrant(app: string, value: unknown): AppGrant {
   check(APP_ID.test(app) && isMap(value), "Invalid app grant")
-  const { role = "none", allow = [], deny = [], scopes = {}, ...rest } = value
-  check(!Object.keys(rest).length && typeof role === "string" &&
+  const { role = "none", allow = [], deny = [], scopes = {}, derived, ...rest } = value
+  check(!Object.keys(rest).length && typeof role === "string" && (derived === undefined || derived === true) &&
     (Object.hasOwn(APP_ROLES, app) ? Object.hasOwn(APP_ROLES[app], role) : APP_ID.test(role)), "Invalid app role")
   const list = (items: unknown): string[] => {
     check(Array.isArray(items) && items.length <= 100 &&
@@ -155,7 +216,7 @@ function appGrant(app: string, value: unknown): AppGrant {
   check(isMap(scopes) && JSON.stringify(scopes).length <= 8192, "Invalid app scopes")
   return {
     role, ...(list(allow).length ? { allow: list(allow) } : {}), ...(list(deny).length ? { deny: list(deny) } : {}),
-    ...(Object.keys(scopes).length ? { scopes } : {}),
+    ...(Object.keys(scopes).length ? { scopes } : {}), ...(derived === true ? { derived: true } : {}),
   }
 }
 
@@ -187,7 +248,11 @@ export function saveUser(users: Users, id: unknown, data: Data, projects: Data, 
   check(user.email || user.username, "Email or username is required")
   check(Object.hasOwn(CORE_ROLES, user.core_role) && Object.hasOwn(VIBE_ROLES, user.vibe_role) &&
     typeof user.active === "boolean", "Invalid role")
-  user.apps = appGrants(user)
+  if (user.core_role === "owner" && fields.vibe_role === undefined &&
+      !(fields.apps && Object.hasOwn(fields.apps, "vibe")) && (!old || old.core_role !== "owner"))
+    user.vibe_role = "admin"
+  user.apps = persistApps(user, old, fields.apps === undefined ? [] :
+    Object.entries(fields.apps).filter(([, value]) => !isMap(value) || value.derived !== true).map(([app]) => app))
   check(user.projects && typeof user.projects === "object" && !Array.isArray(user.projects) &&
     Object.entries(user.projects).every(([p, role]) => Object.hasOwn(projects, p) && Object.hasOwn(PROJECT_ROLES, role)),
     "Invalid project role")

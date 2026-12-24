@@ -962,6 +962,7 @@ class Fleet:
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
                  user_id="", lang=None, surface="", *, scheduled=None, ip=""):
         path, _, query = url.partition("?")
+        access.backfill_owner_apps(s)
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
         admin = environment.api_token()

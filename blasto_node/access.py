@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 from . import mfa, tenants
 from .auth import cookie, credentials, end_sessions, password_hash, read_cookie, start_session
 from .human import now as timestamp
-from .rbac import (APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants, delete_user, has_permission, is_app,
-                   permissions, require_permission, roles, save_user)
+from .rbac import (APP_ROLES, OWNER_APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants, delete_user,
+                   fill_owner_apps, has_permission, is_app, persist_apps, permissions, require_permission, roles,
+                   save_user)
 
 MFA_COOKIE = "blasto_core_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
@@ -30,12 +31,28 @@ def users_of(s):
     """Return users by ID. The account that signs in is always listed, as an active owner."""
     users = {k: dict(u) for k, u in s.get("users", {}).items()}
     name = (s.get("owner") or {}).get("username", OWNER_ID)
-    users[OWNER_ID] = {
+    users[OWNER_ID] = fill_owner_apps({
         "id": OWNER_ID, "email": None, "display_name": None, "projects": {}, "created_at": None, "updated_at": None,
         "mfa": [], **users.get(OWNER_ID, {}),
         "username": name, "core_role": "owner", "vibe_role": "admin", "active": True,
-    }
+    })
+    for key, user in list(users.items()):
+        if key != OWNER_ID and user.get("core_role") == "owner":
+            users[key] = fill_owner_apps(user)
     return users
+
+
+def backfill_owner_apps(s):
+    """Persist missing owner app roles so existing installs match a fresh bootstrap."""
+    if not s.get("owner"):
+        return
+    stored, users = s.setdefault("users", {}), users_of(s)
+    for key, user in users.items():
+        if user.get("core_role") != "owner":
+            continue
+        before = (stored.get(key) or {}).get("apps") or {}
+        if key not in stored or any(app not in before for app in OWNER_APP_ROLES):
+            stored[key] = {**stored.get(key, {}), **user, "apps": persist_apps(user)}
 
 
 def user_theme(s, uid):
@@ -107,6 +124,7 @@ class Caller:
 
 def identify(s, auth, service, session):
     """Return the caller, or None for workers and strangers."""
+    backfill_owner_apps(s)
     users = users_of(s)
     if service or session:
         return Caller(users[OWNER_ID], "service" if service else "session")
@@ -120,7 +138,10 @@ def identify(s, auth, service, session):
 
 def session_caller(s, item):
     """Return the caller of a Core sign-in session, or None without one."""
-    return Caller(users_of(s)[item["user_id"]], "session") if item else None
+    if not item:
+        return None
+    backfill_owner_apps(s)
+    return Caller(users_of(s)[item["user_id"]], "session")
 
 
 def mfa_status(s, user, token, now):

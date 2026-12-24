@@ -4,8 +4,8 @@ import type { Fleet } from "./fleet"
 import { tenantRoute } from "./tenants"
 import * as mfa from "./mfa"
 import {
-  APP_ID, APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, check, deleteUser,
-  hasPermission, permissions, requirePermission, saveUser, usersOf, type User, type Users,
+  APP_ID, APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, backfillOwnerApps, check,
+  deleteUser, hasPermission, permissions, requirePermission, saveUser, usersOf, type User, type Users,
 } from "./rbac"
 
 type Data = Record<string, any>
@@ -125,6 +125,7 @@ export class Access {
   constructor(private fleet: Fleet) {}
 
   users(): Users {
+    backfillOwnerApps(this.fleet)
     return usersOf(this.fleet)
   }
 

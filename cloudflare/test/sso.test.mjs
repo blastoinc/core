@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { buildSync } from "esbuild"
+import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const { outputFiles } = buildSync({
   stdin:{ contents:'export * from "./src/sso"; export * from "./sso-broker/src/keys"; export {Access} from "./src/access"',
-    resolveDir:fileURLToPath(new URL("../",import.meta.url)) },bundle:true,write:false,format:"esm",
+    resolveDir:fileURLToPath(new URL("../",import.meta.url)) },bundle:true,write:false,format:"esm", alias,
 })
 const api=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"))
 const config={...api.defaults,sso_broker_enabled:true,providers:["google","github","x"],client_id:"app",
