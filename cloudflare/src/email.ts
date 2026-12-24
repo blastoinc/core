@@ -45,6 +45,7 @@ const subjects = {
   welcome_signup: "Welcome to Blasto Core", email_verification: "Verify your email",
   password_reset: "Reset your password", security_alert: "Security alert",
   invite: "Workspace invitation", notification: "Workspace update",
+  waitlist_approved: "You are approved",
 }
 const events = new Map([
   ["project_invite", ["invite", "You are invited to a shared Blasto project."]],
