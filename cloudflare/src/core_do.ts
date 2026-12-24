@@ -646,8 +646,8 @@ export class ForemanState extends DurableObject<Env> {
         if (get && path === "/api/app-switcher") {
           const state = await this.licensing.periodicStatus()
           const headers = { "Cache-Control": "no-store" }
-          if (!state.valid) return Response.json({ code: "LICENSE_SUSPENDED", renewUrl: state.renewUrl },
-            { status: 402, headers })
+          if (!state.valid) return Response.json({ code: state.code, renewUrl: state.renewUrl },
+            { status: state.status === "unavailable" ? 503 : 402, headers })
           return Response.json(switcher(state, this.access.users()[current], this.env, url.hostname), { headers })
         }
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)

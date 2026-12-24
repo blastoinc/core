@@ -111,7 +111,7 @@
     },
     {
       "id": "commercial-license",
-      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
       "severity": "must"
     },
     {

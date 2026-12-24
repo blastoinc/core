@@ -14,6 +14,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
   LICENSE_TENANT_ID?: string
+  ADMIN?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> }
   ADMIN_PUBLIC_URL?: string
   [name: `${string}_URL`]: string | undefined
   LICENSE_OFFLINE_GRACE_HOURS?: string

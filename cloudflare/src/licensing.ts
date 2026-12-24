@@ -1,9 +1,10 @@
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
 import { hash } from "./auth"
-import { allows, ask, decide, verdict } from "./blasto-policy"
+import { allows, ask, decide, holds, verdict } from "./blasto-policy"
 
 interface State {
+  code?: string
   ok: boolean
   api_version: string
   mode: string
@@ -64,20 +65,28 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
   return { result, limit }
 }
 
-async function post(url: string, action: string, body: object): Promise<Result | null> {
-  let response: Response
+async function post(env: Env, url: string, action: string, body: object): Promise<Result | null> {
+  let response: Response | undefined
   try {
     const path = action === "checkin" ? "/api/v1/licenses/checkin" : "/api/licenses/" + action
-    response = await fetch(url + path, { method: "POST", redirect: "manual",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })
+    const init: RequestInit = { method: "POST", redirect: "manual",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }
+    response = await (env.ADMIN ? env.ADMIN.fetch(url + path, init) : fetch(url + path, init))
   } catch {
-    return null
+    response = undefined
   }
-  if (response.status >= 500) return null
+  if (holds("licenseUnavailable", String(response?.status ?? 0))) return null
+  if (!response) throw Error("missing response")
   if (response.status === 402 && action === "checkin")
     return { ok: false, signed: (await response.json<Result>()).signed }
   if (!response.ok) return { valid: false }
-  return await response.json<Result>() ?? { valid: false }
+  try {
+    return await response.json<Result>() ?? { valid: false }
+  } catch (error) {
+    const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
+    if (holds("licenseUnavailable", reason)) return null
+    throw error
+  }
 }
 
 const filled = (value: unknown) => typeof value === "string" && !!value.trim()
@@ -90,20 +99,28 @@ export class Licensing {
     return (this.env.ADMIN_PUBLIC_URL || this.env.BLASTO_ADMIN_URL || "https://admin.blasto.dev").replace(/\/+$/, "")
   }
 
-  private suspended(result: State) {
-    return { ...result, status: "suspended_unpaid", code: "LICENSE_SUSPENDED", renewUrl: result.renewUrl || this.url + "/renew" }
+  private failure(result: State) {
+    const { http, status, code, renew }: { http: number, status: string, code: string, renew: boolean } =
+      JSON.parse(ask("licenseFailure", result.status))
+    const body = { ...result, status, code }
+    if (renew) body.renewUrl ||= this.url + "/renew"
+    return { body, http }
   }
 
-  async periodicStatus() {
+  private async periodicCheck() {
     const check = this.pending.then(() => this.check(this.url, undefined, true))
     this.pending = check.then(() => {}, () => {})
     const result = await check
-    return result.valid ? result : this.suspended(result)
+    return result.valid ? { body: result, http: 200 } : this.failure(result)
+  }
+
+  async periodicStatus() {
+    return (await this.periodicCheck()).body
   }
 
   async gate() {
-    const result = await this.periodicStatus()
-    if (!result.valid) return Response.json(result, { status: 402 })
+    const { body, http } = await this.periodicCheck()
+    if (!body.valid) return Response.json(body, { status: http })
   }
 
   handle(method: string, path: string, body: Record<string, unknown>) {
@@ -116,7 +133,7 @@ export class Licensing {
       else if (route === "redeem")
         result = await this.redeem(url, body?.code)
       else return new Response(null, { status: 404 })
-      return Response.json(method === "GET" && !result.valid ? this.suspended(result) : result, { headers: { "Cache-Control": "no-store" } })
+      return Response.json(method === "GET" && !result.valid ? this.failure(result).body : result, { headers: { "Cache-Control": "no-store" } })
     })
     this.pending = response.then(() => {}, () => {})
     return response
@@ -131,7 +148,10 @@ export class Licensing {
   private async redeem(url: string, code: unknown) {
     const refused = decide("licenseInput", { kind: "redeem", url, given: filled(code) })
     if (refused) return state("online", refused)
-    const data = await post(url, "redeem", { code: (code as string).trim() }).catch(() => ({ valid: false } as Result))
+    const data = await post(this.env, url, "redeem", { code: (code as string).trim() }).catch((error): Result => {
+      if (isBlastoRuntimeError(error)) throw error
+      return { valid: false }
+    })
     if (!data) return state("online", "unavailable")
     const key = data.license_key || data.key
     if (data.ok === false || data.valid === false || !key) return state("online", "invalid_code")
@@ -154,28 +174,38 @@ export class Licensing {
       if (!allows("licenseReady", { key: !!key, public_key: !!publicKey, url, hours })) return invalid
       const checked = saved?.checked ?? 0
       const window = Number(hours) * 3600000
-      const reach = (at: number) => decide("licenseCache",
-        { candidate: !!candidate, signed: !!saved?.signed, checked, now: at, hours, periodic })
-      const cache = reach(now), recent = cache === "recent"
-      const data = recent ? null : await post(url, "checkin", { license_key: key, tenant_id: tenant || undefined })
+      const cache = verdict<{ recent: boolean, failure: string, mode: string, usable: boolean }>("licenseCache", {
+        now, checked, hours, candidate: !!candidate, signed: !!saved?.signed, periodic
+      })
+      const data = cache.recent ? null : await post(this.env, url, "checkin", { license_key: key, tenant_id: tenant || undefined })
       const current = Date.now()
-      if (!data && (cache === "none" || reach(current) === "none")) return invalid
+      if (!data) {
+        invalid = state("online", cache.failure)
+        // Recheck the original deadline after the Admin request.
+        const end = Math.min(Number.MAX_SAFE_INTEGER, checked + window)
+        if (!cache.usable || !holds("licenseTime", [checked, current, end].join(" "))) return invalid
+      }
       const signed = data ? data.signed : saved?.signed
       if (!signed) throw Error("missing manifest")
       const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.ok === false)
       if (!result.valid) {
-        invalid = this.suspended(result)
+        if (!data) return invalid
+        invalid = this.failure(result).body
         throw Error("denied")
       }
       const until = Math.min(limit, (data ? current : checked) + window)
       result.grace_until = new Date(until).toISOString()
       if (data) await this.storage.put("blasto-license", { scope, activated, checked: current, signed })
-      else if (!recent) result.mode = "grace"
+      else result.mode = cache.mode
       return result
     } catch (error) {
-      // A policy runtime failure is not an invalid license, so keep the verified cache.
       if (isBlastoRuntimeError(error)) throw error
-      if (saved?.checked && (!candidate || candidate === (saved.activated || configured))) await this.storage.put("blasto-license", { scope, activated })
+      if (allows("licenseClear", {
+        status: invalid.status, checked: saved?.checked !== undefined,
+        candidate: !!candidate, matches: candidate === (saved?.activated || configured)
+      })) {
+        await this.storage.put("blasto-license", { scope, activated })
+      }
       return invalid
     }
   }

@@ -5,7 +5,7 @@ import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
-import { licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
+import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths } from "./limits.blasto";
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
@@ -125,6 +125,23 @@ test(withdrawOwnerApps("viewer\ntrue\n\nadmin\tadmin\ttrue\ttrue\nbots\tviewer\t
 test(withdrawOwnerApps("viewer\ntrue\nadmin\nadmin\tadmin\ttrue\ttrue") === "[\"admin\"]");
 
 // Policy decisions. test/blasto_policy.test.mjs asks the shipped program the same questions.
+test(licenseUnavailable("read_error") === true);
+test(licenseUnavailable("malformed_json") === false);
+test(licenseUnavailable("0") === true);
+test(licenseUnavailable("399") === true);
+test(licenseUnavailable("400") === false);
+test(licenseUnavailable("402") === false);
+test(licenseUnavailable("500") === true);
+test(licenseUnavailable("300") === true);
+test(licenseUnavailable("408") === true);
+test(licenseUnavailable("429") === true);
+test(licenseTime("300000 0 1") === true);
+test(licenseTime("300001 0 1") === false);
+test(licenseTime("0 1 1") === false);
+test(licenseClear("{\"\":\"o4\",\"/status\":\"s11:unavailable\",\"/checked\":\"t\",\"/candidate\":\"f\",\"/matches\":\"f\"}") === false);
+test(licenseFailure("unavailable") === "{\"http\":503,\"status\":\"unavailable\",\"code\":\"LICENSE_UNAVAILABLE\",\"renew\":false}");
+test(licenseClear("{\"\":\"o4\",\"/status\":\"s7:invalid\",\"/checked\":\"t\",\"/candidate\":\"f\",\"/matches\":\"f\"}") === true);
+test(licenseFailure("invalid") === "{\"http\":402,\"status\":\"suspended_unpaid\",\"code\":\"LICENSE_SUSPENDED\",\"renew\":true}");
 test(licenseRoute("GET /api/license/status") === "status");
 test(licenseRoute("POST /api/license/activate") === "activate");
 test(licenseRoute("POST /api/license/redeem") === "redeem");
@@ -140,13 +157,13 @@ test(licenseReady("{\"\":\"o4\",\"/key\":\"f\",\"/public_key\":\"t\",\"/url\":\"
 test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"f\",\"/url\":\"s12:https://a.co\",\"/hours\":\"s2:24\"}") === false);
 test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"t\",\"/url\":\"s11:http://a.co\",\"/hours\":\"s2:24\"}") === false);
 test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"t\",\"/url\":\"s12:https://a.co\",\"/hours\":\"s2:-1\"}") === false);
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "recent");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"f\"}") === "cached");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i61000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "cached");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i3601000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "none");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"f\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "none");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"t\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "none");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i999\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "none");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":true}");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"f\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":true}");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i61000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":true}");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i3601000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":false}");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"f\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":false}");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"t\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":false}");
+test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i999\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":true}");
 test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":true,\"status\":\"active\",\"limit\":5600000,\"trial_days\":null}");
 test(licenseManifest("{\"\":\"o7\",\"/now\":\"i3000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":true,\"status\":\"grace\",\"limit\":5600000,\"trial_days\":null}");
 test(licenseManifest("{\"\":\"o7\",\"/now\":\"i5600000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":false,\"status\":\"suspended_unpaid\",\"limit\":5600000,\"trial_days\":null}");
@@ -1046,9 +1063,13 @@ function main(op: string, value: string): void {
     if (op === "mfaFlags") { console.log(mfaFlags(value)); }
     if (op === "mfaCounter") { console.log(mfaCounter(value)); }
     if (op === "mfaAttempt") { console.log(mfaAttempt(value)); }
+    if (op === "licenseUnavailable") { console.log(licenseUnavailable(value)); }
+    if (op === "licenseClear") { console.log(licenseClear(value)); }
+    if (op === "licenseFailure") { console.log(licenseFailure(value)); }
     if (op === "licenseRoute") { console.log(licenseRoute(value)); }
     if (op === "licenseInput") { console.log(licenseInput(value)); }
     if (op === "licenseReady") { console.log(licenseReady(value)); }
+    if (op === "licenseTime") { console.log(licenseTime(value)); }
     if (op === "licenseCache") { console.log(licenseCache(value)); }
     if (op === "licenseManifest") { console.log(licenseManifest(value)); }
     if (op === "tenantUser") { console.log(tenantUser(value)); }

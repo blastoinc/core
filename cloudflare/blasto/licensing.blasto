@@ -1,5 +1,5 @@
 // Signed license rules. src/licensing.ts verifies the signature, parses the dates and stores the result.
-import { parsed, text, yes, isList, listHas, isNumber, amount, isNull, given, numeric, choice } from "./facts.blasto";
+import { parsed, text, yes, isList, listHas, isNumber, amount, isNull, numeric, choice } from "./facts.blasto";
 
 export function licenseRoute(request: string): string {
     if (request === "GET /api/license/status") { return "status"; }
@@ -23,14 +23,47 @@ export function licenseReady(value: string): boolean {
     return yes(m, "/key") && yes(m, "/public_key") && text(m, "/url").startsWith("https://") && numeric(text(m, "/hours"));
 }
 
-/// How far a saved manifest reaches: "recent" skips the check-in, "cached" covers an outage, "none" is too old.
+export function licenseUnavailable(value: string): boolean {
+    if (value === "read_error") { return true; }
+    if (value === "malformed_json") { return false; }
+    const status = i64(value);
+    return status === 0 || (status >= 300 && status < 400) ||
+        status === 408 || status === 429 || status >= 500;
+}
+
+// Allow clock drift only at the start of a grant. Deadlines are exclusive.
+export function licenseWindow(start: float, now: float, end: float): boolean {
+    return start <= now + 300000.0 && now < end;
+}
+
+export function licenseTime(value: string): boolean {
+    const parts = value.split(" ");
+    return licenseWindow(float(parts[0]) ?? 0.0, float(parts[1]) ?? 0.0, float(parts[2]) ?? 0.0);
+}
+
+// Decide whether to skip check-in and which saved grant can cover an outage.
 export function licenseCache(value: string): string {
     const m = parsed(value);
     const checked = amount(m, "/checked", 0.0);
     const now = amount(m, "/now", 0.0);
-    const window = (float(text(m, "/hours")) ?? 0.0) * 3600000.0;
-    if (yes(m, "/candidate") || !yes(m, "/signed") || checked > now || now >= checked + window) { return "none"; }
-    return yes(m, "/periodic") && now - checked < 60000.0 ? "recent" : "cached";
+    const until = checked + (float(text(m, "/hours")) ?? 0.0) * 3600000.0;
+    const usable = !yes(m, "/candidate") && yes(m, "/signed") && licenseWindow(checked, now, until);
+    if (usable && yes(m, "/periodic") && now - checked < 60000.0) {
+        return "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":" + usable.toString() + "}";
+    }
+    return "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":" + usable.toString() + "}";
+}
+
+export function licenseClear(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/status") !== "unavailable" && yes(m, "/checked") && (!yes(m, "/candidate") || yes(m, "/matches"));
+}
+
+export function licenseFailure(status: string): string {
+    if (status === "unavailable") {
+        return "{\"http\":503,\"status\":\"unavailable\",\"code\":\"LICENSE_UNAVAILABLE\",\"renew\":false}";
+    }
+    return "{\"http\":402,\"status\":\"suspended_unpaid\",\"code\":\"LICENSE_SUSPENDED\",\"renew\":true}";
 }
 
 /// A manifest whose signature and dates are already checked. An empty answer means it is invalid.
@@ -53,7 +86,7 @@ export function licenseManifest(value: string): string {
         days = `${Math.max(0.0, Math.ceil((expiry - now) / 86400000.0))}`;
     }
     const valid = !yes(m, "/denied") && text(m, "/claims/access") === "active" && choice(m, "/claims/state", "active grace") &&
-        amount(m, "/issued", 0.0) <= now && now < limit;
+        licenseWindow(amount(m, "/issued", 0.0), now, limit);
     const status = valid ? (now < due ? "active" : "grace") : "suspended_unpaid";
     return "{\"valid\":" + valid.toString() + ",\"status\":\"" + status + "\",\"limit\":" + `${limit}` + ",\"trial_days\":" + days + "}";
 }
