@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 21,
+  "revision": 22,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -159,6 +159,11 @@
     {
       "id": "workspace-confinement",
       "rule": "A job reads and writes only inside its assigned workspace.",
+      "severity": "must"
+    },
+    {
+      "id": "worker-without-git",
+      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo, other code tasks, and code tasks under auto_pr without a stated work type complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
       "severity": "must"
     },
     {

@@ -32,7 +32,7 @@ from . import (USER_AGENT, __version__, access, auth as browser_auth, events, id
                voice, worker_updates)
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
-from .auto import describe, infer_provider, model_catalog, offered, tier_models
+from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
 from .contract import DATABASE_OPTIONS, metadata
 from .health import heartbeat, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
@@ -1920,6 +1920,17 @@ def task_from(j):
     return Task(**fields)
 
 
+def needs_git(job, task, auto_pr):
+    """Only code that must become a patch or pull request needs a git checkout."""
+    if job.get("repo"):
+        return True
+    if job.get("bot_id") or task.kind != "code":
+        return False
+    if auto_pr and task.work_type == "auto":
+        return True
+    return detect_work(task) not in ("chat", "voice", "review_analysis")
+
+
 class UpdateAdapter:
     """Local executable protocol. Inventory returns heartbeat JSON. Apply is idempotent by directive ID."""
 
@@ -2138,11 +2149,21 @@ class Worker(NodeClient):
         return runner
 
     def execute(self, job, runner, cancel):
+        try:
+            return self._execute(job, runner, cancel)
+        except GitError as exc:
+            return {"status": "blocked", "error": scrub(str(exc))}
+
+    def _execute(self, job, runner, cancel):
         from .control_plane import fetch_node_secrets
         from .ui import artifacts
 
         task = task_from(job)
+        has_git = runner.has_git()
+        no_git = {"status": "blocked", "error": t("worker_git_required", path=runner.repo)}
         if job.get("repo"):
+            if not has_git:
+                return no_git
             origin = _git(runner.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git")
             if not origin.replace(":", "/").endswith("/" + job["repo"]):
                 return {"status": "blocked", "error": "Checkout does not match selected repository"}
@@ -2160,7 +2181,9 @@ class Worker(NodeClient):
                 + "\nAnswer: "
                 + job["human_answer"]["answer"]
             )
-        sha = runner.resolve_ref()
+        if not has_git and needs_git(job, task, runner.config.coordinator.auto_pr):
+            return no_git
+        sha = runner.resolve_ref() if has_git else None
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
         credentials.lease_id = job.get("lease_id")
         credentials.isolated = bool(job.get("bot_id")) or job.get("owner_user_id", "owner") != "owner"
@@ -2290,7 +2313,7 @@ class Worker(NodeClient):
         if not result and time.monotonic() < job.get("next_sync", 0):
             return
         try:
-            sha = job.get("git_ref") or runner.resolve_ref()
+            sha = job.get("git_ref") or (runner.resolve_ref() if runner.has_git() else None)
             diff = (result or {}).get("patch", "")
             tree = getattr(runner, "active_tree", None)
             if tree and tree.exists():
@@ -2298,7 +2321,7 @@ class Worker(NodeClient):
             summary = job["prompt"][:2048] + "\n" + "\n".join(str(e.get("summary", "")) for e in stream[-8:])[-4096:]
             self.api("state/checkpoints", dict(scope_id=scope_id(job), lease_id=lid,
                      task_state=(result or {}).get("status", "running"), context_summary=summary,
-                     workspace={"git_ref": sha}, session={"worker": self.name, "task_id": job["id"]}, diff=diff))
+                     workspace={"git_ref": sha} if sha else {}, session={"worker": self.name, "task_id": job["id"]}, diff=diff))
             job["next_sync"] = time.monotonic() + 30
         except (OSError, ValueError, GitError):
             logging.warning("Checkpoint sync failed for %s", job["id"])

@@ -119,6 +119,7 @@
   "server_timeout_error": "El tiempo de espera debe ser positivo",
   "server_ai": "Cloudflare Workers AI",
   "server_chat_error": "Error en la solicitud de chat ({{code}})",
+  "worker_git_required": "Esta tarea necesita un repositorio de git, pero el espacio de trabajo {{path}} no es una copia de trabajo de git. Ejecute el worker desde un repositorio de git o clone uno ahí.",
   "server_account": "ID de cuenta de Cloudflare",
   "server_ai_token": "Token de API de Workers AI",
   "server_api_token": "Token de API",
