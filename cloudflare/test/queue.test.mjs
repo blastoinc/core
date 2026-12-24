@@ -20,11 +20,11 @@ function dashboard(source = script) {
       getElementById: id => elements[id], createElement: () => ({}),
       createElementNS: () => ({ setAttribute() {}, append() {} }), querySelectorAll: () => [], querySelector: () => ({ querySelector() {}, textContent: "" }), documentElement: { classList: { toggle() {} } },
     },
-    window: {}, localStorage: {}, sessionStorage: {}, matchMedia: () => ({}), setInterval() {},
+    window: { addEventListener() {} }, localStorage: {}, sessionStorage: {}, matchMedia: () => ({}), setInterval() {},
     URL, URLSearchParams, location: new URL("https://dashboard.test/"),
     fetch: (url, options) => new Promise(resolve => {
       if (options.method === "POST") posts.push({ path: url.pathname, body: JSON.parse(options.body), resolve })
-      else reads.push(url.pathname)
+      else reads.push(new URL(url, context.location).pathname)
     }),
   }
   runInNewContext(source, context)
@@ -61,6 +61,7 @@ for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
   test(runtime + " dashboard opens on system configuration without coding requests", () => {
     const { posts, reads } = dashboard(source)
     assert.ok(reads.includes("/api/projects"))
+    assert.ok(reads.includes("/api/app-switcher"))
     for (const path of ["/api/state", "/api/events", "/api/github/repos"]) assert.ok(!reads.includes(path), path)
     assert.ok(!posts.some(({ path }) => path === "/api/tasks/submit" || path === "/api/control"))
   })

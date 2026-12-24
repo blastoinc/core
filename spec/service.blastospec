@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 23,
+  "revision": 24,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1133,6 +1133,12 @@
           "path": "/api/mfa/policy",
           "auth": "bearer_or_session",
           "notes": "Implemented. Requires mfa:policy."
+        },
+        {
+          "method": "GET",
+          "path": "/api/app-switcher",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Require configured HTTPS origins or local-mode HTTP loopback. Return 402 LICENSE_SUSPENDED on invalid licenses. Dashboard renders a static mark for zero or one row, otherwise a menu and keyboard quick jump. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
         },
         {
           "method": "GET",

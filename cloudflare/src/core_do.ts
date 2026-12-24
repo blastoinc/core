@@ -10,6 +10,8 @@ import { info, Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
+import icons from "./icons.json"
+import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { databaseConfig, metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
@@ -410,6 +412,9 @@ export class ForemanState extends DurableObject<Env> {
     let path = url.pathname
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
+    const icon = get && path.match(/^\/repo-icons\/([a-z-]+)\.svg$/)
+    if (icon && Object.hasOwn(icons, icon[1]))
+      return new Response(icons[icon[1] as keyof typeof icons], { headers: { "Content-Type": "image/svg+xml" } })
     const post = request.method === "POST"
     if (this.env.BLASTO_DATABASE && !this.databaseChecked) {
       this.databaseChecked = true
@@ -471,7 +476,7 @@ export class ForemanState extends DurableObject<Env> {
         const page = render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)
           .replace("__TURNSTILE__", siteKey(this.env))
         return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-          ...(login ? { "Content-Security-Policy": loginCsp(this.env) } : {}) } })
+          "Content-Security-Policy": login ? loginCsp(this.env) : "img-src 'self' data: blob: https:" } })
       }
       const connector = path === "/api/connections/providers" ||
         (path.startsWith("/api/connectors/") && !/^\/api\/connectors\/1password(\/|$)/.test(path))
@@ -616,6 +621,13 @@ export class ForemanState extends DurableObject<Env> {
           return refuse(405)
         }
         if (context) return systemContext(this.fleet, request.method, url, body, current)
+        if (get && path === "/api/app-switcher") {
+          const state = await this.licensing.periodicStatus()
+          const headers = { "Cache-Control": "no-store" }
+          if (!state.valid) return Response.json({ code: "LICENSE_SUSPENDED", renewUrl: state.renewUrl },
+            { status: 402, headers })
+          return Response.json(switcher(state, this.access.users()[current], this.env), { headers })
+        }
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)

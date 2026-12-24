@@ -96,11 +96,16 @@ export class Licensing {
     return { ...result, status: "suspended_unpaid", code: "LICENSE_SUSPENDED", renewUrl: result.renewUrl || this.url + "/renew" }
   }
 
-  async gate() {
+  async periodicStatus() {
     const check = this.pending.then(() => this.check(this.url, undefined, true))
     this.pending = check.then(() => {}, () => {})
     const result = await check
-    if (!result.valid) return Response.json(this.suspended(result), { status: 402 })
+    return result.valid ? result : this.suspended(result)
+  }
+
+  async gate() {
+    const result = await this.periodicStatus()
+    if (!result.valid) return Response.json(result, { status: 402 })
   }
 
   handle(method: string, path: string, body: Record<string, unknown>) {

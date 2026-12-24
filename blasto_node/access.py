@@ -173,7 +173,7 @@ def authorize(s, caller, method, path, pid, token, now):
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
     if (method, path) in (
-        ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
+        ("GET", "/api/app-switcher"), ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
     ):
         return
     project, needed = _needs(method, path, pid)
