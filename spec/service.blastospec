@@ -172,6 +172,11 @@
       "severity": "must"
     },
     {
+      "id": "staged-update-pacing",
+      "rule": "Both runtimes hash worker IDs identically, so a worker keeps the same wave. A pause or an open circuit breaker admits no new worker updates and stops the wave clock, while rollbacks continue. Only an operator resumes after the breaker opens. Policies without staged_rollout start updates without waves or a start spread.",
+      "severity": "must"
+    },
+    {
       "id": "control-plane-release-check",
       "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
       "severity": "must"
@@ -1232,7 +1237,7 @@
           "method": "GET",
           "path": "/api/updates/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns worker update status and advances eligible batches."
+          "notes": "Implemented. Owner only. Returns worker update status and advances eligible batches. Additive rollout reports state (paused, halted, rolling, waiting or idle), staged, wave, wave_count, channels, counts by worker state and recent_starts, which counts only while max_update_starts is set. Additive breaker reports enabled, state, reason, opened_at, signals, samples, failures, health_failures and rollbacks. Each worker row adds its wave, or null when staging is off."
         },
         {
           "method": "POST",
@@ -1460,7 +1465,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. File servers never receive task leases. A returning file server catches up missed object keys."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys."
         },
         {
           "method": "POST",
@@ -1671,6 +1676,152 @@
           "path": "/api/updates/policy",
           "auth": "bearer_or_session",
           "notes": "Implemented in both runtimes. A worker reads its update policy by worker_id."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/updates/policy",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Partial update of the live policy, plus an optional release manifest by channel. Unknown fields return 400. With worker_id, stores an override for one worker, which rejects fields marked fleet only. Changing a channel's manifest restarts its waves.",
+          "request_fields": {
+            "rollout_paused": {
+              "type": "boolean",
+              "required": false,
+              "description": "Kill switch. Admits no new updates while true. Default false. Fleet only."
+            },
+            "staged_rollout": {
+              "type": "boolean",
+              "required": false,
+              "description": "Paces automatic updates in waves with a start spread. Default false. Fleet only."
+            },
+            "rollout_waves": {
+              "type": "array",
+              "required": false,
+              "description": "1-20 ascending whole percentages ending in 100. Default [1, 10, 25, 50, 100]. Fleet only."
+            },
+            "wave_interval_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Time between waves, 1-2592000. Default 3600. Fleet only."
+            },
+            "start_jitter_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Range of the deterministic start offset within a wave, 0-2592000, capped by the wave interval. Default 300."
+            },
+            "rollout_ring": {
+              "type": "integer",
+              "required": false,
+              "description": "Pins a worker to a wave, 1-20, instead of its hash bucket. Default null. Intended for worker overrides."
+            },
+            "max_update_starts": {
+              "type": "integer",
+              "required": false,
+              "description": "Updates that may start per window, 1-10000. Default null, no cap. Fleet only."
+            },
+            "update_start_window_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Start cap window, 1-2592000. Default 600. Fleet only."
+            },
+            "circuit_breaker": {
+              "type": "boolean",
+              "required": false,
+              "description": "Default true. False also overrides an open breaker. Fleet only."
+            },
+            "breaker_min_samples": {
+              "type": "integer",
+              "required": false,
+              "description": "Results needed before a rate can open the breaker, 1-100. Default 5. Fleet only."
+            },
+            "breaker_failure_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Failed installation threshold, 1-100. Default 25. Fleet only."
+            },
+            "breaker_health_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Failed health check threshold, 1-100. Default 25. Fleet only."
+            },
+            "breaker_rollback_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Rollback threshold, 1-100. Default 25. Fleet only."
+            },
+            "breaker_server_error_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Threshold for a reported server error rate, 1-100. Default 10. Fleet only."
+            },
+            "breaker_server_load_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Threshold for a reported server load, 1-100. Default 90. Fleet only."
+            },
+            "breaker_check_in_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Minimum idle check-in interval while the breaker is open, 1-3600. Default null. Fleet only."
+            },
+            "check_in_interval_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Idle check-in interval sent to workers, 1-3600. Default null, no hint."
+            },
+            "check_in_jitter_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Random spread workers add to that interval, 0-3600. Default 5."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/pause",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Sets rollout_paused, recalls updates that no worker has received and stops the wave clock. Delivered updates and rollbacks finish. Returns update status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/resume",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Clears rollout_paused, the breaker, its results and reported server signals. Returns update status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/override",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Moves a staged rollout to a wave now. Newly opened waves keep their start spread. Returns update status.",
+          "request_fields": {
+            "wave": {
+              "type": "integer",
+              "required": true,
+              "description": "Wave number, starting at 1."
+            },
+            "channel": {
+              "type": "string",
+              "required": false,
+              "description": "stable or beta. Defaults to the fleet channel."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/signals",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Optional input for an external monitor, because Core does not measure its own error rate or load. A value at or above its threshold opens the breaker. Requires at least one field. Returns update status.",
+          "request_fields": {
+            "server_error_percent": {
+              "type": "number",
+              "required": false,
+              "description": "0-100."
+            },
+            "server_load_percent": {
+              "type": "number",
+              "required": false,
+              "description": "0-100."
+            }
+          }
         },
         {
           "method": "GET",

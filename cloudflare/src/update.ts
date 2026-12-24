@@ -139,7 +139,8 @@ export class Updater {
     } catch {
       release.error = t("release_error")
     }
-    this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) }
+    // Jitter keeps dashboards that started together from checking GitHub together.
+    this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
     return this.localize(release, lang)
   }
 

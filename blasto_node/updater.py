@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -129,7 +130,8 @@ class SelfUpdater:
     def check(self, refresh=False, lang="en"):
         if refresh or time.monotonic() >= self.expires:
             self.cached = latest_release()
-            self.expires = time.monotonic() + (60 if "error" in self.cached[0] else 3600)
+            # Jitter keeps dashboards that started together from checking GitHub together.
+            self.expires = time.monotonic() + (60 if "error" in self.cached[0] else 3600) * random.uniform(1, 1.25)
         report = self.cached[0] | {"method": self.method}
         if report.get("message"):
             report["message"] = t("no_releases", lang)
