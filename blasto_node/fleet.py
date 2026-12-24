@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import platform
+import random
 import re
 import secrets
 import shlex
@@ -1886,6 +1887,7 @@ class NodeClient:
         path = getattr(args, "update_adapter", None)
         self.updater = updater or (UpdateAdapter(path) if path else None)
         self.update_result = None
+        self.check_in = None
         self.args = args
         url = urlsplit(args.control_plane)
         local = (os.getenv("BLASTO_LOCAL_MODE") == "true" and url.scheme == "http"
@@ -1906,12 +1908,25 @@ class NodeClient:
     def api(self, path, data=None, *, timeout=15):
         return request_json(self.base + path + self.query, self.args.token, data, timeout=timeout)
 
+    def next_delay(self, ttl):
+        """Honor the control plane's check-in hint while idle, within a third of the lease TTL."""
+        delay = min(self.args.poll_interval, ttl / 3, 1 if self.active else self.args.poll_interval)
+        hint = self.check_in
+        if self.active or self.update_result or not isinstance(hint, dict):
+            return delay
+        interval, jitter = hint.get("interval_seconds"), hint.get("jitter_seconds", 0)
+        if type(interval) not in (int, float) or type(jitter) not in (int, float) or not (interval > 0 and jitter >= 0):
+            return delay
+        # Keep the full spread below the ceiling, so capped workers still check in at different times.
+        latest = min(max(1, interval) + jitter, ttl / 3)
+        return random.uniform(min(latest, max(1, min(interval, latest - jitter))), latest)
+
     def run(self):
         try:
             while True:
                 delay = self.args.poll_interval
                 try:
-                    delay = min(delay, self.tick() / 3, 1 if self.active else delay)
+                    delay = self.next_delay(self.tick())
                 except HTTPError as exc:
                     if exc.code in (401, 403):
                         raise ValueError(t("server_node_rejected")) from None
@@ -2148,6 +2163,7 @@ class Worker(NodeClient):
         hb = self.api(self.prefix + "heartbeat", payload)
         self.licensed_until = time.monotonic() + hb["ttl"]
         self.update_result = None
+        self.check_in = None if hb.get("draining") else hb.get("check_in")
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:
                 cancel.set()

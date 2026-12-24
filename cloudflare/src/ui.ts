@@ -14,7 +14,7 @@ textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--m
 nav{align-self:start;padding:10px;position:sticky;top:12px}nav button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
 article{margin-bottom:14px}
 pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
-pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
+pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}#rolloutOptions{width:100%}#rolloutOptions input[type=number]{width:110px}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
 .badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--bg);font-weight:600;border:1px solid var(--line)}
 dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}
 button,select,input:not([type=checkbox]){min-height:44px}
@@ -285,7 +285,28 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <label>[[channel]] <select id="workerChannel"><option value="stable">[[stable]]</option><option value="beta">[[beta]]</option><option value="pinned">[[pinned]]</option></select></label>
 <label>[[batch_size]] <input id="workerBatch" type="number" min="1" required></label>
 <label><input id="workerRollback" type="checkbox"> [[auto_rollback]]</label>
-<button>[[save_policy]]</button></form><div id="workerVersions"></div></article>
+<details id="rolloutOptions"><summary>[[rollout_settings]]</summary>
+<div class="row"><label><input data-policy="staged_rollout" type="checkbox"> [[rollout_staged]]</label>
+<label>[[rollout_waves]] <input data-policy="rollout_waves" required pattern="\s*\d{1,3}(\s*,\s*\d{1,3})*\s*"></label>
+<label>[[rollout_wave_interval]] <input data-policy="wave_interval_seconds" type="number" min="1" max="2592000" required></label>
+<label>[[rollout_start_jitter]] <input data-policy="start_jitter_seconds" type="number" min="0" max="2592000" required></label>
+<label>[[rollout_max_starts]] <input data-policy="max_update_starts" type="number" min="1" max="10000" placeholder="[[rollout_off]]"></label>
+<label>[[rollout_start_window]] <input data-policy="update_start_window_seconds" type="number" min="1" max="2592000" required></label>
+<label>[[rollout_check_in]] <input data-policy="check_in_interval_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label>
+<label>[[rollout_check_in_jitter]] <input data-policy="check_in_jitter_seconds" type="number" min="0" max="3600" required></label></div>
+<div class="row"><label><input data-policy="circuit_breaker" type="checkbox"> [[breaker]]</label>
+<label>[[breaker_min_samples]] <input data-policy="breaker_min_samples" type="number" min="1" max="100" required></label>
+<label>[[breaker_failure_percent]] <input data-policy="breaker_failure_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_health_percent]] <input data-policy="breaker_health_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_rollback_percent]] <input data-policy="breaker_rollback_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_server_error_percent]] <input data-policy="breaker_server_error_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_server_load_percent]] <input data-policy="breaker_server_load_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_check_in]] <input data-policy="breaker_check_in_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label></div></details>
+<button>[[save_policy]]</button></form>
+<div class="row"><span id="rolloutState" class="badge" role="status"></span><small id="rolloutInfo"></small>
+<button id="rolloutPause">[[rollout_pause]]</button><button id="rolloutResume">[[rollout_resume]]</button>
+<select id="rolloutWave" aria-label="[[rollout_wave]]"></select><button id="rolloutOverride">[[rollout_open_wave]]</button></div>
+<div id="workerVersions"></div></article>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
 <div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
@@ -709,11 +730,15 @@ $('updateStart').onclick=async()=>{
 }
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 let editingPolicy=false
+const policyFields=[...document.querySelectorAll('[data-policy]')]
+const policyValue=f=>f.type==='checkbox'?f.checked:f.type==='number'?(f.value?Number(f.value):null):f.value.split(',').map(Number)
+for(const f of policyFields)f.oninvalid=()=>{$('rolloutOptions').open=true}
 $('workerPolicy').oninput=()=>{editingPolicy=true}
 $('workerPolicy').onsubmit=async e=>{
   e.preventDefault()
   await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
-    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked},'PUT')
+    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked,
+    ...Object.fromEntries(policyFields.map(f=>[f.dataset.policy,policyValue(f)]))},'PUT')
   editingPolicy=false
   await refresh()
 }
@@ -723,12 +748,42 @@ async function workerAction(path,data={}){
 }
 $('workerCheck').onclick=()=>workerAction('check')
 $('workerRollout').onclick=()=>workerAction('rollout',{scope:'all'})
-function showWorkerUpdates({policy,workers}){
+$('rolloutPause').onclick=()=>workerAction('pause')
+$('rolloutResume').onclick=()=>workerAction('resume')
+$('rolloutOverride').onclick=()=>{
+  const wave=Number($('rolloutWave').value)
+  if(confirm(t('rollout_open_wave_confirm',{wave})))return workerAction('override',{wave})
+}
+function showRollout({policy,rollout:r,breaker:b}){
+  const open=r.channels[policy.channel], tripped=b.enabled&&b.state==='open', waves=policy.rollout_waves, select=$('rolloutWave')
+  $('rolloutState').textContent=t('rollout_state_'+r.state)
+  $('rolloutInfo').textContent=[
+    open&&t('rollout_wave_progress',{wave:open.wave,count:r.wave_count,percent:open.percent}),
+    open?.next_wave_at&&t('rollout_next_wave',{time:new Date(open.next_wave_at*1000).toLocaleString(locale)}),
+    tripped?t('breaker_open',{reason:t('breaker_reason_'+b.reason)}):t(b.enabled?'breaker_closed':'breaker_off'),
+    b.samples&&t('breaker_results',{samples:b.samples,failures:b.failures,health:b.health_failures,rollbacks:b.rollbacks}),
+  ].filter(Boolean).join(' · ')
+  $('rolloutPause').disabled=policy.rollout_paused
+  $('rolloutResume').disabled=!policy.rollout_paused&&b.state!=='open'
+  $('rolloutOverride').disabled=select.disabled=!open
+  if(select.dataset.waves!==String(waves)){
+    select.dataset.waves=waves
+    select.replaceChildren(...waves.map((percent,i)=>new Option(i+1+' ('+percent+'%)',i+1)))
+  }
+}
+function showWorkerUpdates(status){
+  const {policy,workers}=status
+  showRollout(status)
   if(!editingPolicy){
     $('workerMode').value=policy.mode
     $('workerChannel').value=policy.channel
     $('workerBatch').value=policy.max_concurrent_updates
     $('workerRollback').checked=policy.rollback_on_failure
+    for(const f of policyFields){
+      const value=policy[f.dataset.policy]
+      if(f.type==='checkbox')f.checked=value
+      else f.value=Array.isArray(value)?value.join(', '):value??''
+    }
   }
   $('workerVersions').replaceChildren()
   for(const w of workers){
@@ -737,6 +792,7 @@ function showWorkerUpdates({policy,workers}){
     add(row,'strong',w.worker_id)
     add(row,'span',w.worker_classes.join(' + ')).className='badge'
     add(row,'span',w.state+(w.deferred?t('deferred'):w.queued?t('queued_label'):'')).className='badge'
+    if(w.wave)add(row,'span',t('rollout_wave')+' '+w.wave).className='badge'
     const names=Object.keys({...w.installed_versions,...w.target_versions})
     add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'-')+' → '+(w.target_versions[k]??'-')).join(' · ')||t('no_inventory'))
     if(w.failure)add(row,'small',w.failure.message)

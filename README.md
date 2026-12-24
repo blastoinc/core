@@ -92,6 +92,34 @@ To participate, run the worker with `--update-adapter /absolute/path/to/executab
 - `inventory` prints JSON such as `{"installed_versions":{"core_agent":"1.1.0","codex_cli":"1.9.0"},"worker_classes":["regular","ai"],"healthy":true}`. Use `ai:<name>` for custom AI runtime adapters.
 - `apply` reads a JSON directive on stdin after running jobs finish. Handle both `update` and `rollback`, validate components and release metadata locally, and apply components in order. A null rollback target means the component was previously absent. Make retries with the same directive ID safe. Exit zero on success and nonzero on failure. The worker reports the result and checks the installation through subsequent inventory calls.
 
+#### Staged rollouts and the circuit breaker
+
+All settings below are optional fields of `PUT /api/updates/policy` and take effect without a redeploy. They are also under **Staged rollout and circuit breaker** in the dashboard. A policy that omits them starts updates as before, except that the circuit breaker is on by default.
+
+Set `staged_rollout` to true to pace automatic updates in waves. Core hashes each worker ID into a fixed bucket, so a worker always lands in the same wave. If no worker falls into the first wave, the one with the lowest bucket becomes the canary. Offline workers wait until they return. A changed manifest restarts the waves for that channel.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `rollout_waves` | `[1, 10, 25, 50, 100]` | Cumulative percentage of workers in each wave |
+| `wave_interval_seconds` | `3600` | Time between waves. Waves advance only inside the maintenance window |
+| `start_jitter_seconds` | `300` | Spreads starts within a wave by a fixed offset per worker |
+| `rollout_ring` | `null` | Pins a worker to a wave, for example `{"worker_id":"build-1","rollout_ring":1}` |
+| `max_update_starts`, `update_start_window_seconds` | `null`, `600` | Caps update starts per window, in addition to `max_concurrent_updates` |
+| `check_in_interval_seconds`, `check_in_jitter_seconds` | `null`, `5` | Asks idle workers to check in at this interval plus a random spread |
+| `circuit_breaker` | `true` | Halts updates when a threshold below is reached |
+| `breaker_min_samples` | `5` | Results needed before a rate counts. Core keeps the latest 100 |
+| `breaker_failure_percent`, `breaker_health_percent`, `breaker_rollback_percent` | `25` each | Failed installations, failed health checks and rollbacks |
+| `breaker_server_error_percent`, `breaker_server_load_percent` | `10`, `90` | Thresholds for reported server signals |
+| `breaker_check_in_seconds` | `null` | Slows idle check-ins while the breaker is open |
+
+- `POST /api/updates/pause` stops new updates at once. Updates that no worker has received are recalled. Updates already delivered finish, and rollbacks still run.
+- `POST /api/updates/resume` ends a pause, closes the breaker and clears its results. The breaker never closes on its own.
+- `POST /api/updates/override` with `{"wave":3}` moves the rollout to that wave. `POST /api/updates/rollout` skips waves but respects a pause, the breaker and both caps. Setting `circuit_breaker` to false overrides an open breaker.
+- `POST /api/updates/signals` with `server_error_percent` or `server_load_percent` lets your monitor open the breaker. Core does not measure these itself.
+- `GET /api/updates/status` reports the state, wave, results and breaker reason under `rollout` and `breaker`.
+
+Workers honor the check-in interval only while idle and never wait longer than a third of the lease TTL, 40 seconds by default. A longer interval also delays job pickup. Older workers ignore it.
+
 ### Model Server Nodes
 
 In Blasto Vibe, open **Coding → Machines → Add Model Server** and choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
