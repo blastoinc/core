@@ -194,6 +194,11 @@
       "severity": "must"
     },
     {
+      "id": "isolated-cli-home",
+      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. Other tenants and unrelated providers receive neither. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. Each job gets its own home, and the worker deletes that home when the job ends.",
+      "severity": "must"
+    },
+    {
       "id": "degraded-worker-dispatch",
       "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. Among workers of equal health, one whose repo is the job's repo comes before one without a repo. A degraded worker, or one without a repo for a job that has one, leaves a job to an online worker that comes first, can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
       "severity": "must"

@@ -2524,6 +2524,8 @@ class Worker(NodeClient):
         credentials.ai_providers = tuple(lease.get("ai_providers", ()))
         credentials.ai_api = self.api
         credentials.isolated = isolated
+        credentials.owner_user_id = job.get("owner_user_id", "owner")
+        credentials.host_cli_login = credentials.owner_user_id == "owner"
         if scope := job.get("checkpoint_scope"):
             previous = self.api("state/checkpoints/" + scope + "/latest")
             task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
