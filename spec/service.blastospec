@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 24,
+  "revision": 25,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -209,6 +209,11 @@
     {
       "id": "login-error-banner",
       "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner. SSO cancel or provider error redirects to the originating login page with sso=denied, sso=login_required or sso=error so the same banner can show.",
+      "severity": "must"
+    },
+    {
+      "id": "dashboard-sign-out",
+      "rule": "The signed-in Core dashboard shows a localized Sign out control in the top header on every view in both runtimes. Unsigned login and setup screens omit it. The control posts to /auth/logout, ends the Core session and returns to sign-in. The Access page keeps its existing Sign out control.",
       "severity": "must"
     },
     {
