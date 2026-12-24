@@ -45,9 +45,9 @@ class FleetTests(RepoTestCase):
         self.api("nodes/register", {"node_id": name, "providers": ["codex"], "max_concurrency": 2}, token)
         return token
 
-    def rejected(self, status, *args):
+    def rejected(self, status, *args, **kwargs):
         with self.assertRaises(HTTPError) as caught:
-            self.api(*args)
+            self.api(*args, **kwargs)
         self.assertEqual(status, caught.exception.code)
 
     def test_local_worker_pairing_and_opt_out(self):
