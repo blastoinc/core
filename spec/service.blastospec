@@ -2284,6 +2284,32 @@
         },
         {
           "method": "GET",
+          "path": "/api/waitlist",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "page": { "type": "integer", "required": false },
+            "limit": { "type": "integer", "required": false },
+            "status": { "type": "string", "required": false }
+          },
+          "notes": "Owner only. Lists locally recorded waitlist joins. Without page or limit, returns every matching request plus total, page, page_size, total_pages, has_next and has_prev. With page or limit, defaults are page 1 and limit 20, and limit is capped at 100."
+        },
+        {
+          "method": "POST",
+          "path": "/api/waitlist/{id}/approve",
+          "auth": "bearer_or_session",
+          "notes": "Owner only. Approves one pending request and emails the applicant when delivery is configured. Returns request and email status sent, skipped or error. Email failure does not undo approval. Already approved requests return already_approved true and email skipped."
+        },
+        {
+          "method": "POST",
+          "path": "/api/waitlist/bulk-approve",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "ids": { "type": "array", "required": true }
+          },
+          "notes": "Owner only. Approves each pending id, up to 100, and emails each newly approved applicant. Returns approved, already_approved, skipped, failed, emails_sent and email_errors."
+        },
+        {
+          "method": "GET",
           "path": "/api/onboarding/status",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's guided setup checklist/wizard progress and the end-to-end architecture walkthrough covering Blasto Core, Blasto Bots, Blasto Vibe, mobile apps, workers, storage, multi-tenancy and email."

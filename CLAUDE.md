@@ -72,6 +72,6 @@ Read [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and follow
 
 ## Signup and waitlist
 
-Follow the [invite-only signup rules](AGENTS.md#invite-only-signup) and the BlastoSpec v5 onboarding contract. Keep both invite field names, Admin error codes, both waitlist aliases and bilingual setup screens synchronized. Never retry a redemption automatically, since each success consumes one use.
+Follow the [invite-only signup rules](AGENTS.md#invite-only-signup) and the BlastoSpec v5 onboarding contract. Keep both invite field names, Admin error codes, both waitlist aliases and bilingual setup screens synchronized. Never retry a redemption automatically, since each success consumes one use. Keep owner waitlist review, approval email, bulk approve and pagination synchronized across both runtimes.
 
 Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.

@@ -86,7 +86,7 @@
   "help_access_category": "Security",
   "help_access_title": "Workspaces, tenancy, RBAC and MFA",
   "help_access_summary": "Share a project while keeping other work private.",
-  "help_access_body": "Each user starts with an isolated tenant in Blasto Vibe and Blasto Bots. Check the active workspace before inviting anyone. Share only the required project or add a member to a shared space. Identify humans and bots separately and grant the smallest role needed. System-wide bot access requires explicit opt-in and can be revoked.\n\nCore checks role permissions on the server for each scope. If access fails, verify the project share, membership and role. Owners and admins set a password and a role for each app under Identity & App Permissions, and can revoke active sessions there. Open security settings to enroll an authenticator or passkey. Complete the second factor when policy requires it, then retry the action.\n\nSign-in, recovery and waitlist forms can use optional Cloudflare Turnstile when both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set. Leave both unset to keep those forms unchanged. Login, recovery and authorization password attempts are rate limited. If sign-in fails, a large red alert appears on the sign-in card. Read that message, correct the credentials, bot check or connection, and try again. The message does not reveal whether an account exists. If you cancel Google, Microsoft, GitHub or another single sign-on prompt, Core returns you to the sign-in page with that same alert.\n\nUse Pause all to stop active and queued work and revoke execution leases. Review approvals, limits and redacted audit records in Command Center. Reset open circuit breakers before resuming a bot.",
+  "help_access_body": "Each user starts with an isolated tenant in Blasto Vibe and Blasto Bots. Check the active workspace before inviting anyone. Share only the required project or add a member to a shared space. Identify humans and bots separately and grant the smallest role needed. System-wide bot access requires explicit opt-in and can be revoked.\n\nCore checks role permissions on the server for each scope. If access fails, verify the project share, membership and role. Owners and admins set a password and a role for each app under Identity & App Permissions, and can revoke active sessions there. Open security settings to enroll an authenticator or passkey. Complete the second factor when policy requires it, then retry the action.\n\nSign-in, recovery and waitlist forms can use optional Cloudflare Turnstile when both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set. Leave both unset to keep those forms unchanged. Login, recovery and authorization password attempts are rate limited. If sign-in fails, a large red alert appears on the sign-in card. Read that message, correct the credentials, bot check or connection, and try again. The message does not reveal whether an account exists. If you cancel Google, Microsoft, GitHub or another single sign-on prompt, Core returns you to the sign-in page with that same alert.\n\nUse Pause all to stop active and queued work and revoke execution leases. Review approvals, limits and redacted audit records in Command Center. Reset open circuit breakers before resuming a bot.\n\nOwners review waitlist requests in Core, approve one or more people, and Core emails each approved person when delivery is configured.",
   "help_fleet_category": "Operations",
   "help_fleet_title": "Fleet, workers, browser control and remote desktop",
   "help_fleet_summary": "Check worker capabilities and take over a session.",
@@ -957,6 +957,22 @@
   "idp_mfa": "Two-factor authentication",
   "idp_mfa_code": "Authenticator code",
   "idp_mfa_wrong": "That code was not accepted. Try again.",
-  "idp_mfa_body": "Your workspace requires a second factor. Set it up or verify it in Blasto Core, then return to the app."
-
+  "idp_mfa_body": "Your workspace requires a second factor. Set it up or verify it in Blasto Core, then return to the app.",
+  "waitlist": "Waitlist",
+  "waitlist_none": "No waitlist requests yet.",
+  "waitlist_approve": "Approve",
+  "waitlist_approve_selected": "Approve selected",
+  "waitlist_selected": "{{count}} selected",
+  "waitlist_select_all": "Select all pending requests on this page",
+  "waitlist_pending": "Pending",
+  "waitlist_approved": "Approved",
+  "waitlist_prev": "Previous",
+  "waitlist_next": "Next",
+  "waitlist_page": "Page {{page}} of {{pages}}",
+  "waitlist_total": "{{count}} requests",
+  "waitlist_email_sent": "Approval email sent.",
+  "waitlist_email_skipped": "Approved. Email was not sent because delivery is not configured.",
+  "waitlist_email_error": "Approved, but the approval email could not be sent.",
+  "waitlist_bulk_done": "Approved {{approved}}. Already approved {{skipped}}. Failed {{failed}}.",
+  "waitlist_approved_email": "Hello {{name}}, you are approved for Blasto Core. Sign in or get started here: {{link}}"
 }

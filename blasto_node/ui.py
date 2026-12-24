@@ -190,7 +190,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            if self.path.partition("?")[0] in signup.WAITLIST:
+            if self.command in ("POST", "OPTIONS") and self.path.partition("?")[0] in signup.WAITLIST:
                 self.waitlist_headers()
             elif origin := self.local_origin():
                 self.send_header("Vary", "Origin")
@@ -543,6 +543,12 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     if blocked:
                         return self.send(blocked[1], code=blocked[0])
                     status, body = signup.waitlist(data, lang)
+                    request_id = ((body.get("data") or {}).get("request") or {}).get("id") if isinstance(body, dict) else None
+                    if status == 200 and request_id:
+                        try:
+                            fleet.record_waitlist(data, request_id)
+                        except (OSError, TypeError, ValueError):
+                            pass
                     return self.send(body, code=status)
                 if self.route(data):
                     return
@@ -1025,7 +1031,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected" data-open="general">[[settings]]</button><button data-open="access">[[users_access_rbac]]</button>
-<button data-open="connections">[[connections_secrets]]</button><button data-open="system">[[system]]</button><button data-open="schedules">[[schedules]]</button></nav>
+<button data-open="connections">[[connections_secrets]]</button><button data-open="system">[[system]]</button><button data-open="schedules">[[schedules]]</button><button data-open="waitlist">[[waitlist]]</button></nav>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
@@ -1297,6 +1303,18 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <p class="row"><button class="primary" id="scheduleSave">[[save_changes]]</button>
 <button type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
+<section data-page="waitlist" hidden>
+<article><div class="row"><h2>[[waitlist]]</h2>
+<button class="primary" id="waitlistApproveSelected" disabled>[[waitlist_approve_selected]]</button>
+<span id="waitlistSelected"></span></div>
+<label><input type="checkbox" id="waitlistSelectAll" aria-label="[[waitlist_select_all]]"> [[waitlist_select_all]]</label>
+</article>
+<div id="waitlistList" aria-live="polite"></div>
+<div class="row"><button id="waitlistPrev">[[waitlist_prev]]</button>
+<span id="waitlistPage"></span>
+<button id="waitlistNext">[[waitlist_next]]</button>
+<span id="waitlistTotal"></span></div>
+<p role="status" id="waitlistStatus"></p></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
 <h2 id="connectionTitle">[[add_connection]]</h2>
@@ -1811,8 +1829,68 @@ for(const button of document.querySelectorAll('[data-database]'))button.onclick=
   $('database').value=button.dataset.database
   $('storageOptions').scrollIntoView()
 }
+let waitlistPage=1, waitlistPending=[]
+const waitlistSelected=new Set()
+function waitlistNote(email){
+  return t(email==='sent'?'waitlist_email_sent':email==='error'?'waitlist_email_error':'waitlist_email_skipped')
+}
+function syncWaitlistSelection(){
+  $('waitlistSelected').textContent=t('waitlist_selected',{count:waitlistSelected.size})
+  $('waitlistApproveSelected').disabled=!waitlistSelected.size
+  $('waitlistSelectAll').checked=waitlistPending.length>0&&waitlistPending.every(id=>waitlistSelected.has(id))
+}
+async function loadWaitlist(){
+  const data=await api('waitlist?page='+waitlistPage+'&limit=20')
+  const list=$('waitlistList'), when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
+  list.replaceChildren()
+  waitlistPending=data.requests.filter(row=>row.status==='pending').map(row=>row.id)
+  for(const id of [...waitlistSelected])if(!waitlistPending.includes(id))waitlistSelected.delete(id)
+  if(!data.requests.length)add(list,'p',t('waitlist_none'))
+  for(const row of data.requests){
+    const card=add(list,'article',''), head=add(card,'div','')
+    head.className='row'
+    if(row.status==='pending'){
+      const box=add(head,'input')
+      box.type='checkbox'
+      box.checked=waitlistSelected.has(row.id)
+      box.setAttribute('aria-label',row.name)
+      box.onchange=()=>{box.checked?waitlistSelected.add(row.id):waitlistSelected.delete(row.id);syncWaitlistSelection()}
+    }
+    add(head,'strong',row.name)
+    add(card,'p',row.email)
+    add(card,'p',t(row.status==='approved'?'waitlist_approved':'waitlist_pending')+' · '+when.format(new Date(row.created_at)))
+    if(row.status==='pending'){
+      const button=add(card,'button',t('waitlist_approve'))
+      button.onclick=async()=>{
+        const result=await api('waitlist/'+encodeURIComponent(row.id)+'/approve',{})
+        $('waitlistStatus').textContent=waitlistNote(result.email)
+        waitlistSelected.delete(row.id)
+        await loadWaitlist()
+      }
+    }
+  }
+  $('waitlistPage').textContent=t('waitlist_page',{page:data.page,pages:data.total_pages})
+  $('waitlistTotal').textContent=t('waitlist_total',{count:data.total})
+  $('waitlistPrev').disabled=!data.has_prev
+  $('waitlistNext').disabled=!data.has_next
+  syncWaitlistSelection()
+}
+$('waitlistPrev').onclick=()=>{if(waitlistPage>1){waitlistPage--;loadWaitlist()}}
+$('waitlistNext').onclick=()=>{waitlistPage++;loadWaitlist()}
+$('waitlistSelectAll').onchange=()=>{
+  if($('waitlistSelectAll').checked)for(const id of waitlistPending)waitlistSelected.add(id)
+  else for(const id of waitlistPending)waitlistSelected.delete(id)
+  loadWaitlist()
+}
+$('waitlistApproveSelected').onclick=async()=>{
+  const result=await api('waitlist/bulk-approve',{ids:[...waitlistSelected]})
+  $('waitlistStatus').textContent=t('waitlist_bulk_done',{approved:result.approved.length,skipped:result.already_approved.length,failed:result.failed.length})
+  waitlistSelected.clear()
+  await loadWaitlist()
+}
 async function refresh(){
   if(page==='schedules')return loadSchedules()
+  if(page==='waitlist')return loadWaitlist()
   if(page!=='system')return
   showWorkerUpdates(await api('updates/status'))
   if(!$('storageStatus').textContent)storagePanel()
