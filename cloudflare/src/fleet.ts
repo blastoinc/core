@@ -265,6 +265,9 @@ function modelServer(d: Data, now: number, external: boolean) {
     providers: [], last_heartbeat: now, external }
 }
 
+const held = (n: Data) => n.paused === true
+const nodePaused = (s: Data, n: Data) => Boolean(s.paused || held(n))
+
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
   if (n.role === "file_server" && !n.endpoint_url) return "offline"
@@ -1490,6 +1493,7 @@ export class Fleet {
             ({ task_id, title: project === pid ? title : undefined, lease_id, lease_expires_at, project }))
         return {
           ...n,
+          paused: held(n),
           role: n.role ?? "worker",
           status: status(n, now, ttl),
           active_requests: n.role === "model_server" ? models.active(n) : undefined,
@@ -1581,7 +1585,7 @@ export class Fleet {
       valid(providers.every((p: string) => safe(p) && apiProviders.includes(c.providers[p]?.type ?? p)))
       if (nodes[name]) return fail(409)
       const node = nodes[name] = { node_id: name, role: "worker", managed: true, kind: "container", max_concurrency,
-        labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0 }
+        labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0, paused: false }
       if (!this.containerBinding) return json({ node, status: "setup_required",
         hint: t("container_hint", lang) })
       tokens[d.tid] = { owner_user_id: current, hash: d.hash, node_id: name }
@@ -1682,6 +1686,13 @@ export class Fleet {
       new Trust(s, current, now, surface(d.surface)).queued(pid, task_ids.map(id => jobs[id]), d)
       return json({ task_ids, routes: task_ids.map((task_id) => ({ task_id, ...resolved(c, jobs[task_id]) })) })
     }
+    const hold = method === "POST" && path.match(/^\/api\/nodes\/([\w.-]+)\/(pause|resume)$/)
+    if (hold) {
+      const id = hold[1]
+      if (!safe(id) || !nodes[id]) return failure(404)
+      nodes[id].paused = hold[2] === "pause"
+      return json({ ok: true })
+    }
     const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
     if (revoke) {
       const id = revoke[1]
@@ -1709,7 +1720,7 @@ export class Fleet {
       entry.role = role
       if (role === "model_server") {
         this.live.delete(name)
-        nodes[name] = modelServer(d, now, false)
+        nodes[name] = { ...modelServer(d, now, false), paused: !nodes[name]?.revoked && held(nodes[name] ?? {}) }
         return json({ ok: true, config_version: s.config_version })
       }
       if (role === "file_server") {
@@ -1717,7 +1728,8 @@ export class Fleet {
         valid(typeof d.endpoint_url === "string" && /^https?:\/\/[^/]/i.test(d.endpoint_url) && !/[\\@?#\s\x00-\x1f\x7f]/.test(d.endpoint_url))
         valid(strings(d.labels ?? []))
         nodes[name] = { node_id: name, role: "file_server", endpoint_url: String(d.endpoint_url).replace(/\/+$/, ""),
-          labels: d.labels ?? [], providers: [], last_heartbeat: now, retry_at: 0 }
+          labels: d.labels ?? [], providers: [], last_heartbeat: now, retry_at: 0,
+          paused: !nodes[name]?.revoked && held(nodes[name] ?? {}) }
         s.file_secrets = { ...(s.file_secrets ?? {}), [name]: token }
         return json({ ok: true, config_version: s.config_version })
       }
@@ -1747,6 +1759,7 @@ export class Fleet {
         healthy: nodes[name]?.healthy,
         update_result: nodes[name]?.update_result,
         managed: nodes[name]?.managed, kind: nodes[name]?.kind,
+        paused: !nodes[name]?.revoked && held(nodes[name] ?? {}),
         hostname,
         version,
         repo,
@@ -1773,13 +1786,13 @@ export class Fleet {
       if (worker[2] === "claim") return json({ task: null })
       if (worker[2] !== "heartbeat") return fail(403)
       Object.assign(n, modelState({ ...n, ...d }), { last_heartbeat: now })
-      return json({ ok: true, config_version: s.config_version, paused: s.paused, revoked: false, ttl, lease_ids: [] })
+      return json({ ok: true, config_version: s.config_version, paused: nodePaused(s, n), revoked: false, ttl, lease_ids: [] })
     }
     if (n.role === "file_server") {
       if (worker[2] === "claim") return json({ task: null })
       if (worker[2] !== "heartbeat") return fail(403)
       n.last_heartbeat = now
-      return json({ ok: true, config_version: s.config_version, paused: s.paused, revoked: false, ttl, lease_ids: [],
+      return json({ ok: true, config_version: s.config_version, paused: nodePaused(s, n), revoked: false, ttl, lease_ids: [],
         catch_up: true })
     }
     n.last_heartbeat = now
@@ -1803,7 +1816,7 @@ export class Fleet {
       return json({
         ok: true,
         config_version: s.config_version,
-        paused: s.paused,
+        paused: nodePaused(s, n),
         revoked: false,
         ttl,
         ...updates.run(s, running, now, "heartbeat", d, name),

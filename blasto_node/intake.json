@@ -229,6 +229,8 @@
         "/api/nodes/{id}/claim",
         "/api/nodes/{id}/complete",
         "/api/nodes/{id}/heartbeat",
+        "/api/nodes/{id}/pause",
+        "/api/nodes/{id}/resume",
         "/api/nodes/{id}/revoke",
         "/api/nodes/{id}/telemetry",
         "/api/projects",

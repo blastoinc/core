@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 30,
+  "revision": 31,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -466,7 +466,7 @@
               "type": "array"
             }
           },
-          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs."
+          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs. Each node includes paused, true when that machine is held."
         },
         {
           "method": "GET",
@@ -1654,7 +1654,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/claim",
           "auth": "worker_token",
-          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings. A paused node or a paused fleet returns task null and does not take a new lease. An already running job may finish."
         },
         {
           "method": "POST",
@@ -1679,7 +1679,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys. The paused field is true when the fleet is paused or this node is paused, so the worker stops claiming new jobs without losing registration."
         },
         {
           "method": "POST",
@@ -1763,6 +1763,18 @@
           "path": "/api/nodes/{id}/revoke",
           "auth": "bearer_or_session",
           "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/pause",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Sets the node's paused flag so it stays registered, finishes a running job, and claims no new work. Other nodes keep claiming. Unknown nodes return 404."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/resume",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Clears the node's paused flag so it can claim jobs again on the next heartbeat or claim. Unknown nodes return 404."
         },
         {
           "method": "POST",
@@ -2041,7 +2053,7 @@
           "method": "GET",
           "path": "/api/nodes",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Lists nodes."
+          "notes": "Implemented in both runtimes. Lists nodes. Each node includes paused."
         },
         {
           "method": "GET",

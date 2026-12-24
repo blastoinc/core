@@ -320,6 +320,36 @@ class FleetTests(RepoTestCase):
         self.api("nodes/b/heartbeat", {"lease_ids": [lid], "streams": {lid: [event]}}, b)
         self.assertEqual([event], self.api("jobs/" + job["id"])["events"])
 
+    def test_per_node_pause_and_resume(self):
+        a, b = self.node("a"), self.node("b")
+        self.assertFalse(self.api("nodes")["nodes"][0]["paused"])
+        self.api("tasks/submit", {"tasks": [{"id": "one", "prompt": "one"}, {"id": "two", "prompt": "two"}]})
+        first = self.api("nodes/a/claim", {}, a)
+        self.assertEqual(first["task"]["id"], "one")
+        self.api("nodes/a/pause", {})
+        listed = {n["node_id"]: n for n in self.api("nodes")["nodes"]}
+        self.assertTrue(listed["a"]["paused"])
+        self.assertFalse(listed["b"]["paused"])
+        state_nodes = {n["node_id"]: n for n in self.api("state")["nodes"]}
+        self.assertTrue(state_nodes["a"]["paused"])
+        self.assertFalse(state_nodes["b"]["paused"])
+        self.assertTrue(self.api("nodes/a/heartbeat", {}, a)["paused"])
+        self.assertFalse(self.api("nodes/b/heartbeat", {}, b)["paused"])
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        second = self.api("nodes/b/claim", {}, b)
+        self.assertEqual(second["task"]["id"], "two")
+        self.api("nodes/a/complete", {"lease_id": first["lease_id"], "status": "review"}, a)
+        self.assertEqual(self.api("jobs/one")["status"], "review")
+        self.api("nodes/a/resume", {})
+        self.assertFalse(self.api("nodes/a/heartbeat", {}, a)["paused"])
+        self.assertFalse({n["node_id"]: n["paused"] for n in self.api("nodes")["nodes"]}["a"])
+        self.api("tasks/submit", {"id": "three", "prompt": "three"})
+        self.assertEqual(self.api("nodes/a/claim", {}, a)["task"]["id"], "three")
+        self.rejected(401, "nodes/a/pause", {}, "")
+        self.rejected(401, "nodes/b/pause", {}, b)
+        self.rejected(404, "nodes/missing/pause", {})
+        self.rejected(404, "nodes/missing/resume", {})
+
     def test_no_insecure_worker_transport(self):
         args = build_parser().parse_args(
             ["worker", "--control-plane", "http://example.org", "--token", "test"]
