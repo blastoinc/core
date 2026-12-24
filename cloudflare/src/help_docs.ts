@@ -1,4 +1,5 @@
 import { allows, urlFacts } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { scrub } from "./redaction"
 import { canonicalModel } from "./routing"
 import { metadata } from "./contract"
@@ -82,7 +83,9 @@ export async function ask(env: Env, identity: string, language: Language, data: 
       articles: hits.map(a => ({ ...a, body: [...a.body].slice(0, 6000).join("") })), conversation })
     const answer = await complete(config, system, content)
     return { ...result, answer, ai_configured: true, provider: config.provider, model: config.model }
-  } catch {
+  } catch (e) {
+    // A policy runtime failure is a service failure, not a reason to fall back to excerpts.
+    if (isBlastoRuntimeError(e)) throw e
     const excerpts = hits.map(a => a.title + "\n" + [...a.body].slice(0, 480).join(""))
     return { ...result, answer: scrub([t("help_fallback", language), ...excerpts].join("\n\n")),
       ai_configured: false, provider: null, model: null }

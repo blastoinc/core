@@ -4,6 +4,7 @@ import test from "node:test"
 import { readFileSync } from "node:fs"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
+import { faultBlastoOps } from "./fixtures/blasto_fault.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const source = buildSync({ stdin: { contents: 'export * from "./src/email";export * from "./src/auth"', resolveDir: process.cwd() },
@@ -193,4 +194,17 @@ test("password reset accepts the owner user email when it differs from the saved
   assert.equal(unknown.ok, true)
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(outbox.length, 1)
+})
+
+test("policy runtime failures while saving email config propagate instead of HTTP 400", async () => {
+  const { fleet, call } = workspace()
+  fleet.put("owner", { email: "owner@example.org" })
+  const smtp = { provider: "smtp", smtp_host: "smtp.example.org", smtp_port: 587, username: "u", password: "p", from: "owner@example.org" }
+  const restore = faultBlastoOps(["mailPort"])
+  try {
+    await assert.rejects(call("email/config", smtp, "PUT"), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+  // An invalid configuration is still refused with 400, and a valid one still saves.
+  assert.equal((await call("email/config", { ...smtp, smtp_host: "" }, "PUT")).status, 400)
+  assert.equal((await call("email/config", smtp, "PUT")).status, 200)
 })

@@ -1,4 +1,5 @@
 import { allows, ask, decide, holds } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { endSessions, hash, passwordHash, random, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
 import { databaseChoice, metadata } from "./contract"
@@ -413,7 +414,9 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     try {
       const config = await saveConfig(env, fleet, data)
       return Response.json({ ok: true, config, mode: await mode(env, fleet), configured: await configured(env, fleet) })
-    } catch {
+    } catch (e) {
+      // A policy runtime failure is a service failure, not an invalid configuration.
+      if (isBlastoRuntimeError(e)) throw e
       return fail()
     }
   }
