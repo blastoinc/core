@@ -1,0 +1,47 @@
+function route(request: string): string {
+    if (request === "GET /api/capabilities") { return "capabilities"; }
+    if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
+    if (request === "OPTIONS /api/waitlist" || request === "OPTIONS /api/v1/waitlist") { return "preflight"; }
+    return "state";
+}
+
+function matches(text: string, alphabet: string): boolean {
+    const size = text.chars();
+    for (let i = 0; i < size; i++) {
+        if (!alphabet.includes(text.charAt(u32(i)))) { return false; }
+    }
+    return text !== "";
+}
+
+function loopback(host: string): boolean {
+    if (host === "127.0.0.1" || host === "localhost") { return true; }
+    if (!host.endsWith(".localhost")) { return false; }
+    const labels: string[] = host.split(".");
+    for (const label of labels) {
+        if (!matches(label, "abcdefghijklmnopqrstuvwxyz0123456789-")) { return false; }
+    }
+    return true;
+}
+
+function origin(value: string): boolean {
+    if (!value.startsWith("http://") && !value.startsWith("https://")) { return false; }
+    const parts: string[] = value.stripPrefix("http:").stripPrefix("https:").stripPrefix("//").split(":");
+    if (parts.length === 2 && !matches(parts[1], "0123456789")) { return false; }
+    return parts.length <= 2 && loopback(parts[0]);
+}
+
+test(route("GET /api/capabilities") === "capabilities");
+test(route("POST /api/v1/waitlist") === "join");
+test(route("OPTIONS /api/waitlist") === "preflight");
+test(route("GET /api/waitlist") === "state");
+test(origin("https://a-1.localhost:123") === true);
+test(origin("http://127.0.0.1") === true);
+test(origin("http://localhost.example") === false);
+test(origin("https://.localhost") === false);
+test(origin("http://localhost:") === false);
+
+function main(op: string, value: string): void {
+    if (op === "route") { console.log(route(value)); }
+    else if (op === "host") { console.log(loopback(value)); }
+    else if (op === "origin") { console.log(origin(value)); }
+}

@@ -1,3 +1,4 @@
+import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
 import { clientIp, guard, type TurnstileEnv } from "./turnstile"
@@ -76,14 +77,16 @@ export class ContainerWorker extends DurableObject<Env> {
   }
 }
 
-export default {
+const worker = {
   async fetch(request: Request, env: Env) {
     const failure = await safetyFailure(request, env)
     if (failure) return failure
-    if (["POST", "OPTIONS"].includes(request.method) && ["/api/v1/waitlist", "/api/waitlist"].includes(new URL(request.url).pathname)) {
-      const inbound = request.method === "POST" ? request.clone() : null
-      if (request.method === "POST") {
-        const url = new URL(request.url), data = await request.clone().json<Record<string, unknown>>().catch(() => null)
+    const url = new URL(request.url)
+    const route = invoke("route", request.method + " " + url.pathname)
+    if (route === "join" || route === "preflight") {
+      const inbound = route === "join" ? request.clone() : null
+      if (route === "join") {
+        const data = await request.clone().json<Record<string, unknown>>().catch(() => null)
         const lang = resolveLanguage(typeof data?.language === "string" ? data.language : null, request.headers.get("Accept-Language"))
         const blocked = await guard(url.pathname, data, env, clientIp(request), url.hostname, lang, "waitlist")
         if (blocked) {
@@ -95,7 +98,7 @@ export default {
         }
       }
       const response = await waitlist(request, env)
-      if (request.method === "POST" && response.ok && inbound) {
+      if (route === "join" && response.ok && inbound) {
         const payload = await response.clone().json<{ data?: { request?: { id?: string } } }>().catch(() => null)
         const data = await inbound.json<Record<string, unknown>>().catch(() => null)
         const requestId = payload?.data?.request?.id
@@ -108,16 +111,14 @@ export default {
       }
       return response
     }
-    if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
+    if (route === "capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)
     const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
     const state = namespace.get(namespace.idFromName("default"))
-    const url = new URL(request.url)
-    const loopback = /^(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)$/
-    if (env.BLASTO_LOCAL_MODE !== "true" || !loopback.test(url.hostname)) return state.fetch(request)
+    if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true") return state.fetch(request)
     const origin = request.headers.get("Origin") || ""
-    const allow = /^https?:\/\/(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)(?::[0-9]+)?$/.test(origin)
+    const allow = invoke("origin", origin) === "true"
     if (allow) {
       request = new Request(request)
       request.headers.set("Origin", url.origin)
@@ -138,5 +139,18 @@ export default {
       for (const cookie of cookies) headers.append("Set-Cookie", cookie.replace(/; Secure/gi, ""))
     }
     return new Response(response.body, { status: response.status, headers })
+  },
+}
+
+export default {
+  async fetch(request: Request, env: Env) {
+    try {
+      return await worker.fetch(request, env)
+    } catch (error) {
+      // A Blasto runtime failure (trap, bad module or invalid bridge output) is a server error.
+      if (!isBlastoRuntimeError(error)) throw error
+      logBlastoRuntimeError(error)
+      return Response.json({ error: "Blasto runtime unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } })
+    }
   },
 } satisfies ExportedHandler<Env>

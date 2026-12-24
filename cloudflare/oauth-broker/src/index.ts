@@ -1,3 +1,4 @@
+import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "../../src/i18n"
 import { resolveLanguage } from "../../src/languages"
 import catalog from "../../../blasto_node/catalog.json"
@@ -10,11 +11,10 @@ type Env = Record<string, string>
 
 function target(value: string, env: Env) {
   const u = new URL(value)
-  const local = u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname)
-  const hosted = u.protocol === "https:" && u.hostname.endsWith(".blasto.dev") && !u.port
+  if (u.username || u.password || u.hash || !["https:", "http:"].includes(u.protocol)) throw Error()
   const allowed =
     u.protocol === "https:" && env.ALLOWED_RETURN_ORIGINS?.split(",").some((s) => s.trim() === u.origin)
-  if (!(local || hosted || allowed) || u.username || u.password || u.hash) throw Error()
+  if (!allowed && invoke("target", u.origin) !== "true") throw Error()
   return u
 }
 function encode(data: Uint8Array) {
@@ -36,20 +36,20 @@ export default {
   async fetch(req: Request, env: Env) {
     try {
       const { pathname, searchParams: q } = new URL(req.url)
-      if (req.method !== "GET") throw Error()
-      if (pathname === "/health")
+      const action = invoke("route", req.method + " " + pathname)
+      if (action === "invalid") throw Error()
+      if (action === "health")
         return Response.json({
           ...meta,
-          ok: true,
-          service: "blasto-oauth-broker",
+          ...JSON.parse(invoke("health")),
           providers_count: providers.length,
         })
-      if (pathname === "/providers")
+      if (action === "providers")
         return Response.json({
           ...meta,
           providers: providers.map(({ provider }) => ({ provider, callback_url: base + provider })),
         })
-      const [, action, provider] = pathname.match(/^\/(start|callback)\/(\w+)$/)!
+      const provider = pathname.split("/")[2]
       const oauth = providers.find((p) => p.provider === provider)?.oauth
       if (!oauth || !env.BROKER_STATE_SECRET) throw Error()
       const key = await crypto.subtle.importKey(
@@ -69,7 +69,7 @@ export default {
         if (
           !client_id ||
           !client_state ||
-          !/^[\w-]{43}$/.test(code_challenge) ||
+          invoke("challenge", code_challenge) !== "true" ||
           q.get("code_challenge_method") !== "S256"
         )
           throw Error()
@@ -88,7 +88,7 @@ export default {
         const state =
           body + "." + encode(new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(body))))
         const tenant = env[prefix + "_TENANT"]
-        if (oauth.authorize.includes("{tenant}") && !/^[a-z0-9-]+$/.test(tenant || "")) throw Error()
+        if (oauth.authorize.includes("{tenant}") && invoke("tenant", tenant || "") !== "true") throw Error()
         const u = new URL(oauth.authorize.replace("{tenant}", tenant))
         u.search = new URLSearchParams({
           response_type: "code",
@@ -121,7 +121,12 @@ export default {
       }
       u.searchParams.set("code", q.get("code")!)
       return redirect(u)
-    } catch {
+    } catch (error) {
+      if (isBlastoRuntimeError(error)) {
+        // A Blasto runtime failure is a server problem, not a bad client request.
+        logBlastoRuntimeError(error)
+        return Response.json({ ...meta, error: "server_error" }, { status: 503, headers: { "Cache-Control": "no-store" } })
+      }
       const lang = resolveLanguage(null, req.headers.get("Accept-Language"))
       const path = new URL(req.url).pathname
       if (path.startsWith("/callback/"))

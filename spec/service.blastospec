@@ -21,6 +21,7 @@
   },
   "architecture": {
     "boundaries": [
+      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes and local origin policy. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -109,11 +110,6 @@
     {
       "id": "commercial-license",
       "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
-      "severity": "must"
-    },
-    {
-      "id": "context-window-ceiling",
-      "rule": "Planned in the context ceiling pull request. At job submission both runtimes estimate the prompt's tokens and reject it with HTTP 413 CONTEXT_LIMIT_EXCEEDED above the resolved model's context window minus a reply budget of 20 percent, clamped to 4,096 through 16,384 tokens. A provider's options.context_window or options.max_context_tokens overrides the built-in window. Clients such as Blasto Bots manage their own conversation context. Core never shortens a prompt.",
       "severity": "must"
     },
     {
