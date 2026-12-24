@@ -69,6 +69,8 @@ test("JIT uses server role mapping, never provisions link-only providers or bypa
   assert.equal(state.users[uid].core_role,"member")
   assert.equal(state.provision.user_id,uid)
   assert.equal(api.match(fleet,access,c,p),uid)
+  const bare={...p,amr:undefined,groups:undefined,email:"opt@example.com",sub:"optional"}
+  assert.equal(typeof api.match(fleet,access,{...config,provisioning:"jit"},bare),"string")
 })
 
 test("disabled by default, admin secrets stay private, owner recovery requires the extra key",async t=>{
@@ -99,6 +101,10 @@ test("a callback binds browser, nonce, verifier and local session. Logout works 
   const q=new URL(start.headers.get("Location")).searchParams
   const path="callback?code=grant&state="+q.get("state")
   assert.equal((await request(path)).headers.get("Location"),"/?sso=error")
+  const cancelStart=await request("start")
+  const cancelQ=new URL(cancelStart.headers.get("Location")).searchParams
+  const cancelHeaders={Cookie:cancelStart.headers.get("Set-Cookie").split(";")[0]}
+  assert.equal((await request("callback?error=access_denied&state="+cancelQ.get("state"),{headers:cancelHeaders})).headers.get("Location"),"/?sso=denied")
   const token=await api.sign(fleet,{...claims,nonce:q.get("nonce")})
   mock.mock.mockImplementation(async (url,opts)=>{
     if (url.endsWith("/token")) {

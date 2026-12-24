@@ -5,14 +5,15 @@ import { scrub } from "./redaction"
 import { ask, docs } from "./help_docs"
 import { Hub, meta } from "./connectors"
 import { render, t } from "./i18n"
-import { normalizeLanguage, resolveLanguage } from "./languages"
+import { normalizeLanguage, resolveLanguage, type Language } from "./languages"
 import { info, Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
+import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
 import { Licensing } from "./licensing"
 import { databaseConfig, metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
-import { Storage } from "./storage"
+import { Storage, checkKey, fileScope } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
@@ -107,6 +108,10 @@ export class ForemanState extends DurableObject<Env> {
     this.updater = new Updater(env, this.fleet)
     this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
+  }
+
+  recordWaitlist(data: Record<string, unknown>, requestId: string) {
+    recordWaitlist(this.fleet, data, requestId)
   }
 
   private alarmWrite = Promise.resolve()
@@ -509,7 +514,8 @@ export class ForemanState extends DurableObject<Env> {
         if (blocked) return blocked
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
-      const body = get ? {} : form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
+      const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
+        form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
         const blocked = await guard(path, body, this.env, clientIp(request), url.hostname, lang, "core")
         if (blocked) return blocked
@@ -538,6 +544,8 @@ export class ForemanState extends DurableObject<Env> {
           if (!get && source === "carplay") throw new Reject("carplay_forbidden")
           if (!["GET", "PUT", "DELETE"].includes(request.method)) return refuse(405)
         }
+        if (path === "/api/files" || path.startsWith("/api/files/"))
+          return await this.files(request, path, current, lang)
         if (bundles) {
           if (!get && source === "carplay") throw new Reject("carplay_forbidden")
           const action = path.slice(bundleBase.length)
@@ -615,6 +623,11 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (recovery || (admin && /^\/api\/(setup\/|email\/|notifications\/email\/)/.test(path)))
         return await mailRoute(this.fleet, this.env, owner, request.method, path, body, notify, current)
+      if (path === "/api/waitlist" || path.startsWith("/api/waitlist/")) {
+        if (!admin) return refuse(401)
+        if (caller!.user.core_role !== "owner") return refuse(403)
+        return await waitlistRoute(this.env, this.fleet, request.method, url, body)
+      }
       if (path === "/api/preferences" && (get || post)) {
         if (get) return Response.json({ preferred_language: lang })
         const preferred_language = normalizeLanguage(body?.preferred_language ?? body?.locale)
@@ -661,7 +674,9 @@ export class ForemanState extends DurableObject<Env> {
       if (path === "/api/storage/config" || path === "/api/storage/test") {
         const current = this.fleet.get("storage") ?? {}
         const input = get || !Object.keys(body).length ? current : body.config ?? body
-        const storage = new Storage(this.env, this.ctx.storage, input)
+        const access = this.fleet.fileAccess()
+        const storage = new Storage(this.env, this.ctx.storage, input, access.nodes, access.secrets,
+          Number(this.env.LEASE_TTL) || 120)
         if (request.method === "PUT" && path === "/api/storage/config") {
           await storage.test()
           this.fleet.put("storage", storage.config)
@@ -787,6 +802,16 @@ export class ForemanState extends DurableObject<Env> {
       if (res?.ok && completing && claimOwner)
         notify(recipient(this.fleet, owner, claimOwner), "notification", "Open Blasto Core to review a task (" + body.status + ").",
           body.status === "needs_human" ? "human_needed" : "activity")
+      if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(path)) {
+        const id = path.split("/")[3]
+        const access = this.fleet.fileAccess()
+        if (access.nodes[id]?.role === "file_server") {
+          const store = new Storage(this.env, this.ctx.storage, this.fleet.get("storage") ?? {},
+            access.nodes, access.secrets, Number(this.env.LEASE_TTL) || 120)
+          await store.catchUp(id)
+          this.fleet.saveFileNodes(access.nodes)
+        }
+      }
       if (admin && get && path === "/api/events") return this.subscribe(pid)
       if (res?.ok && post && path === "/api/nodes/ai-chat") return await this.fleet.providerChat(body, lang)
       if (res?.ok && post && path === "/api/nodes/workers-ai") return await this.fleet.workersAI(body, lang, body.owner_user_id)
@@ -903,5 +928,52 @@ export class ForemanState extends DurableObject<Env> {
       }
     }
     return new Response(null, { status: 404 })
+  }
+
+  private objectStore() {
+    const access = this.fleet.fileAccess()
+    return { access, storage: new Storage(this.env, this.ctx.storage, this.fleet.get("storage") ?? {},
+      access.nodes, access.secrets, Number(this.env.LEASE_TTL) || 120) }
+  }
+
+  private async files(request: Request, path: string, current: string, lang: Language) {
+    this.initialize()
+    const { access, storage } = this.objectStore()
+    const key = path.slice("/api/files".length).replace(/^\//, "")
+    const scope = await fileScope(current)
+    const prefix = scope + "/"
+    try {
+      if (request.method === "GET" && !key) {
+        const keys = (await storage.list(scope) as string[])
+          .filter(item => item.startsWith(prefix)).map(item => item.slice(prefix.length))
+        return Response.json({ keys })
+      }
+      if (!key) return failure(400, t("invalid_request", lang))
+      checkKey(key)
+      const scoped = prefix + key
+      if (request.method === "PUT" || request.method === "POST") {
+        const bytes = new Uint8Array(await request.arrayBuffer())
+        if (bytes.length > 16000000) return failure(400, t("invalid_request", lang))
+        await storage.object(scoped, "PUT", Array.from(bytes, b => String.fromCharCode(b)).join(""))
+        this.fleet.saveFileNodes(access.nodes)
+        return Response.json({ ok: true, key })
+      }
+      if (request.method === "GET") {
+        if (!await storage.object(scoped, "HEAD")) return failure(404, t("invalid_request", lang))
+        const text = String(await storage.object(scoped, "GET") ?? "")
+        this.fleet.saveFileNodes(access.nodes)
+        return new Response(Uint8Array.from(text, c => c.charCodeAt(0)), {
+          headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } })
+      }
+      if (request.method === "DELETE") {
+        await storage.object(scoped, "DELETE")
+        this.fleet.saveFileNodes(access.nodes)
+        return Response.json({ ok: true })
+      }
+      return failure(405, t("invalid_request", lang))
+    } catch {
+      this.fleet.saveFileNodes(access.nodes)
+      return failure(400, t("invalid_request", lang))
+    }
   }
 }

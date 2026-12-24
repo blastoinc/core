@@ -189,6 +189,8 @@ class VersionTests(unittest.TestCase):
         # Authorization comes before every update route.
         handler = source[source.index("async handle("):]
         self.assertLess(handler.index("if (!admin)"), handler.index("/api/update"))
+        self.assertIn("CORE_RELEASES_TOKEN", source)
+        self.assertNotIn("res = await github(path)", source)
 
     def test_dashboard(self):
         for item in ("Update Control Plane", "updateBadge", "updateHint", "update/status"):

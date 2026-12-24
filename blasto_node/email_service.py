@@ -27,7 +27,8 @@ outbox = deque(maxlen=100)
 _delivery = ThreadPoolExecutor(max_workers=3)
 subjects = dict(welcome_signup="Welcome to Blasto Core", email_verification="Verify your email",
                 password_reset="Reset your password", security_alert="Security alert",
-                invite="Workspace invitation", notification="Workspace update")
+                invite="Workspace invitation", notification="Workspace update",
+                waitlist_approved="You are approved")
 categories = ("invite", "human_needed", "activity", "worker_health")
 PROVIDERS = ("cloudflare", "gmail", "microsoft", "apple", "smtp")
 features = dict(api_version=1, capabilities=dict(guided_setup=True, cloudflare_email=True, multi_provider_email=True,

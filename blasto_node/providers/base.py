@@ -90,6 +90,7 @@ class CodingProvider(ABC):
     api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
     secrets: TaskSecrets | None = None
+    git_workspace = True  # False when the task runs in a plain directory
 
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config

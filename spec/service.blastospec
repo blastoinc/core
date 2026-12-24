@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 21,
+  "revision": 23,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -35,10 +35,12 @@
         "durable_objects"
       ],
       "blob_backends": [
+        "local",
         "r2",
         "s3",
         "azure_blob",
-        "gcs"
+        "gcs",
+        "node"
       ],
       "worker_local_rules": [
         "Worker local disk and memory are scratch only and may vanish at any time.",
@@ -165,8 +167,23 @@
       "severity": "must"
     },
     {
+      "id": "worker-without-git",
+      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo, other code tasks, and code tasks under auto_pr without a stated work type complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
+      "severity": "must"
+    },
+    {
       "id": "rolling-update-safety",
       "rule": "Rolling updates drain work gracefully, verify health and roll back on failure.",
+      "severity": "must"
+    },
+    {
+      "id": "staged-update-pacing",
+      "rule": "Both runtimes hash worker IDs identically, so a worker keeps the same wave. A pause or an open circuit breaker admits no new worker updates and stops the wave clock, while rollbacks continue. Only an operator resumes after the breaker opens. Policies without staged_rollout start updates without waves or a start spread.",
+      "severity": "must"
+    },
+    {
+      "id": "control-plane-release-check",
+      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
       "severity": "must"
     },
     {
@@ -191,7 +208,7 @@
     },
     {
       "id": "login-error-banner",
-      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner.",
+      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner. SSO cancel or provider error redirects to the originating login page with sso=denied, sso=login_required or sso=error so the same banner can show.",
       "severity": "must"
     },
     {
@@ -263,6 +280,7 @@
         "event_stream",
         "review_inbox",
         "model_servers",
+        "file_servers",
         "workers_ai",
         "in_app_docs",
         "help_assistant"
@@ -1260,7 +1278,7 @@
             "role": {
               "type": "string",
               "required": false,
-              "description": "worker or model_server. If omitted the first registration binds the role, defaulting to worker."
+              "description": "worker, model_server or file_server. If omitted the first registration binds the role, defaulting to worker."
             }
           },
           "response_fields": {
@@ -1277,7 +1295,7 @@
               "type": "string"
             }
           },
-          "notes": "Implemented. Unwrapped response. The token is a secret. Model server tokens use control_plane instead of a worker join_command."
+          "notes": "Implemented. Unwrapped response. The token is a secret. Model server and file server tokens use control_plane instead of a worker join_command."
         },
         {
           "method": "GET",
@@ -1301,7 +1319,7 @@
           "method": "GET",
           "path": "/api/updates/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns worker update status and advances eligible batches."
+          "notes": "Implemented. Owner only. Returns worker update status and advances eligible batches. Additive rollout reports state (paused, halted, rolling, waiting or idle), staged, wave, wave_count, channels, counts by worker state and recent_starts, which counts only while max_update_starts is set. Additive breaker reports enabled, state, reason, opened_at, signals, samples, failures, health_failures and rollbacks. Each worker row adds its wave, or null when staging is off."
         },
         {
           "method": "POST",
@@ -1523,7 +1541,7 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false."
         },
         {
           "method": "POST",
@@ -1554,7 +1572,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys."
         },
         {
           "method": "POST",
@@ -1767,6 +1785,152 @@
           "notes": "Implemented in both runtimes. A worker reads its update policy by worker_id."
         },
         {
+          "method": "PUT",
+          "path": "/api/updates/policy",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Partial update of the live policy, plus an optional release manifest by channel. Unknown fields return 400. With worker_id, stores an override for one worker, which rejects fields marked fleet only. Changing a channel's manifest restarts its waves.",
+          "request_fields": {
+            "rollout_paused": {
+              "type": "boolean",
+              "required": false,
+              "description": "Kill switch. Admits no new updates while true. Default false. Fleet only."
+            },
+            "staged_rollout": {
+              "type": "boolean",
+              "required": false,
+              "description": "Paces automatic updates in waves with a start spread. Default false. Fleet only."
+            },
+            "rollout_waves": {
+              "type": "array",
+              "required": false,
+              "description": "1-20 ascending whole percentages ending in 100. Default [1, 10, 25, 50, 100]. Fleet only."
+            },
+            "wave_interval_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Time between waves, 1-2592000. Default 3600. Fleet only."
+            },
+            "start_jitter_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Range of the deterministic start offset within a wave, 0-2592000, capped by the wave interval. Default 300."
+            },
+            "rollout_ring": {
+              "type": "integer",
+              "required": false,
+              "description": "Pins a worker to a wave, 1-20, instead of its hash bucket. Default null. Intended for worker overrides."
+            },
+            "max_update_starts": {
+              "type": "integer",
+              "required": false,
+              "description": "Updates that may start per window, 1-10000. Default null, no cap. Fleet only."
+            },
+            "update_start_window_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Start cap window, 1-2592000. Default 600. Fleet only."
+            },
+            "circuit_breaker": {
+              "type": "boolean",
+              "required": false,
+              "description": "Default true. False also overrides an open breaker. Fleet only."
+            },
+            "breaker_min_samples": {
+              "type": "integer",
+              "required": false,
+              "description": "Results needed before a rate can open the breaker, 1-100. Default 5. Fleet only."
+            },
+            "breaker_failure_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Failed installation threshold, 1-100. Default 25. Fleet only."
+            },
+            "breaker_health_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Failed health check threshold, 1-100. Default 25. Fleet only."
+            },
+            "breaker_rollback_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Rollback threshold, 1-100. Default 25. Fleet only."
+            },
+            "breaker_server_error_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Threshold for a reported server error rate, 1-100. Default 10. Fleet only."
+            },
+            "breaker_server_load_percent": {
+              "type": "integer",
+              "required": false,
+              "description": "Threshold for a reported server load, 1-100. Default 90. Fleet only."
+            },
+            "breaker_check_in_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Minimum idle check-in interval while the breaker is open, 1-3600. Default null. Fleet only."
+            },
+            "check_in_interval_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Idle check-in interval sent to workers, 1-3600. Default null, no hint."
+            },
+            "check_in_jitter_seconds": {
+              "type": "integer",
+              "required": false,
+              "description": "Random spread workers add to that interval, 0-3600. Default 5."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/pause",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Sets rollout_paused, recalls updates that no worker has received and stops the wave clock. Delivered updates and rollbacks finish. Returns update status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/resume",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Clears rollout_paused, the breaker, its results and reported server signals. Returns update status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/override",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Moves a staged rollout to a wave now. Newly opened waves keep their start spread. Returns update status.",
+          "request_fields": {
+            "wave": {
+              "type": "integer",
+              "required": true,
+              "description": "Wave number, starting at 1."
+            },
+            "channel": {
+              "type": "string",
+              "required": false,
+              "description": "stable or beta. Defaults to the fleet channel."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/signals",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Optional input for an external monitor, because Core does not measure its own error rate or load. A value at or above its threshold opens the breaker. Requires at least one field. Returns update status.",
+          "request_fields": {
+            "server_error_percent": {
+              "type": "number",
+              "required": false,
+              "description": "0-100."
+            },
+            "server_load_percent": {
+              "type": "number",
+              "required": false,
+              "description": "0-100."
+            }
+          }
+        },
+        {
           "method": "GET",
           "path": "/api/nodes",
           "auth": "bearer_or_session",
@@ -1794,7 +1958,7 @@
           "method": "GET",
           "path": "/api/update/check",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Checks for an available update."
+          "notes": "Implemented. Checks GitHub releases for blastoinc/core. The Cloudflare Worker prefers the CORE_RELEASES_TOKEN secret with read-only Contents access, then a Connections and Secrets GitHub token for project default. It does not retry the GitHub API anonymously. A missing or unauthorized token returns an actionable error instead of an unauthenticated GitHub 403 or 404."
         },
         {
           "method": "POST",
@@ -1844,7 +2008,7 @@
           "method": "PUT",
           "path": "/api/storage/config",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Tests and saves a complete config. See spec/database.blasto.blastospec for the standard database choices."
+          "notes": "Implemented. Owner only. Tests and saves a complete config. objects defaults to local. Optional directory, allow_http_endpoint and replication fields are strings. node uses healthy file_server replicas. See spec/database.blasto.blastospec for the standard database choices."
         },
         {
           "method": "POST",
@@ -1858,7 +2022,11 @@
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181."
         },
-        {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."}
+        {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."},
+        {"method": "GET", "path": "/api/files", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists the caller's object keys on the active backend."},
+        {"method": "PUT", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Uploads one object for the authenticated user. Nested keys are allowed. Path traversal is rejected."},
+        {"method": "GET", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Downloads one object owned by the authenticated user."},
+        {"method": "DELETE", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Deletes one object owned by the authenticated user."}
       ]
     },
     {
@@ -2223,6 +2391,32 @@
         },
         {
           "method": "GET",
+          "path": "/api/waitlist",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "page": { "type": "integer", "required": false },
+            "limit": { "type": "integer", "required": false },
+            "status": { "type": "string", "required": false }
+          },
+          "notes": "Owner only. Lists locally recorded waitlist joins. Without page or limit, returns every matching request plus total, page, page_size, total_pages, has_next and has_prev. With page or limit, defaults are page 1 and limit 20, and limit is capped at 100."
+        },
+        {
+          "method": "POST",
+          "path": "/api/waitlist/{id}/approve",
+          "auth": "bearer_or_session",
+          "notes": "Owner only. Approves one pending request and emails the applicant when delivery is configured. Returns request and email status sent, skipped or error. Email failure does not undo approval. Already approved requests return already_approved true and email skipped."
+        },
+        {
+          "method": "POST",
+          "path": "/api/waitlist/bulk-approve",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "ids": { "type": "array", "required": true }
+          },
+          "notes": "Owner only. Approves each pending id, up to 100, and emails each newly approved applicant. Returns approved, already_approved, skipped, failed, emails_sent and email_errors."
+        },
+        {
+          "method": "GET",
           "path": "/api/onboarding/status",
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's guided setup checklist/wizard progress and the end-to-end architecture walkthrough covering Blasto Core, Blasto Bots, Blasto Vibe, mobile apps, workers, storage, multi-tenancy and email."
@@ -2289,7 +2483,7 @@
           "method": "GET",
           "path": "/api/auth/sso/callback",
           "auth": "none",
-          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff."
+          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff. A provider error or cancel redirects to the originating login or native return URL with a user-facing sso flag. Missing or expired state falls back to /?sso=error."
         },
         {
           "method": "POST",

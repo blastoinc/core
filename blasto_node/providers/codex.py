@@ -16,6 +16,8 @@ class CodexProvider(CodingProvider):
             cmd.append("--json")
         # `codex exec` is read-only by default, which could never produce a patch.
         cmd += ["--sandbox", options.get("sandbox", "workspace-write")]
+        if not self.git_workspace and "--skip-git-repo-check" not in config.extra_args:
+            cmd.append("--skip-git-repo-check")
         if config.model:
             cmd += ["--model", config.model]
         if effort := options.get("reasoning_effort"):

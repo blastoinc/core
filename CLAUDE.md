@@ -56,6 +56,10 @@ Follow [the ceiling rules](AGENTS.md#context-window-ceiling) in both runtimes. C
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.blastospec) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
 
+## Worker auto-updates
+
+Follow [the worker update rules](AGENTS.md#worker-auto-updates) in both runtimes. Keep the worker ID hash, policy defaults, pause and circuit breaker identical, and keep every policy field additive.
+
 ## Core safety
 
 Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
@@ -68,6 +72,6 @@ Read [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and follow
 
 ## Signup and waitlist
 
-Follow the [invite-only signup rules](AGENTS.md#invite-only-signup) and the BlastoSpec v5 onboarding contract. Keep both invite field names, Admin error codes, both waitlist aliases and bilingual setup screens synchronized. Never retry a redemption automatically, since each success consumes one use.
+Follow the [invite-only signup rules](AGENTS.md#invite-only-signup) and the BlastoSpec v5 onboarding contract. Keep both invite field names, Admin error codes, both waitlist aliases and bilingual setup screens synchronized. Never retry a redemption automatically, since each success consumes one use. Keep owner waitlist review, approval email, bulk approve and pagination synchronized across both runtimes.
 
 Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.

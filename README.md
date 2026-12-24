@@ -92,6 +92,34 @@ To participate, run the worker with `--update-adapter /absolute/path/to/executab
 - `inventory` prints JSON such as `{"installed_versions":{"core_agent":"1.1.0","codex_cli":"1.9.0"},"worker_classes":["regular","ai"],"healthy":true}`. Use `ai:<name>` for custom AI runtime adapters.
 - `apply` reads a JSON directive on stdin after running jobs finish. Handle both `update` and `rollback`, validate components and release metadata locally, and apply components in order. A null rollback target means the component was previously absent. Make retries with the same directive ID safe. Exit zero on success and nonzero on failure. The worker reports the result and checks the installation through subsequent inventory calls.
 
+#### Staged rollouts and the circuit breaker
+
+All settings below are optional fields of `PUT /api/updates/policy` and take effect without a redeploy. They are also under **Staged rollout and circuit breaker** in the dashboard. A policy that omits them starts updates as before, except that the circuit breaker is on by default.
+
+Set `staged_rollout` to true to pace automatic updates in waves. Core hashes each worker ID into a fixed bucket, so a worker always lands in the same wave. If no worker falls into the first wave, the one with the lowest bucket becomes the canary. Offline workers wait until they return. A changed manifest restarts the waves for that channel.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `rollout_waves` | `[1, 10, 25, 50, 100]` | Cumulative percentage of workers in each wave |
+| `wave_interval_seconds` | `3600` | Time between waves. Waves advance only inside the maintenance window |
+| `start_jitter_seconds` | `300` | Spreads starts within a wave by a fixed offset per worker |
+| `rollout_ring` | `null` | Pins a worker to a wave, for example `{"worker_id":"build-1","rollout_ring":1}` |
+| `max_update_starts`, `update_start_window_seconds` | `null`, `600` | Caps update starts per window, in addition to `max_concurrent_updates` |
+| `check_in_interval_seconds`, `check_in_jitter_seconds` | `null`, `5` | Asks idle workers to check in at this interval plus a random spread |
+| `circuit_breaker` | `true` | Halts updates when a threshold below is reached |
+| `breaker_min_samples` | `5` | Results needed before a rate counts. Core keeps the latest 100 |
+| `breaker_failure_percent`, `breaker_health_percent`, `breaker_rollback_percent` | `25` each | Failed installations, failed health checks and rollbacks |
+| `breaker_server_error_percent`, `breaker_server_load_percent` | `10`, `90` | Thresholds for reported server signals |
+| `breaker_check_in_seconds` | `null` | Slows idle check-ins while the breaker is open |
+
+- `POST /api/updates/pause` stops new updates at once. Updates that no worker has received are recalled. Updates already delivered finish, and rollbacks still run.
+- `POST /api/updates/resume` ends a pause, closes the breaker and clears its results. The breaker never closes on its own.
+- `POST /api/updates/override` with `{"wave":3}` moves the rollout to that wave. `POST /api/updates/rollout` skips waves but respects a pause, the breaker and both caps. Setting `circuit_breaker` to false overrides an open breaker.
+- `POST /api/updates/signals` with `server_error_percent` or `server_load_percent` lets your monitor open the breaker. Core does not measure these itself.
+- `GET /api/updates/status` reports the state, wave, results and breaker reason under `rollout` and `breaker`.
+
+Workers honor the check-in interval only while idle and never wait longer than a third of the lease TTL, 40 seconds by default. A longer interval also delays job pickup. Older workers ignore it.
+
 ### Model Server Nodes
 
 In Blasto Vibe, open **Coding → Machines → Add Model Server** and choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
@@ -103,6 +131,21 @@ blasto-node model-server --control-plane https://core.example.org \
 ```
 
 The agent probes Ollama at `/api/tags` and `vllm`, `llamacpp` or `openai_compatible` at `/v1/models`. Omit `--probe-url` to probe the advertised endpoint. Failed probes clear the model list until recovery. The `model_server` role never claims work. Existing nodes default to `worker`.
+
+### File Server Nodes
+
+The `file_server` role is off by default. Mint a token with
+`POST /api/nodes/tokens` and `"role": "file_server"`, then run:
+
+```sh
+blasto file-server --control-plane https://core.example.org \
+  --node-id files-1 --directory /var/lib/blasto/files --port 9001
+```
+
+The process registers with `/api/nodes/register`, heartbeats, and serves
+objects on `/objects`. Core authenticates with the node token or a short-lived
+signed link. File servers never claim jobs. Set storage `objects` to `node`
+after at least one file server is online.
 
 For a trusted endpoint without a reporting agent, choose **External URL** and enter its models. Workers must be able to reach the advertised URL. Use a private network or HTTPS and keep credentials out of URLs. The control plane treats external entries as available until a request fails or you revoke the entry.
 
@@ -205,7 +248,7 @@ Set `BLASTO_INVITE_SERVICE_SECRET` to the same private value on Admin and Core. 
 
 Both runtimes accept `invite_code` or `inviteCode` on first setup. Core sends the trimmed uppercase code, username, email and product `core` to `POST /api/v1/invites/redeem` before saving the owner. Each successful redemption consumes one use. Set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to a trusted Admin origin (default `https://admin.blasto.dev`). For offline tests only, set `BLASTO_INVITE_CODES` to a comma-separated list of reusable codes. This replaces Admin validation and bypasses usage limits, expiration and revocation.
 
-Public `POST /api/v1/waitlist` and `POST /api/waitlist` forward a name and email to Admin. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access.
+Public `POST /api/v1/waitlist` and `POST /api/waitlist` forward a name and email to Admin. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access. After a successful join, Core keeps a local copy for owner review. Owners list requests with `GET /api/waitlist` (`page` and `limit` are optional), approve one request with `POST /api/waitlist/<id>/approve`, or approve several with `POST /api/waitlist/bulk-approve`. Approval emails the applicant when Core email delivery is configured. If delivery is not configured, approval still succeeds and the response reports the email as skipped.
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
@@ -431,6 +474,10 @@ For autonomous growth, include a plan directly in the watched task list.
 ]
 ```
 
+A worker can also start in an empty or non-git directory. Chat, review, research, plan and bot
+tasks then run in a temporary copy of its files. Tasks that need a repository are blocked with
+an error that says how to fix it.
+
 Each provider starts in its own detached worktree. A `code` job saves `change.patch` if
 anything changed. A `research` job asks for findings, evidence, risks and recommendations
 in `report.md`, falling back to stdout. A `plan` job returns a JSON task array on stdout.
@@ -583,9 +630,22 @@ We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
 fine for many deployments. Both work with the default Worker entry.
 
 The default `durable_object` stores state in the Worker’s Durable Object or the
-standalone fleet file. The `local` object fallback uses Durable Object storage
-or the standalone control plane’s objects directory. External adapters on
-standalone need the `storage` extra. The Docker image does not include it.
+standalone fleet file. The `local` object backend is the zero-config default for
+localhost and self-hosted Core. Python writes files atomically under
+`<state_dir>/objects/` unless you set `directory`. Nested keys are allowed and
+path traversal is rejected. Authenticated clients upload and download through
+`PUT` and `GET /api/files/<key>`. The Worker `local` backend keeps objects in
+Durable Object storage. External adapters on standalone need the `storage`
+extra. The Docker image does not include it.
+
+S3-compatible endpoints stay HTTPS unless you set `allow_http_endpoint` to
+`"true"`. Use that only for an internal MinIO or similar service, for example
+the optional Compose `minio` profile at `http://minio:9000`.
+
+The optional `node` object backend stores replicas on healthy `file_server`
+nodes. Core hashes each key, writes the configured replica count (2 when at
+least two servers are online, otherwise 1), and reads from a healthy copy.
+Failed servers back off for 30 seconds. Returning servers catch up missed keys.
 
 Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
 Uncomment the bindings you use and substitute your resource IDs.
@@ -741,10 +801,16 @@ that deployments keep them:
 
 | Name | Value |
 | --- | --- |
+| `CORE_RELEASES_TOKEN` | Read-only GitHub token with Contents access to `blastoinc/core`, used to check releases |
 | `CORE_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
 | `CORE_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
 | `CORE_UPDATE_REF` | Branch to deploy (default `main`) |
 | `CORE_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `CORE_UPDATE_REPO` is not set |
+
+Release checks prefer `CORE_RELEASES_TOKEN`. If that secret is unset, Core uses the GitHub token
+connected in Connections & Secrets for project `default`. Core does not retry the GitHub releases
+API anonymously. Without a usable token, or when the token cannot read `blastoinc/core`,
+`GET /api/update/check` returns an error that names the missing access.
 
 The workflow method uses the GitHub token connected in Settings, which needs write access to
 Actions in that repository. A deploy hook reports success once the new version is running, and

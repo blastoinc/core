@@ -266,7 +266,8 @@ function modelServer(d: Data, now: number, external: boolean) {
 
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
-  if (n.role !== "model_server") return nodeStatus(n, now, ttl)
+  if (n.role === "file_server" && !n.endpoint_url) return "offline"
+  if (n.role !== "model_server" && n.role !== "file_server") return nodeStatus(n, now, ttl)
   const age = n.external ? 0 : now - n.last_heartbeat
   return age >= ttl ? "offline" : age > ttl / 2 ? "stale" : "online"
 }
@@ -535,7 +536,7 @@ export class Fleet {
     const values = Object.entries(this.env).filter(([name, value]) =>
       typeof value === "string" && (name.endsWith("_SECRET") || [
         "CORE_API_TOKEN", "FOREMAN_API_TOKEN", "CORE_SECRET_KEY", "FOREMAN_SECRET_KEY", "BLASTO_CONNECTOR_KEY",
-        "CORE_DEPLOY_HOOK_URL", "FOREMAN_DEPLOY_HOOK_URL",
+        "CORE_DEPLOY_HOOK_URL", "FOREMAN_DEPLOY_HOOK_URL", "CORE_RELEASES_TOKEN",
       ].includes(name))).map(([, value]) => value)
     // Worker reports can contain output from concurrent leases across users.
     if (nodeToken) {
@@ -577,7 +578,7 @@ export class Fleet {
 
   private pending(flow: string, url: URL, request: Request) {
     const pending = this.get(flow)
-    if (!pending || !url.searchParams.get("code") || pending.expires <= Date.now() ||
+    if (!pending || pending.expires <= Date.now() ||
         pending.state !== cookie(request, flow) || pending.state !== url.searchParams.get("state")) return
     return pending
   }
@@ -622,6 +623,9 @@ export class Fleet {
       const pending = this.pending(flow, url, request)
       if (!pending || (admin && (pending.owner_user_id ?? "owner") !== current)) return fail(403)
       current = pending.owner_user_id ?? "owner"
+      const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
+      if (url.searchParams.get("error") || !url.searchParams.get("code"))
+        return redirect("/" + project + (project ? "&" : "?") + "oauth=connect#settings", setCookie(flow, "", 0))
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
       this.put(flow, null)
@@ -632,7 +636,6 @@ export class Fleet {
       vault.save({ ...pending.options, provider, env: { [client.oauth.env_var]: grant.access_token }, oauth: grant },
         undefined, true)
       await this.saveConnections(vault)
-      const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
     if (method === "GET" && path === "/api/connections/catalog")
@@ -735,6 +738,7 @@ export class Fleet {
         const pending = this.get(flow)
         if (!pending || cookie(request, flow) !== pending.state || pending.expires < Date.now() ||
             !equal(url.searchParams.get("state") ?? "", pending.state)) return deny(403)
+        if (url.searchParams.get("error") || !url.searchParams.get("code")) return deny(403)
         return continueWithPost()
       }
       const redirect_uri = url.origin + (browser ? "/auth/github/callback" : "/api/github/oauth/callback")
@@ -763,6 +767,7 @@ export class Fleet {
           )
             return deny(403)
           this.put(flow, null)
+          if (url.searchParams.get("error") || !url.searchParams.get("code")) return deny(403)
           const result = await fetch("https://github.com/login/oauth/access_token", {
             method: "POST",
             redirect: "manual",
@@ -1037,7 +1042,7 @@ export class Fleet {
     const { s } = this.read()
     this.restore(s)
     const entry = s.tokens[token.split(".")[0]]
-    if (!entry?.node_id || entry.role === "model_server" || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return
+    if (!entry?.node_id || ["model_server", "file_server"].includes(entry.role) || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return
     const job = Object.values<Data>(s.queues).flatMap(queue => Object.values<Data>(queue)).find(j =>
       j.status === "running" && j.node_id === entry.node_id && j.lease_expires_at > Date.now() / 1000 &&
       scopeId(j) === scope && (lease === undefined || j.lease_id === lease))
@@ -1053,7 +1058,7 @@ export class Fleet {
     const { s } = this.read()
     this.restore(s)
     const now = Date.now() / 1000
-    const nodes = Object.values<Data>(s.nodes).filter((n) => n.role !== "model_server" && nodeStatus(n, now, this.ttl()) === "online")
+    const nodes = Object.values<Data>(s.nodes).filter((n) => !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, this.ttl()) === "online")
     return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
   }
 
@@ -1149,11 +1154,26 @@ export class Fleet {
       this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
   }
 
+  fileAccess() {
+    const { s } = this.read()
+    this.restore(s)
+    return { nodes: (s.nodes ?? {}) as Record<string, Data>, secrets: (s.file_secrets ?? {}) as Record<string, string> }
+  }
+
+  saveFileNodes(nodes: Record<string, Data>) {
+    this.ctx.storage.transactionSync(() => {
+      const { s } = this.read()
+      for (const [id, node] of Object.entries(nodes))
+        if (s.nodes?.[id]) s.nodes[id].retry_at = node.retry_at ?? 0
+      this.write(JSON.stringify(s))
+    })
+  }
+
   /** Tell which providers a live worker can run for this user right now. */
   private servedProviders(s: Data, c: Data, current: string, pid: string, now: number, ttl: number) {
     const issuers = new Map(Object.values<Data>(s.tokens).filter(token => token.node_id)
       .map(token => [token.node_id, token.owner_user_id ?? "owner"]))
-    const live = Object.values<Data>(s.nodes).filter(n => n.role !== "model_server" && nodeStatus(n, now, ttl) !== "offline" &&
+    const live = Object.values<Data>(s.nodes).filter(n => !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, ttl) !== "offline" &&
       ["owner", current].includes(issuers.get(n.node_id) ?? "owner"))
     const models = modelPool(s, now, ttl), accounts = this.connections("", current).selected(pid) ?? []
     return (name: string, model?: string) => {
@@ -1226,9 +1246,9 @@ export class Fleet {
       if (!entry?.hash || !equal(digest, entry.hash)) return fail(401)
       current = entry.owner_user_id ?? "owner"
       const node = nodes[entry.node_id]
-      if ((config || fetchSecrets) && (entry.role === "model_server" || node?.role === "model_server")) return fail(403)
+      if ((config || fetchSecrets) && (["model_server", "file_server"].includes(entry.role) || ["model_server", "file_server"].includes(node?.role))) return fail(403)
       if (modelRequest) {
-        if (!entry.node_id || !node || node.role === "model_server" || node.revoked || now - node.last_heartbeat >= ttl)
+        if (!entry.node_id || !node || ["model_server", "file_server"].includes(node.role) || node.revoked || now - node.last_heartbeat >= ttl)
           return fail(403)
         if (chat && (!d.lease_id || nodeStatus(node, now, ttl) === "offline")) return fail(403)
         let uid = current, job: Data = {}
@@ -1506,7 +1526,7 @@ export class Fleet {
       return json({ node, status: "starting" })
     }
     if (path === "/api/nodes/tokens") {
-      valid(d.role === undefined || ["worker", "model_server"].includes(d.role))
+      valid(d.role === undefined || ["worker", "model_server", "file_server"].includes(d.role))
       tokens[d.tid] = { owner_user_id: current, hash: d.hash, role: d.role }
       const base =
         url.origin +
@@ -1517,7 +1537,7 @@ export class Fleet {
         token_id: d.tid,
         token: d.value,
         control_plane: base,
-        join_command: d.role === "model_server" ? undefined :
+        join_command: ["model_server", "file_server"].includes(d.role) ? undefined :
           "blasto worker --control-plane '" + base + "' --token " + d.value + " --execute",
       })
     }
@@ -1606,6 +1626,7 @@ export class Fleet {
       for (const [k, r] of Object.entries<Data>(s.reservations ?? {}))
         if (r.worker === id || r.server === id) delete s.reservations[k]
       for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
+      if (s.file_secrets) delete s.file_secrets[id]
       for (const j of running) if (j.node_id === id) release(j)
       return json({ ok: true })
     }
@@ -1617,7 +1638,7 @@ export class Fleet {
     if (register) {
       if (nodes[name] && !entry.node_id && !nodes[name].revoked) return fail(409)
       const { role = "worker" } = d
-      valid(["worker", "model_server"].includes(role))
+      valid(["worker", "model_server", "file_server"].includes(role))
       if ((entry.role && entry.role !== role) || (entry.node_id && (nodes[name].role ?? "worker") !== role))
         return fail(403)
       entry.node_id = name
@@ -1625,6 +1646,15 @@ export class Fleet {
       if (role === "model_server") {
         this.live.delete(name)
         nodes[name] = modelServer(d, now, false)
+        return json({ ok: true, config_version: s.config_version })
+      }
+      if (role === "file_server") {
+        this.live.delete(name)
+        valid(typeof d.endpoint_url === "string" && /^https?:\/\/[^/]/i.test(d.endpoint_url) && !/[\\@?#\s\x00-\x1f\x7f]/.test(d.endpoint_url))
+        valid(strings(d.labels ?? []))
+        nodes[name] = { node_id: name, role: "file_server", endpoint_url: String(d.endpoint_url).replace(/\/+$/, ""),
+          labels: d.labels ?? [], providers: [], last_heartbeat: now, retry_at: 0 }
+        s.file_secrets = { ...(s.file_secrets ?? {}), [name]: token }
         return json({ ok: true, config_version: s.config_version })
       }
       const {
@@ -1680,6 +1710,13 @@ export class Fleet {
       if (worker[2] !== "heartbeat") return fail(403)
       Object.assign(n, modelState({ ...n, ...d }), { last_heartbeat: now })
       return json({ ok: true, config_version: s.config_version, paused: s.paused, revoked: false, ttl, lease_ids: [] })
+    }
+    if (n.role === "file_server") {
+      if (worker[2] === "claim") return json({ task: null })
+      if (worker[2] !== "heartbeat") return fail(403)
+      n.last_heartbeat = now
+      return json({ ok: true, config_version: s.config_version, paused: s.paused, revoked: false, ttl, lease_ids: [],
+        catch_up: true })
     }
     n.last_heartbeat = now
     Object.assign(n, report)

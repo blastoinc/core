@@ -60,7 +60,7 @@ def recover_offline_workers(state, jobs, now, ttl, release, force=None):
     events = state.setdefault("recoveries", [])
     for key, health in evaluate_fleet_health(nodes, now, ttl).items():
         node = nodes[key]
-        if node.get("role") == "model_server":
+        if node.get("role") in ("model_server", "file_server"):
             continue
         if key == force or health in ("unhealthy", "offline"):
             if not node.get("drained") and not node.get("revoked"):

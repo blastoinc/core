@@ -70,7 +70,7 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
    ```
 
 2. Visit the development URL printed by Wrangler. Development state stays local. Stop the server with Ctrl+C. Inspect `wrangler.jsonc`. Keep the existing Worker name on upgrades. The `CORE_STATE` binding points to `ForemanState` and the v1 migration creates SQLite storage. Keep deployed migration tags and the namespace intact.
-3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `CORE_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put CORE_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager.
+3. Protect first setup. Use the Cloudflare dashboard to create the Worker with the configured name and add a random secret named `CORE_API_TOKEN` before deploying this code, or restrict access to all routes until setup finishes. For an existing Worker, run `npx wrangler secret put CORE_API_TOKEN` and paste the secret at the prompt. Keep it in a password manager. For Control Plane release checks against private `blastoinc/core`, also run `npx wrangler secret put CORE_RELEASES_TOKEN` with a read-only token that has Contents access to that repository.
 4. Run `npm run deploy`. In the Worker domain settings add your custom domain. Use HTTPS and protect any remaining workers.dev route as well. Set `BLASTO_PUBLIC_URL` to the public origin if needed. Confirm that the dashboard loads and prompts for protected setup. If it offers unrestricted owner creation, restrict access immediately and check the secret.
 5. Use the same deployment for subsequent updates. The default routing selects one Durable Object named `default`. Creating another domain on the same Worker does not isolate its data.
 
@@ -101,11 +101,12 @@ To switch later, test and save the new database in the dashboard. Keep the previ
 
 ### Optional data services
 
-The default backend needs no external database or bucket.
+The default backend needs no external database or bucket. `local` object storage is the default for localhost and self-hosted Core. Python keeps files in `<state_dir>/objects/` and you can set `directory` in the storage config. Upload and download with authenticated `PUT` and `GET /api/files/<key>`.
 
 1. For relational reporting on live jobs, build a separate adapter. The standard databases above do not hold job records.
-2. For large artifacts, create a private R2 bucket with `npx wrangler r2 bucket create blasto-artifacts` and map it under `r2_buckets`. Alternatively provision an S3 bucket, Azure Blob container or GCS bucket and give the adapter credentials scoped to its tenant prefix. Keep keys in server secrets. Store object references with the job and authorize downloads.
-3. Test a write, read, restore and delete in staging. Verify cross-tenant denial and retention rules before copying live data. Keep leases in Core so only one coordinator assigns work.
+2. For large artifacts, create a private R2 bucket with `npx wrangler r2 bucket create blasto-artifacts` and map it under `r2_buckets`. Alternatively provision an S3 bucket, Azure Blob container or GCS bucket and give the adapter credentials scoped to its tenant prefix. Keep keys in server secrets. Store object references with the job and authorize downloads. An internal HTTP S3-compatible endpoint such as MinIO needs `"allow_http_endpoint": "true"`.
+3. To spread objects across machines, start one or more `blasto file-server` processes with `file_server` tokens, then set `objects` to `node`. Replication defaults to 2 copies when at least two servers are healthy.
+4. Test a write, read, restore and delete in staging. Verify cross-tenant denial and retention rules before copying live data. Keep leases in Core so only one coordinator assigns work.
 
 ## 3. Deliver email
 

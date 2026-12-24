@@ -100,34 +100,59 @@ export class Updater {
     return this.fleet.connections().github("default")?.env.GITHUB_TOKEN
   }
 
+  /** Prefer the dedicated read-only releases secret, then the connected GitHub token. */
+  private get releasesToken(): string | undefined {
+    const dedicated = this.env.CORE_RELEASES_TOKEN?.trim()
+    return dedicated || this.token
+  }
+
+  private denied(status: number) {
+    return status === 401 || status === 403 || status === 404
+  }
+
   private async check(refresh: boolean, lang: Language = "en") {
     if (!refresh && this.cached && this.cached.expires > Date.now()) return this.localize(this.cached.release, lang)
     const release: Release = {
       current_version: VERSION, latest_version: null, update_available: false, release_url: null, method: this.method,
     }
     try {
-      const path = UPSTREAM + "/releases/latest", token = this.token
-      // Anonymous requests share a rate limit with other Workers, so prefer the connected account.
-      let res = await github(path, token)
-      if (token && [401, 403].includes(res.status)) res = await github(path)
-      if (res.status === 404) release.message = t("no_releases")
-      else if (!res.ok) release.error = t("release_error") + " (HTTP " + res.status + ")"
+      const path = UPSTREAM + "/releases/latest", token = this.releasesToken
+      // blastoinc/core is private. An unauthenticated retry hits GitHub's shared
+      // Worker rate limit (403) or a private-repo 404, so require a usable token.
+      if (!token) release.error = t("release_token_missing")
       else {
-        const tag = String((await res.json<Data>()).tag_name)
-        release.latest_version = tag.replace(/^v/, "")
-        release.update_available = newer(tag, VERSION)
-        release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
+        const res = await github(path, token)
+        if (res.status === 401 || res.status === 403) release.error = t("release_token_denied")
+        else if (res.status === 404) {
+          const repo = await github(UPSTREAM, token)
+          if (this.denied(repo.status)) release.error = t("release_token_denied")
+          else if (!repo.ok) release.error = t("release_error") + " (HTTP " + repo.status + ")"
+          else release.message = t("no_releases")
+        } else if (!res.ok) release.error = t("release_error") + " (HTTP " + res.status + ")"
+        else {
+          const tag = String((await res.json<Data>()).tag_name)
+          release.latest_version = tag.replace(/^v/, "")
+          release.update_available = newer(tag, VERSION)
+          release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
+        }
       }
     } catch {
       release.error = t("release_error")
     }
-    this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) }
+    // Jitter keeps dashboards that started together from checking GitHub together.
+    this.cached = { release, expires: Date.now() + (release.error ? 60000 : 3600000) * (1 + Math.random() / 4) }
     return this.localize(release, lang)
   }
 
   private localize(release: Release, lang: Language) {
     if (release.message) return { ...release, message: t("no_releases", lang) }
-    if (release.error) return { ...release, error: release.error.replace(t("release_error"), t("release_error", lang)) }
+    if (release.error) {
+      for (const key of ["release_token_missing", "release_token_denied", "release_error"] as const) {
+        const english = t(key)
+        if (release.error === english || release.error.startsWith(english))
+          return { ...release, error: release.error.replace(english, t(key, lang)) }
+      }
+    }
     return release
   }
 

@@ -252,10 +252,11 @@ def storage_request(state, root, method, path, data):
         return dict(metadata(), policy=WORKER_STORAGE_RULES)
 
     config = state.get("storage", {})
+    nodes, secrets = state.get("nodes"), state.get("file_secrets", {})
     if method == "GET" and path == "/api/storage/config":
-        return Storage(root, config).status()
+        return Storage(root, config, nodes, secrets).status()
     if (method, path) in (("PUT", "/api/storage/config"), ("POST", "/api/storage/test")):
-        storage = Storage(root, data.get("config", data or config))
+        storage = Storage(root, data.get("config", data or config), nodes, secrets)
         storage.test()
         if method == "PUT":
             state["storage"] = storage.config

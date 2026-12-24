@@ -21,7 +21,7 @@ from .daemon import license_routes
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
-from .fleet import Conflict, Denied, Fleet, LocalJob, current_user, user_language, versioned
+from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user, user_language, versioned
 from .rbac import Refused
 from .system_context import BASE, failure
 from .updater import SelfUpdater
@@ -191,7 +191,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            if self.path.partition("?")[0] in signup.WAITLIST:
+            if self.command in ("POST", "OPTIONS") and self.path.partition("?")[0] in signup.WAITLIST:
                 self.waitlist_headers()
             elif origin := self.local_origin():
                 self.send_header("Vary", "Origin")
@@ -390,7 +390,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 result = fleet.handle(
                     self.command,
                     self.path,
-                    data or {},
+                    data if path.startswith("/api/files") else (data or {}),
                     authorization,
                     base, cookies, assertion, origin,
                     auth.mfa_header(self.headers),
@@ -413,6 +413,14 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         key = "oauth_reason" if body["error"] == OAUTH_REASON else "connect_failed"
                         body = dict(body, error=t(key, self.language()))
                     self.send(body, "text/html" if isinstance(body, idp.Page) else "application/json", code, cookie)
+                    return True
+                if isinstance(result, FileDownload):
+                    self.send_response(200)
+                    self.send_header("Content-Type", result.mime)
+                    self.send_header("Content-Length", str(len(result.body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(result.body)
                     return True
                 if isinstance(result, LocalJob):
                     record = runner.state.load(result.task_id)
@@ -520,6 +528,10 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     from urllib.parse import parse_qs
                     form = parse_qs(self.read_body(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
+                if path.startswith("/api/files/") and self.command in ("PUT", "POST"):
+                    if not 0 <= size <= 16000000:
+                        raise ValueError("expected file body")
+                    return self.route(self.read_body(size))
                 if not 0 <= size <= 16000000 or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
@@ -534,6 +546,12 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     if blocked:
                         return self.send(blocked[1], code=blocked[0])
                     status, body = signup.waitlist(data, lang)
+                    request_id = ((body.get("data") or {}).get("request") or {}).get("id") if isinstance(body, dict) else None
+                    if status == 200 and request_id:
+                        try:
+                            fleet.record_waitlist(data, request_id)
+                        except (OSError, TypeError, ValueError):
+                            pass
                     return self.send(body, code=status)
                 if self.route(data):
                     return
@@ -815,7 +833,9 @@ function action(element,fn){
 const ssoPath='/api/auth/sso/', configPath='/api/admin/sso/config'
 const langParam='ui_locales='+document.documentElement.lang
 const ssoStatus=new URLSearchParams(location.search).get('sso')
-if(ssoStatus==='error')showLoginError(t('sso_error'))
+if(ssoStatus==='denied')showLoginError(t('sso_denied'))
+else if(ssoStatus==='login_required')showLoginError(t('sso_login_required'))
+else if(ssoStatus==='error')showLoginError(t('sso_error'))
 if(new URLSearchParams(location.search).get('oauth')==='error')showLoginError(t('oauth_login_failed'))
 if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
   if(!c.sso_broker_enabled)return
@@ -955,7 +975,7 @@ textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--m
 nav{align-self:start;padding:10px;position:sticky;top:12px}nav button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
 article{margin-bottom:14px}
 pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
-pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
+pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}#rolloutOptions{width:100%}#rolloutOptions input[type=number]{width:110px}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
 .login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
 .login-error strong{font-weight:800}
@@ -994,6 +1014,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <header><button id="menu" aria-label="[[menu]]">☰</button><strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button></header>
+<div id="connectError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="connectErrorText"></strong></div>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
 <div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
@@ -1013,7 +1034,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <div id="error" role="alert"></div>
 <div class="layout"><nav id="nav">
 <button class="selected" data-open="general">[[settings]]</button><button data-open="access">[[users_access_rbac]]</button>
-<button data-open="connections">[[connections_secrets]]</button><button data-open="system">[[system]]</button><button data-open="schedules">[[schedules]]</button></nav>
+<button data-open="connections">[[connections_secrets]]</button><button data-open="system">[[system]]</button><button data-open="schedules">[[schedules]]</button><button data-open="waitlist">[[waitlist]]</button></nav>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
@@ -1231,12 +1252,33 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <label>[[channel]] <select id="workerChannel"><option value="stable">[[stable]]</option><option value="beta">[[beta]]</option><option value="pinned">[[pinned]]</option></select></label>
 <label>[[batch_size]] <input id="workerBatch" type="number" min="1" required></label>
 <label><input id="workerRollback" type="checkbox"> [[auto_rollback]]</label>
-<button>[[save_policy]]</button></form><div id="workerVersions"></div></article>
+<details id="rolloutOptions"><summary>[[rollout_settings]]</summary>
+<div class="row"><label><input data-policy="staged_rollout" type="checkbox"> [[rollout_staged]]</label>
+<label>[[rollout_waves]] <input data-policy="rollout_waves" required pattern="\s*\d{1,3}(\s*,\s*\d{1,3})*\s*"></label>
+<label>[[rollout_wave_interval]] <input data-policy="wave_interval_seconds" type="number" min="1" max="2592000" required></label>
+<label>[[rollout_start_jitter]] <input data-policy="start_jitter_seconds" type="number" min="0" max="2592000" required></label>
+<label>[[rollout_max_starts]] <input data-policy="max_update_starts" type="number" min="1" max="10000" placeholder="[[rollout_off]]"></label>
+<label>[[rollout_start_window]] <input data-policy="update_start_window_seconds" type="number" min="1" max="2592000" required></label>
+<label>[[rollout_check_in]] <input data-policy="check_in_interval_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label>
+<label>[[rollout_check_in_jitter]] <input data-policy="check_in_jitter_seconds" type="number" min="0" max="3600" required></label></div>
+<div class="row"><label><input data-policy="circuit_breaker" type="checkbox"> [[breaker]]</label>
+<label>[[breaker_min_samples]] <input data-policy="breaker_min_samples" type="number" min="1" max="100" required></label>
+<label>[[breaker_failure_percent]] <input data-policy="breaker_failure_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_health_percent]] <input data-policy="breaker_health_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_rollback_percent]] <input data-policy="breaker_rollback_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_server_error_percent]] <input data-policy="breaker_server_error_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_server_load_percent]] <input data-policy="breaker_server_load_percent" type="number" min="1" max="100" required></label>
+<label>[[breaker_check_in]] <input data-policy="breaker_check_in_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label></div></details>
+<button>[[save_policy]]</button></form>
+<div class="row"><span id="rolloutState" class="badge" role="status"></span><small id="rolloutInfo"></small>
+<button id="rolloutPause">[[rollout_pause]]</button><button id="rolloutResume">[[rollout_resume]]</button>
+<select id="rolloutWave" aria-label="[[rollout_wave]]"></select><button id="rolloutOverride">[[rollout_open_wave]]</button></div>
+<div id="workerVersions"></div></article>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
 <div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
 <optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
-<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
+<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option><option value="node">[[node]]</option></select></label></div>
 <p>[[for_s3_or_standalone_r2_configure]]</p>
 <div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
 <label>[[region]] <input id="region"></label><label>[[prefix]] <input id="prefix"></label>
@@ -1267,6 +1309,18 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <p class="row"><button class="primary" id="scheduleSave">[[save_changes]]</button>
 <button type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
+<section data-page="waitlist" hidden>
+<article><div class="row"><h2>[[waitlist]]</h2>
+<button class="primary" id="waitlistApproveSelected" disabled>[[waitlist_approve_selected]]</button>
+<span id="waitlistSelected"></span></div>
+<label><input type="checkbox" id="waitlistSelectAll" aria-label="[[waitlist_select_all]]"> [[waitlist_select_all]]</label>
+</article>
+<div id="waitlistList" aria-live="polite"></div>
+<div class="row"><button id="waitlistPrev">[[waitlist_prev]]</button>
+<span id="waitlistPage"></span>
+<button id="waitlistNext">[[waitlist_next]]</button>
+<span id="waitlistTotal"></span></div>
+<p role="status" id="waitlistStatus"></p></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
 <h2 id="connectionTitle">[[add_connection]]</h2>
@@ -1355,6 +1409,10 @@ language.onchange=async()=>{
 }
 const $=id=>document.getElementById(id)
 const project=new URLSearchParams(location.search).get('project')||'default'
+if(new URLSearchParams(location.search).get('oauth')==='connect'){
+  $('connectErrorText').textContent=t('connect_failed')
+  $('connectError').hidden=false
+}
 let page='general', cfg
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 const detailSeparator=document.documentElement.lang==='es'?' · ':' - '
@@ -1665,11 +1723,15 @@ $('updateStart').onclick=async()=>{
 }
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 let editingPolicy=false
+const policyFields=[...document.querySelectorAll('[data-policy]')]
+const policyValue=f=>f.type==='checkbox'?f.checked:f.type==='number'?(f.value?Number(f.value):null):f.value.split(',').map(Number)
+for(const f of policyFields)f.oninvalid=()=>{$('rolloutOptions').open=true}
 $('workerPolicy').oninput=()=>{editingPolicy=true}
 $('workerPolicy').onsubmit=async e=>{
   e.preventDefault()
   await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
-    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked},'PUT')
+    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked,
+    ...Object.fromEntries(policyFields.map(f=>[f.dataset.policy,policyValue(f)]))},'PUT')
   editingPolicy=false
   await refresh()
 }
@@ -1679,12 +1741,42 @@ async function workerAction(path,data={}){
 }
 $('workerCheck').onclick=()=>workerAction('check')
 $('workerRollout').onclick=()=>workerAction('rollout',{scope:'all'})
-function showWorkerUpdates({policy,workers}){
+$('rolloutPause').onclick=()=>workerAction('pause')
+$('rolloutResume').onclick=()=>workerAction('resume')
+$('rolloutOverride').onclick=()=>{
+  const wave=Number($('rolloutWave').value)
+  if(confirm(t('rollout_open_wave_confirm',{wave})))return workerAction('override',{wave})
+}
+function showRollout({policy,rollout:r,breaker:b}){
+  const open=r.channels[policy.channel], tripped=b.enabled&&b.state==='open', waves=policy.rollout_waves, select=$('rolloutWave')
+  $('rolloutState').textContent=t('rollout_state_'+r.state)
+  $('rolloutInfo').textContent=[
+    open&&t('rollout_wave_progress',{wave:open.wave,count:r.wave_count,percent:open.percent}),
+    open?.next_wave_at&&t('rollout_next_wave',{time:new Date(open.next_wave_at*1000).toLocaleString(locale)}),
+    tripped?t('breaker_open',{reason:t('breaker_reason_'+b.reason)}):t(b.enabled?'breaker_closed':'breaker_off'),
+    b.samples&&t('breaker_results',{samples:b.samples,failures:b.failures,health:b.health_failures,rollbacks:b.rollbacks}),
+  ].filter(Boolean).join(' · ')
+  $('rolloutPause').disabled=policy.rollout_paused
+  $('rolloutResume').disabled=!policy.rollout_paused&&b.state!=='open'
+  $('rolloutOverride').disabled=select.disabled=!open
+  if(select.dataset.waves!==String(waves)){
+    select.dataset.waves=waves
+    select.replaceChildren(...waves.map((percent,i)=>new Option(i+1+' ('+percent+'%)',i+1)))
+  }
+}
+function showWorkerUpdates(status){
+  const {policy,workers}=status
+  showRollout(status)
   if(!editingPolicy){
     $('workerMode').value=policy.mode
     $('workerChannel').value=policy.channel
     $('workerBatch').value=policy.max_concurrent_updates
     $('workerRollback').checked=policy.rollback_on_failure
+    for(const f of policyFields){
+      const value=policy[f.dataset.policy]
+      if(f.type==='checkbox')f.checked=value
+      else f.value=Array.isArray(value)?value.join(', '):value??''
+    }
   }
   $('workerVersions').replaceChildren()
   for(const w of workers){
@@ -1693,6 +1785,7 @@ function showWorkerUpdates({policy,workers}){
     add(row,'strong',w.worker_id)
     add(row,'span',w.worker_classes.join(' + ')).className='badge'
     add(row,'span',w.state+(w.deferred?t('deferred'):w.queued?t('queued_label'):'')).className='badge'
+    if(w.wave)add(row,'span',t('rollout_wave')+' '+w.wave).className='badge'
     const names=Object.keys({...w.installed_versions,...w.target_versions})
     add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'-')+' → '+(w.target_versions[k]??'-')).join(' · ')||t('no_inventory'))
     if(w.failure)add(row,'small',w.failure.message)
@@ -1709,7 +1802,7 @@ const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAcco
 function storageVisibility(){
   const type=$('objects').value
   const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
-  const show={endpoint:type!=='local',prefix:type!=='local',
+  const show={endpoint:type!=='local'&&type!=='node',prefix:type!=='local'&&type!=='node',
     bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
     shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
   for(const [k,visible] of Object.entries(show)){
@@ -1751,8 +1844,68 @@ for(const button of document.querySelectorAll('[data-database]'))button.onclick=
   $('database').value=button.dataset.database
   $('storageOptions').scrollIntoView()
 }
+let waitlistPage=1, waitlistPending=[]
+const waitlistSelected=new Set()
+function waitlistNote(email){
+  return t(email==='sent'?'waitlist_email_sent':email==='error'?'waitlist_email_error':'waitlist_email_skipped')
+}
+function syncWaitlistSelection(){
+  $('waitlistSelected').textContent=t('waitlist_selected',{count:waitlistSelected.size})
+  $('waitlistApproveSelected').disabled=!waitlistSelected.size
+  $('waitlistSelectAll').checked=waitlistPending.length>0&&waitlistPending.every(id=>waitlistSelected.has(id))
+}
+async function loadWaitlist(){
+  const data=await api('waitlist?page='+waitlistPage+'&limit=20')
+  const list=$('waitlistList'), when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
+  list.replaceChildren()
+  waitlistPending=data.requests.filter(row=>row.status==='pending').map(row=>row.id)
+  for(const id of [...waitlistSelected])if(!waitlistPending.includes(id))waitlistSelected.delete(id)
+  if(!data.requests.length)add(list,'p',t('waitlist_none'))
+  for(const row of data.requests){
+    const card=add(list,'article',''), head=add(card,'div','')
+    head.className='row'
+    if(row.status==='pending'){
+      const box=add(head,'input')
+      box.type='checkbox'
+      box.checked=waitlistSelected.has(row.id)
+      box.setAttribute('aria-label',row.name)
+      box.onchange=()=>{box.checked?waitlistSelected.add(row.id):waitlistSelected.delete(row.id);syncWaitlistSelection()}
+    }
+    add(head,'strong',row.name)
+    add(card,'p',row.email)
+    add(card,'p',t(row.status==='approved'?'waitlist_approved':'waitlist_pending')+' · '+when.format(new Date(row.created_at)))
+    if(row.status==='pending'){
+      const button=add(card,'button',t('waitlist_approve'))
+      button.onclick=async()=>{
+        const result=await api('waitlist/'+encodeURIComponent(row.id)+'/approve',{})
+        $('waitlistStatus').textContent=waitlistNote(result.email)
+        waitlistSelected.delete(row.id)
+        await loadWaitlist()
+      }
+    }
+  }
+  $('waitlistPage').textContent=t('waitlist_page',{page:data.page,pages:data.total_pages})
+  $('waitlistTotal').textContent=t('waitlist_total',{count:data.total})
+  $('waitlistPrev').disabled=!data.has_prev
+  $('waitlistNext').disabled=!data.has_next
+  syncWaitlistSelection()
+}
+$('waitlistPrev').onclick=()=>{if(waitlistPage>1){waitlistPage--;loadWaitlist()}}
+$('waitlistNext').onclick=()=>{waitlistPage++;loadWaitlist()}
+$('waitlistSelectAll').onchange=()=>{
+  if($('waitlistSelectAll').checked)for(const id of waitlistPending)waitlistSelected.add(id)
+  else for(const id of waitlistPending)waitlistSelected.delete(id)
+  loadWaitlist()
+}
+$('waitlistApproveSelected').onclick=async()=>{
+  const result=await api('waitlist/bulk-approve',{ids:[...waitlistSelected]})
+  $('waitlistStatus').textContent=t('waitlist_bulk_done',{approved:result.approved.length,skipped:result.already_approved.length,failed:result.failed.length})
+  waitlistSelected.clear()
+  await loadWaitlist()
+}
 async function refresh(){
   if(page==='schedules')return loadSchedules()
+  if(page==='waitlist')return loadWaitlist()
   if(page!=='system')return
   showWorkerUpdates(await api('updates/status'))
   if(!$('storageStatus').textContent)storagePanel()

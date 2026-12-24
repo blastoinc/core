@@ -11,7 +11,7 @@ DATABASE_OPTIONS = {
     "d1": {"database": "d1"},
 }
 RECOMMENDED_DATABASE = "hyperdrive_mysql"
-Objects = Literal["local", "r2", "s3", "azure_blob", "gcs"]
+Objects = Literal["local", "r2", "s3", "azure_blob", "gcs", "node"]
 
 
 class StorageConfig(TypedDict, total=False):
@@ -22,6 +22,9 @@ class StorageConfig(TypedDict, total=False):
     region: str
     bucket: str
     prefix: str
+    directory: str
+    allow_http_endpoint: str
+    replication: str
     account: str
     container: str
     project_id: str
@@ -58,6 +61,11 @@ class Capabilities(TypedDict):
     state_sync: bool
     storage_policy: bool
     model_servers: bool
+    model_servers: bool
+    file_servers: bool
+    workers_ai: bool
+    in_app_docs: bool
+    help_assistant: bool
     ai_model_catalog: bool
     model_migration: bool
     speed_modes: bool
@@ -112,10 +120,10 @@ def metadata() -> Metadata:
         trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],
         database_options=list(DATABASE_OPTIONS), recommended_database=RECOMMENDED_DATABASE,
-        object_backends=["local", "r2", "s3", "azure_blob", "gcs"],
+        object_backends=["local", "r2", "s3", "azure_blob", "gcs", "node"],
         component_auto_updates=True, versioned_migrations=True, crash_recovery_rollback=True,
         health_recovery=True, state_sync=True, storage_policy=True,
-        model_servers=True, workers_ai=True, in_app_docs=True, help_assistant=True,
+        model_servers=True, file_servers=True, workers_ai=True, in_app_docs=True, help_assistant=True,
         ai_model_catalog=True, model_migration=True, speed_modes=True, ai_key_overrides=True,
         worker_telemetry=True, capability_routing=True, browser_control=True,
         human_takeover=True, browser_stream=True,

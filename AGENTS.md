@@ -104,6 +104,14 @@ Keep `blasto_node/context_limit.py` and `cloudflare/src/context_limit.ts` in syn
 
 Follow the [Blasto v5 schedules contract](spec/schedules.blasto.blastospec) in both runtimes. Keep deadlines and history atomic with ordinary task submission under the authenticated schedule owner. Preserve component expiry and backups on the shared alarm.
 
+## Worker auto-updates
+
+Keep `blasto_node/worker_updates.py` and `cloudflare/src/worker_updates.ts` behaviorally identical, including the worker ID hash and policy defaults.
+
+- Add policy fields as optional with defaults that keep saved policies working. Reject unknown fields.
+- Pause and the circuit breaker stop new updates and the wave clock. Never block or delay a rollback, and never close the breaker without an operator.
+- Treat the heartbeat `check_in` as a hint. Workers cap it at a third of the lease TTL and ignore it while busy or updating.
+
 ## Core safety
 
 Every Blasto Core deployment routes all requests through [core-safety](spec/core-safety.blasto.json). Both runtimes enforce Ed25519 attestations by default before dispatch. Reject missing keys and unsigned requests, including on fast paths. Accept signed sign-in and SSO fast paths with `screened=false`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`. Never trust client-sent `X-Core-Safety-*` headers. Preserve Core authorization and never override `safety_blocked` with an approval.
@@ -123,6 +131,6 @@ Follow [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and keep
 
 ## Invite-only signup
 
-Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. Both public waitlist paths must forward only signup fields and support credential-free CORS.
+Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. Both public waitlist paths must forward only signup fields and support credential-free CORS. After a successful public join, keep a local owner-only waitlist copy. Owner list, single approve and bulk approve stay authenticated. Approval email uses the existing mail helper and stays non-fatal when delivery is not configured.
 
 Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.

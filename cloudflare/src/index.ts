@@ -57,6 +57,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   BLASTO_UPDATE_ADAPTERS?: string
   BLASTO_ALERT_HOOK?: string
   LEASE_TTL?: string
+  CORE_RELEASES_TOKEN?: string
   CORE_UPDATE_REPO?: string
   FOREMAN_UPDATE_REPO?: string
   CORE_UPDATE_WORKFLOW?: string
@@ -79,6 +80,7 @@ export default {
     const failure = await safetyFailure(request, env)
     if (failure) return failure
     if (["POST", "OPTIONS"].includes(request.method) && ["/api/v1/waitlist", "/api/waitlist"].includes(new URL(request.url).pathname)) {
+      const inbound = request.method === "POST" ? request.clone() : null
       if (request.method === "POST") {
         const url = new URL(request.url), data = await request.clone().json<Record<string, unknown>>().catch(() => null)
         const lang = resolveLanguage(typeof data?.language === "string" ? data.language : null, request.headers.get("Accept-Language"))
@@ -91,7 +93,19 @@ export default {
           return new Response(blocked.body, { status: blocked.status, headers })
         }
       }
-      return waitlist(request, env)
+      const response = await waitlist(request, env)
+      if (request.method === "POST" && response.ok && inbound) {
+        const payload = await response.clone().json<{ data?: { request?: { id?: string } } }>().catch(() => null)
+        const data = await inbound.json<Record<string, unknown>>().catch(() => null)
+        const requestId = payload?.data?.request?.id
+        if (requestId && data) {
+          const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
+          try {
+            await namespace.get(namespace.idFromName("default")).recordWaitlist(data, requestId)
+          } catch { /* Keep the public Admin response even if local review storage fails. */ }
+        }
+      }
+      return response
     }
     if (request.method === "GET" && new URL(request.url).pathname === "/api/capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
