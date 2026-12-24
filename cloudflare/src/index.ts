@@ -10,6 +10,7 @@ import { metadata } from "./contract"
 export { ForemanState }
 
 export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
+  BLASTO_INTAKE_DEV?: string
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
   LICENSE_TENANT_ID?: string

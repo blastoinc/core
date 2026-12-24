@@ -39,6 +39,10 @@ export class AIKeys {
 
   constructor(private env: Data) {}
 
+  intakeIds(user: string) {
+    return providers.map(p => userKey("ai_key:intake:" + p.id, user)).filter(id => this.saved.has(id))
+  }
+
   overrideIds(user: string) {
     return providers.map(p => keyId(p, user)).filter(id => this.saved.has(id))
   }
@@ -70,9 +74,15 @@ export class AIKeys {
       global_configured, user_override }
   }
 
-  proxy(name: string, spec: Data, user: string, accounts: Accounts) {
+  proxy(name: string, spec: Data, user: string, accounts: Accounts, intakeProvider?: string) {
     const target = destination(name, spec, this.env)
     if (!target) return
+    if (intakeProvider) {
+      const key = this.saved.get(userKey("ai_key:intake:" + intakeProvider, user))
+      if (key && target.provider.id === intakeProvider && name === intakeProvider)
+        return { ...target, key, saved: true, connection: false }
+      return
+    }
     const { key, saved, connection } = this.resolve(target.provider, user, accounts)
     if (key) return { ...target, key, saved, connection }
   }
@@ -89,6 +99,7 @@ export class AIKeys {
 
   redactions(user: string, worker: boolean) {
     const values: string[] = worker ? [...this.saved.values()] : []
+    if (!worker) for (const id of this.intakeIds(user)) values.push(this.saved.get(id)!)
     for (const p of providers) {
       values.push(this.binding(p))
       if (!worker) values.push(this.saved.get(keyId(p)) ?? "", this.saved.get(keyId(p, user)) ?? "")

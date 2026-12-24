@@ -47,6 +47,8 @@ class Checkpoint(TypedDict, total=False):
 
 
 class Capabilities(TypedDict):
+    unified_intake: bool
+    dual_scored_queues: bool
     schedules: bool
     schedules_api_version: str
     trust_guardrails: dict
@@ -116,6 +118,7 @@ def database_choice(config):
 
 def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        unified_intake=True, dual_scored_queues=True,
         schedules=True, schedules_api_version="v1",
         trust_guardrails=TRUST,
         db_backends=["durable_object", "d1", "hyperdrive"],

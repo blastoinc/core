@@ -1,0 +1,686 @@
+// The WASI host passes scalar JSON pointer entries, preserving actual JSON types.
+// Arrays carry their lengths. No client data selects the tenant or task project.
+export interface Field { key: string; text: string; kind: string; }
+export interface Limit { name: string; initial: i64; low: i64; high: i64; }
+export interface Choice { name: string; values: string[]; }
+export interface Module { name: string; paths: string[]; }
+export interface Policy { pii: string; sensitive: string; limits: Limit[]; choices: Choice[]; bugs: string[]; features: string[]; modules: Module[]; }
+export interface FileInfo { name: string; type: string; size: i64; head: string; key: string; }
+export interface Input {
+    method: string; path: string; role: string; dev: boolean; bearer: boolean;
+    policy: Policy; saved: Field[]; fields: Field[]; files: FileInfo[];
+    providers: string[]; synthetic: string;
+}
+
+export function object(m: Map<string,string>): string {
+    let out: string[] = [];
+    for (const [key,value] of m) { out.push(JSON.stringify(key) + ":" + value); }
+    return "{" + out.join(",") + "}";
+}
+
+export function fields(entries: Field[]): Map<string,string> {
+    const m = new Map<string,string>();
+    for (const f of entries) {
+        m.set(f.key,f.text);
+        m.set(":" + f.key,f.kind);
+    }
+    return m;
+}
+
+export function val(m: Map<string,string>, k: string): string { return m.get(k) ?? ""; }
+export function numberOf(s: string): i64 {
+    if (s === "" || s.length > 18) { return 0; }
+    for (let i = 0; i < s.length; i++) {
+        if (!"0123456789".includes(s.charAt(i))) { return 0; }
+    }
+    return i64(s);
+}
+
+export function limitText(s: string, size: i64): string {
+    if (s.bytes() <= size) { return s; }
+    const raw = Bytes.fromString(s);
+    for (let n = 0; n < 4; n++) {
+        if (const result = Bytes.toString(raw.slice(0,u32(Math.max(0,size - i64(n)))))) { return result; } else { }
+    }
+    return "";
+}
+
+export function arraySize(m: Map<string,string>, name: string): u32 {
+    if (val(m,":" + name) !== "array") { return 0; }
+    return u32(numberOf(val(m,name)));
+}
+
+export function first(m: Map<string,string>, prefix: string, names: string): string {
+    for (const name of names.split(" ")) {
+        const key = prefix + "/" + name;
+        const kind = val(m,":" + key);
+        if (kind === "array") {
+            let lines: string[] = [];
+            for (let i = 0; i < arraySize(m,key); i++) {
+                lines.push(val(m,key + "/" + i.toString()));
+            }
+            return lines.join("\n");
+        }
+        if (kind === "string" || kind === "number" || (kind === "boolean" && name === "boolValue")) {
+            const s = val(m,key).trim();
+            if (s !== "") { return s; }
+        }
+    }
+    return "";
+}
+
+export function knownModule(modules: Module[], path: string, name: string): string {
+    for (const mod of modules) {
+        if (path === "" && (name === mod.name || name === "core." + mod.name + ".v1")) { return mod.name; }
+        if (path !== "") {
+            for (const pattern of mod.paths) {
+                if (pattern === path) { return mod.name; }
+                if (pattern.includes("{")) {
+                    const parts = pattern.split("/");
+                    const actual = path.split("/");
+                    let ok = parts.length === actual.length;
+                    if (ok) {
+                        for (let i = 0; i < parts.length; i++) {
+                            if (parts[i] !== actual[i] && (!parts[i].startsWith("{") || actual[i] === "")) { ok = false; }
+                        }
+                    }
+                    if (ok) { return mod.name; }
+                }
+            }
+        }
+    }
+    return "";
+}
+
+export function intakeRoute(method: string, path: string): string {
+    const parts = path.split("/");
+    if (parts.length < 4 || parts[1] !== "api" || parts[2] !== "intake") { return ""; }
+    const area = parts[3];
+    if (parts.length === 4) {
+        if (area === "settings" && (method === "GET" || method === "PUT")) { return "settings"; }
+        if (method === "POST" && area === "simulate-error") { return "simulate"; }
+        if (method === "POST" && area === "telemetry") { return "ingest"; }
+    }
+    if (area === "bugs" || area === "feature-requests") {
+        if (parts.length === 4 && method === "POST") { return "ingest"; }
+        if (parts.length === 4 && method === "GET") { return "list"; }
+        if (parts.length === 5 && method === "PATCH") { return "patch"; }
+        if (parts.length === 6 && method === "POST" && parts[5] === "build-pr") { return "build"; }
+    }
+    return "missing";
+}
+
+export function intakePermission(request: string): string {
+    const parts = request.split(" ");
+    const action = intakeRoute(parts[0],parts[1]);
+    if (action === "settings") { return "/api/config"; }
+    if (action === "") { return ""; }
+    return "/api/tasks/submit";
+}
+
+export function failure(status: i64, code: string): string {
+    return "{\"status\":" + status.toString() + ",\"code\":" + JSON.stringify(code) + "}";
+}
+
+export function settings(d: Input, update: boolean): string {
+    const saved = fields(d.saved);
+    const body = fields(d.fields);
+    const values = new Map<string,string>();
+    for (const rule of d.policy.limits) {
+        const k = "/" + rule.name;
+        let n = rule.initial;
+        if (saved.has(k)) { n = numberOf(val(saved,k)); }
+        if (update && body.has(k)) {
+            n = numberOf(val(body,k));
+            if (val(body,":" + k) !== "number" || n.toString() !== val(body,k) || n < rule.low || n > rule.high) { return ""; }
+        }
+        values.set(rule.name,n.toString());
+    }
+    for (const choice of d.policy.choices) {
+        const k = "/" + choice.name;
+        let selected = saved.get(k) ?? choice.values[0];
+        if (update && body.has(k)) {
+            selected = val(body,k);
+            if (!choice.values.includes(selected)) { return ""; }
+        }
+        values.set(choice.name,JSON.stringify(selected));
+    }
+    let mode = saved.get("/pr_builder/mode") ?? "core_managed";
+    let provider = val(saved,"/pr_builder/provider");
+    let model = val(saved,"/pr_builder/model");
+    if (update) {
+        for (const f of d.fields) {
+            if (!values.has(f.key.stripPrefix("/")) && !"/pr_builder /pr_builder/mode /pr_builder/provider /pr_builder/model /pr_builder/api_key".split(" ").includes(f.key)) { return ""; }
+        }
+        if (body.has("/pr_builder")) {
+            if (val(body,":/pr_builder") !== "object") { return ""; }
+            const old = provider;
+            mode = body.get("/pr_builder/mode") ?? mode;
+            provider = body.get("/pr_builder/provider") ?? provider;
+            model = body.get("/pr_builder/model") ?? model;
+            const supplied = body.has("/pr_builder/api_key");
+            if (mode === "byok") {
+                if (!d.providers.includes(provider) || model.trim() === "" || (!supplied && (old !== provider || val(saved,"/pr_builder/mode") !== "byok"))) { return ""; }
+            } else if (mode !== "core_managed" || supplied) { return ""; }
+            if ((body.has("/pr_builder/provider") && val(body,":/pr_builder/provider") !== "string") ||
+                (body.has("/pr_builder/model") && val(body,":/pr_builder/model") !== "string")) { return ""; }
+            if (model.length > 160 || provider.length > 80 || model.includes("[REDACTED]") || provider.includes("[REDACTED]")) { return ""; }
+        }
+    }
+    values.set("pr_builder","{\"mode\":" + JSON.stringify(mode) + ",\"provider\":" + JSON.stringify(provider) + ",\"model\":" + JSON.stringify(model) + ",\"configured\":" + (mode === "byok").toString() + "}");
+    return object(values);
+}
+
+export interface Source { resource: string; prefix: string; otlp: boolean; }
+export interface Event {
+    fingerprint: string; user: string; session: string; route: string; detail: string;
+    weight: i64; missing: string[]; spec_module: string; conflict: boolean;
+}
+
+export interface Sources { items: Source[]; }
+export function sources(m: Map<string,string>, telemetry: boolean): Sources {
+    let all: Source[] = [];
+    if (telemetry && (m.has("/resourceLogs") || m.has("/resourceSpans"))) {
+        for (const group of ["Logs","Spans"]) {
+            const base = "/resource" + group;
+            for (let i = 0; i < arraySize(m,base); i++) {
+                const res = base + "/" + i.toString();
+                const scopes = res + "/scope" + group;
+                for (let j = 0; j < arraySize(m,scopes); j++) {
+                    const records = scopes + "/" + j.toString() + (group === "Logs" ? "/logRecords" : "/spans");
+                    for (let k = 0; k < arraySize(m,records); k++) {
+                        const item: Source = { resource:res + "/resource", prefix:records + "/" + k.toString(), otlp:true };
+                        all.push(item);
+                    }
+                }
+            }
+        }
+    } else if (telemetry && m.has("/events")) {
+        for (let i = 0; i < arraySize(m,"/events"); i++) {
+            const item: Source = { resource:"", prefix:"/events/" + i.toString(), otlp:false };
+            all.push(item);
+        }
+    } else {
+        const item: Source = { resource:"", prefix:"", otlp:false };
+        all.push(item);
+    }
+    const result: Sources = { items:all };
+    return result;
+}
+
+export function logs(m: Map<string,string>, prefix: string, cfg: Map<string,string>): string {
+    const text = first(m,prefix,"logs log");
+    return limitText(text.split("\n").slice(0,u32(num(cfg,"max_log_lines"))).join("\n"),num(cfg,"max_stack_bytes"));
+}
+
+export function event(d: Input, m: Map<string,string>, src: Source, cfg: Map<string,string>, files: string[]): Event {
+    const p = src.prefix;
+    const feature = d.path.endsWith("/feature-requests");
+    const telemetry = d.path.endsWith("/telemetry");
+    let attrs = new Map<string,string>();
+    let places: string[] = [src.resource,p];
+    let exception = false;
+    if (src.otlp) {
+        for (let i = 0; i < arraySize(m,p + "/events"); i++) {
+            const ep = p + "/events/" + i.toString();
+            if (val(m,ep + "/name") === "exception") {
+                places.push(ep);
+                exception = true;
+            }
+        }
+        for (const place of places) {
+            const a = place + "/attributes";
+            for (let j = 0; j < arraySize(m,a); j++) {
+                const ap = a + "/" + j.toString();
+                attrs.set(val(m,ap + "/key"),first(m,ap + "/value","stringValue intValue doubleValue boolValue"));
+            }
+        }
+    } else {
+        const start = p + "/attributes/";
+        for (const f of d.fields) {
+            const key = f.key.stripPrefix(start);
+            if (!d.path.endsWith("/simulate-error") && f.key.startsWith(start) && !key.includes("/") &&
+                (f.kind === "string" || f.kind === "number" || f.kind === "boolean")) { attrs.set(key,f.text); }
+        }
+    }
+    let title = first(m,p,"title message error/message error body/stringValue body name");
+    let description = first(m,p,"description problem_statement problem");
+    let trace = first(m,p,"stack_trace stackTrace stack exception/stacktrace");
+    let klass = first(m,p,"exception_class exception_type error_type exception/type");
+    let path = first(m,p,"route path url");
+    let service = first(m,p,"service service_name app");
+    let status = numberOf(first(m,p,"status_code http_status http_status_code status"));
+    let user = first(m,p,"user_id userId");
+    let session = first(m,p,"session_id sessionId");
+    let duration = numberOf(first(m,p,"duration_ms latency_ms request_ms").split(".")[0]);
+    const cpu = numberOf(first(m,p,"cpu_time_ms cpu_ms").split(".")[0]);
+    if (src.otlp) {
+        const start = val(m,p + "/startTimeUnixNano");
+        const end = val(m,p + "/endTimeUnixNano");
+        if (start.length > 6 && end.length > 6) {
+            duration = Math.max(0,numberOf(end.slice(0,end.chars()-6)) - numberOf(start.slice(0,start.chars()-6)));
+        }
+    }
+    if (path === "") { path = attrs.get("http.route") ?? val(attrs,"url.path"); }
+    if (service === "") { service = val(attrs,"service.name"); }
+    if (klass === "") { klass = val(attrs,"exception.type"); }
+    if (trace === "") { trace = val(attrs,"exception.stacktrace"); }
+    if (title === "") { title = val(attrs,"exception.message"); }
+    if (status === 0) { status = numberOf(attrs.get("http.response.status_code") ?? val(attrs,"http.status_code")); }
+    if (user === "") { user = attrs.get("user.id") ?? val(attrs,"enduser.id"); }
+    if (session === "") { session = val(attrs,"session.id"); }
+    const level = first(m,p,"severity_hint severity level severityText").toLowerCase();
+    const err = first(m,p,"status/code");
+    const error = exception || klass !== "" || trace !== "" || status >= 400 || err === "2" || err === "STATUS_CODE_ERROR" ||
+        numberOf(val(m,p + "/severityNumber")) >= 17 || ["error","fatal","critical","high"].includes(level) ||
+        m.has(p + "/error") || duration >= num(cfg,"slow_request_ms") || cpu >= num(cfg,"cpu_time_ms");
+    let skip = telemetry && !error && (src.otlp || level !== "" || duration > 0 || cpu > 0 || status > 0);
+    if (d.path.endsWith("/simulate-error")) {
+        title = d.synthetic;
+        status = 500;
+        klass = "BlastoSimulation";
+        path = "/api/intake/simulate-error";
+    }
+    path = limitText(path.split("?")[0],256);
+    service = limitText(service,128);
+    klass = limitText(klass,128);
+    description = limitText(description,4096);
+    if (title === "") { title = description; }
+    if (title === "" && telemetry && error) { title = klass + " HTTP " + status.toString() + " " + path; }
+    title = limitText(title,512);
+    const repo = limitText(first(m,p,"repo repository"),160);
+    const moduleName = limitText(first(m,p,"module spec_module target_module workflow"),128);
+    const routeModule = knownModule(d.policy.modules,path,"");
+    const explicit = knownModule(d.policy.modules,"",moduleName);
+    const matched = routeModule === "" ? explicit : routeModule;
+    const conflict = moduleName !== "" && routeModule !== "" && explicit !== routeModule;
+    const repro = limitText(first(m,p,"repro_steps steps_to_reproduce reproduction_steps"),2048);
+    const expected = limitText(first(m,p,"expected_behavior expected"),2048);
+    const criteria = limitText(first(m,p,"acceptance_criteria criteria"),2048);
+    const detail = new Map<string,string>();
+    detail.set("title",JSON.stringify(title));
+    detail.set("description",JSON.stringify(description));
+    detail.set("service",JSON.stringify(service));
+    detail.set("app",JSON.stringify(limitText(first(m,p,"app"),128)));
+    detail.set("repo",JSON.stringify(repo));
+    detail.set("module",JSON.stringify(moduleName));
+    detail.set("attachments","[" + files.join(",") + "]");
+    let missing: string[] = [];
+    let weight: i64 = 0;
+    let identity = klass !== "" ? klass : title;
+    if (feature) {
+        identity = description;
+        if (description === "") { missing.push("problem"); }
+        if (expected === "") { missing.push("expected"); }
+        if (moduleName === "" && path === "") { missing.push("target"); }
+        if (criteria === "") { missing.push("criteria"); }
+        weight = (4 - i64(missing.length))*18 + (description.chars() >= 40 ? 8 : 0) + (files.length > 0 ? 5 : 0);
+        detail.set("expected_behavior",JSON.stringify(expected));
+        detail.set("acceptance_criteria",JSON.stringify(criteria));
+    } else {
+        const critical = ["/auth","/billing","/payments","/api/tasks","/oauth","/sso"].some(r => path.startsWith(r));
+        const fatal = ["oom","outofmemory","timeout","unhandled","crash"].some(r => (klass + " " + title).toLowerCase().includes(r));
+        weight = (status >= 500 ? 25 : (status >= 400 ? 12 : 5)) + (fatal ? 22 : (klass !== "" ? 12 : 0));
+        weight += (critical ? 15 : 0) + (trace !== "" ? 8 : 0) + (repro !== "" ? 7 : 0);
+        weight += (["high","critical","fatal"].includes(level) ? 8 : 0) + (duration >= num(cfg,"slow_request_ms") || cpu >= num(cfg,"cpu_time_ms") ? 8 : 0);
+        detail.set("stack_trace",JSON.stringify(limitText(trace,num(cfg,"max_stack_bytes"))));
+        detail.set("logs",JSON.stringify(logs(m,p,cfg)));
+        detail.set("exception_class",JSON.stringify(klass));
+        detail.set("status_code",status.toString());
+        detail.set("severity_hint",JSON.stringify(limitText(level,32)));
+        detail.set("repro_steps",JSON.stringify(repro));
+        detail.set("environment",JSON.stringify(limitText(first(m,p,"environment env environment/name"),256)));
+        detail.set("duration_ms",duration.toString());
+        detail.set("cpu_time_ms",cpu.toString());
+        const kept = new Map<string,string>();
+        for (const [key,value] of attrs) {
+            if (kept.size < 24 && !["user.id","session.id","enduser.id","exception.stacktrace"].includes(key)) {
+                kept.set(limitText(key,80),JSON.stringify(limitText(value,256)));
+            }
+        }
+        detail.set("attributes",object(kept));
+    }
+    const scope = klass === "" ? path : "";
+    const signature = [feature ? "feature" : "bug",service,repo,scope,status.toString(),identity].map(v => v.trim().toLowerCase());
+    const fp = skip ? "skip" : (identity === "" ? "" : JSON.stringify(signature));
+    const result: Event = { fingerprint:fp,user:user,session:session,route:path,detail:object(detail),weight:weight,missing:missing,spec_module:matched,conflict:conflict };
+    return result;
+}
+
+export function num(m: Map<string,string>, name: string): i64 { return numberOf(val(m,"/" + name)); }
+
+export function decodeIntake(value: string): string {
+    const d: Input = JSON.parse(value);
+    const action = intakeRoute(d.method,d.path);
+    if (action === "missing") { return failure(404,"not_found"); }
+    if (action === "simulate" && (!d.dev || !d.bearer || (d.role !== "admin" && d.role !== "owner"))) { return failure(403,"forbidden"); }
+    const config = settings(d,action === "settings" && d.method === "PUT");
+    if (config === "") { return failure(400,"invalid_request"); }
+    if (action === "ingest" && d.path.endsWith("/telemetry")) {
+        const data = fields(d.fields);
+        for (const name of ["/resourceLogs","/resourceSpans","/events"]) {
+            if (data.has(name) && val(data,":" + name) !== "array") { return failure(400,"invalid_request"); }
+        }
+    }
+    if (action === "settings" && d.files.length !== 0) { return failure(400,"invalid_request"); }
+    if (action === "settings") { return "{\"settings\":" + config + "}"; }
+    let cfg = fields(d.saved);
+    for (const limit of d.policy.limits) {
+        const key = "/" + limit.name;
+        if (!cfg.has(key)) { cfg.set(key,limit.initial.toString()); }
+    }
+    let m = fields(d.fields);
+    if (action === "simulate") { m = new Map<string,string>(); }
+    const feature = d.path.startsWith("/api/intake/feature-requests");
+    let files: string[] = [];
+    if (d.files.length > 5) { return failure(413,"attachment_limit"); }
+    for (const file of d.files) {
+        if (action !== "ingest" || file.size > 5242880) { return failure(413,"attachment_limit"); }
+        const sig = file.head;
+        const good = file.key !== "" && (file.type === "image/png" && sig.startsWith("89504e470d0a1a0a") ||
+            file.type === "image/jpeg" && sig.startsWith("ffd8ff") ||
+            file.type === "image/webp" && sig.startsWith("52494646") && sig.endsWith("57454250") ||
+            file.type === "application/pdf" && sig.startsWith("255044462d"));
+        if (file.size < 0 || (feature ? !good : (file.key !== "" || !d.path.endsWith("/bugs")))) { return failure(400,"invalid_attachment"); }
+        files.push("{\"name\":" + JSON.stringify(limitText(file.name,160)) + ",\"content_type\":" + JSON.stringify(limitText(file.type,64)) + ",\"size\":" + file.size.toString() + ",\"key\":" + JSON.stringify(file.key) + "}");
+    }
+    let events: Event[] = [];
+    if (action === "ingest" || action === "simulate") {
+        const records = sources(m,d.path.endsWith("/telemetry"));
+        if (records.items.length > 50) { return failure(413,"batch_limit"); }
+        for (const record of records.items) {
+            const e = event(d,m,record,cfg,files);
+            if (e.fingerprint === "") { return failure(400,"invalid_request"); }
+            if (e.fingerprint !== "skip") { events.push(e); }
+        }
+    }
+    return "{\"settings\":" + config + ",\"events\":" + JSON.stringify(events) + "}";
+}
+
+// Only redacted fields and digests cross into durable state. Internal rolling
+// samples and cardinality sets never enter the public queue projection.
+export interface Stats {
+    count: i64; first_seen: i64; last_seen: i64; times: i64[];
+    users: string[]; sessions: string[]; routes: string[];
+}
+export interface Row {
+    feature: boolean; event: Event; stats: Stats; state: string; score: i64;
+    notes: string; assignment: string; spec_module: string; decision: string;
+    task_id: string; last_task: i64; triage_task_id: string;
+}
+export interface Store { rows: Row[]; tasks: i64[]; triage: i64[]; hits: i64[]; }
+export interface Job { id: string; status: string; merge: string; pr: boolean; }
+export interface Copy { missing: string; problem: string; expected: string; target: string; criteria: string; build: string; triage: string; }
+export interface RequestData {
+    method: string; path: string; current: string; now: i64; policy: Policy; cfg: Field[];
+    fields: Field[]; events: Event[]; store: Store; jobs: Job[]; copy: Copy; nonce: string;
+}
+
+export function score(e: Event, stats: Stats, feature: boolean, moduleName: string): i64 {
+    let total = e.weight;
+    if (feature) {
+        total += Math.min(10,stats.count - 1);
+        if (moduleName !== "") { total += 15; }
+        if (e.conflict && moduleName === e.spec_module) { total = Math.max(0,total - 20); }
+    } else {
+        const radius = i64(stats.users.length + stats.sessions.length + stats.routes.length);
+        total += Math.min(15,stats.count * 3) + Math.min(15,radius * 2);
+        if (moduleName !== "") { total += 8; }
+    }
+    return Math.min(100,total);
+}
+
+export function view(r: Row, current: string, copy: Copy): string {
+    const e = r.event;
+    const s = r.stats;
+    let names: string[] = [];
+    for (const field of e.missing) {
+        if (field === "problem") { names.push(copy.problem); }
+        if (field === "expected") { names.push(copy.expected); }
+        if (field === "target" && r.spec_module === "") { names.push(copy.target); }
+        if (field === "criteria") { names.push(copy.criteria); }
+    }
+    const extra = new Map<string,string>();
+    extra.set("id",JSON.stringify(e.fingerprint));
+    extra.set("fingerprint",JSON.stringify(e.fingerprint));
+    extra.set("owner_user_id",JSON.stringify(current));
+    extra.set("route",JSON.stringify(e.route));
+    extra.set("first_seen",s.first_seen.toString());
+    extra.set("last_seen",s.last_seen.toString());
+    extra.set("occurrences",s.count.toString());
+    extra.set("distinct_users",s.users.length.toString());
+    extra.set("distinct_sessions",s.sessions.length.toString());
+    extra.set("distinct_routes",s.routes.length.toString());
+    extra.set("state",JSON.stringify(r.state));
+    extra.set("score",r.score.toString());
+    extra.set("notes",JSON.stringify(r.notes));
+    extra.set("assignment",JSON.stringify(r.assignment));
+    extra.set("spec_module",JSON.stringify(r.spec_module));
+    extra.set("guardrail_decision",JSON.stringify(r.decision));
+    extra.set("task_id",JSON.stringify(r.task_id));
+    extra.set("triage_task_id",JSON.stringify(r.triage_task_id));
+    if (r.feature) {
+        extra.set("demand_count",s.count.toString());
+        extra.set("spec_conflict",(e.conflict && r.spec_module === e.spec_module).toString());
+        extra.set("whats_missing",JSON.stringify(names.length === 0 ? "" : copy.missing + " · " + names.join(", ")));
+    } else { extra.set("severity",r.score.toString()); }
+    return e.detail.stripSuffix("}") + "," + object(extra).stripPrefix("{");
+}
+
+export function liveState(row: Row, jobs: Job[]): string {
+    if (row.task_id !== "") {
+        for (const job of jobs) {
+            if (job.id === row.task_id) {
+                if (job.merge === "merged") { return "merged"; }
+                if (job.pr && job.merge !== "closed") { return "pr_opened"; }
+                if (["waiting","running","needs_human"].includes(job.status)) { return "building"; }
+                if ((row.state === "building" || row.state === "pr_opened") &&
+                    (job.merge === "closed" || ["blocked","stopped","completed","review"].includes(job.status))) {
+                    return row.feature ? "ready" : "confirmed";
+                }
+            }
+        }
+    }
+    return row.state;
+}
+
+export function projected(r: Row, state: string): Row {
+    const out: Row = { feature:r.feature,event:r.event,stats:r.stats,state:state,score:r.score,notes:r.notes,
+        assignment:r.assignment,spec_module:r.spec_module,decision:r.decision,task_id:r.task_id,last_task:r.last_task,triage_task_id:r.triage_task_id };
+    return out;
+}
+
+export function listing(d: RequestData, feature: boolean): string {
+    const q = fields(d.fields);
+    const sort = val(q,"/sort");
+    const minScore = numberOf(first(q,"","min_score min_severity"));
+    const demand = num(q,"demand_count");
+    const exact = first(q,"","severity score");
+    let rows: Row[] = [];
+    for (const item of d.store.rows) {
+        const state = liveState(item,d.jobs);
+        if (item.feature === feature && item.score >= minScore && item.stats.count >= demand &&
+            (exact === "" || exact === item.score.toString()) && (!q.has("/state") || val(q,"/state") === state) &&
+            (!q.has("/fingerprint") || val(q,"/fingerprint") === item.event.fingerprint)) {
+            rows.push(projected(item,state));
+        }
+    }
+    if (sort === "state") { rows = rows.sortBy(r => r.state); }
+    else if (sort === "fingerprint") { rows = rows.sortBy(r => r.event.fingerprint); }
+    else if (sort === "demand_count") { rows = rows.sortBy(r => r.stats.count); }
+    else { rows = rows.sortBy(r => r.score); }
+    if (val(q,"/order") !== "asc") { rows = rows.reverse(); }
+    let result: string[] = [];
+    for (const row of rows) { result.push(view(row,d.current,d.copy)); }
+    return "{\"response\":{\"items\":[" + result.join(",") + "]}}";
+}
+
+export function sample(old: Stats, e: Event, now: i64, cutoff: i64): Stats {
+    let times = old.times.filter(t => t > cutoff);
+    times.push(now);
+    let users = old.users;
+    let sessions = old.sessions;
+    let routes = old.routes;
+    if (e.user !== "" && users.length < 128 && !users.includes(e.user)) { users.push(e.user); }
+    if (e.session !== "" && sessions.length < 128 && !sessions.includes(e.session)) { sessions.push(e.session); }
+    if (e.route !== "" && routes.length < 128 && !routes.includes(e.route)) { routes.push(e.route); }
+    const out: Stats = { count:old.count+1,first_seen:old.first_seen,last_seen:now,times:times.reverse().slice(0,1000).reverse(),
+        users:users,sessions:sessions,routes:routes };
+    return out;
+}
+
+export function initial(e: Event, feature: boolean, now: i64): Row {
+    const stats: Stats = { count:0,first_seen:now,last_seen:now,times:[],users:[],sessions:[],routes:[] };
+    const r: Row = { feature:feature,event:e,stats:stats,state:"new",score:0,notes:"",assignment:"",spec_module:e.spec_module,
+        decision:"",task_id:"",last_task:0,triage_task_id:"" };
+    return r;
+}
+
+export function decision(cfg: Map<string,string>, row: Row, now: i64, requested: boolean, triage: boolean,
+    count: i64, storm: boolean, hour: i64, day: i64, open: i64, pending: i64, used: i64): string {
+    const mode = val(cfg,"/mode");
+    if (storm) { return "storm_threshold"; }
+    if (mode === "off") { return mode; }
+    if (triage) {
+        if (val(cfg,"/ai_triage") !== "shortlist_only" || val(cfg,"/scoring_mode") !== "shortlist_ai" || row.score < 60) { return "not_shortlisted"; }
+        if (used >= num(cfg,"ai_triage_daily_cap")) { return "ai_triage_daily_cap"; }
+    } else {
+        if (mode !== "pr_only") { return mode; }
+        if (row.feature && (!requested || (row.state !== "approved_for_pr" && row.state !== "ready"))) { return "approval_required"; }
+        if (!row.feature && count < num(cfg,"min_occurrences")) { return "min_occurrences"; }
+        if (!row.feature && !["confirmed","triaged","approved_for_pr"].includes(row.state)) { return "state"; }
+        if (open >= num(cfg,"max_open_autofix_prs")) { return "max_open_autofix_prs"; }
+    }
+    if (hour >= num(cfg,"max_tasks_per_hour")) { return "max_tasks_per_hour"; }
+    if (day >= num(cfg,"max_tasks_per_day")) { return "max_tasks_per_day"; }
+    if (pending >= num(cfg,"max_pending_queue_depth")) { return "max_pending_queue_depth"; }
+    if (row.last_task > 0 && row.last_task + num(cfg,"fingerprint_cooldown_hours")*3600000 > now) { return "fingerprint_cooldown_hours"; }
+    return "submitted";
+}
+
+export function taskBody(cfg: Map<string,string>, id: string, r: Row, copy: Copy, triage: boolean): string {
+    const task = new Map<string,string>();
+    task.set("id",JSON.stringify(id));
+    task.set("kind",triage ? "\"research\"" : "\"code\"");
+    const prompt = (triage ? copy.triage : copy.build) + "\n" + r.event.detail + "\n" + JSON.stringify(r.event.route);
+    task.set("prompt",JSON.stringify(prompt));
+    const provider = val(cfg,"/pr_builder/provider");
+    const model = val(cfg,"/pr_builder/model");
+    if (provider !== "") { task.set("provider",JSON.stringify(provider)); }
+    if (model !== "") { task.set("model",JSON.stringify(model)); }
+    const meta = new Map<string,string>();
+    meta.set("intake_id",JSON.stringify(r.event.fingerprint));
+    meta.set("pr_only",(!triage).toString());
+    meta.set("auto_merge","false");
+    meta.set("auto_deploy","false");
+    if (val(cfg,"/pr_builder/mode") === "byok") { meta.set("intake_provider",JSON.stringify(provider)); }
+    return "{\"body\":" + object(task) + ",\"meta\":" + object(meta) + "}";
+}
+
+export function applyIntake(value: string): string {
+    const d: RequestData = JSON.parse(value);
+    const feature = d.path.startsWith("/api/intake/feature-requests");
+    const action = intakeRoute(d.method,d.path);
+    if (action === "list") { return listing(d,feature); }
+    const cfg = fields(d.cfg);
+    const body = fields(d.fields);
+    const now = d.now;
+    const cutoff = now - num(cfg,"window_minutes")*60000;
+    let times = d.store.tasks.filter(x => x > now - 86400000);
+    let triages = d.store.triage.filter(x => x > now - 86400000);
+    let hits = d.store.hits.filter(x => x > cutoff);
+    let rows: Row[] = [];
+    let open: i64 = 0;
+    let depth: i64 = 0;
+    let pending: i64 = 0;
+    let events = d.events;
+    const edit = action === "build" || action === "patch";
+    const target = d.path.split("/")[4] ?? "";
+    for (const r of d.store.rows) {
+        const state = liveState(r,d.jobs);
+        if (state === "building" || state === "pr_opened") { open++; }
+        if (!["closed","resolved","merged","rejected"].includes(state)) { depth++; }
+        if (edit && r.feature === feature && r.event.fingerprint === target) { events.push(r.event); }
+        rows.push(projected(r,state));
+    }
+    if (edit && events.length !== 1) { return failure(404,"not_found"); }
+    for (const job of d.jobs) { if (job.status === "waiting") { pending++; } }
+    let output: string[] = [];
+    let tasks: string[] = [];
+    let status: i64 = 200;
+    let code = "";
+    const triage = action === "patch" && val(body,":/ai_triage") === "boolean" && val(body,"/ai_triage") === "true";
+    for (const incoming of events) {
+        const id = incoming.fingerprint;
+        let prior = initial(incoming,feature,now);
+        for (const r of rows) { if (r.event.fingerprint === id) { prior = r; } }
+        let stats = prior.stats;
+        let e = prior.event;
+        let moduleName = prior.spec_module;
+        let notes = prior.notes;
+        let assignment = prior.assignment;
+        let state = prior.state;
+        let task = prior.task_id;
+        let triageId = prior.triage_task_id;
+        let last = prior.last_task;
+        const cap = num(cfg,"max_pending_queue_depth");
+        if (!edit) {
+            hits.push(now);
+            if (stats.count === 0) {
+                if (depth >= cap || rows.length >= 500) { return failure(429,"max_pending_queue_depth"); }
+                depth++;
+            } else if (incoming.weight > e.weight) {
+                e = incoming;
+                moduleName = e.spec_module;
+            }
+            stats = sample(stats,incoming,now,cutoff);
+            if (feature && ["new","scored","needs_info"].includes(state)) {
+                state = e.missing.length === 0 && !e.conflict ? "ready" : "needs_info";
+            }
+            if (!feature && state === "new" && i64(stats.times.length) >= num(cfg,"min_occurrences")) { state = "confirmed"; }
+        }
+        if (action === "patch") {
+            if (body.has("/state")) {
+                const next = val(body,"/state");
+                if (!(feature ? d.policy.features.includes(next) : d.policy.bugs.includes(next))) { return failure(400,"invalid_request"); }
+                if (task !== "" && (state === "building" || state === "pr_opened") && state !== next &&
+                    (state === "building" && next !== "pr_opened" || !["pr_opened","merged","closed","rejected"].includes(next))) { return failure(409,"state"); }
+                state = next;
+            }
+            if (body.has("/spec_module")) {
+                moduleName = knownModule(d.policy.modules,"",val(body,"/spec_module"));
+                if (moduleName === "") { return failure(400,"invalid_request"); }
+            }
+            if (body.has("/notes") || body.has("/triage_notes")) { notes = limitText(first(body,"","notes triage_notes"),2048); }
+            if (body.has("/assignment") || body.has("/assignee")) { assignment = limitText(first(body,"","assignment assignee"),128); }
+        }
+        const points = score(e,stats,feature,moduleName);
+        const item: Row = { feature:feature,event:e,stats:stats,state:state,score:points,notes:notes,assignment:assignment,
+            spec_module:moduleName,decision:prior.decision,task_id:task,last_task:last,triage_task_id:triageId };
+        let reason = prior.decision;
+        if (action !== "patch" || triage) {
+            const recent = stats.times.filter(x => x > cutoff);
+            const hourly = times.filter(x => x > now - 3600000);
+            reason = decision(cfg,item,now,edit,triage,i64(recent.length),i64(hits.length) > num(cfg,"storm_threshold"),
+                i64(hourly.length),i64(times.length),open,pending,i64(triages.length));
+            if (reason === "submitted") {
+                const taskId = "intake-" + d.nonce + "-" + tasks.length.toString();
+                tasks.push(taskBody(cfg,taskId,item,d.copy,triage));
+                if (triage) { triages.push(now); triageId = taskId; }
+                else { task = taskId; state = "building"; open++; }
+                pending++;
+                times.push(now);
+                last = now;
+            } else if (edit) { status = 409; code = reason; }
+        }
+        const updated: Row = { feature:feature,event:e,stats:stats,state:state,score:points,notes:notes,assignment:assignment,
+            spec_module:moduleName,decision:reason,task_id:task,last_task:last,triage_task_id:triageId };
+        rows = rows.filter(r => r.event.fingerprint !== id);
+        rows.push(updated);
+        output.push(view(updated,d.current,d.copy));
+    }
+    const store: Store = { rows:rows,tasks:times,triage:triages,hits:hits.reverse().slice(0,2001).reverse() };
+    const lastItem = output.at(-1) ?? "null";
+    return "{\"status\":" + status.toString() + ",\"code\":" + JSON.stringify(code) + ",\"store\":" + JSON.stringify(store) +
+        ",\"tasks\":[" + tasks.join(",") + "],\"response\":{\"item\":" + lastItem + ",\"items\":[" + output.join(",") + "]}}";
+}

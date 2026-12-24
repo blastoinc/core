@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 25,
+  "revision": 26,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -2892,6 +2892,106 @@
           "path": "/api/v1/schedules/{id}/runs",
           "auth": "bearer_or_session",
           "notes": "Returns runs, newest first, up to the latest 100 attempts."
+        }
+      ]
+    },
+    {
+      "id": "core.intake.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "unified_intake",
+        "dual_scored_queues"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/intake/telemetry",
+          "auth": "bearer_or_session",
+          "notes": "Blasto errors and OTLP HTTP JSON resourceLogs/resourceSpans. See spec/intake.blastospec."
+        },
+        {
+          "method": "POST",
+          "path": "/api/intake/bugs",
+          "auth": "bearer_or_session",
+          "notes": "Submit a bug and deduplicate by fingerprint."
+        },
+        {
+          "method": "POST",
+          "path": "/api/intake/feature-requests",
+          "auth": "bearer_or_session",
+          "notes": "Submit a feature description with optional images or PDFs."
+        },
+        {
+          "method": "GET",
+          "path": "/api/intake/settings",
+          "auth": "bearer_or_session",
+          "notes": "Tenant policy and masked PR builder configuration."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/intake/settings",
+          "auth": "bearer_or_session",
+          "notes": "Update tenant guardrails or encrypted PR builder configuration."
+        },
+        {
+          "method": "GET",
+          "path": "/api/intake/bugs",
+          "auth": "bearer_or_session",
+          "notes": "List and filter scored bugs."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/intake/bugs/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Update state, notes or assignment."
+        },
+        {
+          "method": "GET",
+          "path": "/api/intake/feature-requests",
+          "auth": "bearer_or_session",
+          "notes": "List and filter scored requests."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/intake/feature-requests/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Update lifecycle, notes or spec module."
+        },
+        {
+          "method": "POST",
+          "path": "/api/intake/bugs/{id}/build-pr",
+          "auth": "bearer_or_session",
+          "notes": "Submit a guarded PR-only task."
+        },
+        {
+          "method": "POST",
+          "path": "/api/intake/feature-requests/{id}/build-pr",
+          "auth": "bearer_or_session",
+          "notes": "Submit a guarded PR-only task."
+        },
+        {
+          "method": "POST",
+          "path": "/api/intake/simulate-error",
+          "auth": "bearer",
+          "notes": "Synthetic telemetry in explicitly enabled development deployments only, admin or owner bearer required."
         }
       ]
     }
