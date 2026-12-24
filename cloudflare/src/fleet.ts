@@ -3,6 +3,7 @@ import * as schedules from "./schedules"
 import { hasPermission, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
@@ -552,7 +553,9 @@ export class Fleet {
       const output = scrub(this.connections("", current).redact(message))
       this.trust(current, "worker", policy => policy.modelResult(metering.job, metering.reserved, result.usage, output))
       return json({ choices: [{ message: output }] })
-    } catch {
+    } catch (e) {
+      // A policy runtime failure is a service failure, not an upstream AI failure.
+      if (isBlastoRuntimeError(e)) throw e
       return fail(502)
     }
   }
