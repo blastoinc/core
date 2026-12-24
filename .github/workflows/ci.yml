@@ -29,11 +29,11 @@ jobs:
       - run: |
           python - <<'PY'
           import json, pathlib, re
-          for root in ("cloudflare", "cloudflare/oauth-broker", "cloudflare/sso-broker"):
+          for root in ("cloudflare", "cloudflare/oauth-broker", "cloudflare/sso-broker", "cloudflare/telemetry-tail"):
               for name in ("package.json", "wrangler.jsonc", "tsconfig.json"):
                   text = (pathlib.Path(root) / name).read_text()
                   json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
-          for spec in ("service.blastospec", "trust-guardrails.blasto.blastospec", "connectors.blasto.blastospec", "sso-broker.blasto.blastospec", "sso-broker.blastospec", "database.blasto.blastospec"):
+          for spec in ("service.blastospec", "trust-guardrails.blasto.blastospec", "connectors.blasto.blastospec", "sso-broker.blasto.blastospec", "sso-broker.blastospec", "database.blasto.blastospec", "telemetry-tail.blastospec"):
               json.loads((pathlib.Path("spec") / spec).read_text())
           PY
       - name: Check that both SSO contracts match
@@ -45,12 +45,13 @@ jobs:
           node cloudflare/scripts/build-blasto.mjs --check
           node cloudflare/sso-broker/scripts/build-blasto.mjs --check
           node cloudflare/oauth-broker/scripts/build-blasto.mjs --check
+          node cloudflare/telemetry-tail/scripts/build-blasto.mjs --check
 
   cloudflare-tests:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        directory: [cloudflare, cloudflare/oauth-broker]
+        directory: [cloudflare, cloudflare/oauth-broker, cloudflare/telemetry-tail]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
