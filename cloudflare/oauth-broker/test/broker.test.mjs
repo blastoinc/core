@@ -4,7 +4,9 @@ import { buildSync } from "esbuild"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 const src = fileURLToPath(new URL("../src/index.ts", import.meta.url))
-const script = buildSync({ entryPoints: [src], bundle: true, format: "esm", write: false }).outputFiles[0]
+const script = buildSync({
+  alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
+  external: ["file:*"], entryPoints: [src], bundle: true, format: "esm", write: false }).outputFiles[0]
   .contents
 const { default: broker } = await import(
   "data:text/javascript;base64," + Buffer.from(script).toString("base64")

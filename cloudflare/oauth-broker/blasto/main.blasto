@@ -1,0 +1,51 @@
+function route(request: string): string {
+    if (request === "GET /health") { return "health"; }
+    if (request === "GET /providers") { return "providers"; }
+    if (request.startsWith("GET /start/") && word(request.stripPrefix("GET /start/"))) { return "start"; }
+    if (request.startsWith("GET /callback/") && word(request.stripPrefix("GET /callback/"))) { return "callback"; }
+    return "invalid";
+}
+
+function word(value: string): boolean {
+    return matches(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+}
+
+function target(origin: string): boolean {
+    if (origin.startsWith("http://")) {
+        const parts: string[] = origin.stripPrefix("http://").split(":");
+        return parts[0] === "localhost" || parts[0] === "127.0.0.1";
+    }
+    return origin.startsWith("https://") && origin.endsWith(".blasto.dev");
+}
+
+function challenge(value: string): boolean {
+    return value.chars() === 43 && matches(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+}
+
+function matches(text: string, alphabet: string): boolean {
+    const size = text.chars();
+    for (let i = 0; i < size; i++) {
+        if (!alphabet.includes(text.charAt(u32(i)))) { return false; }
+    }
+    return text !== "";
+}
+
+test(route("GET /health") === "health");
+test(route("POST /providers") === "invalid");
+test(route("GET /start/google") === "start");
+test(route("GET /callback/a_b") === "callback");
+test(route("GET /callback/a/b") === "invalid");
+test(target("https://a.blasto.dev") === true);
+test(target("https://a.blasto.dev:444") === false);
+test(target("http://localhost:8080") === true);
+test(target("http://localhost.example") === false);
+test(challenge("abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE") === true);
+test(challenge("abcdefghijklmnopqrstuvwxyz0123456789_-ABCD+") === false);
+
+function main(op: string, value: string): void {
+    if (op === "route") { console.log(route(value)); }
+    else if (op === "target") { console.log(target(value)); }
+    else if (op === "challenge") { console.log(challenge(value)); }
+    else if (op === "tenant") { console.log(matches(value, "abcdefghijklmnopqrstuvwxyz0123456789-")); }
+    else if (op === "health") { console.log("{\"ok\":true,\"service\":\"blasto-oauth-broker\"}"); }
+}

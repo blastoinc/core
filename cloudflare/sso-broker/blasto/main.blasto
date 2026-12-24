@@ -1,0 +1,54 @@
+function route(request: string): string {
+    if (request === "GET /.well-known/openid-configuration") { return "discovery"; }
+    if (request === "GET /.well-known/jwks.json") { return "jwks"; }
+    if (request === "POST /admin/register" || request === "POST /admin/rotate") { return "admin"; }
+    if (request === "POST /verify" || request === "POST /policy" || request === "POST /token" ||
+        request === "POST /introspect" || request === "POST /revoke") { return "client"; }
+    if (!request.startsWith("GET ") && !request.startsWith("POST ")) { return "invalid"; }
+    if (request === "GET /userinfo" || request === "POST /userinfo") { return "userinfo"; }
+    if (request === "GET /logout" || request === "POST /logout") { return "logout"; }
+    if (request === "GET /authorize" || request === "POST /authorize") { return "authorize"; }
+    return "federation";
+}
+
+function language(tag: string): string {
+    if (tag === "es" || tag.startsWith("es-")) { return "es"; }
+    if (tag === "en" || tag.startsWith("en-")) { return "en"; }
+    return "";
+}
+
+function pkce(value: string, verifier: boolean): boolean {
+    const size = value.chars();
+    if (size < 43 || size > 128 || (!verifier && size !== 43)) { return false; }
+    for (let i = 0; i < size; i++) {
+        const letter = value.charAt(u32(i));
+        if (!"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(letter) &&
+            !(verifier && ".~".includes(letter))) { return false; }
+    }
+    return true;
+}
+
+function openid(scope: string): boolean {
+    return (" " + scope + " ").includes(" openid ");
+}
+
+test(route("GET /.well-known/jwks.json") === "jwks");
+test(route("POST /token") === "client");
+test(route("GET /token") === "federation");
+test(route("PUT /authorize") === "invalid");
+test(language("es-mx") === "es");
+test(language("esp") === "");
+test(openid("email openid profile") === true);
+test(openid("openid_extra") === false);
+test(pkce("short", true) === false);
+test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE", false) === true);
+test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABC.~", false) === false);
+test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABC.~", true) === true);
+
+function main(op: string, value: string): void {
+    if (op === "route") { console.log(route(value)); }
+    else if (op === "language") { console.log(language(value)); }
+    else if (op === "scope") { console.log(openid(value)); }
+    else if (op === "challenge") { console.log(pkce(value, false)); }
+    else if (op === "verifier") { console.log(pkce(value, true)); }
+}

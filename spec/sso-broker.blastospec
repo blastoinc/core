@@ -1,6 +1,7 @@
 {
   "version": 1,
   "contract": "core.sso.v1",
+  "worker": "cloudflare/sso-broker/blasto/main.blasto classifies requests, selects supported languages and checks OpenID scopes and PKCE syntax through WASI.",
   "issuer": "https://auth.blasto.dev",
   "discovery": "/.well-known/openid-configuration",
   "jwks_uri": "/.well-known/jwks.json",

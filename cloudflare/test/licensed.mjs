@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { generateKeyPairSync, sign } from "node:crypto"
 import { Miniflare as Runtime, Response } from "miniflare"
 export { Response }
@@ -18,7 +19,11 @@ const active = { ok: true, signed: signed() }
 
 export class Miniflare extends Runtime {
   constructor({ verifySafety = false, ...options }) {
-    super({ ...options, bindings: {
+    const { script, ...config } = options
+    super({ ...config, modules: [
+      { type: "ESModule", path: "index.js", contents: 'import program from "./program.wasm"; globalThis.BLASTO_PROGRAM = program;\n' + script },
+      { type: "CompiledWasm", path: "program.wasm", contents: readFileSync("generated/blasto/program.wasm") },
+    ], bindings: {
       ...(verifySafety ? {} : { BLASTO_CORE_SAFETY_REQUIRED: "false" }),
       LICENSE_ED25519_PUBLIC_KEY: spki,
       BLASTO_LICENSE_KEY: key, ADMIN_PUBLIC_URL: "https://license.test", ...options.bindings

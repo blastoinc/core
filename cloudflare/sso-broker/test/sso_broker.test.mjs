@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url"
 import { buildSync } from "esbuild"
 
 const { outputFiles } = buildSync({
+  alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
+  external: ["file:*"],
   stdin: { contents: ["index","keys","policy","sessions","instances","codes","i18n","providers/index"]
     .map(name=>'export * from "./'+name+'"').join("\n"), resolveDir:fileURLToPath(new URL("../src/",import.meta.url)) },
   bundle:true, format:"esm", write:false,

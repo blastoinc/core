@@ -1,3 +1,4 @@
+import { invoke } from "./blasto-runtime"
 export const en = {
   title:"Sign in with Blasto", email:"Work email", continue:"Continue", error:"Sign-in failed. Return to your app and try again.",
   logout:"Sign out of Blasto", done:"You’re signed out.", google:"Google", microsoft:"Microsoft", apple:"Apple",
@@ -14,9 +15,12 @@ export function language(r: Request, preferred?: string) {
   for (const field of [preferred,r.headers.get("Accept-Language")]) {
     const choices = (field ?? "").toLowerCase().split(",").map(part=>{
       const [tag,q="1"] = part.trim().split(/;\s*q=/)
-      return { lang:tag.split("-")[0], q:Number(q) }
+      return { tag, q:Number(q) }
     }).filter(v=>v.q>0 && v.q<=1).sort((a,b)=>b.q-a.q)
-    for (const {lang} of choices) if (lang==="es" || lang==="en") return lang
+    for (const {tag} of choices) {
+      const lang = invoke("language", tag.slice(0,3).replaceAll("\0", "_"))
+      if (lang) return lang
+    }
   }
   return "en"
 }

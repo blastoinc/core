@@ -1,3 +1,4 @@
+import { invoke } from "./blasto-runtime"
 import { Records, check, required, type Data, type Store } from "./store"
 import { digest, issuer, jwks, keyring, random, sign, bytes } from "./keys"
 import { authenticate, configure, register, verifyDomain } from "./instances"
@@ -84,20 +85,21 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
   const target = (q: Data, result: Record<string,string>) => q.redirect_uri+"?"+
     new URLSearchParams({ state:q.state, ...result }).toString()
   try {
-    check(url.origin === issuer && (post || r.method === "GET"))
-    if (!post && path === "/.well-known/openid-configuration") return json(discovery)
-    if (!post && path === "/.well-known/jwks.json") return json(await jwks(db))
+    const route = invoke("route", r.method + " " + path)
+    check(url.origin === issuer && route !== "invalid")
+    if (route === "discovery") return json(discovery)
+    if (route === "jwks") return json(await jwks(db))
     const type = r.headers.get("Content-Type") ?? ""
     const input: Data = !post ? params(url.searchParams) : type.startsWith("application/json") ?
       await r.json<Data>() : params(new URLSearchParams(await r.text()))
-    if (post && ["/admin/register","/admin/rotate"].includes(path)) {
+    if (route === "admin") {
       check(env.ADMIN_TOKEN && r.headers.get("Authorization") === "Bearer "+env.ADMIN_TOKEN)
       audit(db,path)
       if (path.endsWith("register")) return json(await register(db,input))
       await keyring(db,true,input.emergency === true)
       return json(await jwks(db))
     }
-    if (post && ["/verify","/policy","/token","/introspect","/revoke"].includes(path)) {
+    if (route === "client") {
       const client = await authenticate(db,input)
       if (path === "/verify") await verifyDomain(db,client)
       else if (path === "/policy") configure(db,client,input)
@@ -116,7 +118,7 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       audit(db,path,client.client_id)
       return json({ ok:true })
     }
-    if (path === "/userinfo") {
+    if (route === "userinfo") {
       const auth = required(r.headers.get("Authorization"))
       check(auth.startsWith("Bearer "))
       const grant = db.get("access:"+await digest(auth.slice(7)))
@@ -128,14 +130,14 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
         { email:user.email,email_verified:user.email_verified }) })
     }
     const session = "session:"+await digest(sessions.read(r))
-    if (path === "/logout") {
+    if (route === "logout") {
       if (!post) return page('<form method="post"><button>'+t.logout+'</button></form>')
       check(r.headers.get("Origin") === issuer)
       const slo = await logout(db,session), clear = sessions.cookie("",sessions.cookieName,0)
       if (slo) return samlForm(slo.url,saml.request(slo.base,slo.url,random(),slo),random(),clear)
       return page(t.done,200,clear)
     }
-    if (path === "/authorize") {
+    if (route === "authorize") {
       if (post) check(r.headers.get("Origin") === issuer)
       if (post && q_login(input)) {
         const blocked = await verifyTurnstile(input["cf-turnstile-response"], env, r.headers.get("CF-Connecting-IP") || "",
