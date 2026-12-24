@@ -266,3 +266,25 @@ test("service account via Connect-compatible adapter", async (t) => {
     ).healthy,
   )
 })
+
+test("policy runtime failures in 1Password status checks propagate instead of Connection failed", async () => {
+  await import("./fixtures/program.mjs")
+  const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
+  const load = entry => import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/" + entry], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const { Connector } = await load("onepassword.ts")
+  const connector = new Connector({ mode: "mock", mock_vaults: [{ id: "v", name: "Example" }] })
+  assert.equal((await connector.handle({}, "GET", "status", {}, {}, Date.now())).healthy, true)
+  const restore = faultBlastoOps(["onePasswordRead"])
+  try {
+    await assert.rejects(connector.handle({}, "GET", "status", {}, {}, Date.now()), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+  const broken = new Connector({ mode: "connect", connect_url: "https://connect.example", connect_token: "t" })
+  const original = globalThis.fetch
+  globalThis.fetch = async () => { throw new Error("offline") }
+  try {
+    assert.equal((await broken.handle({}, "GET", "status", {}, {}, Date.now())).error, "Connection failed")
+  } finally { globalThis.fetch = original }
+})

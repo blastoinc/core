@@ -1,4 +1,5 @@
 import { allows, holds, urlFacts } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { check, matches, type Data } from "./secrets_vault"
 function normalize(i: Data, v: string) {
   const fields = Object.fromEntries(
@@ -67,6 +68,8 @@ export class Connector {
         }
         return { configured: !!mode, healthy: !!mode, mode, vault_count: count, last_checked_at: now }
       } catch (e) {
+        // A local policy runtime failure is not an upstream 1Password outage.
+        if (isBlastoRuntimeError(e)) throw e
         if (path === "configure") throw e
         return { configured: true, healthy: false, mode, error: "Connection failed", last_checked_at: now }
       }

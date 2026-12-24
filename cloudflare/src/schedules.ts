@@ -1,5 +1,6 @@
 // Shared wire format and clock rules with blasto_node/schedules.py.
 import { allows, ask, textKinds } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { hasPermission, type User } from "./rbac"
 import { Reject } from "./trust"
 import { requirements, SPEED_MODES } from "./routing"
@@ -107,6 +108,8 @@ export function fire(state: Data, record: Data, now: number, manual: boolean, su
       Object.assign(run, { job_id: id, status: "submitted" })
     }
   } catch (e) {
+    // A policy runtime failure must propagate so the scheduled submission is not committed as failed.
+    if (isBlastoRuntimeError(e)) throw e
     run.error = e instanceof Reject ? e.code : "invalid_request"
   }
   record.last_run = run

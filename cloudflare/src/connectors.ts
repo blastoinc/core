@@ -1,4 +1,5 @@
 import { allows, ask, holds, textKinds, urlFacts } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { userKey } from "./tenants"
 import { t } from "./i18n"
 import type { Language } from "./languages"
@@ -338,7 +339,11 @@ export class Hub {
       // Check the live pause, lease and approval after earlier connector requests finish.
       gate?.()
       return new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang)
-        .catch(() => json({ error: t("hub_failure", lang) }, 400))
+        .catch((e) => {
+          // A policy runtime failure is a service failure, not a connector failure.
+          if (isBlastoRuntimeError(e)) throw e
+          return json({ error: t("hub_failure", lang) }, 400)
+        })
     })
     this.queue = task.then(() => {}, () => {})
     return task
