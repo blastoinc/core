@@ -36,6 +36,33 @@ test("setup chains six Worker-compatible PBKDF2 rounds", async () => {
   assert.equal(password, "pbkdf2-sha256$6x100000$" + input.toString("base64"))
 })
 
+test("the owner signs in with the username, recovery email or user email", async () => {
+  const source = buildSync({ entryPoints: [import.meta.dirname + "/../src/auth.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const { authenticate, credentials: stored } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
+  const owner = "owner-password", sam = "sam-password", off = "off-password"
+  const state = {
+    owner: { username: "Boss", email: "Recovery@example.org", ...await stored(owner) },
+    users: {
+      // Listed first and holding the owner's address, so only the tie rule picks the owner.
+      sam: { id: "sam", username: "sam", email: "signin@example.org", active: true, ...await stored(sam) },
+      off: { id: "off", username: "off", email: "off@example.org", active: false, ...await stored(off) },
+      owner: { id: "owner", email: "SignIn@example.org" },
+    },
+  }
+  const fleet = { get: key => structuredClone(state[key]) }
+  for (const [login, password, expected] of [
+    ["boss", owner, "owner"], ["recovery@example.org", owner, "owner"], [" SIGNIN@example.org ", owner, "owner"],
+    ["boss", "wrong"], ["recovery@example.org", "wrong"], ["signin@example.org", "wrong"],
+    ["signin@example.org", sam], ["sam", sam, "sam"], ["sam", owner],
+    ["off@example.org", off], ["stranger@example.org", owner],
+  ]) assert.equal((await authenticate(fleet, login, password))?.id, expected, login + " " + password)
+  for (const email of [null, ""]) { // an owner record without an email adds no name
+    state.users.owner.email = email
+    assert.equal((await authenticate(fleet, "signin@example.org", sam)).id, "sam")
+    assert.equal(await authenticate(fleet, "signin@example.org", owner), null)
+  }
+})
+
 test("setup is atomic without an environment secret", async t => {
   const request = server(t)
   assert.match(await (await request("/")).text(), /data-mode="setup"/)

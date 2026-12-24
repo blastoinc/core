@@ -51,6 +51,11 @@ def evaluate_health(node, now, ttl=120):
     return status
 
 
+def claimable(node):
+    """Tell whether a worker may take jobs. Resource pressure can hide a reported recovery behind degraded."""
+    return node.get("health") in ("healthy", "degraded") and node.get("reported") != "recovering"
+
+
 def evaluate_fleet_health(nodes, now, ttl=120):
     return {key: evaluate_health(node, now, ttl) for key, node in nodes.items()}
 

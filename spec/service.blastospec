@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 29,
+  "revision": 30,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -149,6 +149,11 @@
       "severity": "must"
     },
     {
+      "id": "owner-sign-in",
+      "rule": "In both runtimes the owner signs in with the owner username, the recovery email or the email on the owner user record, ignoring case, and always with the owner password. Password reset accepts the same two emails. The owner wins a tie with another user. Inactive users never sign in, and unknown names cost the same as wrong passwords.",
+      "severity": "must"
+    },
+    {
       "id": "connector-safety",
       "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.blastospec. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
       "severity": "must"
@@ -175,7 +180,22 @@
     },
     {
       "id": "worker-without-git",
-      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo, other code tasks, and code tasks under auto_pr without a stated work type complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
+      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo run in a clone, see multi-repo-worker. Other code tasks, and code tasks under auto_pr without a stated work type, complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
+      "severity": "must"
+    },
+    {
+      "id": "default-repo",
+      "rule": "In both runtimes a job without its own repo gets the submission's default repo, else the project's primary_repo, only if it is a code job without bot_id whose stated work_type is not chat or voice. Every other job keeps repo null and may run on any capable worker. A detected work type never decides this. A repo on a task, or on a submission without tasks, is always kept and must belong to the project.",
+      "severity": "must"
+    },
+    {
+      "id": "multi-repo-worker",
+      "rule": "A worker that registers without a repo is not bound to one checkout and may claim jobs for any repo. A worker with another repo may not. Unless its workspace is a checkout of the job's repo, the worker runs the job from a clone of the GitHub repository in its state directory. It fetches with the job's own GitHub credential before each run, and blocks the job if that fails. Only the owner's jobs without a bot or intake may fall back to the machine's GitHub token. Tenants never share a clone. Each bot or intake job gets its own clone, which no other job can use and which the worker deletes when the job ends. Other jobs of the same user may reuse one. Tokens never appear in arguments, URLs, git configuration, errors or logs. An idle worker removes reusable clones unused for 24 hours. Chat and voice jobs without a repo never open a pull request.",
+      "severity": "must"
+    },
+    {
+      "id": "degraded-worker-dispatch",
+      "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. Among workers of equal health, one whose repo is the job's repo comes before one without a repo. A degraded worker, or one without a repo for a job that has one, leaves a job to an online worker that comes first, can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
       "severity": "must"
     },
     {
@@ -600,7 +620,8 @@
             },
             "repo": {
               "type": "string",
-              "required": false
+              "required": false,
+              "description": "Repository as owner/name. With tasks, the default for those that need one; see default-repo."
             },
             "labels": {
               "type": "array",
@@ -1627,13 +1648,13 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout."
         },
         {
           "method": "POST",
           "path": "/api/nodes/{id}/claim",
           "auth": "worker_token",
-          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
         },
         {
           "method": "POST",

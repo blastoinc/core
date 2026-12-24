@@ -181,8 +181,10 @@ Use `--docker-worker` for the container runner. It shares Core's network
 namespace and connects over loopback. Explicit Docker mode grants the worker
 read access to existing Claude, Codex and GitHub CLI configuration directories.
 File-based credentials must be readable by UID 1000. Native keychains and
-interactive token refresh may require host mode. Use a checkout matching the
-job repository. The default container starts with an empty Git repository.
+interactive token refresh may require host mode. The default container starts
+with an empty Git repository and clones the GitHub repository a job selects. Connect
+a GitHub account to the project for private ones, or use a checkout matching the
+job repository.
 
 Export API keys before installation. Host mode inherits the shell environment.
 Compose forwards configured keys including `ANTHROPIC_API_KEY`,

@@ -78,6 +78,37 @@ class AppAccessTests(unittest.TestCase):
                 save(apps=apps)
 
 
+class AuthenticateTests(unittest.TestCase):
+    def test_owner_names(self):
+        owner, sam, off = "owner-password", "sam-password", "off-password"
+        state = {
+            "owner": {"username": "Boss", "email": "Recovery@example.org", **auth.credentials(owner)},
+            "users": {
+                "owner": {"id": "owner", "email": "SignIn@example.org"},
+                # Listed first and holding the owner's address, so only the tie rule picks the owner.
+                "sam": person(id="sam", username="sam", email="signin@example.org", **auth.credentials(sam)),
+                "off": person(id="off", username="off", email="off@example.org", active=False, **auth.credentials(off)),
+            },
+        }
+        state["users"] = dict(reversed(state["users"].items()))
+        for login, password, expected in (
+            ("boss", owner, "owner"), ("recovery@example.org", owner, "owner"), (" SIGNIN@example.org ", owner, "owner"),
+            ("boss", "wrong", None), ("recovery@example.org", "wrong", None), ("signin@example.org", "wrong", None),
+            ("signin@example.org", sam, None), ("sam", sam, "sam"), ("sam", owner, None),
+            ("off@example.org", off, None), ("stranger@example.org", owner, None),
+        ):
+            with self.subTest(login=login, password=password):
+                self.assertEqual((auth.authenticate(state, login, password) or {}).get("id"), expected)
+        with patch("blasto_node.auth.password_hash", wraps=auth.password_hash) as hashed:
+            for login in ("signin@example.org", "stranger@example.org"):
+                auth.authenticate(state, login, "wrong")
+        self.assertEqual(hashed.call_count, 2)
+        for email in (None, ""):  # an owner record without an email adds no name
+            state["users"]["owner"]["email"] = email
+            self.assertEqual(auth.authenticate(state, "signin@example.org", sam)["id"], "sam")
+            self.assertIsNone(auth.authenticate(state, "signin@example.org", owner))
+
+
 class IdentityProviderTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"BLASTO_INVITE_CODES": "TEST", "CORE_API_TOKEN": "offline-test"}, clear=True))
@@ -266,6 +297,13 @@ class IdentityProviderTests(unittest.TestCase):
             self.call("/api/auth/me", cookie=renewed.split(";")[0])
         with self.assertRaises(Denied):
             self.login({"username": "sam", **change})
+
+    def test_owner_signs_in_with_the_user_email(self):
+        self.api("users/owner", {"email": "signin@example.org"}, "PATCH")
+        cookie = self.login({"username": "SignIn@example.org", "password": self.owner["password"]})
+        self.assertEqual(self.call("/api/auth/me", cookie=cookie)["user"]["id"], "owner")
+        with self.assertRaises(Denied):
+            self.login({"username": "signin@example.org", "password": "wrong"})
 
     def test_clients(self):
         secret = secrets.token_hex()

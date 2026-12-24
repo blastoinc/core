@@ -120,7 +120,8 @@ def authenticate(s, login, password):
     def named(user):
         return name in ((user.get(field) or "").strip().lower() for field in ("username", "email"))
 
-    if named(owner):
+    # The owner user record can hold a different email from the recovery email. Password reset accepts both.
+    if named(owner) or named(users["owner"]):
         user, saved = users["owner"], owner
     else:
         user = saved = next((u for u in users.values() if u["id"] != "owner" and u["active"] and u.get("password")
