@@ -448,7 +448,7 @@ export class ForemanState extends DurableObject<Env> {
       lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
       // authorize() below limits what each caller may do.
       const admin = !!caller
-      const notify = notifier(this.env, promise => this.ctx.waitUntil(promise))
+      const notify = notifier(this.env, promise => this.ctx.waitUntil(promise), this.fleet)
       const provider: idp.Context = { fleet: this.fleet, access: this.access, env: this.env, origin: url.origin, lang,
         service: bearer, session, caller, verified, notify }
       if (idp.handles(path)) {

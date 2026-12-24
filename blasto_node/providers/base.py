@@ -51,6 +51,7 @@ def execution_env(env, control_token_env=None):
         "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
         *CREDENTIAL_NAMES, control_token_env, "CLOUDFLARE_API_TOKEN",
         "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET", "HYPERDRIVE_URL", "MYSQL_URL", "CF_API_TOKEN",
+        "GOOGLE_TOKEN", "GMAIL_TOKEN", "MICROSOFT_TOKEN", "APP_PASSWORD", "SMTP_PASSWORD",
     }
     return {k: v for k, v in env.items() if k not in private and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
 

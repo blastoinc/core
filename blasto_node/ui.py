@@ -1029,8 +1029,29 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <label><input type="checkbox" id="voiceBargeIn"> [[let_people_interrupt]]</label>
 <label>[[fallback_voice]] <input id="voiceDefault" maxlength="100" placeholder="[[none]]"></label></div>
 <small id="voiceStatus" role="status"></small></article>
-<article><h2>[[cloudflare_email_sending]]</h2>
+<article><h2>[[email_delivery]]</h2>
 <button id="guideOpen">[[reopen_setup_walkthrough]]</button>
+<p>[[email_provider_help]]</p>
+<form id="mailConfig" class="row">
+<label>[[email_provider]] <select id="mailProvider">
+<option value="cloudflare">[[cloudflare_email_sending]]</option>
+<option value="gmail">[[gmail]]</option>
+<option value="microsoft">[[microsoft_365]]</option>
+<option value="apple">[[apple_icloud]]</option>
+<option value="smtp">[[custom_smtp]]</option></select></label>
+<label>[[email_transport]] <select id="mailTransport">
+<option value="api">[[gmail_api]]</option>
+<option value="graph">[[graph_api]]</option>
+<option value="smtp">[[smtp_label]]</option></select></label>
+<label>[[sender_address]] <input type="email" id="mailFrom" autocomplete="off"></label>
+<label>[[sender_name]] <input id="mailFromName" maxlength="100" autocomplete="off"></label>
+<label>[[reply_to_address]] <input type="email" id="mailReplyTo" autocomplete="off"></label>
+<label>[[email_username]] <input id="mailUsername" autocomplete="off"></label>
+<label>[[access_token]] <input type="password" id="mailToken" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
+<label>[[app_password]] <input type="password" id="mailPassword" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
+<label>[[smtp_host]] <input id="mailSmtpHost" autocomplete="off"></label>
+<label>[[smtp_port]] <input type="number" id="mailSmtpPort" min="1" max="65535" value="587"></label>
+<button>[[save_email_settings]]</button></form>
 <p id="mailStatus"></p><input type="email" id="testTo" placeholder="[[test_recipient]]" aria-label="[[test_recipient]]">
 <button id="mailTest">[[send_test_email]]</button><p role="status" id="mailResult"></p>
 <h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
@@ -2296,7 +2317,7 @@ async function showGuide(change){
     box.checked=progress.completed.includes(step.id)
     box.title=t('mark_reviewed')
     box.onchange=()=>showGuide({completed:box.checked?[...progress.completed,step.id]:progress.completed.filter(k=>k!==step.id)})
-    const title=step.id==='email'?t('cloudflare_email_sending'):messages['guide_'+step.id]||step.title
+    const title=step.id==='email'?t('email_delivery'):messages['guide_'+step.id]||step.title
     label.append(box,' '+title+(step.id==='storage'?' ('+(database==='durable_object'?backend:databaseLabel(database))+')':'')+detailSeparator+(messages['guide_'+step.status]||step.status))
     li.append(label)
     return li
@@ -2307,6 +2328,17 @@ $('guideOpen').onclick=async()=>{await showGuide({dismissed:false});$('guide').s
 $('guideRefresh').onclick=()=>showGuide()
 async function mailSettings(){
   const status=await api('email/status')
+  const config=status.config||{}
+  $('mailProvider').value=config.provider||status.provider||'cloudflare'
+  $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
+  $('mailFrom').value=config.from||''
+  $('mailFromName').value=config.from_name||''
+  $('mailReplyTo').value=config.reply_to||''
+  $('mailUsername').value=config.username||''
+  $('mailSmtpHost').value=config.smtp_host||''
+  $('mailSmtpPort').value=config.smtp_port||587
+  $('mailToken').value=''
+  $('mailPassword').value=''
   $('mailStatus').textContent=status.mode+' · '+(status.email||t('no_recovery_email'))+(status.verified?t('email_verified_badge'):'')+
     (status.tested?t('last_test_accepted'):'')
   $('testTo').value=status.email||''
@@ -2321,11 +2353,26 @@ async function mailSettings(){
     label.append(box,' '+(messages['mail_'+key]||key.replaceAll('_',' ')));return label
   }))
 }
+$('mailConfig').onsubmit=async event=>{
+  event.preventDefault()
+  try{
+    const body={provider:$('mailProvider').value,transport:$('mailTransport').value,from:$('mailFrom').value,
+      from_name:$('mailFromName').value,reply_to:$('mailReplyTo').value,username:$('mailUsername').value,
+      smtp_host:$('mailSmtpHost').value,smtp_port:$('mailSmtpPort').value}
+    if($('mailToken').value)body.token=$('mailToken').value
+    if($('mailPassword').value)body.password=$('mailPassword').value
+    if(body.provider==='cloudflare'&&body.token){body.api_token=body.token;body.account_id=body.username}
+    await api('email/config',body,'PUT')
+    $('mailResult').textContent=t('email_settings_saved')
+    await mailSettings()
+    await showGuide()
+  }catch(e){$('mailResult').textContent=e.message}
+}
 for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]){
   $(id).onclick=async()=>{
     try{
       const r=await api('email/test',{to:id==='mailTest'?$('testTo').value:undefined})
-      $(result).textContent=!r.ok?t('delivery_failed_check_sender_configuration'):r.mode==='outbox'?t('saved_to_the_development_outbox'):t('accepted_by_cloudflare')
+      $(result).textContent=!r.ok?t('delivery_failed_check_sender_configuration'):r.mode==='outbox'?t('saved_to_the_development_outbox'):t('accepted_for_delivery')
       await showGuide()
       if(id==='mailTest')await mailSettings()
     }catch(e){$(result).textContent=t('check_the_test_recipient_in_settings')}

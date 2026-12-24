@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 19,
+  "revision": 20,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -201,7 +201,7 @@
     },
     {
       "id": "email-delivery-preferences",
-      "rule": "Email goes through Cloudflare Email Sending (send_email binding) with a standalone fallback and honors per-user preferences; verification and security email cannot be opted out.",
+      "rule": "Email goes through a configured delivery provider: Cloudflare Email Sending (send_email binding or REST), Gmail, Microsoft 365 Graph or SMTP, Apple iCloud SMTP, or custom SMTP, with a standalone outbox fallback. Provider credentials are stored encrypted. Delivery honors per-user preferences; verification and security email cannot be opted out.",
       "severity": "must"
     },
     {
@@ -1928,6 +1928,7 @@
         "email_preferences",
         "transactional_alerts",
         "cloudflare_email",
+        "multi_provider_email",
         "password_reset",
         "email_verification"
       ],
@@ -1954,7 +1955,7 @@
           "method": "POST",
           "path": "/api/email/send",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181. System-wide sending through Cloudflare Email Sending (send_email Worker binding), with a standalone fallback where the binding is unavailable. Covers sign-up/welcome, verification, project and space invites, security/2FA alerts, bot and Blasto Vibe notifications, and worker health/update alerts. Restricted to authorized callers; not an open relay."
+          "notes": "Planned: not implemented as of commit 7ccd181. System-wide sending through the configured email provider (Cloudflare Email Sending, Gmail, Microsoft 365, Apple iCloud SMTP, or custom SMTP), with a standalone fallback where no provider is configured. Covers sign-up/welcome, verification, project and space invites, security/2FA alerts, bot and Blasto Vibe notifications, and worker health/update alerts. Restricted to authorized callers; not an open relay."
         },
         {
           "method": "GET",
@@ -1996,7 +1997,19 @@
           "method": "GET",
           "path": "/api/email/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns delivery mode, verification and test status."
+          "notes": "Implemented. Owner only. Returns delivery mode, provider, redacted provider config, verification and test status. Secrets are never returned."
+        },
+        {
+          "method": "GET",
+          "path": "/api/email/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns supported providers and the redacted email delivery configuration."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/email/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Saves the email delivery provider and encrypts credentials. Blank secret fields keep the stored values."
         },
         {
           "method": "POST",
