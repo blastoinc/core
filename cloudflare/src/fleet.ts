@@ -469,7 +469,7 @@ export class Fleet {
     const values = Object.entries(this.env).filter(([name, value]) =>
       typeof value === "string" && (name.endsWith("_SECRET") || [
         "CORE_API_TOKEN", "FOREMAN_API_TOKEN", "CORE_SECRET_KEY", "FOREMAN_SECRET_KEY", "BLASTO_CONNECTOR_KEY",
-        "CORE_DEPLOY_HOOK_URL", "FOREMAN_DEPLOY_HOOK_URL",
+        "CORE_DEPLOY_HOOK_URL", "FOREMAN_DEPLOY_HOOK_URL", "CORE_RELEASES_TOKEN",
       ].includes(name))).map(([, value]) => value)
     // Worker reports can contain output from concurrent leases across users.
     if (nodeToken) {

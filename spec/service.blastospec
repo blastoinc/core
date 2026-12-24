@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 21,
+  "revision": 22,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -164,6 +164,11 @@
     {
       "id": "rolling-update-safety",
       "rule": "Rolling updates drain work gracefully, verify health and roll back on failure.",
+      "severity": "must"
+    },
+    {
+      "id": "control-plane-release-check",
+      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
       "severity": "must"
     },
     {
@@ -1690,7 +1695,7 @@
           "method": "GET",
           "path": "/api/update/check",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Checks for an available update."
+          "notes": "Implemented. Checks GitHub releases for blastoinc/core. The Cloudflare Worker prefers the CORE_RELEASES_TOKEN secret with read-only Contents access, then a Connections and Secrets GitHub token for project default. It does not retry the GitHub API anonymously. A missing or unauthorized token returns an actionable error instead of an unauthenticated GitHub 403 or 404."
         },
         {
           "method": "POST",

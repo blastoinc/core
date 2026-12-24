@@ -345,6 +345,8 @@
   "rejected": "Request rejected",
   "no_releases": "No releases published yet",
   "release_error": "Could not check GitHub for releases",
+  "release_token_missing": "Set CORE_RELEASES_TOKEN with read-only Contents access to blastoinc/core, or connect a GitHub token in Connections & Secrets.",
+  "release_token_denied": "The GitHub releases token cannot read blastoinc/core. Grant CORE_RELEASES_TOKEN or the connected GitHub token read-only Contents access.",
   "now_running": "Now running {{version}}",
   "installing": "Installing {{version}}",
   "installed": "Installed {{version}}, restarting",

@@ -54,6 +54,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   BLASTO_UPDATE_ADAPTERS?: string
   BLASTO_ALERT_HOOK?: string
   LEASE_TTL?: string
+  CORE_RELEASES_TOKEN?: string
   CORE_UPDATE_REPO?: string
   FOREMAN_UPDATE_REPO?: string
   CORE_UPDATE_WORKFLOW?: string
