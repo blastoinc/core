@@ -11,7 +11,10 @@ const { default: broker } = await import(
 )
 const catalog = JSON.parse(readFileSync(new URL("../../../blasto_node/catalog.json", import.meta.url)))
 const env = { BROKER_STATE_SECRET: "test-state", GOOGLE_CLIENT_ID: "client" }
-for (const item of catalog.filter((p) => p.oauth)) env[item.provider.toUpperCase() + "_CLIENT_ID"] = "client"
+for (const item of catalog.filter((p) => p.oauth)) {
+  env[item.provider.toUpperCase() + "_CLIENT_ID"] = "client"
+  env["BLASTO_OAUTH_" + item.provider.toUpperCase() + "_TENANT"] = "acme"
+}
 const run = (path, config = env) => broker.fetch(new Request("https://oauth.blasto.dev/" + path), config)
 const start = (return_url) =>
   run(

@@ -97,6 +97,12 @@ class Connectors(unittest.TestCase):
                     ),
                 )
                 self.api("oauth/google/callback", cb, status=400)
+                self.api("oauth/google/refresh", dict(account_id=account["id"]))
+                self.assertEqual(
+                    send.call_args.args[1]["refresh_token"], "refresh-test"
+                )
+                self.api("oauth/google/revoke", dict(account_id=account["id"]))
+                self.assertEqual(self.api("accounts")["accounts"], [])
             start = self.api("oauth/google/start", {})
             cancelled = self.fleet.handle(
                 "GET",
@@ -107,12 +113,6 @@ class Connectors(unittest.TestCase):
             )
             self.assertEqual(cancelled[0], 302)
             self.assertEqual(cancelled[1], "/?oauth=connect#settings")
-                self.api("oauth/google/refresh", dict(account_id=account["id"]))
-                self.assertEqual(
-                    send.call_args.args[1]["refresh_token"], "refresh-test"
-                )
-                self.api("oauth/google/revoke", dict(account_id=account["id"]))
-                self.assertEqual(self.api("accounts")["accounts"], [])
 
     def account(self, p):
         return self.api("accounts", dict(provider=p, token="private-test"))["account"][
