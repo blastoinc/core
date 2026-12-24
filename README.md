@@ -104,6 +104,21 @@ blasto-node model-server --control-plane https://core.example.org \
 
 The agent probes Ollama at `/api/tags` and `vllm`, `llamacpp` or `openai_compatible` at `/v1/models`. Omit `--probe-url` to probe the advertised endpoint. Failed probes clear the model list until recovery. The `model_server` role never claims work. Existing nodes default to `worker`.
 
+### File Server Nodes
+
+The `file_server` role is off by default. Mint a token with
+`POST /api/nodes/tokens` and `"role": "file_server"`, then run:
+
+```sh
+blasto file-server --control-plane https://core.example.org \
+  --node-id files-1 --directory /var/lib/blasto/files --port 9001
+```
+
+The process registers with `/api/nodes/register`, heartbeats, and serves
+objects on `/objects`. Core authenticates with the node token or a short-lived
+signed link. File servers never claim jobs. Set storage `objects` to `node`
+after at least one file server is online.
+
 For a trusted endpoint without a reporting agent, choose **External URL** and enter its models. Workers must be able to reach the advertised URL. Use a private network or HTTPS and keep credentials out of URLs. The control plane treats external entries as available until a request fails or you revoke the entry.
 
 Choose **Model Server Nodes** in Core Settings and select an advertised model. Workers reserve a slot on the online server with the lowest active-to-maximum request ratio for that model. The worker sends the prompt and worktree snapshot directly to the server's `/v1/chat/completions`. A failed request puts that server on a 30-second cooldown and the worker tries the next eligible server. Blasto Core counts in-flight reservations even when discovery provides no `active_requests` field. Abandoned reservations expire after at least three minutes, allowing the inference timeout plus a minute for cleanup.
@@ -583,9 +598,22 @@ We recommend Hyperdrive with MySQL because it is more reliable than D1. D1 is
 fine for many deployments. Both work with the default Worker entry.
 
 The default `durable_object` stores state in the Worker’s Durable Object or the
-standalone fleet file. The `local` object fallback uses Durable Object storage
-or the standalone control plane’s objects directory. External adapters on
-standalone need the `storage` extra. The Docker image does not include it.
+standalone fleet file. The `local` object backend is the zero-config default for
+localhost and self-hosted Core. Python writes files atomically under
+`<state_dir>/objects/` unless you set `directory`. Nested keys are allowed and
+path traversal is rejected. Authenticated clients upload and download through
+`PUT` and `GET /api/files/<key>`. The Worker `local` backend keeps objects in
+Durable Object storage. External adapters on standalone need the `storage`
+extra. The Docker image does not include it.
+
+S3-compatible endpoints stay HTTPS unless you set `allow_http_endpoint` to
+`"true"`. Use that only for an internal MinIO or similar service, for example
+the optional Compose `minio` profile at `http://minio:9000`.
+
+The optional `node` object backend stores replicas on healthy `file_server`
+nodes. Core hashes each key, writes the configured replica count (2 when at
+least two servers are online, otherwise 1), and reads from a healthy copy.
+Failed servers back off for 30 seconds. Returning servers catch up missed keys.
 
 Optional entries for `cloudflare/wrangler.jsonc` go before `durable_objects`.
 Uncomment the bindings you use and substitute your resource IDs.

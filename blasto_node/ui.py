@@ -20,7 +20,7 @@ from .daemon import license_routes
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
-from .fleet import Conflict, Denied, Fleet, LocalJob, current_user, user_language, versioned
+from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user, user_language, versioned
 from .rbac import Refused
 from .system_context import BASE, failure
 from .updater import SelfUpdater
@@ -389,7 +389,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 result = fleet.handle(
                     self.command,
                     self.path,
-                    data or {},
+                    data if path.startswith("/api/files") else (data or {}),
                     authorization,
                     base, cookies, assertion, origin,
                     auth.mfa_header(self.headers),
@@ -412,6 +412,14 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         key = "oauth_reason" if body["error"] == OAUTH_REASON else "connect_failed"
                         body = dict(body, error=t(key, self.language()))
                     self.send(body, "text/html" if isinstance(body, idp.Page) else "application/json", code, cookie)
+                    return True
+                if isinstance(result, FileDownload):
+                    self.send_response(200)
+                    self.send_header("Content-Type", result.mime)
+                    self.send_header("Content-Length", str(len(result.body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(result.body)
                     return True
                 if isinstance(result, LocalJob):
                     record = runner.state.load(result.task_id)
@@ -517,6 +525,10 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     from urllib.parse import parse_qs
                     form = parse_qs(self.read_body(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
+                if path.startswith("/api/files/") and self.command in ("PUT", "POST"):
+                    if not 0 <= size <= 16000000:
+                        raise ValueError("expected file body")
+                    return self.route(self.read_body(size))
                 if not 0 <= size <= 16000000 or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
@@ -1231,7 +1243,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
 <div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
 <optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
-<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
+<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option><option value="node">[[node]]</option></select></label></div>
 <p>[[for_s3_or_standalone_r2_configure]]</p>
 <div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
 <label>[[region]] <input id="region"></label><label>[[prefix]] <input id="prefix"></label>
@@ -1694,7 +1706,7 @@ const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAcco
 function storageVisibility(){
   const type=$('objects').value
   const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
-  const show={endpoint:type!=='local',prefix:type!=='local',
+  const show={endpoint:type!=='local'&&type!=='node',prefix:type!=='local'&&type!=='node',
     bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
     shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
   for(const [k,visible] of Object.entries(show)){

@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 20,
+  "revision": 21,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -35,10 +35,12 @@
         "durable_objects"
       ],
       "blob_backends": [
+        "local",
         "r2",
         "s3",
         "azure_blob",
-        "gcs"
+        "gcs",
+        "node"
       ],
       "worker_local_rules": [
         "Worker local disk and memory are scratch only and may vanish at any time.",
@@ -254,6 +256,7 @@
         "event_stream",
         "review_inbox",
         "model_servers",
+        "file_servers",
         "workers_ai",
         "in_app_docs",
         "help_assistant"
@@ -1178,7 +1181,7 @@
             "role": {
               "type": "string",
               "required": false,
-              "description": "worker or model_server. If omitted the first registration binds the role, defaulting to worker."
+              "description": "worker, model_server or file_server. If omitted the first registration binds the role, defaulting to worker."
             }
           },
           "response_fields": {
@@ -1195,7 +1198,7 @@
               "type": "string"
             }
           },
-          "notes": "Implemented. Unwrapped response. The token is a secret. Model server tokens use control_plane instead of a worker join_command."
+          "notes": "Implemented. Unwrapped response. The token is a secret. Model server and file server tokens use control_plane instead of a worker join_command."
         },
         {
           "method": "GET",
@@ -1441,13 +1444,13 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels."
         },
         {
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. File servers never receive task leases. A returning file server catches up missed object keys."
         },
         {
           "method": "POST",
@@ -1737,7 +1740,7 @@
           "method": "PUT",
           "path": "/api/storage/config",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Tests and saves a complete config. See spec/database.blasto.blastospec for the standard database choices."
+          "notes": "Implemented. Owner only. Tests and saves a complete config. objects defaults to local. Optional directory, allow_http_endpoint and replication fields are strings. node uses healthy file_server replicas. See spec/database.blasto.blastospec for the standard database choices."
         },
         {
           "method": "POST",
@@ -1751,7 +1754,11 @@
           "auth": "bearer_or_session",
           "notes": "Planned: not implemented as of commit 7ccd181."
         },
-        {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."}
+        {"method": "GET", "path": "/api/storage/policy", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Returns the Worker storage rules."},
+        {"method": "GET", "path": "/api/files", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Lists the caller's object keys on the active backend."},
+        {"method": "PUT", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Uploads one object for the authenticated user. Nested keys are allowed. Path traversal is rejected."},
+        {"method": "GET", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Downloads one object owned by the authenticated user."},
+        {"method": "DELETE", "path": "/api/files/{key}", "auth": "bearer_or_session", "notes": "Implemented in both runtimes. Deletes one object owned by the authenticated user."}
       ]
     },
     {

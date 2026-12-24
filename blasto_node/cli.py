@@ -48,7 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("init", help="create starter configuration and tasks")
     worker = commands.add_parser("worker")
     server = commands.add_parser("model-server", help=t("server_cli_help"))
-    for node in (worker, server):
+    files = commands.add_parser("file-server", help=t("file_server_cli_help"))
+    for node in (worker, server, files):
         node.add_argument("--control-plane", required=True)
         node.add_argument("--node-id")
         node.add_argument("--labels", default="")
@@ -59,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
     server.add_argument("--backend", choices=BACKENDS, default="ollama")
     server.add_argument("--max-concurrency", type=_positive_int, default=1)
     server.add_argument("--poll-interval", type=_positive_float, default=10)
+    files.add_argument("--token", default=token, required=not token, help=t("server_token_help"))
+    files.add_argument("--endpoint-url", help=t("file_server_url_help"))
+    files.add_argument("--directory", help=t("file_server_directory_help"))
+    files.add_argument("--host", default="127.0.0.1")
+    files.add_argument("--port", type=int, default=9001)
+    files.add_argument("--poll-interval", type=_positive_float, default=10)
     worker.add_argument("--token", default=token, required=not token)
     worker.add_argument("--local-config")
     worker.add_argument("--update-adapter", help="local executable for inventory and worker update directives")
@@ -197,6 +204,9 @@ def _run(args: argparse.Namespace) -> int:
         from .fleet import ModelServer
         args.endpoint_url = endpoint_url(args.endpoint_url)
         return ModelServer(args).run()
+    if args.command == "file-server":
+        from .fleet import FileServer
+        return FileServer(args).run()
     if args.command == "update":
         updater.update(args.repo, args.ref, check=args.check, dry_run=args.dry_run)
         return 0

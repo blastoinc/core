@@ -39,7 +39,7 @@ class ResilienceTests(unittest.TestCase):
         meta = self.api("capabilities", token="")
         self.assertEqual(meta["service"], "core")
         self.assertEqual(meta["capabilities"]["db_backends"], ["durable_object", "d1", "hyperdrive"])
-        self.assertEqual(meta["capabilities"]["object_backends"], ["local", "r2", "s3", "azure_blob", "gcs"])
+        self.assertEqual(meta["capabilities"]["object_backends"], ["local", "r2", "s3", "azure_blob", "gcs", "node"])
         for response in [self.api("storage/config"), self.api("storage/config", {"objects": "local"}, method="PUT"),
                          self.api("storage/test", {}), self.api("storage/policy"), self.api("health/fleet"),
                          self.api("state/checkpoints", dict(scope_id="s", session={"id": 4})),
