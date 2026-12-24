@@ -1,4 +1,5 @@
 import { allows, ask, urlFacts, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 
 export const contextPath = "/api/context/system"
 const api_version = "2026-12-22"
@@ -153,7 +154,9 @@ function applyContext(store: Storage, method: string, action: string, body: Data
     }
     return sync ? result({ service: "core", entries, merged_count: learned.length,
       delta: entries.filter(e => state.changes["/" + e.id] > cursor) }) : result({ learned, entries: active() })
-  } catch {
+  } catch (e) {
+    // A policy runtime failure is a service failure, not an invalid request.
+    if (isBlastoRuntimeError(e)) throw e
     return contextError(400, "invalid_request", "Invalid system context request")
   }
 }
