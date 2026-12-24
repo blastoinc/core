@@ -280,8 +280,9 @@ test("every upstream provider redirects cancel and completes a bound callback",a
     issuer:name==="oidc-work"?"https://hr.example.com":undefined}]))
   const db=new Store(), keysDb=new Store()
   await api.jwks(keysDb)
-  db.put("client:alpha",{...client,providers:[...names,"saml-hr"],connections:{"saml-hr":{
-    sso_url:"https://hr.example.com/sso",certs:["pin"],entity_id:"work"}}})
+  db.put("client:alpha",{...client,providers:[...names,"saml-hr"],connections:{
+    "oidc-work":{client_id:"app",client_secret:"test",issuer:"https://hr.example.com"},
+    "saml-hr":{sso_url:"https://hr.example.com/sso",certs:["pin"],entity_id:"work"}}})
   const envApps={APPS:JSON.stringify(apps)}
   const go=(path,query={},cookie="")=>api.handle(new Request(api.issuer+path+"?"+new URLSearchParams(query),
     {headers:{Cookie:cookie}}),envApps,db)
