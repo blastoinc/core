@@ -110,6 +110,8 @@ class SSOTests(unittest.TestCase):
         uid = sso.match(self.state, c, p)
         self.assertEqual(self.state["users"][uid]["core_role"], "member")
         self.assertEqual(sso.match(self.state, c, p), uid)
+        bare = dict(p, amr=None, groups=None, email="opt@example.org", sub="optional")
+        self.assertTrue(sso.match(self.state, dict(self.config, provisioning="jit"), bare).startswith("sso-"))
         self.state["project_shares"] = {"project": {"\0invite@example.org": {"pending": True, "role": "viewer"}}}
         uid = sso.match(self.state, dict(self.config, matching="verified_email"), dict(p, sub="invited", email="invite@example.org"))
         self.assertIn(uid, self.state["project_shares"]["project"])
@@ -140,6 +142,11 @@ class SSOTests(unittest.TestCase):
         q = parse_qs(urlsplit(url).query)
         callback = sso.PREFIX+"callback?"+urlencode(dict(state=q["state"][0], code="grant"))
         self.assertEqual(request("GET", callback)[1], "/?sso=error")
+        with patch("blasto_node.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
+            _, cancel_url, cancel_binding = request("GET", sso.PREFIX+"start")
+        cancel_q = parse_qs(urlsplit(cancel_url).query)
+        denied = sso.PREFIX+"callback?"+urlencode(dict(state=cancel_q["state"][0], error="access_denied"))
+        self.assertEqual(request("GET", denied, cookie=cancel_binding.split(";")[0])[1], "/?sso=denied")
         token = self.sign(dict(self.claims, nonce=q["nonce"][0]))
         with patch("blasto_node.auth.exchange", return_value={"id_token": token}) as exchange:
             _, dest, header = request("GET", callback, cookie=binding.split(";")[0])

@@ -15,6 +15,8 @@
     "code_challenge_method": "S256",
     "redirect_policy": "Exact registered URI on a verified HTTPS origin, or explicitly registered http://127.0.0.1:*/auth/callback with a numeric port",
     "success_query": ["code", "state"],
+    "error_query": ["error", "state"],
+    "callback_errors": ["access_denied", "consent_required", "login_required", "interaction_required", "temporarily_unavailable", "server_error", "invalid_request"],
     "silent_error": "login_required",
     "code_ttl_seconds": 60,
     "single_use": true
@@ -58,6 +60,7 @@
   },
   "core": {
     "callback": "/api/auth/sso/callback",
+    "callback_failure": "A provider cancel or error redirects to the originating login or native return URL with sso=denied, sso=login_required or sso=error. Missing or expired state falls back to /?sso=error.",
     "admin": "/api/admin/sso/config",
     "native_handoff": "/api/auth/sso/handoff",
     "handoff_ttl_seconds": 60,

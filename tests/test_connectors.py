@@ -103,6 +103,16 @@ class Connectors(unittest.TestCase):
                 )
                 self.api("oauth/google/revoke", dict(account_id=account["id"]))
                 self.assertEqual(self.api("accounts")["accounts"], [])
+            start = self.api("oauth/google/start", {})
+            cancelled = self.fleet.handle(
+                "GET",
+                "/api/connectors/oauth/google/callback?error=access_denied&state=" + start["state"],
+                {},
+                "Bearer admin",
+                "https://core.blasto.dev",
+            )
+            self.assertEqual(cancelled[0], 302)
+            self.assertEqual(cancelled[1], "/?oauth=connect#settings")
 
     def account(self, p):
         return self.api("accounts", dict(provider=p, token="private-test"))["account"][
