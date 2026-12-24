@@ -160,6 +160,16 @@ test("Users, tokens and permissions over the API", async t => {
   await api("/api/users/sam", undefined, { status: 404 })
 })
 
+test("MFA stays optional until a policy requires it", async t => {
+  const { request, api } = server(t)
+  const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin" }, { headers: {} })
+  const session = { headers: { Cookie: setup.cookie } }
+  assert.equal((await api("/api/mfa/policy", undefined, session)).policy.mode, "optional")
+  await api("/api/state", undefined, session)
+  await api("/api/users", undefined, session)
+  await api("/api/trust/caps", undefined, session)
+})
+
 test("A required policy holds until a second factor is verified", async t => {
   const { request, api } = server(t), path = "/api/users/owner/mfa"
   const setup = await request("/auth/setup", { username: "owner", password: randomUUID(), invite_code: "TEST", setup_token: "admin" }, { headers: {} })

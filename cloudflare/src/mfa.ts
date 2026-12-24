@@ -76,7 +76,8 @@ export const qualifyingMethods = (user: User, policy: Policy) =>
 export const userSatisfiesMfaPolicy = (user: User, policy: Policy) =>
   !mfaRequiredForUser(user, policy) || qualifyingMethods(user, policy).length > 0
 
-/** Decide whether a user may continue. verified is the ID or type of a method they just used. */
+/** Decide whether a user may continue. verified is the ID or type of a method they just used.
+ * When the policy is optional, the user may continue even if no method is enrolled. */
 export function enforceMfaPolicy(user: User, policy: Policy, verified?: string | null) {
   const required = mfaRequiredForUser(user, policy), methods = qualifyingMethods(user, policy)
   const method_accepted = !!verified && methods.some((m) => m.id === verified || m.type === verified)

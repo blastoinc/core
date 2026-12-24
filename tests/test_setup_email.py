@@ -31,7 +31,11 @@ class SetupEmail(unittest.TestCase):
         self.assertEqual(self.call(verify, code)[0], 400)
         self.assertTrue(self.call("/api/email/status", cookie=self.cookie)["verified"])
         forgot = "/api/auth/forgot-password"
-        self.assertEqual(self.call(forgot, {"email": "unknown@example.org"}), self.call(forgot, self.email))
+        unknown, known = self.call(forgot, {"email": "unknown@example.org"}), self.call(forgot, self.email)
+        self.assertEqual(unknown, known)
+        self.assertTrue(known["ok"])
+        self.assertIn("mail_configured", known)
+        self.assertTrue(known["recovery_email_set"])
         self.call(forgot, self.email)
         self.assertEqual(len(outbox), 3)
         reset = "/api/auth/reset-password"
@@ -44,6 +48,12 @@ class SetupEmail(unittest.TestCase):
             self.assertEqual(self.call(reset, data)[0], 400)
         self.assertTrue(self.call(reset, data)["ok"])
         self.assertEqual(outbox[-1]["kind"], "security_alert")
+        bare = Fleet(self.enterContext(tempfile.TemporaryDirectory()))
+        bare.handle("POST", "/auth/setup", dict(username="admin", password="initial", invite_code="TEST"),
+                    "", "https://core.example.org", origin="https://core.example.org")
+        missing = bare.handle("POST", forgot, {"email": "owner@example.org"}, "", "https://core.example.org",
+                              origin="https://core.example.org")
+        self.assertFalse(missing["recovery_email_set"])
         self.assertEqual(self.call(reset, data)[0], 400)
         with self.assertRaises(Denied):
             self.call("/api/email/status", cookie=self.cookie)

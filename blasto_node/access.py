@@ -170,7 +170,11 @@ def _open(caller, status, method, path):
 
 
 def authorize(s, caller, method, path, pid, token, now):
-    """Raise Refused unless the caller passed MFA, where it applies, and holds the permissions needed."""
+    """Raise Refused unless the caller passed MFA, where it applies, and holds the permissions needed.
+
+    MFA is optional by default. Trust, Vibe and owner or admin calls proceed when the saved policy
+    does not require a second factor, including when the user has not enrolled.
+    """
     status = mfa_status(s, caller.user, token, now)
     if caller.kind != "service" and not status["permitted"] and not _open(caller, status, method, path):
         raise Refused("MFA required", mfa=status)
