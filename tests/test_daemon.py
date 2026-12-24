@@ -86,7 +86,13 @@ class DaemonTestCase(RepoTestCase):
             done.set()
             thread.join()
             (self.state / "STOP").unlink(missing_ok=True)
-        self.assertTrue(met, f"condition never held; log:\n{self.log.read_text()}")
+        self.assertTrue(met, f"condition never held; log:\n{self.log_text()}")
+
+    def log_text(self):
+        try:
+            return self.log.read_text()
+        except OSError:
+            return ""
 
     def status(self, state=None):
         records = {}
@@ -364,7 +370,9 @@ class RolloverTests(DaemonTestCase):
         def finished():
             if self.status() == {"T1": "review", "bad": "blocked"}:
                 self.tasks("T2", "T3")
-            return self.status() == {"T2": "review", "T3": "review"}
+            log = self.log_text()
+            return (self.status() == {"T2": "review", "T3": "review"}
+                    and "T2: review" in log and "T3: review" in log)
 
         self.run_until(self.daemon(behave, pid_file=pid_file), finished)
         [archive] = self.archives()
@@ -453,6 +461,35 @@ class StopTests(DaemonTestCase):
         self.assertFalse(pid_file.exists())
         self.assertIn("STOP file", self.log.read_text())
         self.assert_repo_untouched()
+
+    def test_stop_still_logs_jobs_that_already_finished(self):
+        self.tasks("T2", "T3")
+        release_t3 = threading.Event()
+
+        def behave(prompt, cwd, cancel):
+            if prompt == "T3":
+                self.assertTrue(release_t3.wait(WAIT_S))
+
+        daemon = self.daemon(behave, max_jobs=2)
+        finish = daemon._finish
+
+        def finish_then_stop(task, future):
+            status = finish(task, future)
+            if task.id == "T2":
+                release_t3.set()
+                deadline = time.monotonic() + WAIT_S
+                while self.status().get("T3") != "review" and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.state.mkdir(exist_ok=True)
+                (self.state / "STOP").touch()
+            return status
+
+        daemon._finish = finish_then_stop
+        daemon.run()
+        self.assertEqual(self.status(), {"T2": "review", "T3": "review"})
+        log = self.log.read_text()
+        self.assertIn("T2: review", log)
+        self.assertIn("T3: review", log)
 
     def test_existing_stop_file_prevents_a_start(self):
         self.tasks("T1")

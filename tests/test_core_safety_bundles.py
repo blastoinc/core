@@ -119,9 +119,9 @@ class BundleTests(RepoTestCase):
                           BLASTO_CORE_SAFETY_GATEWAY_URL=url, BLASTO_CORE_SAFETY_SYNC_INTERVAL_SECONDS="1",
                           BLASTO_CORE_SAFETY_FEED_TOKEN="private")
         self.url = serve(self, server(self.runner({"a": agent("pass")}), port=0))
-        for _ in range(100):
-            if (self.tmp / "sync.json").exists():
-                break
+        deadline = time.monotonic() + 20
+        while not (self.tmp / "sync.json").exists():
+            self.assertLess(time.monotonic(), deadline, "safety bundle sync never wrote sync.json")
             time.sleep(.02)
         status = self.api("status")
         self.assertTrue(status["offline_ready"])

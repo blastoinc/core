@@ -122,6 +122,7 @@ class Daemon:
         finally:
             self._cancel.set()
             self._pool.shutdown()
+            self._finish_remaining()
             if self.pid_file:
                 self.pid_file.unlink(missing_ok=True)
             self._log.info("stopped")
@@ -237,6 +238,13 @@ class Daemon:
         detail = " ".join((record.error or record.patch_path or "no changes").split())[:200]
         self._note(f"{task.id}: {record.status} ({record.provider or '-'}): {detail}")
         return record.status
+
+    def _finish_remaining(self) -> None:
+        """Log jobs that finished after a stop request left the drain loop."""
+        for future in list(self._jobs):
+            if future.done():
+                task = self._jobs.pop(future)
+                self._finish(task, future)
 
     def _refresh(self) -> None:
         self._hold = not (self._refresh_base() and self._preflight())
