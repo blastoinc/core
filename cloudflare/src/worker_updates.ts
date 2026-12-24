@@ -1,4 +1,5 @@
 // Decisions use fleet state, live leases and UTC epoch seconds, as in worker_updates.py.
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { allows, ask, decide, verdict } from "./blasto-policy"
 
 type Data = Record<string, any>
@@ -451,6 +452,8 @@ export function api(s: Data, running: Data[], now: number, method: string, path:
     check(object(data), "request")
     return Response.json(run(s, running, now, route, data), { headers: { "Cache-Control": "no-store" } })
   } catch (e) {
+    // A policy runtime failure is a service failure, not a malformed request.
+    if (isBlastoRuntimeError(e)) throw e
     const missing = e instanceof RangeError
     return Response.json({ ok: false, api_version: "1", error: {
       code: missing ? "not_found" : "invalid_request", message: (e as Error).message,

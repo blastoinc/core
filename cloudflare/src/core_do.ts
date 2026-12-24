@@ -632,7 +632,9 @@ export class ForemanState extends DurableObject<Env> {
                 policy.reserveRun({}, "model.infer", { product: body.product ?? "core" }, this.env))
             try {
               return Response.json(await ask(this.env, identity, language, body), { headers })
-            } catch {
+            } catch (e) {
+              // A policy runtime failure is a service failure, not an invalid request.
+              if (isBlastoRuntimeError(e)) throw e
               return failure(400, t("invalid_request", language))
             }
           }
