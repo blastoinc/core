@@ -652,6 +652,7 @@ LOGIN_TEMPLATE = r"""<!doctype html><html lang="__LANG__" dir="ltr" data-mode="_
 h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
 label,output,code{display:block;margin:.8em 0}input:not([type=checkbox]),button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
 button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}button:disabled{opacity:.5}
+#forgotToggle,#recoveryBack{background:none;color:LinkText;border:0;padding:0;width:auto;font-weight:600;text-align:left}
 section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
 .login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
@@ -695,14 +696,20 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <button>[[signup_send]]</button></form>
 <p role="status" id="waitStatus"></p>
 <a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
-<details hidden id="recovery"><summary>[[forgot_password_or_verify_email]]</summary>
+<p id="forgotRow"><button type="button" id="forgotToggle">[[forgot_password]]</button></p>
+<section id="recovery">
+<h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
-<button id="forgot">[[send_reset_code]]</button> <button id="verifyRequest">[[send_verification_code]]</button>
+<button type="button" id="forgot">[[send_reset_code]]</button>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
-<button id="confirmEmail">[[verify_email]]</button>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button id="resetPassword">[[reset_password]]</button>
-<div class="cf-turnstile" data-action="recovery"></div></details>
+<button type="button" id="resetPassword">[[reset_password]]</button>
+<p>[[verify_email]]</p>
+<button type="button" id="verifyRequest">[[send_verification_code]]</button>
+<button type="button" id="confirmEmail">[[verify_email]]</button>
+<p role="status" id="recoveryStatus"></p>
+<button type="button" id="recoveryBack">[[back_to_sign_in]]</button>
+<div class="cf-turnstile" data-action="recovery"></div></section>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
@@ -833,6 +840,8 @@ async function request(path,data){
     }
     if(res.status===403&&result.mfa)throw Error(t('verify_with_two_factor_authentication_on'))
     if(res.status>=500)throw Error(t('login_server_error'))
+    if(res.status===400&&(path==='/api/auth/reset-password'||path==='/api/auth/verify-email/confirm'))
+      throw Error(t('invalid_or_expired_reset_code'))
   }
   if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
@@ -843,7 +852,7 @@ function action(element,fn){
     const button=e.submitter||element
     button.disabled=true
     clearLoginError()
-    try{await fn()}catch(err){showLoginError(loginFailure(err));resetTurnstile(element.tagName==='FORM'?element:element.closest('details')||document)}
+    try{await fn()}catch(err){showLoginError(loginFailure(err));resetTurnstile(element.tagName==='FORM'?element:element.closest('#recovery')||element.closest('details')||document)}
     finally{button.disabled=false}
   }
 }
@@ -921,20 +930,38 @@ action($('waitForm'),async()=>{
   }catch(err){showLoginError(err instanceof TypeError?t('signup_unavailable'):loginFailure(err));resetTurnstile(form)}
 })
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
-$('recovery').hidden=setup
+$('forgotRow').hidden=$('recovery').hidden=setup
+function recoveryNote(text){
+  $('recoveryStatus').textContent=text
+  $('message').textContent=text
+}
+$('forgotToggle').onclick=()=>{
+  $('recovery').hidden=false
+  $('forgotRow').hidden=true
+  $('recoveryEmail').focus()
+}
+$('recoveryBack').onclick=()=>{
+  $('recovery').hidden=true
+  $('forgotRow').hidden=setup
+  clearLoginError()
+  recoveryNote('')
+}
 for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
   action($(id),async()=>{
-    await request('/api/auth/'+path,withTurnstile($('recovery'),{email:$('recoveryEmail').value}))
-    $('message').textContent=t('if_eligible_check_your_email_for')
+    const result=await request('/api/auth/'+path,withTurnstile($('recovery'),{email:$('recoveryEmail').value}))
+    if(path==='forgot-password'&&result.recovery_email_set===false)recoveryNote(t('recovery_email_missing'))
+    else if(path==='forgot-password'&&result.mail_configured===false)recoveryNote(t('recovery_mail_unconfigured'))
+    else recoveryNote(t('if_eligible_check_your_email_for'))
   })
 }
 action($('confirmEmail'),async()=>{
   await request('/api/auth/verify-email/confirm',withTurnstile($('recovery'),{token:$('code').value.trim()}))
-  $('message').textContent=t('email_verified')
+  recoveryNote(t('email_verified'))
   $('code').value=''
 })
 action($('resetPassword'),async()=>{
   await request('/api/auth/reset-password',withTurnstile($('recovery'),{token:$('code').value.trim(),password:$('replacement').value}))
+  recoveryNote(t('password_reset_complete'))
   location.replace('/')
 })
 action($('account'),async()=>{

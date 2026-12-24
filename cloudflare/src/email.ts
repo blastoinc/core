@@ -366,6 +366,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
                                 path: string, data: Record<string, any>, notify: Notify, current = "owner") {
   const ok = () => Response.json({ ok: true })
   const fail = (status = 400) => new Response(null, { status })
+  const badCode = () => Response.json({ error: "Invalid or expired code" }, { status: 400 })
   const before = JSON.stringify(owner)
   const save = () => {
     if (JSON.stringify(fleet.get("owner")) !== before) return false
@@ -380,17 +381,20 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
         const message = await issue(owner, kind)
         if (message && save()) notify(owner, kind, message)
       }
+      if (path.endsWith("forgot-password"))
+        return Response.json({ ok: true, mail_configured: await configured(env, fleet),
+          recovery_email_set: !!owner?.email })
       return ok()
     }
     if (!owner || !owner[kind] || owner[kind].expires <= Date.now() ||
-        owner[kind].digest !== await hash(String(data.token))) return fail()
+        owner[kind].digest !== await hash(String(data.token))) return badCode()
     if (reset) {
       owner.salt = random(16)
       owner.password = await passwordHash(data.password, owner.salt)
       owner.key = random(32)
     } else owner.verified = true
     delete owner[kind]
-    if (!save()) return fail()
+    if (!save()) return badCode()
     if (reset) {
       fleet.put("gh_flow", null)
       endSessions(fleet, () => true)
