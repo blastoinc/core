@@ -1,4 +1,5 @@
 import { allows, ask, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 import type { Fleet } from "./fleet"
@@ -117,7 +118,9 @@ export class Updater {
           release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
         }
       }
-    } catch {
+    } catch (e) {
+      // A policy runtime failure is a service failure, not a release lookup error.
+      if (isBlastoRuntimeError(e)) throw e
       release.error = t("release_error")
     }
     // Jitter keeps dashboards that started together from checking GitHub together.
@@ -154,7 +157,8 @@ export class Updater {
     this.save(job)
     try {
       this.save(job, method === "workflow" ? await this.dispatch() : await this.callHook())
-    } catch {
+    } catch (e) {
+      if (isBlastoRuntimeError(e)) throw e
       this.save(job, { state: "failed", ...notice("deploy_error") })
     }
     return json(this.report(job, lang))
@@ -217,7 +221,8 @@ export class Updater {
     try {
       const found = (await this.runs()).filter((r) => (job.run_id ? r.id === job.run_id : r.id > job.after!))
       run = found.sort((a, b) => a.id - b.id)[0]
-    } catch {
+    } catch (e) {
+      if (isBlastoRuntimeError(e)) throw e
       return // try again on the next poll
     }
     if (!run) return

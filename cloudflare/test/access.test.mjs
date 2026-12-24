@@ -264,3 +264,38 @@ test("Submissions and voice settings show the resolved model", async t => {
   assert.equal((await api("/api/config")).config.voice_models.default_model, "grok-voice")
   await api("/api/voice-models", { default_model: "nope" }, { method: "PUT", status: 400 })
 })
+
+test("policy runtime failures during security key enrollment and verification propagate instead of HTTP 403", async () => {
+  const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
+  const { Access } = await load("src/access.ts")
+  const st = { users: { owner: person("owner", "owner") } }
+  const fleet = { get: k => st[k], put: (k, v) => { st[k] = v }, projects: () => ({}) }
+  const access = new Access(fleet), caller = { user: st.users.owner, kind: "session" }
+  const key = authenticator()
+  const challenge = async purpose => (await (await access.handle(caller, "POST", "/api/users/owner/mfa/challenge",
+    { purpose, type: "security_key" }, origin, "")).json())
+  const enroll = async fault => {
+    const c = await challenge("enroll")
+    const restore = fault ? faultBlastoOps(["mfaFlags"]) : () => {}
+    try {
+      return await access.handle(caller, "POST", "/api/users/owner/mfa",
+        { challenge_id: c.challenge_id, credential: key.create(c.options.challenge) }, origin, "")
+    } finally { restore() }
+  }
+  const verify = async (fault, ops = ["mfaCounter"]) => {
+    const c = await challenge("verify")
+    const restore = fault ? faultBlastoOps(ops) : () => {}
+    try {
+      return await access.handle(caller, "POST", "/api/users/owner/mfa/verify",
+        { challenge_id: c.challenge_id, credential: key.get(c.options.challenge) }, origin, "")
+    } finally { restore() }
+  }
+  await assert.rejects(() => enroll(true), error => error.name === "BlastoRuntimeError")
+  // An invalid credential is still refused with 403.
+  const bad = await challenge("enroll")
+  assert.equal((await access.handle(caller, "POST", "/api/users/owner/mfa", { challenge_id: bad.challenge_id, credential: {} }, origin, "")).status, 403)
+  assert.equal((await enroll(false)).status, 200)
+  await assert.rejects(() => verify(true, ["mfaFlags"]), error => error.name === "BlastoRuntimeError")
+  await assert.rejects(() => verify(true), error => error.name === "BlastoRuntimeError")
+  assert.equal((await verify(false)).status, 200)
+})

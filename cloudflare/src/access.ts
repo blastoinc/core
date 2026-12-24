@@ -1,6 +1,7 @@
 // Who is calling, what they may do, and their second factor. Keep in sync with blasto_node/access.py.
 import { credentials, endSessions, equal, hash, passwordHash, setCookie, startSession } from "./auth"
 import { allows, decide, holds, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Fleet } from "./fleet"
 import { tenantRoute } from "./tenants"
 import * as mfa from "./mfa"
@@ -271,7 +272,9 @@ export class Access {
       let found: mfa.Method
       try {
         found = await (action ? this.verify(user, d, origin) : this.enroll(user, policy, d, origin))
-      } catch {
+      } catch (e) {
+        // A policy runtime failure is a service failure, not a rejected code or key.
+        if (isBlastoRuntimeError(e)) throw e
         return json({ error: "That code or security key was not accepted. Try again." }, 403)
       }
       // An administrator adding a method for someone else does not become verified as them.
