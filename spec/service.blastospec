@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 27,
+  "revision": 28,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -114,6 +114,16 @@
       "severity": "must"
     },
     {
+      "id": "shared-ui-kit",
+      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. On phones, placeNav moves navigation and tools into the menu and keeps Sign out in the header.",
+      "severity": "must"
+    },
+    {
+      "id": "user-theme-preference",
+      "rule": "Keep theme_preference and preferred_language in user_preferences for the authenticated or authorized delegated user. Updating either field preserves the other. Delete the preferences with the user. Profiles and OpenID Connect claims use the saved theme or system. The readable theme cookie and browser storage control presentation only.",
+      "severity": "must"
+    },
+    {
       "id": "compiled-only-distribution",
       "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
       "severity": "must"
@@ -210,7 +220,7 @@
     },
     {
       "id": "dashboard-sign-out",
-      "rule": "The signed-in Core dashboard shows a localized Sign out control in the top header on every view in both runtimes. Unsigned login and setup screens omit it. The control posts to /auth/logout, ends the Core session and returns to sign-in. The Access page keeps its existing Sign out control.",
+      "rule": "The signed-in Core dashboard shows a localized Sign out control in the top header on every view in both runtimes. Unsigned login and setup screens omit it. The header (signOut), mobile menu (sheetLogout) and Access page (logout) use the same signOut handler. POST /auth/logout ends the Core session. On success, clear the app switcher and session data and return to sign-in. On failure, report the error and allow retry.",
       "severity": "must"
     },
     {
@@ -306,6 +316,18 @@
         "min_supported_version": "v1"
       },
       "endpoints": [
+        {
+          "method": "GET",
+          "path": "/blasto-ui.css",
+          "auth": "none",
+          "notes": "Public Blasto UI stylesheet behind Core safety. Returns text/css with a one-day public cache lifetime."
+        },
+        {
+          "method": "GET",
+          "path": "/blasto-ui.js",
+          "auth": "none",
+          "notes": "Public Blasto UI browser script behind Core safety. Returns text/javascript with a one-day public cache lifetime."
+        },
         {
           "method": "GET",
           "path": "/api/help/docs",
@@ -433,9 +455,12 @@
           "response_fields": {
             "preferred_language": {
               "type": "string"
+            },
+            "theme_preference": {
+              "type": "string"
             }
           },
-          "notes": "Implemented. Owner only. Returns the selected user’s saved language, falling back to the browser preference, Accept-Language and then English."
+          "notes": "Implemented. Owner only. Returns the selected user’s saved language, falling back to the browser preference, Accept-Language and then English. Also returns theme_preference."
         },
         {
           "method": "POST",
@@ -450,14 +475,67 @@
               "type": "string",
               "required": false,
               "description": "Alias for preferred_language."
+            },
+            "theme_preference": {
+              "type": "string",
+              "required": false,
+              "description": "system, light or dark."
             }
           },
           "response_fields": {
             "preferred_language": {
               "type": "string"
+            },
+            "theme_preference": {
+              "type": "string"
             }
           },
-          "notes": "Implemented. Owner only. Supply either field. Saves and returns the selected user’s normalized language (en or es). Unsupported languages return 400."
+          "notes": "Implemented. Owner only. Supply a language, theme_preference or both. Saves only the supplied values and returns the selected user’s normalized language (en or es) and theme. Unsupported languages and themes return 400."
+        },
+        {
+          "method": "GET",
+          "path": "/api/profile/theme",
+          "auth": "bearer_or_session",
+          "response_fields": {
+            "theme_preference": {
+              "type": "string"
+            }
+          },
+          "notes": "Implemented in both runtimes. Returns the theme of the selected user: system (default), light or dark. Open to every signed-in user, whatever their role. Core is the source of truth for all Blasto apps."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/profile/theme",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "theme_preference": {
+              "type": "string",
+              "required": true,
+              "description": "system, light or dark."
+            }
+          },
+          "response_fields": {
+            "theme_preference": {
+              "type": "string"
+            }
+          },
+          "notes": "Implemented in both runtimes, also as PATCH and POST. Saves the theme of the selected user. Any other value returns 400 and changes nothing. Sets the readable blasto_theme_preference cookie with Path=/, Max-Age=31536000 and SameSite=Lax, plus Secure on HTTPS and Domain=.blasto.dev on blasto.dev hosts. The browser mirrors it in localStorage as blasto.theme_preference."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/profile/theme",
+          "auth": "bearer_or_session",
+          "request_fields": { "theme_preference": { "type": "string", "required": true } },
+          "response_fields": { "theme_preference": { "type": "string" } },
+          "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
+        },
+        {
+          "method": "POST",
+          "path": "/api/profile/theme",
+          "auth": "bearer_or_session",
+          "request_fields": { "theme_preference": { "type": "string", "required": true } },
+          "response_fields": { "theme_preference": { "type": "string" } },
+          "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
         },
         {
           "method": "POST",
@@ -1164,7 +1242,7 @@
           "method": "GET",
           "path": "/api/auth/me",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app) and permissions."
+          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app), permissions and theme_preference (system, light or dark)."
         },
         {
           "method": "PUT",

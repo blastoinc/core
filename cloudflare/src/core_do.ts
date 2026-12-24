@@ -13,6 +13,7 @@ import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
 import icons from "./icons.json"
+import kit from "../../blasto_node/blasto_ui.json"
 import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { databaseConfig, metadata, failure } from "./contract"
@@ -21,7 +22,7 @@ import { Storage, checkKey, fileScope } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
-import { Access, MFA_COOKIE, type Caller } from "./access"
+import { Access, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userPreferences, userTheme, type Caller } from "./access"
 import {
   account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner,
 } from "./auth"
@@ -417,6 +418,9 @@ export class ForemanState extends DurableObject<Env> {
     const icon = get && path.match(/^\/repo-icons\/([a-z-]+)\.svg$/)
     if (icon && Object.hasOwn(icons, icon[1]))
       return new Response(icons[icon[1] as keyof typeof icons], { headers: { "Content-Type": "image/svg+xml" } })
+    if (get && (path === "/blasto-ui.css" || path === "/blasto-ui.js"))
+      return new Response(path.endsWith("css") ? kit.css : kit.js, { headers: { "Cache-Control": "public, max-age=86400",
+        "Content-Type": (path.endsWith("css") ? "text/css" : "text/javascript") + "; charset=utf-8" } })
     const post = request.method === "POST"
     if (this.env.BLASTO_DATABASE && !this.databaseChecked) {
       this.databaseChecked = true
@@ -455,9 +459,8 @@ export class ForemanState extends DurableObject<Env> {
       if (get && path === "/api/capabilities") return reply(metadata)
       const help = path === "/api/help/docs" || path === "/api/help/ask"
       const preferenceUser = help && caller ? caller.user.id : current
-      const preferences = this.fleet.get("user_preferences") ?? {}
-      const saved = Object.hasOwn(preferences, preferenceUser) ? preferences[preferenceUser].preferred_language :
-        preferenceUser === "owner" ? this.fleet.get("preferred_language") : undefined
+      const saved = userPreferences(this.fleet, preferenceUser).preferred_language ??
+        (preferenceUser === "owner" ? this.fleet.get("preferred_language") : undefined)
       lang = resolveLanguage(saved ?? browser, request.headers.get("Accept-Language"))
       // authorize() below limits what each caller may do.
       const admin = !!caller
@@ -540,7 +543,7 @@ export class ForemanState extends DurableObject<Env> {
       const command = control(url, request.method, body)
       if (scoped) {
         current = this.fleet.connectorLease(digest, command)
-        lang = resolveLanguage(Object.hasOwn(preferences, current) ? preferences[current].preferred_language : browser,
+        lang = resolveLanguage(userPreferences(this.fleet, current).preferred_language ?? browser,
           request.headers.get("Accept-Language"))
         command!.lease_token = token
       }
@@ -656,12 +659,27 @@ export class ForemanState extends DurableObject<Env> {
         return await waitlistRoute(this.env, this.fleet, request.method, url, body)
       }
       if (path === "/api/preferences" && (get || post)) {
-        if (get) return Response.json({ preferred_language: lang })
-        const preferred_language = normalizeLanguage(body?.preferred_language ?? body?.locale)
+        if (get) return Response.json({ preferred_language: lang, theme_preference: userTheme(this.fleet, current) })
+        const theme = body?.theme_preference, themed = theme !== undefined
+        if (themed && !isTheme(theme)) return Response.json({ error: t("invalid_theme", lang) }, { status: 400 })
+        const language = body?.preferred_language ?? body?.locale
+        const preferred_language = themed && language === undefined ? lang : normalizeLanguage(language)
         if (!preferred_language) return Response.json({ error: t("invalid_language", lang) }, { status: 400 })
-        this.fleet.put("user_preferences", { ...this.fleet.get("user_preferences"), [current]: { preferred_language } })
-        if (current === "owner") this.fleet.put("preferred_language", preferred_language)
-        return Response.json({ preferred_language })
+        if (language !== undefined) {
+          savePreference(this.fleet, current, { preferred_language })
+          if (current === "owner") this.fleet.put("preferred_language", preferred_language)
+        }
+        if (themed) savePreference(this.fleet, current, { theme_preference: theme })
+        return Response.json({ preferred_language, theme_preference: userTheme(this.fleet, current) },
+          themed ? { headers: { "Set-Cookie": themeCookie(theme, url) } } : {})
+      }
+      if (path === THEME_PATH) {
+        if (get) return Response.json({ theme_preference: userTheme(this.fleet, current) })
+        if (!["PUT", "PATCH", "POST"].includes(request.method)) return failure(405)
+        const theme_preference = body?.theme_preference
+        if (!isTheme(theme_preference)) return Response.json({ error: t("invalid_theme", lang) }, { status: 400 })
+        savePreference(this.fleet, current, { theme_preference })
+        return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
       }
       if (path === "/auth/login" && !await sso.passwordAllowed(this.fleet.get("sso"),body)) return refuse(401)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {

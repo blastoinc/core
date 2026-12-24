@@ -5,6 +5,7 @@ import hmac
 import re
 import secrets
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from . import mfa, tenants
 from .auth import cookie, credentials, end_sessions, password_hash, read_cookie, start_session
@@ -15,6 +16,8 @@ from .rbac import (APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_gr
 MFA_COOKIE = "blasto_core_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
 MAX_FAILURES, LOCK_S = 5, 300
+THEMES = ("system", "light", "dark")
+THEME_PATH = "/api/profile/theme"
 _PRIVATE = {"mfa", "token", "failures", "token_surface", "password", "salt"}
 _METHOD_PRIVATE = {"secret", "public_key", "last_counter"}
 
@@ -35,6 +38,24 @@ def users_of(s):
     return users
 
 
+def user_theme(s, uid):
+    return s.get("user_preferences", {}).get(uid, {}).get("theme_preference", "system")
+
+
+def save_preference(s, uid, **values):
+    saved = s.setdefault("user_preferences", {})
+    saved[uid] = {**saved.get(uid, {}), **values}
+
+
+def theme_cookie(theme, base):
+    """Share the choice with every Blasto app on this domain. The page script reads it, so it is not HttpOnly."""
+    url = urlsplit(base)
+    host = url.hostname or ""
+    shared = host == "blasto.dev" or host.endswith(".blasto.dev")
+    return (f"blasto_theme_preference={theme}; Path=/; Max-Age=31536000; SameSite=Lax"
+            + ("; Domain=.blasto.dev" if shared else "") + ("; Secure" if url.scheme == "https" else ""))
+
+
 def public_method(method):
     return {k: v for k, v in method.items() if k not in _METHOD_PRIVATE}
 
@@ -51,7 +72,7 @@ def profile(s, user):
     email = user["email"] or ((s.get("owner") or {}).get("email") if user["id"] == OWNER_ID else None)
     return {"id": user["id"], "username": user["username"], "email": email or None, "display_name": user["display_name"],
             "core_role": user["core_role"], "apps": {app: a["role"] for app, a in access.items() if a["allowed"]},
-            "permissions": list(permissions(user))}
+            "permissions": list(permissions(user)), "theme_preference": user_theme(s, user["id"])}
 
 
 # Managers who are not owners may not hand out or take over access they do not have themselves.
@@ -180,7 +201,7 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
-    if (method, path) in (
+    if path == THEME_PATH or (method, path) in (
         ("GET", "/api/app-switcher"), ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
     ):
         return
@@ -278,6 +299,7 @@ def _users(s, users, caller, method, parts, data, base, token, now):
         if method == "DELETE":
             delete_user(users, key)
             s["users"].pop(key, None)
+            s.get("user_preferences", {}).pop(key, None)
             end_sessions(s, lambda item: item["user_id"] == key)
             for name in ("mfa_sessions", "mfa_challenges", "sso_sessions", "sso_links", "sso_handoffs"):
                 s[name] = {k: v for k, v in s.get(name, {}).items() if v["user"] != key}

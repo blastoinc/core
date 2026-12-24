@@ -4,6 +4,15 @@
   "default_language": "en",
   "intl_locales": { "en": "en-US", "es": "es-ES" },
   "catalogs": "blasto_node/locales/{language}.json",
+  "dashboard": {
+    "assets": "scripts/vendor_blasto_ui.py builds blasto_node/blasto_ui.json. Include it in pyproject.toml package data. Serve matching CSS and JavaScript through ASSETS in blasto_node/ui.py and the same kit in cloudflare/src/core_do.ts.",
+    "templates": "Keep DASHBOARD_TEMPLATE and LOGIN_TEMPLATE in blasto_node/ui.py in sync with html and loginPage in cloudflare/src/ui.ts. The render helpers in blasto_node/i18n.py and cloudflare/src/i18n.ts insert the shared theme script, language and messages before display.",
+    "navigation": "placeNav uses the phone breakpoint at 767px to move the page list and toolbar into navSheet. Keep the localized signOut control outside the moving toolbar. signOut, sheetLogout and logout all show signing_out while waiting.",
+    "feedback": "The login action and dashboard act, onAction, rowAction and onSave helpers use BlastoUI.runAction. Keep allowed and allow in sync with pending buttons, and isEditing with form state. Use notify, notice and toastErrors for localized messages. Localize errors from openWaitlist and resumeAll. Use notify for sendRemote failures and remoteError for remote session errors.",
+    "updates": "loadWorkers and showRollout update workerStrip and the worker rows. workerFeedback supplies localized pending and success labels. rolloutKinds and workerKinds select the status appearance.",
+    "theme": "saveTheme sends the selected theme to /api/profile/theme. Keep THEMES, THEME_PATH, profile, user_theme, save_preference and theme_cookie in blasto_node/access.py aligned with isTheme, userPreferences, userTheme, savePreference and themeCookie in cloudflare/src/access.ts. blasto_node/fleet.py and cloudflare/src/core_do.ts preserve language on theme changes. Return theme_preference in _claims and claims in blasto_node/idp.py and cloudflare/src/idp.ts.",
+    "verification": ["tests/test_fleet.py", "tests/test_user_isolation.py", "cloudflare/test/i18n.test.mjs", "cloudflare/test/queue.test.mjs", "cloudflare/test/user_isolation.test.mjs", "cloudflare/test/idp.test.mjs", "cloudflare/test/vcs.test.mjs"]
+  },
   "invariants": [
     "Bundle matching help article IDs with translated titles, summaries, categories, bodies and assistant fallback copy. Resolve saved language before the help request language and Accept-Language.",
     "Localize every user-facing string in both languages. No hardcoded UI copy.",
@@ -12,6 +21,7 @@
     "Normalize BCP-47 primary subtags. Prefer the explicit preference, then negotiate Accept-Language or device locales by weight and order, falling back to en.",
     "Keep APIs backward-compatible. The optional preferred_language field and locale input alias are additive. Preserve wire timestamps and machine identifiers.",
     "Use locale-aware English and Spanish date/time formatting via Python i18n helpers or Intl.DateTimeFormat. No hardcoded English-only dates, times, month names or raw ISO display.",
-    "Keep date-only and wall-clock values stable across time zones. Sync html lang and dir with the active language."
+    "Keep date-only and wall-clock values stable across time zones. Sync html lang and dir with the active language.",
+    "Take shared control labels (theme choices, form states, retry and dismiss) from the vendored Blasto UI kit, which follows html lang. Put all other feedback copy in the catalogs."
   ]
 }

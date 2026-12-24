@@ -326,6 +326,10 @@ test("Users sign in to Core with their own password, which is never returned", a
   const cookie = await login({ ...sam, username: "sam@example.org" })
   const { body: me } = await request("/api/auth/me", { headers: { Cookie: cookie } })
   assert.deepEqual([me.authenticated, me.login, me.user.id, me.user.apps], [true, "sam", "sam", { core: "member", vibe: "developer" }])
+  // Any signed-in user may choose a theme, and every app can read it.
+  assert.equal(me.user.theme_preference, "system")
+  await request("/api/profile/theme", { data: { theme_preference: "dark" }, headers: { Cookie: cookie } })
+  assert.equal((await request("/api/auth/me", { headers: { Cookie: cookie } })).body.user.theme_preference, "dark")
   await request("/api/users", { headers: { Cookie: cookie }, status: 403 })
   await request("/api/admin/sso/sessions", { headers: { Cookie: cookie }, status: 403 })
 

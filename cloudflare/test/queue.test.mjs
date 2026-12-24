@@ -7,6 +7,26 @@ const html = readFileSync(new URL("../src/ui.ts", import.meta.url), "utf8")
 const en = JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url)))
 const script = html.replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").match(/<script>([\s\S]*?)<\/script>/)[1]
 
+// The parts of the shared UI kit that the dashboard calls, without its rendering.
+const BlastoUI = () => ({
+  async runAction(button, task, { errorBox, onSuccess, onError } = {}) {
+    button.disabled = true
+    let result
+    try { result = { ok: true, value: await task() } }
+    catch (error) { result = { ok: false, error } }
+    button.disabled = false
+    if (result.ok) onSuccess?.(result.value)
+    else {
+      if (errorBox) errorBox.textContent = result.error.message
+      onError?.(result.error)
+    }
+    return result
+  },
+  statusStrip: { create: () => ({}), update() {} },
+  toast() {}, setFormDirty(form, state) { form.dataset.formState = state }, initNavSheet() {}, closeNavSheet() {},
+  initTheme() {}, setPreference() {}, resolveTheme: () => "light",
+})
+
 // Run the dashboard with just enough DOM for startup and hold each POST until the test resolves it.
 function dashboard(source = script) {
   const elements = {}
@@ -15,6 +35,7 @@ function dashboard(source = script) {
   }
   const posts = [], reads = []
   const context = {
+    BlastoUI: BlastoUI(),
     Option: function(text, value) { return { text, value } },
     document: { addEventListener() {},
       getElementById: id => elements[id], createElement: () => ({}),
@@ -23,7 +44,7 @@ function dashboard(source = script) {
     window: { addEventListener() {} }, localStorage: {}, sessionStorage: {}, matchMedia: () => ({}), setInterval() {},
     URL, URLSearchParams, location: new URL("https://dashboard.test/"),
     fetch: (url, options) => new Promise(resolve => {
-      if (options.method === "POST") posts.push({ path: url.pathname, body: JSON.parse(options.body), resolve })
+      if (options.method === "POST") posts.push({ path: new URL(url, context.location).pathname, body: options.body && JSON.parse(options.body), resolve })
       else reads.push(new URL(url, context.location).pathname)
     }),
   }
@@ -58,6 +79,29 @@ const python = readFileSync(new URL("../../blasto_node/ui.py", import.meta.url),
   .replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").replace("__PRESETS__", "[]")
 
 for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
+  test(runtime + " header, mobile menu and Access sign out with feedback", async () => {
+    for (const id of ["signOut", "sheetLogout", "logout"]) {
+      const ui = dashboard(source)
+      const removed = []
+      ui.context.sessionStorage = { "blasto.help.chat": "old", removeItem: key => removed.push(key) }
+      let reloaded = false
+      ui.context.location.reload = () => { reloaded = true }
+      const pending = ui[id].onclick()
+      assert.equal(ui[id].disabled, true)
+      assert.deepEqual(ui.posts.map(post => post.path), ["/auth/logout"])
+      ui.posts[0].resolve(Response.json({}, { status: 503 }))
+      assert.equal((await pending).ok, false)
+      assert.equal(ui[id].disabled, false)
+      assert.equal(reloaded, false)
+      assert.deepEqual(removed, [])
+      const retry = ui[id].onclick()
+      ui.posts[1].resolve(Response.json({}))
+      assert.equal((await retry).ok, true)
+      assert.deepEqual(removed, ["blasto_core", "foreman", "blasto.help.chat"])
+      assert.equal(reloaded, true)
+    }
+  })
+
   test(runtime + " dashboard opens on system configuration without coding requests", () => {
     const { posts, reads } = dashboard(source)
     assert.ok(reads.includes("/api/projects"))

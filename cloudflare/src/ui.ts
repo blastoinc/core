@@ -1,92 +1,105 @@
 export const html = String.raw`<!doctype html>
-<html lang="__LANG__" dir="ltr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="__LANG__" dir="ltr" data-module="core" data-blasto-module="core"><head>
+__THEME_HEAD__
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
+<link rel="stylesheet" href="/blasto-ui.css?v=2.0.0">
 <style>
-:root{color-scheme:light;--bg:#f7f6f2;--card:#fffefa;--ink:#302d29;--muted:#716e68;--line:#dedbd4;--accent:#ad4828;--blue:#315d99;--good:#10734f;--bad:#bc3438}
-:root.dark{color-scheme:dark;--bg:#1f1e1d;--card:#282725;--ink:#eeeae3;--muted:#b2aba1;--line:#45413d;--accent:#f29a75;--blue:#a0cafa;--good:#70dbab;--bad:#ff9393}
-*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.55 system-ui;overflow-wrap:anywhere}
-header,nav,article,dialog{background:var(--card);color:inherit;border:1px solid var(--line);padding:18px;border-radius:14px;min-width:0}
-header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{border-radius:0;padding:12px 3vw}strong{font-size:19px;margin-right:auto}
-button,input,select,textarea{background:var(--card);color:inherit;border:1px solid var(--line);padding:9px 13px;border-radius:9px;font:inherit;max-width:100%}
-button,summary{cursor:pointer}button:hover,.selected{color:var(--accent);border-color:var(--accent)}.primary{background:#ac4628;color:white;border-color:transparent}.primary:hover{color:white;filter:brightness(1.13)}
-textarea{width:100%;min-height:115px;resize:vertical}small,summary{color:var(--muted)}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
-.layout{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 3vw}
-nav{align-self:start;padding:10px;position:sticky;top:60px}nav button{display:block;width:100%;text-align:left;margin-bottom:4px;border-color:transparent}
-article{margin-bottom:14px}
-pre,code{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 monospace}
-pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}#rolloutOptions{width:100%}#rolloutOptions input[type=number]{width:110px}.plus{color:var(--good)}.minus,#error{color:var(--bad)}
-.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
-.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
+strong{font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
+h2{font:600 var(--blasto-text-card-title)/1.25 var(--blasto-font-heading);margin:0 0 12px}h3{font:600 16px/1.3 var(--blasto-font-heading)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+article,dialog,.layout>div>nav{background:var(--blasto-surface-glass);color:inherit;border:1px solid var(--blasto-card-line);padding:var(--blasto-card-pad);border-radius:var(--blasto-radius-card);box-shadow:var(--blasto-shadow-card)}
+article{margin-bottom:var(--blasto-card-gap)}
+dialog{background:var(--blasto-surface-raised);border-radius:var(--blasto-radius-lg);width:min(540px,94vw);max-height:90dvh;overflow:auto}dialog::backdrop{background:rgba(20,19,24,.55)}
+input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:var(--blasto-text-md)}
+input[type=checkbox]{flex:none;width:18px;height:18px;margin:0;accent-color:var(--accent)}
+textarea{width:100%;min-height:115px;resize:vertical}::placeholder{color:var(--muted);opacity:1}
+[aria-invalid=true]{border-color:var(--bad)!important}
+label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:44px}
+label:has(>:is(select,textarea,input:not([type=checkbox]))){display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px;font-weight:500}
+label>:is(select,textarea,input:not([type=checkbox])){width:100%}
+.row>label:has(>:is(select,input:not([type=checkbox]))){flex:1 1 185px;max-width:340px}
+.row:has(>label>:is(select,input:not([type=checkbox])))>.btn{align-self:end}
+.selected{color:var(--blasto-accent-text);border-color:var(--accent)}
+.layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;max-width:1520px;margin:24px auto;padding:0 max(16px,3vw)}
+.layout>*{min-width:0}#sidebar nav{position:sticky;top:calc(var(--blasto-topbar-h) + 16px);padding:10px}.nav-item{margin-bottom:4px}
+pre,code{background:var(--blasto-bg-sunken);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:9px;font:13px/1.6 var(--blasto-font-mono)}
+pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid var(--line)}
+.plus{color:var(--good)}.minus,#error{color:var(--bad)}.action-error:empty{display:none}
+.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
+.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:var(--blasto-danger-solid);color:var(--blasto-on-danger);display:inline-flex;align-items:center;justify-content:center;font-weight:800}
 .login-error strong{font-weight:800}
-.badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--bg);font-weight:600;border:1px solid var(--line)}
-dialog{width:min(540px,94vw)}dialog::backdrop{background:#14110d88}
-button,select,input:not([type=checkbox]){min-height:44px}
-#helpPanel{width:min(760px,95vw);background:var(--bg);max-height:90vh}
-#helpPanel .row{margin-bottom:14px}#helpSearch{flex:1;min-width:160px}
+.badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--blasto-neutral-bg);color:var(--blasto-neutral-text);font-weight:600;border:1px solid var(--blasto-neutral-border)}
+.badge.plus{background:var(--blasto-success-bg);color:var(--blasto-success-text);border-color:var(--blasto-success-border)}
+#helpPanel{width:min(760px,95vw)}
+#helpPanel .row{margin-bottom:14px}#helpSearch{flex:1;min-width:0}
 #helpList,#helpLog{max-height:36vh;overflow:auto;margin:12px 0}
-#helpList button{display:block;width:100%;text-align:left;margin-bottom:6px;font-weight:600}
+#helpList .btn{display:block;width:100%;padding:10px 14px;text-align:left;margin-bottom:6px}
 #helpList small{display:block;font-weight:400}
 #helpPanel p{white-space:pre-wrap;margin:8px 0}
-#helpLog article{padding:10px 14px;margin:6px 0 6px 0}
+#helpLog article{padding:10px 14px;margin:6px 0}
 #helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
-#helpLog button{border-radius:24px;font-size:13px;margin:3px;color:var(--accent)}
-dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
-#vault h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
-#accounts>div{padding:14px 0;border-top:1px solid var(--line)}
-#accounts .identity{flex:1 1 320px;min-width:0}#accounts small{display:block;margin:4px 0 8px}
-#accounts button{min-height:36px;padding:6px 10px}#accounts code{font-size:12px}
-#connectionForm h2,#connectionForm h3,#connectionForm p{margin:0}
-#connectionForm label{gap:4px}#connectionForm .row{display:flex}
-#connectionForm input[type=checkbox]{width:auto}#connectionForm .row:last-child{justify-content:flex-end}
-#credentials{display:grid;gap:10px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
-.head h2{margin:0 auto 0 0}.rows{margin:12px 0}.rows>div{padding:14px 0;border-top:1px solid var(--line)}
-.rows .identity{flex:1 1 320px;min-width:0}.rows small{display:block;margin:4px 0}.rows button{min-height:36px;padding:6px 10px}
-.fields h2,.fields h3,.fields p{margin:0}.fields label{gap:4px}.fields .row{display:flex}.fields input[type=checkbox]{width:auto}
-.fields .row:last-child{justify-content:flex-end}#mfaPolicy{display:grid;gap:12px}
-
+#helpLog .btn{border-radius:24px;font-size:13px;margin:3px}
+dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}dialog input:not([type=checkbox]),dialog select{width:100%}
+#vault h2,.head h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
+#accounts>div,.rows>div,#workerVersions>div{padding:14px 0;border-top:1px solid var(--line)}
+.rows{margin:12px 0}.identity{flex:1 1 320px;min-width:0}#accounts small,.rows small{display:block;margin:4px 0 8px}#accounts code{font-size:12px}
+#connectionForm h2,#connectionForm h3,#connectionForm p,dialog .fields h2,dialog .fields h3,dialog .fields p{margin:0}
+dialog form>.row:last-child{justify-content:flex-end}
+#credentials,#mfaPolicy{display:grid;gap:12px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
+#workersAi label,#opSetup label,#remoteStart label,#coreVault label{max-width:none}
+#rolloutOptions{grid-column:1/-1}#rolloutOptions .fields{margin-bottom:12px}
+#workerPolicy .form-actions,#workerPolicy .action-error{grid-column:1/-1}
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
-[data-page] code{padding:4px}a{color:var(--accent)}button:disabled{opacity:.5;cursor:default}
-#menu,[hidden]{display:none!important}#error{padding:0 3vw}
-@media(max-width:850px){.layout{display:block}#menu{display:block!important}nav{display:none;position:fixed;top:68px;left:10px;z-index:2;box-shadow:0 20px 60px #0003}nav.open{display:block}}
-@media(max-width:620px){header{gap:5px}strong{font-size:16px}button{padding:8px}}
-header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom:1px solid #d9d9cf;position:sticky;top:0;z-index:100}
-.dark header.appBar{border-color:#3a3936}
-#menu{padding:4px 8px}
-#license{scroll-margin-top:56px}
-#appActions{display:flex;align-items:center;gap:6px;margin-left:auto;white-space:nowrap;overflow:auto}
-#appActions>*{padding:4px 8px;font-size:14px}
-#apps{position:relative;min-width:0;flex-shrink:0;max-width:min(240px,55vw);font:500 14px/20px Inter,system-ui,sans-serif;--ink:#1f1e1d;--muted:#5b5c53;--line:#d9d9cf;--soft:#fff1e6;--shade:31,30,29;--hover:#f2f1ed;--pressed:#e9e8e4;color:var(--ink)}
-.dark #apps{--ink:#f7f6f2;--muted:#a9a79d;--line:#3a3936;--soft:#2e2521;--shade:0,0,0;--hover:#343331;--pressed:#3d3c3a}
-#apps img{width:20px;height:20px;border-radius:21.875%;flex:none}
-.dark #apps img{box-shadow:0 0 0 1px rgba(169, 167, 157, 0.70)}
-#apps .mark{height:32px;display:flex;align-items:center;gap:8px;border-radius:9999px;padding:0 10px 0 6px;font-weight:600;border:1px solid transparent;background:transparent;color:inherit}
+[data-page] code{padding:4px}#error{padding:0 max(16px,3vw)}
+#topTools{min-width:0}.toolbar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px}
+#navSheet nav,#navSheet #appActions{display:grid;gap:4px}
+#navSheet #appActions{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#navSheet .sheetHead{display:flex;align-items:center;justify-content:space-between}
+@media(min-width:768px){#menu{display:none!important}}
+@media(max-width:767px){
+  .layout{display:block;margin:16px auto;padding:0 max(12px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px))}
+  #sidebar,.appBar #topTools{display:none}
+  .appBar #apps{flex-shrink:1}
+  #signOut{flex:none;padding-inline:8px}
+  input:not([type=checkbox]),select,textarea{font-size:var(--blasto-text-input-mobile)}
+}
+@media(max-width:639px){
+  .row>label:has(>:is(select,input:not([type=checkbox]))),.row>:is(input:not([type=checkbox]),select){flex:1 1 100%;max-width:none;width:100%}
+  .row>button.btn{flex:1 1 auto}
+}
+/* The app switcher contract fixes this header's class, so it takes the shared top bar style here. */
+header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;gap:8px;min-height:calc(var(--blasto-topbar-h) + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(12px,env(safe-area-inset-right,0px)) 0 max(12px,env(safe-area-inset-left,0px));background:var(--blasto-topbar-bg);box-shadow:var(--blasto-shadow-topbar);-webkit-backdrop-filter:var(--blasto-blur-topbar);backdrop-filter:var(--blasto-blur-topbar)}
+.topbar-title{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.topbar-title::before{content:"·";margin-right:8px;color:var(--muted)}
+#license,article{scroll-margin-top:calc(var(--blasto-topbar-h) + 16px)}
+#apps{position:relative;min-width:0;flex-shrink:0;max-width:min(240px,55vw);font:500 14px/20px var(--blasto-font-body);--soft:var(--blasto-accent-soft);--hover:var(--blasto-surface-hover);--pressed:var(--blasto-bg-sunken)}
+#apps img{width:20px;height:20px;border-radius:21.875%;flex:none;box-shadow:0 0 0 1px var(--line)}
+#apps .mark{height:44px;max-width:100%;display:flex;align-items:center;gap:8px;border-radius:9999px;padding:0 10px 0 6px;font:inherit;font-weight:600;border:1px solid transparent;background:transparent;color:inherit}
+#apps button.mark{cursor:pointer}
 #apps span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #apps svg{flex:none;color:var(--muted);transition:transform 120ms}
 #apps button.mark:hover,#apps .choice:hover{background:var(--hover)}
 #apps button.mark:active,#apps .choice:active{background:var(--pressed)}
 #apps .mark[aria-expanded=true],#appMenu [aria-current]{background:var(--soft)}
 #apps .mark[aria-expanded=true] svg{transform:rotate(180deg);color:var(--accent)}
-#apps :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#appMenu,#appJump{background:var(--card);border:1px solid var(--line);color:inherit;box-shadow:0 8px 24px rgba(var(--shade),.12),0 2px 6px rgba(var(--shade),.08);overflow:auto}
-.dark #appMenu,.dark #appJump{box-shadow:0 8px 24px rgba(0,0,0,.48),0 2px 6px rgba(0,0,0,.32)}
+#apps :focus-visible{outline:2px solid var(--blasto-focus);outline-offset:2px}
+#appMenu,#appJump{background:var(--blasto-surface-raised);border:1px solid var(--line);color:inherit;box-shadow:var(--blasto-shadow-overlay);overflow:auto}
 #appMenu{position:absolute;z-index:1000;left:0;top:calc(100% + 6px);width:240px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 72px);border-radius:10px;padding:6px}
 #appMenu small{display:block;padding:6px 10px 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
-#apps .choice{display:flex;align-items:center;color:inherit;text-decoration:none;padding:0 10px;gap:10px;border-radius:6px;height:40px;margin-top:2px;cursor:pointer}
-#apps .choice:focus-visible,#apps [aria-selected=true]{outline:2px solid var(--accent);outline-offset:-2px;background:var(--soft)}
+#apps .choice{display:flex;align-items:center;color:inherit;text-decoration:none;padding:0 10px;gap:10px;border-radius:6px;height:44px;margin-top:2px;cursor:pointer}
+#apps .choice:focus-visible,#apps [aria-selected=true]{outline:2px solid var(--blasto-focus);outline-offset:-2px;background:var(--soft)}
 #apps [aria-current]{font-weight:600}
 #apps b{margin-left:auto;color:var(--accent);font-size:16px}
 #appMenu footer{border-top:1px solid var(--line);margin-top:6px;padding:8px 10px 2px;color:var(--muted);font-size:12px}
 #apps kbd{float:right;border:1px solid var(--muted);border-radius:4px;padding:1px 5px;font:11px/16px monospace;color:var(--muted)}
 #appJump{width:480px;max-width:calc(100vw - 32px);margin:max(48px,12vh) auto 0;padding:0;border-radius:16px;max-height:80dvh;z-index:1101}
-#appJump::backdrop{background:rgba(31,30,29,.40)}
-.dark #appJump::backdrop{background:rgba(0,0,0,.56)}
-#appJump label{display:flex;align-items:center;height:48px;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
-#appJump input{border:none;min-width:0;flex:1;font-size:15px;padding:5px}
-#appJump input::placeholder{color:var(--muted)}
+#appJump label{display:flex;flex-wrap:nowrap;align-items:center;height:48px;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
+#appJump input{border:none;min-width:0;flex:1;padding:5px}
 #appResults{padding:6px}
-#appJump .choice{height:44px;gap:12px;padding:0 12px}
+#appJump .choice{gap:12px;padding:0 12px}
 #appJump [role=status]:not(:empty){text-align:center;color:var(--muted);padding:16px}
-@media(max-width:767px){header.appBar{padding-left:12px}#appMenu footer{display:none}}
+@media(max-width:767px){#appMenu footer{display:none}}
 @media(prefers-reduced-motion:no-preference){
   #apps button.mark{transition:background-color 120ms ease-out}
   #appMenu:not([hidden]){animation:appMenuIn 120ms cubic-bezier(.2,0,0,1)}
@@ -96,15 +109,23 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 @keyframes appJumpIn{from{opacity:0;transform:scale(.98)}}
 @media(prefers-reduced-motion:reduce){#apps svg{transition:none}}
 </style>
+</head><body>
 <header class="appBar">
 <div id="apps"><div class="mark"><img src="/repo-icons/core.svg" alt=""><span>[[blasto_core]]</span></div></div>
-<button id="menu" aria-label="[[menu]]">☰</button><div id="appActions">
+<span id="pageTitle" class="topbar-title">[[settings]]</span>
+<div id="topTools"><div id="appActions" class="toolbar">
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
-<a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button><button id="signOut">[[sign_out]]</button></div></header>
+<a hidden id="updateHint" class="badge" href="#settings"></a><button class="btn btn-ghost" id="helpOpen" data-blasto-nav-close>[[help_name]]</button><button class="btn btn-ghost" id="theme">[[light_dark]]</button><button class="btn btn-danger" id="emergency">[[trust_pause]]</button><button class="btn btn-secondary" id="resumeTrust" hidden>[[trust_resume]]</button></div></div>
+<button type="button" class="btn btn-ghost" id="signOut">[[sign_out]]</button>
+<button id="menu" class="icon-btn" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button></header>
+<div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
+<div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
+<div id="sheetPages"></div><div id="sheetTools"></div>
+<button type="button" class="nav-item" id="sheetLogout">[[sign_out]]</button></div>
 <div id="connectError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="connectErrorText"></strong></div>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
-<div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
-<div class="row"><button id="helpBrowse">[[help_docs]]</button><button id="helpChat">[[help_chat]]</button></div>
+<div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button class="btn btn-secondary" id="helpClose">[[close]]</button></div>
+<div class="row"><button class="btn btn-secondary" id="helpBrowse">[[help_docs]]</button><button class="btn btn-secondary" id="helpChat">[[help_chat]]</button></div>
 <div id="helpReader">
 <div class="row"><input type="search" id="helpSearch" placeholder="[[help_search]]" aria-label="[[help_search]]">
 <select id="helpFilter" aria-label="[[help_all]]"></select></div>
@@ -113,31 +134,34 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <div hidden id="helpConversation">
 <small>[[help_notice]]</small><div id="helpLog" role="log"></div>
 <form id="helpForm"><textarea id="helpQuestion" required maxlength="4000" placeholder="[[help_ask]]" aria-label="[[help_ask]]"></textarea>
-<button class="primary" id="helpSend">[[help_send]]</button></form>
+<button class="btn btn-primary" id="helpSend">[[help_send]]</button></form>
 </div>
 <div id="helpStatus" role="status"></div>
 </dialog>
 
 <div id="error" role="alert"></div>
-<div class="layout"><nav id="nav">
-<button class="selected" data-open="general">[[settings]]</button><button data-open="access">[[users_access_rbac]]</button>
-<button data-open="connections">[[connections_secrets]]</button><button data-open="system">[[system]]</button><button data-open="schedules">[[schedules]]</button><button data-open="waitlist">[[waitlist]]</button></nav>
+<div class="layout"><div id="sidebar"><nav id="nav" aria-label="[[settings]]">
+<button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[users_access_rbac]]</button>
+<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button><button class="nav-item" data-open="waitlist">[[waitlist]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
 <p>[[database_recommendation]]</p>
-<p><button class="primary" data-database="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</button> <button data-database="d1">[[d1]]</button></p>
+<p><button class="btn btn-primary" data-database="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</button> <button class="btn btn-secondary" data-database="d1">[[d1]]</button></p>
 <p>[[optional_remote_control_requires_a_trusted]]</p>
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
 <p>[[sso_guide]]</p>
 <p>[[trust_walkthrough]]</p>
 <p>[[schedule_guide]]</p>
-<button id="guideTest">[[send_test_email]]</button> <button id="guideRefresh">[[refresh]]</button>
-<button id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
-<article><h2>[[global_ai_config]]</h2><div class="row">
+<button class="btn btn-secondary" id="guideTest">[[send_test_email]]</button> <button class="btn btn-secondary" id="guideRefresh">[[refresh]]</button>
+<button class="btn btn-secondary" id="guideDismiss">[[dismiss]]</button><p role="status" id="guideResult"></p></article>
+<article id="appearance"><h2>[[appearance]]</h2>
+<h3 id="themeLabel">[[theme]]</h3><div data-blasto-theme-control aria-labelledby="themeLabel"></div>
+<p><small>[[theme_help]]</small></p></article>
+<article id="aiConfig"><h2>[[global_ai_config]]</h2><div class="row">
 <label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
 <label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
 <label>[[prefer]] <select id="preferred"></select></label>
@@ -153,16 +177,16 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
 <label>[[speed_mode]] <select id="providerSpeed"><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
 <span id="providerStatus" class="badge"></span>
-<button id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
+<button class="btn btn-secondary" id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
 <details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
-<p><button class="primary" id="save">[[save_settings]]</button> <small id="saved"></small></p></article>
+<p><button class="btn btn-primary" id="save">[[save_settings]]</button> <span class="form-status" role="status"></span> <small id="saved"></small></p></article>
 <article><h2>[[server_ai]]</h2>
 <form class="row" id="workersAi">
-<input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}" aria-label="[[server_account]]" placeholder="[[server_account]]">
-<input required id="aiToken" type="password" autocomplete="off" aria-label="[[server_ai_token]]" placeholder="[[server_api_token]]">
-<button>[[server_connect]]</button><span role="status" id="aiStatus"></span><button type="button" hidden id="aiDisconnect">[[server_disconnect]]</button></form>
+<label>[[server_account]]<input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}"></label>
+<label>[[server_ai_token]]<input required id="aiToken" type="password" autocomplete="off"></label>
+<button class="btn btn-secondary">[[server_connect]]</button><span role="status" id="aiStatus"></span><button class="btn btn-danger" type="button" hidden id="aiDisconnect">[[server_disconnect]]</button></form>
 <small>[[server_ai_help]]</small></article>
-<article><div class="row head"><h2>[[voice_ai_models]]</h2><button class="primary" id="newVoice">[[add_voice_model]]</button></div>
+<article><div class="row head"><h2>[[voice_ai_models]]</h2><button class="btn btn-primary" id="newVoice">[[add_voice_model]]</button></div>
 <small>[[connected_apps_read_these_settings_they]]</small>
 <div id="voiceModels" class="rows"></div>
 <div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label>
@@ -171,7 +195,7 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[fallback_voice]] <input id="voiceDefault" maxlength="100" placeholder="[[none]]"></label></div>
 <small id="voiceStatus" role="status"></small></article>
 <article><h2>[[email_delivery]]</h2>
-<button id="guideOpen">[[reopen_setup_walkthrough]]</button>
+<button class="btn btn-secondary" id="guideOpen">[[reopen_setup_walkthrough]]</button>
 <p>[[email_provider_help]]</p>
 <form id="mailConfig" class="row">
 <label>[[email_provider]] <select id="mailProvider">
@@ -192,9 +216,9 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[app_password]] <input type="password" id="mailPassword" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
 <label>[[smtp_host]] <input id="mailSmtpHost" autocomplete="off"></label>
 <label>[[smtp_port]] <input type="number" id="mailSmtpPort" min="1" max="65535" value="587"></label>
-<button>[[save_email_settings]]</button></form>
-<p id="mailStatus"></p><input type="email" id="testTo" placeholder="[[test_recipient]]" aria-label="[[test_recipient]]">
-<button id="mailTest">[[send_test_email]]</button><p role="status" id="mailResult"></p>
+<button class="btn btn-secondary">[[save_email_settings]]</button></form>
+<p id="mailStatus"></p><div class="row"><label>[[test_recipient]]<input type="email" id="testTo"></label>
+<button class="btn btn-secondary" id="mailTest">[[send_test_email]]</button></div><p role="status" id="mailResult"></p>
 <h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
 <p>[[security_alerts_and_account_recovery_emails]]</p></article>
 <article id="systemContext">
@@ -204,37 +228,37 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <select id="ctxFilter" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select></div>
 <div id="ctxList"></div>
 <form class="row" id="ctxForm"><select id="ctxCategory" aria-label="[[new_entry_category]]"></select>
-<input id="ctxContent" required placeholder="[[what_should_we_remember]]" aria-label="[[new_context]]"><button>[[add_entry]]</button></form>
+<input id="ctxContent" required placeholder="[[what_should_we_remember]]" aria-label="[[new_context]]"><button class="btn btn-secondary">[[add_entry]]</button></form>
 <details><summary>[[sync_with_other_services]]</summary>
 <p>[[enter_service_base_urls_sync_shares]]</p>
 <div class="row"><label>[[core_url]] <input type="url" id="ctx_core_url"></label>
 <label>[[vibe_url]] <input type="url" id="ctx_vibe_url"></label>
 <label>[[bots_url]] <input type="url" id="ctx_bots_url"></label></div>
-<div class="row"><button id="ctxSave">[[save_urls]]</button><button id="ctxSync">[[sync_now]]</button></div></details>
+<div class="row"><button class="btn btn-secondary" id="ctxSave">[[save_urls]]</button><button class="btn btn-secondary" id="ctxSync">[[sync_now]]</button></div></details>
 <small role="status" id="ctxStatus"></small></article>
 <article><h2>[[source_control]]</h2>
 <div class="row">
 <label>[[product]] <select id="vProduct"><option value="core">[[core]]</option><option value="vibe">[[vibe]]</option><option value="bots">[[bots]]</option><option value="blasto">[[blasto]]</option></select></label>
 <label>[[provider]] <select id="vProvider"><option value="">[[auto_label]]</option><option value="github">[[github]]</option><option value="bitbucket">[[bitbucket]]</option><option value="origin">[[origin_cursor_grok]]</option></select></label>
 <label>[[repository]] <input id="vRepo" placeholder="[[url_or_blastoinc_core]]"></label>
-<button id="vBind">[[save_binding]]</button><button id="vClear">[[unbind]]</button></div>
+<button class="btn btn-secondary" id="vBind">[[save_binding]]</button><button class="btn btn-secondary" id="vClear">[[unbind]]</button></div>
 <small id="vBound">[[leave_repository_blank_to_use_the]]</small>
-<div class="row"><button id="vPrs">[[pull_requests]]</button><button id="vCreate">[[open_pr]]</button>
-<button id="vRuns">[[actions_pipelines]]</button><button id="vTrigger">[[trigger_run]]</button></div>
+<div class="row"><button class="btn btn-secondary" id="vPrs">[[pull_requests]]</button><button class="btn btn-secondary" id="vCreate">[[open_pr]]</button>
+<button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button><button class="btn btn-secondary" id="vTrigger">[[trigger_run]]</button></div>
 <div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
 <article id="license">
 <h2>[[license_trial]]</h2>
 <p id="licenseStatus" aria-live="polite"></p>
 <div class="row">
 <form id="activateLicense"><input type="password" aria-label="[[license_key]]" placeholder="[[blasto_core_license_key]]" autocomplete="off" required>
-<button>[[activate_license_key]]</button></form>
+<button class="btn btn-secondary">[[activate_license_key]]</button></form>
 <form id="redeemLicense"><input type="password" aria-label="[[blasto_admin_code]]" placeholder="[[invite_trial_or_comp_code]]" autocomplete="off" required>
-<button>[[redeem_code]]</button></form>
+<button class="btn btn-secondary">[[redeem_code]]</button></form>
 </div><small id="licenseNote" role="status"></small>
 </article></section>
 <section data-page="access" hidden>
-<article class="row"><a href="/security">[[auth_security]]</a><button id="logout">[[sign_out]]</button></article>
-<article><div class="row head"><h2>[[users_access_rbac]]</h2><button class="primary" id="newUser">[[add_user]]</button></div>
+<article class="row"><a href="/security">[[auth_security]]</a><button class="btn btn-secondary" id="logout">[[sign_out]]</button></article>
+<article><div class="row head"><h2>[[users_access_rbac]]</h2><button class="btn btn-primary" id="newUser">[[add_user]]</button></div>
 <small>[[only_the_owner_signs_in_here]]</small>
 <div id="users" class="rows"></div><p id="userStatus" role="status"></p>
 <h3>[[two_factor_authentication_2fa]]</h3>
@@ -242,8 +266,8 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <div id="mfaRolesRow">[[roles_that_need_2fa]]<div class="row" id="mfaRoles"></div></div>
 <div>[[allowed_methods]]<div class="row" id="mfaAllowed"></div></div>
 <div>[[accept_only_these_when_2fa_is]]<div class="row" id="mfaRequired"></div></div>
-<div class="row"><button>[[save_policy]]</button><small id="policySaved" role="status"></small></div></form></article>
-<article id="identityApps"><div class="row head"><h2>[[idp_title]]</h2><button id="newIdentity">[[add_user]]</button></div>
+<div class="row"><button class="btn btn-secondary">[[save_policy]]</button><span class="form-status" role="status"></span></div></form></article>
+<article id="identityApps"><div class="row head"><h2>[[idp_title]]</h2><button class="btn btn-secondary" id="newIdentity">[[add_user]]</button></div>
 <small>[[idp_intro]]</small>
 <div id="appUsers" class="rows"></div>
 <h3>[[idp_sessions]]</h3><small>[[idp_sessions_hint]]</small>
@@ -251,7 +275,7 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <section data-page="connections" hidden>
 <article id="blastoHub">
 <div class="row"><h2>[[hub_title]]</h2>
-<button id="hubNew">[[hub_new]]</button></div>
+<button class="btn btn-secondary" id="hubNew">[[hub_new]]</button></div>
 <small>[[hub_brand]]</small>
 <div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
 <input id="hubFilter" type="search" aria-label="[[hub_search]]" placeholder="[[hub_search]]">
@@ -264,12 +288,12 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <p><input id="hubEmail" type="email" placeholder="[[email]]" aria-label="[[email]]"></p>
 <p><select id="hubPreset" aria-label="[[hub_preset]]"></select></p>
 <p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="[[hub_password]]" aria-label="[[hub_password]]"></p>
-<p><button class="primary" id="hubSave">[[hub_connect]]</button> <button type="button" id="hubCancel">[[cancel]]</button></p>
+<p><button class="btn btn-primary" id="hubSave">[[hub_connect]]</button> <button class="btn btn-secondary" type="button" id="hubCancel">[[cancel]]</button></p>
 </form></dialog>
 </article>
 <article id="vault">
 <div class="row"><h2>[[connections_secrets]]</h2>
-<button id="newSecret" disabled>[[custom_secret]]</button><button class="primary" id="newConnection" disabled>[[add_connection]]</button></div>
+<button class="btn btn-secondary" id="newSecret" disabled>[[custom_secret]]</button><button class="btn btn-primary" id="newConnection" disabled>[[add_connection]]</button></div>
 <small>[[workers_use_the_default_account]]</small>
 <div class="row" id="vaultFilters">
 <select id="category" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
@@ -279,68 +303,70 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <article>
 <h2>[[blasto_core_secrets]]</h2>
 <form class="row" id="coreVault" autocomplete="off">
-<select id="coreKind" name="kind"><option value="login">[[login]]</option><option value="api_key">[[api_key]]</option><option value="note">[[private_note]]</option></select>
-<input required name="label" placeholder="[[label]]">
-<span class="row" id="coreLogin"><input name="domain" placeholder="[[domain]]"><input name="username" placeholder="[[username]]">
-<input type="password" name="password" autocomplete="new-password" placeholder="[[password]]">
-<input type="password" name="totp_secret" placeholder="[[optional_totp_seed]]"></span>
-<input hidden type="password" name="value" placeholder="[[key_or_note]]">
-<button class="primary">[[save_secret]]</button></form>
+<label>[[entry_type]]<select id="coreKind" name="kind"><option value="login">[[login]]</option><option value="api_key">[[api_key]]</option><option value="note">[[private_note]]</option></select></label>
+<label>[[label]]<input required name="label"></label>
+<span class="row" id="coreLogin"><label>[[domain]]<input name="domain"></label><label>[[username]]<input name="username"></label>
+<label>[[password]]<input type="password" name="password" autocomplete="new-password"></label>
+<label>[[optional_totp_seed]]<input type="password" name="totp_secret"></label></span>
+<label hidden id="coreValue">[[key_or_note]]<input type="password" name="value"></label>
+<button class="btn btn-primary">[[save_secret]]</button></form>
 <div id="coreEntries"></div></article>
 <article><h2>[[1password_connector]]</h2>
 <p id="opStatus"></p>
 <form class="row" id="opSetup" autocomplete="off">
-<select name="mode"><option value="connect">[[connect_server]]</option><option value="service_account">[[service_account]]</option></select>
-<input name="connect_url" type="url" placeholder="[[connect_or_adapter_url]]">
-<input required name="token" type="password" autocomplete="new-password" placeholder="[[token]]">
-<button class="primary">[[connect_to_blasto]]</button></form>
-<button id="opRemove">[[disconnect]]</button></article>
+<label>[[mode]]<select name="mode"><option value="connect">[[connect_server]]</option><option value="service_account">[[service_account]]</option></select></label>
+<label>[[connect_or_adapter_url]]<input name="connect_url" type="url"></label>
+<label>[[token]]<input required name="token" type="password" autocomplete="new-password"></label>
+<button class="btn btn-primary">[[connect_to_blasto]]</button></form>
+<button class="btn btn-danger" id="opRemove">[[disconnect]]</button></article>
 <article>
 <h2>[[blasto_remote]]</h2>
 <p>[[start_a_session_then_connect_the]]</p>
-<form class="row" id="remoteStart"><input name="worker" placeholder="[[worker]]" value="default" required>
-<select name="mode"><option value="desktop">[[desktop]]</option><option value="browser">[[browser]]</option><option value="app">[[app]]</option></select>
-<input name="url" type="url" placeholder="[[browser_url]]"><input name="app_name" placeholder="[[application]]">
-<button class="primary">[[start_session]]</button></form>
+<form class="row" id="remoteStart"><label>[[worker]]<input name="worker" value="default" required></label>
+<label>[[mode]]<select name="mode"><option value="desktop">[[desktop]]</option><option value="browser">[[browser]]</option><option value="app">[[app]]</option></select></label>
+<label>[[browser_url]]<input name="url" type="url"></label><label>[[application]]<input name="app_name"></label>
+<button class="btn btn-primary">[[start_session]]</button></form>
 <select id="remoteList" aria-label="[[remote_session]]"></select>
 <div hidden id="remoteTools">
 <p>[[session_id]] <code id="remoteCode"></code></p>
 <div class="row">
-<button data-handoff="takeover">[[take_control]]</button>
-<button data-handoff="release_to_ai">[[return_to_ai]]</button>
-<button data-handoff="pause_ai">[[pause]]</button>
-<button id="remoteClose">[[close_session]]</button>
+<button class="btn btn-secondary" data-handoff="takeover">[[take_control]]</button>
+<button class="btn btn-secondary" data-handoff="release_to_ai">[[return_to_ai]]</button>
+<button class="btn btn-secondary" data-handoff="pause_ai">[[pause]]</button>
+<button class="btn btn-secondary" id="remoteClose">[[close_session]]</button>
 <small id="remoteOwner" role="status"></small>
 <select id="remoteWindow" aria-label="[[focus_window]]"></select>
 <label>[[stream]] <select id="remoteSpeed"><option value="15">[[balanced]]</option><option value="6">[[low_bandwidth]]</option><option value="30">[[smooth]]</option></select></label>
-<button id="remoteRefresh">[[refresh_windows]]</button></div>
+<button class="btn btn-secondary" id="remoteRefresh">[[refresh_windows]]</button></div>
 <img draggable="false" referrerpolicy="no-referrer" id="remoteView" alt="[[waiting_for_a_frame_from_the]]" tabindex="0" style="display:block;width:100%;height:auto;touch-action:none;margin:12px 0;border-radius:10px;background:#191919;color:white">
-<form id="remoteType"><input name="text" required placeholder="[[type_on_remote_computer]]"><button>[[send_text]]</button></form>
-<select id="remoteLogin" aria-label="[[saved_login]]"></select><button id="remoteFill">[[fill_login]]</button><button id="remoteOtp">[[fill_code]]</button>
+<form id="remoteType" class="row"><input name="text" required aria-label="[[type_on_remote_computer]]" placeholder="[[type_on_remote_computer]]"><button class="btn btn-secondary">[[send_text]]</button></form>
+<select id="remoteLogin" aria-label="[[saved_login]]"></select><button class="btn btn-secondary" id="remoteFill">[[fill_login]]</button><button class="btn btn-secondary" id="remoteOtp">[[fill_code]]</button>
 </div></article></section>
 <section data-page="system" hidden>
 <article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
-<div class="row"><button id="updateCheck">[[check_for_updates]]</button><button class="primary" id="updateStart" disabled>[[update_control_plane]]</button>
+<div class="row"><button class="btn btn-secondary" id="updateCheck">[[check_for_updates]]</button><button class="btn btn-primary" id="updateStart" disabled>[[update_control_plane]]</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article>
 <article><h2>[[recovery_title]]</h2>
 <p id="watchdog"></p><div id="componentList"></div>
 <details><summary>[[recovery_history]]</summary><div id="migrationList"></div></details>
 <h3>[[recovery_snapshots]]</h3><div class="row">
-<select id="restoreScope" aria-label="[[recovery_component]]"></select>
-<select id="snapshotList" aria-label="[[recovery_snapshot]]"></select>
-<button id="makeSnapshot">[[recovery_create]]</button>
-<button class="primary" id="safeRollout">[[recovery_start]]</button>
-<button id="recover">[[recovery_rollback]]</button></div>
+<label>[[recovery_component]]<select id="restoreScope"></select></label>
+<label>[[recovery_snapshot]]<select id="snapshotList"></select></label>
+<button class="btn btn-secondary" id="makeSnapshot">[[recovery_create]]</button>
+<button class="btn btn-primary" id="safeRollout">[[recovery_start]]</button>
+<button class="btn btn-secondary" id="recover">[[recovery_rollback]]</button></div>
 <p role="status" id="recoveryResult"></p></article>
-<article><div class="row"><h2>[[worker_auto_updates]]</h2>
-<button id="workerCheck">[[check_updates]]</button><button id="workerRollout" class="primary">[[roll_out_now]]</button></div>
-<form class="row" id="workerPolicy">
+<article id="workerUpdates"><h2>[[worker_auto_updates]]</h2>
+<div class="action-group"><button class="btn btn-secondary" id="workerCheck">[[check_updates]]</button><button id="workerRollout" class="btn btn-primary">[[roll_out_now]]</button></div>
+<div id="workerStrip"></div>
+<section class="subsection"><h3>[[worker_policy]]</h3>
+<form class="fields" id="workerPolicy">
 <label>[[mode]] <select id="workerMode"><option value="manual">[[manual]]</option><option value="auto">[[auto]]</option><option value="pinned">[[pinned]]</option></select></label>
 <label>[[channel]] <select id="workerChannel"><option value="stable">[[stable]]</option><option value="beta">[[beta]]</option><option value="pinned">[[pinned]]</option></select></label>
 <label>[[batch_size]] <input id="workerBatch" type="number" min="1" required></label>
 <label><input id="workerRollback" type="checkbox"> [[auto_rollback]]</label>
 <details id="rolloutOptions"><summary>[[rollout_settings]]</summary>
-<div class="row"><label><input data-policy="staged_rollout" type="checkbox"> [[rollout_staged]]</label>
+<div class="fields"><label><input data-policy="staged_rollout" type="checkbox"> [[rollout_staged]]</label>
 <label>[[rollout_waves]] <input data-policy="rollout_waves" required pattern="\s*\d{1,3}(\s*,\s*\d{1,3})*\s*"></label>
 <label>[[rollout_wave_interval]] <input data-policy="wave_interval_seconds" type="number" min="1" max="2592000" required></label>
 <label>[[rollout_start_jitter]] <input data-policy="start_jitter_seconds" type="number" min="0" max="2592000" required></label>
@@ -348,7 +374,7 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[rollout_start_window]] <input data-policy="update_start_window_seconds" type="number" min="1" max="2592000" required></label>
 <label>[[rollout_check_in]] <input data-policy="check_in_interval_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label>
 <label>[[rollout_check_in_jitter]] <input data-policy="check_in_jitter_seconds" type="number" min="0" max="3600" required></label></div>
-<div class="row"><label><input data-policy="circuit_breaker" type="checkbox"> [[breaker]]</label>
+<div class="fields"><label><input data-policy="circuit_breaker" type="checkbox"> [[breaker]]</label>
 <label>[[breaker_min_samples]] <input data-policy="breaker_min_samples" type="number" min="1" max="100" required></label>
 <label>[[breaker_failure_percent]] <input data-policy="breaker_failure_percent" type="number" min="1" max="100" required></label>
 <label>[[breaker_health_percent]] <input data-policy="breaker_health_percent" type="number" min="1" max="100" required></label>
@@ -356,11 +382,12 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[breaker_server_error_percent]] <input data-policy="breaker_server_error_percent" type="number" min="1" max="100" required></label>
 <label>[[breaker_server_load_percent]] <input data-policy="breaker_server_load_percent" type="number" min="1" max="100" required></label>
 <label>[[breaker_check_in]] <input data-policy="breaker_check_in_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label></div></details>
-<button>[[save_policy]]</button></form>
-<div class="row"><span id="rolloutState" class="badge" role="status"></span><small id="rolloutInfo"></small>
-<button id="rolloutPause">[[rollout_pause]]</button><button id="rolloutResume">[[rollout_resume]]</button>
-<select id="rolloutWave" aria-label="[[rollout_wave]]"></select><button id="rolloutOverride">[[rollout_open_wave]]</button></div>
-<div id="workerVersions"></div></article>
+<div class="form-actions"><button class="btn btn-secondary">[[save_policy]]</button><span class="form-status" role="status"></span></div></form></section>
+<section class="subsection"><h3>[[worker_rollout]]</h3><p><small id="rolloutInfo"></small></p>
+<div class="action-group"><button class="btn btn-secondary" id="rolloutPause">[[rollout_pause]]</button><button class="btn btn-secondary" id="rolloutResume" aria-describedby="rolloutHint">[[rollout_resume]]</button></div>
+<small id="rolloutHint" hidden>[[rollout_nothing_paused]]</small>
+<div class="row"><label>[[rollout_step]] <select id="rolloutWave"></select></label><button class="btn btn-secondary" id="rolloutOverride">[[rollout_open_wave]]</button></div></section>
+<section class="subsection"><h3>[[workers]]</h3><div id="workerVersions"></div></section></article>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
 <div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
@@ -378,10 +405,10 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[hmac_access_key_env]] <input id="hmac_access_key_env"></label>
 <label>[[hmac_secret_env]] <input id="hmac_secret_env"></label>
 <label>[[service_account_env]] <input id="service_account_env"></label>
-</div></details><div class="row"><button id="testStorage">[[test]]</button><button id="saveStorage">[[save_storage]]</button></div></details>
+</div></details><div class="row"><button class="btn btn-secondary" id="testStorage">[[test]]</button><button class="btn btn-secondary" id="saveStorage">[[save_storage]]</button></div></details>
 <div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></section>
 <section data-page="schedules" hidden>
-<article><div class="row"><h2>[[schedules]]</h2><button class="primary" id="scheduleNew">[[schedule_new]]</button></div>
+<article><div class="row"><h2>[[schedules]]</h2><button class="btn btn-primary" id="scheduleNew">[[schedule_new]]</button></div>
 <form id="scheduleForm" hidden>
 <div class="row"><label>[[name]] <input id="scheduleName" required></label><label>[[project]] <select id="scheduleProject"></select></label></div>
 <label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
@@ -393,19 +420,19 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
 <label>[[schedule_zone]] <input id="scheduleZone" required></label></span>
 <label id="scheduleEvent">[[schedule_event_type]] <input id="scheduleType" required></label></div>
-<p class="row"><button class="primary" id="scheduleSave">[[save_changes]]</button>
-<button type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
+<p class="row"><button class="btn btn-primary" id="scheduleSave">[[save_changes]]</button>
+<button class="btn btn-secondary" type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
 <section data-page="waitlist" hidden>
 <article><div class="row"><h2>[[waitlist]]</h2>
-<button class="primary" id="waitlistApproveSelected" disabled>[[waitlist_approve_selected]]</button>
+<button class="btn btn-primary" id="waitlistApproveSelected" disabled>[[waitlist_approve_selected]]</button>
 <span id="waitlistSelected"></span></div>
 <label><input type="checkbox" id="waitlistSelectAll" aria-label="[[waitlist_select_all]]"> [[waitlist_select_all]]</label>
 </article>
 <div id="waitlistList" aria-live="polite"></div>
-<div class="row"><button id="waitlistPrev">[[waitlist_prev]]</button>
+<div class="row"><button class="btn btn-secondary" id="waitlistPrev">[[waitlist_prev]]</button>
 <span id="waitlistPage"></span>
-<button id="waitlistNext">[[waitlist_next]]</button>
+<button class="btn btn-secondary" id="waitlistNext">[[waitlist_next]]</button>
 <span id="waitlistTotal"></span></div>
 <p role="status" id="waitlistStatus"></p></section>
 </div></div>
@@ -418,13 +445,13 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <small>[[enter_comma_separated_project_ids]]</small></label>
 <datalist id="projectIds"></datalist>
 <label class="row" id="defaultLabel"><input id="defaultAccount" type="checkbox">[[use_as_default_for_this]]</label>
-<button type="button" id="connectionOAuth" hidden></button>
+<button class="btn btn-secondary" type="button" id="connectionOAuth" hidden></button>
 <h3 id="authMode">[[api_key_token]]</h3>
 <small id="oauthReason"></small><small id="serviceHint"></small>
 <div id="credentials"></div>
 <p class="minus" role="alert" id="connectionError"></p>
-<div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button>
-<button class="primary" id="saveConnection">[[save_connection]]</button></div>
+<div class="row"><button class="btn btn-secondary" type="button" onclick="this.closest('dialog').close()">[[cancel]]</button>
+<button class="btn btn-primary" id="saveConnection">[[save_connection]]</button></div>
 </form></dialog>
 <dialog id="voiceDialog" aria-labelledby="voiceTitle"><form id="voiceForm" class="fields" autocomplete="off">
 <h2 id="voiceTitle"></h2>
@@ -438,7 +465,7 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <label>[[voice]]<input id="voiceName" maxlength="100" placeholder="[[use_the_fallback_voice]]"></label>
 <label class="row"><input type="checkbox" id="voiceModelRealtime"> [[supports_realtime_speech]]</label>
 <p class="minus" role="alert"></p>
-<div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="primary">[[save_voice_model]]</button></div>
+<div class="row"><button class="btn btn-secondary" type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="btn btn-primary">[[save_voice_model]]</button></div>
 </form></dialog>
 <dialog id="userDialog" aria-labelledby="userTitle"><form id="userForm" class="fields" autocomplete="off">
 <h2 id="userTitle"></h2>
@@ -454,12 +481,12 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <div><h3>[[project_roles]]</h3><small>[[core_owners_and_admins_can_open]]</small><div id="userProjects"></div></div>
 <label class="row"><input type="checkbox" id="userActive"> [[active_label]]</label>
 <p class="minus" role="alert"></p>
-<div class="row"><button type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="primary">[[save_user]]</button></div>
+<div class="row"><button class="btn btn-secondary" type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="btn btn-primary">[[save_user]]</button></div>
 </form></dialog>
 <dialog id="methods" aria-labelledby="methodsTitle"><h2 id="methodsTitle"></h2><small id="methodsHint"></small>
 <div id="methodList" class="rows"></div><p class="minus" role="alert"></p>
-<div class="row"><button id="addMethod" class="primary">[[add_method]]</button><button id="verifyMethod">[[verify_this_session]]</button>
-<button onclick="this.closest('dialog').close()">[[done]]</button></div></dialog>
+<div class="row"><button id="addMethod" class="btn btn-primary">[[add_method]]</button><button class="btn btn-secondary" id="verifyMethod">[[verify_this_session]]</button>
+<button class="btn btn-secondary" onclick="this.closest('dialog').close()">[[done]]</button></div></dialog>
 <dialog id="mfaDialog" aria-labelledby="mfaTitle"><form id="mfaForm" class="fields" autocomplete="off">
 <h2 id="mfaTitle"></h2><p id="mfaHint"></p>
 <div id="mfaNew"><label>[[method]]<select id="mfaType"></select></label>
@@ -468,8 +495,9 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <a id="mfaUri">[[open_in_an_authenticator_app_on]]</a></div>
 <label id="mfaCodeLabel">[[6_digit_code]]<input id="mfaCode" required inputmode="numeric" autocomplete="one-time-code" pattern="\s*(\d\s*){6}"></label>
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
-<div class="row"><button type="button" id="mfaCancel"></button><button type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
-<button class="primary" id="mfaSubmit"></button></div></form></dialog>
+<div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
+<button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
+<script src="/blasto-ui.js?v=2.0.0"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -490,8 +518,7 @@ language.onchange=async()=>{
   }catch{
     language.disabled=false
     language.value=document.documentElement.lang
-    document.getElementById('error')?.replaceChildren(t('invalid_request'))
-    document.getElementById('message')?.replaceChildren(t('invalid_request'))
+    BlastoUI.toast(t('invalid_request'),{kind:'error'})
   }
 }
 const $=id=>document.getElementById(id)
@@ -501,12 +528,82 @@ if(new URLSearchParams(location.search).get('oauth')==='connect'){
   $('connectError').hidden=false
 }
 let page='general', cfg
-function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+function add(parent,tag,text,style='btn-secondary'){
+  const el=document.createElement(tag)
+  if(tag==='button')el.className='btn '+style
+  el.textContent=text
+  parent.append(el)
+  return el
+}
 const detailSeparator=document.documentElement.lang==='es'?' · ':' - '
-function theme(dark){document.documentElement.classList.toggle('dark',dark);$('theme').textContent=dark?t('light'):t('dark')}
-theme(localStorage.theme?localStorage.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)
-$('theme').onclick=()=>{theme(!document.documentElement.classList.contains('dark'));localStorage.theme=document.documentElement.className||'light'}
-$('menu').onclick=()=>$('nav').classList.toggle('open')
+function notify(error){
+  const message=error?.message||String(error)
+  // A failed poll repeats, so show each open message once.
+  if(![...document.querySelectorAll('.toast-message')].some(node=>node.textContent===message))BlastoUI.toast(message,{kind:'error'})
+}
+const notice=message=>BlastoUI.toast(message,{kind:'success'})
+// Whether a button may be used once it is idle. Buttons that are working stay locked.
+const allowed=new WeakMap()
+function allow(button,on){
+  allowed.set(button,on)
+  if(button.dataset.state!=='busy')button.disabled=!on
+}
+async function act(button,task,opts){
+  const result=await BlastoUI.runAction(button,task,opts)
+  if(allowed.has(button))button.disabled=!allowed.get(button)
+  // The list that held the button may have been drawn again.
+  if(result.error&&!button.isConnected)notify(result.error)
+  return result
+}
+// The top bar has no room for an inline error.
+const toastErrors=()=>({errorBox:document.createElement('div'),onError:notify})
+// Work that returns nothing, such as a declined confirmation, shows no feedback.
+function onAction(button,work,opts){
+  button.onclick=()=>{
+    const start=()=>{try{return work()}catch(error){return Promise.reject(error)}}
+    let first=start()
+    if(!first)return
+    return act(button,()=>{
+      const run=first||start()||Promise.reject(Error(t('action_canceled')))
+      first=null
+      return run
+    },opts)
+  }
+}
+function onSave(form,task,{button=form.querySelector('[type=submit],button:not([type])'),track=true,...opts}={}){
+  const mark=state=>{if(track)BlastoUI.setFormDirty(form,state)}
+  form.oninput=()=>mark('dirty')
+  form.onsubmit=async event=>{
+    event.preventDefault()
+    mark('saving')
+    const {ok}=await act(button,task,{pendingLabel:track?t('saving'):undefined,successLabel:track?t('saved'):undefined,...opts,
+      onSuccess:value=>{mark('saved');opts.onSuccess?.(value)},onError:()=>mark('error')})
+    return ok
+  }
+}
+const isEditing=form=>['dirty','saving','error'].includes(form.dataset.formState)
+const profileTheme='profile/theme'
+document.addEventListener('blasto:themechange',event=>{
+  $('theme').textContent=event.detail.resolved==='dark'?t('light'):t('dark')
+})
+async function saveTheme(theme_preference){
+  try{await api(profileTheme,{theme_preference},'PUT');notice(t('theme_saved'))}
+  catch(error){
+    BlastoUI.toast(t('theme_not_saved'),{kind:'error',action:{label:t('try_again'),onClick:()=>saveTheme(theme_preference)}})
+  }
+}
+BlastoUI.initTheme({onChange:saveTheme})
+$('theme').onclick=()=>BlastoUI.setPreference(BlastoUI.resolveTheme()==='dark'?'light':'dark')
+// The page list and utilities move from the sidebar and top bar into the sheet on phones.
+const phone=matchMedia('(max-width:767px)')
+function placeNav(){
+  BlastoUI.closeNavSheet()
+  $(phone.matches?'sheetPages':'sidebar').append($('nav'))
+  $(phone.matches?'sheetTools':'topTools').append($('appActions'))
+}
+BlastoUI.initNavSheet($('navSheet'))
+phone.onchange=placeNav
+placeNav()
 async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
@@ -585,7 +682,7 @@ async function api(path,data,method=data?'POST':'GET'){
     }
     log.scrollTop=log.scrollHeight
   }
-  $('helpOpen').onclick=async()=>{
+  onAction($('helpOpen'),async()=>{
     try{
       bundle=await api('help/docs?lang='+document.documentElement.lang)
       const next=prefix+bundle.user_id+'.'+bundle.language+'.'+bundle.app_version
@@ -605,8 +702,8 @@ async function api(path,data,method=data?'POST':'GET'){
       renderChat()
       mode(false)
       panel.showModal()
-    }catch{$('error').textContent=t('help_error')}
-  }
+    }catch{throw Error(t('help_error'))}
+  },{...toastErrors(),pendingLabel:t('loading')})
   $('helpClose').onclick=()=>panel.close()
   $('helpBrowse').onclick=()=>mode(false)
   $('helpChat').onclick=()=>mode(true)
@@ -615,11 +712,11 @@ async function api(path,data,method=data?'POST':'GET'){
     event.preventDefault()
     const content=question.value.trim(), send=$('helpSend')
     if(!content||content.length>4000||send.disabled)return
-    send.disabled=question.disabled=$('helpOpen').disabled=true
-    status.textContent=t('help_wait')
-    history.push({role:'user',content})
-    renderChat()
-    try{
+    question.disabled=$('helpOpen').disabled=true
+    await act(send,async()=>{try{
+      status.textContent=t('help_wait')
+      history.push({role:'user',content})
+      renderChat()
       const messages=history.slice(-24).map(({role,content})=>({role,content:[...content].slice(0,4000).join('')}))
       const reply=await api('help/ask',{messages,language:bundle.language,platform:'web',expected_user:bundle.user_id})
       history.push({role:'assistant',content:reply.answer,citations:reply.citations})
@@ -628,18 +725,19 @@ async function api(path,data,method=data?'POST':'GET'){
       question.value=status.textContent=''
     }catch{
       history.pop()
-      status.textContent=t('help_error')
+      status.textContent=''
+      throw Error(t('help_error'))
     }finally{
       renderChat()
-      send.disabled=question.disabled=$('helpOpen').disabled=false
+      question.disabled=$('helpOpen').disabled=false
       question.focus()
-    }
+    }},{pendingLabel:t('sending')})
   }
 }
 for(const button of $('nav').children)button.onclick=()=>{
   page=button.dataset.open
-  $('nav').classList.remove('open')
-  for(const other of $('nav').children)other.classList.toggle('selected',other===button)
+  $('pageTitle').textContent=button.textContent
+  for(const other of $('nav').children)other.setAttribute('aria-current',other===button?'page':'false')
   for(const section of document.querySelectorAll('[data-page]'))section.hidden=section.dataset.page!==page
   if(page==='connections')refreshRemote(remoteId).catch(remoteError)
   return refresh()
@@ -832,15 +930,15 @@ function scheduleEditor(record){
   $('scheduleZone').value=trigger?.timezone||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
   $('scheduleType').value=trigger?.event_type||''
   $('scheduleError').textContent=''
+  BlastoUI.setFormDirty($('scheduleForm'),false)
   scheduleFields()
   $('scheduleForm').hidden=false
   $('scheduleName').focus()
 }
 $('scheduleKind').onchange=scheduleFields
 $('scheduleNew').onclick=()=>scheduleEditor()
-$('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true}
-$('scheduleForm').onsubmit=async event=>{
-  event.preventDefault()
+$('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true;BlastoUI.setFormDirty($('scheduleForm'),false)}
+onSave($('scheduleForm'),async()=>{
   const record=editingSchedule, kind=$('scheduleKind').value
   const trigger=kind==='daily'?{kind,time:$('scheduleTime').value,timezone:$('scheduleZone').value}:
     kind==='event'?{kind,event_type:$('scheduleType').value,filter:record?.trigger.filter}:
@@ -850,14 +948,12 @@ $('scheduleForm').onsubmit=async event=>{
   else delete task.speed_mode
   const body={name:$('scheduleName').value,task,project:$('scheduleProject').value}
   if(!record||JSON.stringify(trigger)!==JSON.stringify(record.trigger))body.trigger=trigger
-  $('scheduleSave').disabled=true
-  try{
-    await api(schedulesPath+(record?'/'+record.id:''),body,record?'PATCH':'POST')
-    $('scheduleForm').hidden=true
-    await loadSchedules()
-  }catch(error){$('scheduleError').textContent=error.status===400?t('schedule_invalid'):error.message}
-  finally{$('scheduleSave').disabled=false}
-}
+  try{await api(schedulesPath+(record?'/'+record.id:''),body,record?'PATCH':'POST')}
+  catch(error){throw error.status===400?Error(t('schedule_invalid')):error}
+  $('scheduleForm').hidden=true
+  notice(t('saved'))
+  await loadSchedules()
+},{button:$('scheduleSave'),errorBox:$('scheduleError')})
 function triggerSummary(trigger){
   if(trigger.kind==='interval')return t('schedule_every',{count:trigger.every_seconds.toLocaleString(locale)})
   if(trigger.kind==='event')return t('schedule_event')+' · '+trigger.event_type
@@ -883,40 +979,35 @@ async function loadSchedules(){
     const row=add(card,'div','')
     row.className='row'
     rowAction(row,t('edit'),()=>scheduleEditor(s))
-    const action=async name=>{await api(path+'/'+name,{});await loadSchedules()}
+    const action=async name=>{await api(path+'/'+name,{});notice(s.name+' · '+t('done'));await loadSchedules()}
     rowAction(row,active?t('pause'):t('resume'),()=>action(active?'pause':'resume'))
     rowAction(row,t('schedule_run'),()=>action('run'))
-    rowAction(row,t('delete_alt'),async()=>{
-      if(!confirm(t('schedule_delete',{name:s.name})))return
+    const remove=async()=>{
       await api(path,{},'DELETE')
-      if(editingSchedule?.id===s.id)$('scheduleForm').hidden=true
+      if(editingSchedule?.id===s.id)$('scheduleCancel').onclick()
+      notice(t('deleted')+s.name)
       await loadSchedules()
-    })
+    }
+    rowAction(row,t('delete_alt'),()=>confirm(t('schedule_delete',{name:s.name}))&&remove(),'btn-danger')
   }
 }
-function rowAction(row,label,action){
-  const button=add(row,'button',label)
-  button.onclick=async()=>{
-    button.disabled=true
-    row.querySelector('[role=alert]')?.remove()
-    try{await action()}
-    catch(error){
-      const message=add(row,'span',error.message)
-      message.className='minus';message.setAttribute('role','alert')
-    }finally{button.disabled=false}
-  }
+function rowAction(row,label,action,style,opts){
+  const button=add(row,'button',label,style)
+  onAction(button,action,opts)
   return button
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
 const signOut=async()=>{
+  const response=await fetch('/auth/logout',{method:'POST'})
+  if(!response.ok)throw Error(t('request_failed',{status:response.status}))
   switcherUI.logout()
-  await fetch('/auth/logout',{method:'POST'})
   sessionStorage.removeItem('blasto_core')
   sessionStorage.removeItem('foreman')
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
 }
-$('logout').onclick=$('signOut').onclick=signOut
+for(const id of ['signOut','sheetLogout','logout'])
+  onAction($(id),signOut,{...toastErrors(),pendingLabel:t('signing_out')})
 let serverModels=[], configuredModels=[], aiConnected=false
 const modelStatus=online=>t(online?'provider_online':'provider_offline')
 function modelOptions(options,name,p={}){
@@ -940,7 +1031,7 @@ async function checkUpdate(refresh){
   $('updateHint').hidden=$('updateBadge').hidden=!found
   $('releaseLink').hidden=!r.release_url
   if(r.release_url)$('releaseLink').href=r.release_url
-  $('updateStart').disabled=updating||!found||!r.method
+  allow($('updateStart'),!updating&&found&&!!r.method)
 }
 function showUpdate(s){
   const box=$('updateStatus')
@@ -950,7 +1041,8 @@ function showUpdate(s){
 }
 async function watchUpdate(){
   if(updating)return
-  updating=$('updateStart').disabled=true
+  updating=true
+  allow($('updateStart'),false)
   while(true){
     let s
     try{s=await api('update/status')}
@@ -969,59 +1061,75 @@ async function updatePanel(){
   if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
-$('updateCheck').onclick=()=>checkUpdate(true)
-$('updateStart').onclick=async()=>{
-  if(!confirm(t('confirm_update',{version:release.latest_version})))return
-  showUpdate(await api('update',{}))
-  await watchUpdate()
-}
+onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
+onAction($('updateStart'),()=>confirm(t('confirm_update',{version:release.latest_version}))&&api('update',{}).then(showUpdate),
+  {pendingLabel:t('working_label'),onSuccess:watchUpdate})
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
-let editingPolicy=false
+const workerStrip=BlastoUI.statusStrip.create($('workerStrip'),{})
+let workerCheck=null, workerRows=''
 const policyFields=[...document.querySelectorAll('[data-policy]')]
 const policyValue=f=>f.type==='checkbox'?f.checked:f.type==='number'?(f.value?Number(f.value):null):f.value.split(',').map(Number)
-for(const f of policyFields)f.oninvalid=()=>{$('rolloutOptions').open=true}
-$('workerPolicy').oninput=()=>{editingPolicy=true}
-$('workerPolicy').onsubmit=async e=>{
-  e.preventDefault()
-  await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
-    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked,
-    ...Object.fromEntries(policyFields.map(f=>[f.dataset.policy,policyValue(f)]))},'PUT')
-  editingPolicy=false
-  await refresh()
+for(const f of [...policyFields,$('workerBatch')]){
+  f.oninvalid=()=>{
+    if(f!==$('workerBatch'))$('rolloutOptions').open=true
+    f.setAttribute('aria-invalid','true')
+  }
+  f.onchange=()=>{if(f.validity.valid)f.removeAttribute('aria-invalid')}
 }
+onSave($('workerPolicy'),async()=>{
+  try{await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
+    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked,
+    ...Object.fromEntries(policyFields.map(f=>[f.dataset.policy,policyValue(f)]))},'PUT')}
+  catch(error){throw error.status===409?Error(t('worker_policy_conflict')):error}
+  await loadWorkers()
+})
+async function loadWorkers(){showWorkerUpdates(await api('updates/status'))}
 async function workerAction(path,data={}){
   await api('updates/'+path,data)
-  await refresh()
+  if(path==='check')workerCheck=new Date()
+  await loadWorkers()
 }
-$('workerCheck').onclick=()=>workerAction('check')
-$('workerRollout').onclick=()=>workerAction('rollout',{scope:'all'})
-$('rolloutPause').onclick=()=>workerAction('pause')
-$('rolloutResume').onclick=()=>workerAction('resume')
-$('rolloutOverride').onclick=()=>{
+const workerFeedback=(pendingLabel,successLabel)=>({pendingLabel:t(pendingLabel),successLabel:t(successLabel),toast:t(successLabel),statusStrip:workerStrip})
+onAction($('workerCheck'),()=>workerAction('check'),workerFeedback('checking','checked'))
+onAction($('workerRollout'),()=>confirm(t('rollout_confirm'))&&workerAction('rollout',{scope:'all'}),workerFeedback('rollout_starting','rollout_started'))
+onAction($('rolloutPause'),()=>workerAction('pause'),workerFeedback('rollout_pausing','rollout_state_paused'))
+onAction($('rolloutResume'),()=>workerAction('resume'),workerFeedback('rollout_resuming','rollout_resumed'))
+onAction($('rolloutOverride'),()=>{
   const wave=Number($('rolloutWave').value)
-  if(confirm(t('rollout_open_wave_confirm',{wave})))return workerAction('override',{wave})
-}
-function showRollout({policy,rollout:r,breaker:b}){
+  return confirm(t('rollout_open_wave_confirm',{wave}))&&workerAction('override',{wave})
+},workerFeedback('rollout_opening','rollout_opened'))
+const rolloutKinds={idle:'neutral',waiting:'queued',rolling:'info',paused:'warning',halted:'danger'}
+const workerKinds={update_available:'queued',draining:'info',updating:'info',verifying:'info',rolling_back:'warning',
+  healthy:'success',rolled_back:'warning',failed:'danger'}
+function showRollout({policy,workers,rollout:r,breaker:b}){
   const open=r.channels[policy.channel], tripped=b.enabled&&b.state==='open', waves=policy.rollout_waves, select=$('rolloutWave')
-  $('rolloutState').textContent=t('rollout_state_'+r.state)
+  const progress=open&&t('rollout_wave_progress',{wave:open.wave,count:r.wave_count,percent:open.percent}), rolling=r.state==='rolling'
+  const found=workerCheck&&t('worker_checked',{workers:workers.length.toLocaleString(locale),
+    updates:workers.filter(w=>w.state==='update_available').length.toLocaleString(locale)})
+  BlastoUI.statusStrip.update(workerStrip,{kind:rolloutKinds[r.state],label:t('rollout_state_'+r.state),
+    summary:[rolling&&progress,found||t('worker_not_checked')].filter(Boolean).join(' · '),
+    timestamp:workerCheck,progress:rolling&&open?open.percent:null})
   $('rolloutInfo').textContent=[
-    open&&t('rollout_wave_progress',{wave:open.wave,count:r.wave_count,percent:open.percent}),
+    progress,
     open?.next_wave_at&&t('rollout_next_wave',{time:new Date(open.next_wave_at*1000).toLocaleString(locale)}),
     tripped?t('breaker_open',{reason:t('breaker_reason_'+b.reason)}):t(b.enabled?'breaker_closed':'breaker_off'),
     b.samples&&t('breaker_results',{samples:b.samples,failures:b.failures,health:b.health_failures,rollbacks:b.rollbacks}),
   ].filter(Boolean).join(' · ')
-  $('rolloutPause').disabled=policy.rollout_paused
-  $('rolloutResume').disabled=!policy.rollout_paused&&b.state!=='open'
-  $('rolloutOverride').disabled=select.disabled=!open
+  const resumable=policy.rollout_paused||b.state==='open'
+  allow($('rolloutPause'),!policy.rollout_paused)
+  allow($('rolloutResume'),resumable)
+  $('rolloutHint').hidden=resumable
+  allow($('rolloutOverride'),!!open)
+  select.disabled=!open
   if(select.dataset.waves!==String(waves)){
     select.dataset.waves=waves
-    select.replaceChildren(...waves.map((percent,i)=>new Option(i+1+' ('+percent+'%)',i+1)))
+    select.replaceChildren(...waves.map((percent,i)=>new Option(t('rollout_step_option',{wave:i+1,percent}),i+1)))
   }
 }
 function showWorkerUpdates(status){
   const {policy,workers}=status
   showRollout(status)
-  if(!editingPolicy){
+  if(!isEditing($('workerPolicy'))){
     $('workerMode').value=policy.mode
     $('workerChannel').value=policy.channel
     $('workerBatch').value=policy.max_concurrent_updates
@@ -1032,20 +1140,25 @@ function showWorkerUpdates(status){
       else f.value=Array.isArray(value)?value.join(', '):value??''
     }
   }
+  // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
+  const rows=JSON.stringify(workers,(key,value)=>key==='last_heartbeat'?undefined:value)
+  if(rows===workerRows)return
+  workerRows=rows
   $('workerVersions').replaceChildren()
+  if(!workers.length)add($('workerVersions'),'p',t('no_workers'))
   for(const w of workers){
     const row=add($('workerVersions'),'div','')
     row.className='row'
     add(row,'strong',w.worker_id)
     add(row,'span',w.worker_classes.join(' + ')).className='badge'
-    add(row,'span',w.state+(w.deferred?t('deferred'):w.queued?t('queued_label'):'')).className='badge'
+    add(row,'span',(messages['worker_state_'+w.state]||w.state.replaceAll('_',' '))+(w.deferred?t('deferred'):w.queued?t('queued_label'):'')).className='pill pill-'+(workerKinds[w.state]||'neutral')
     if(w.wave)add(row,'span',t('rollout_wave')+' '+w.wave).className='badge'
     const names=Object.keys({...w.installed_versions,...w.target_versions})
     add(row,'small',names.map(k=>k+' '+(w.installed_versions[k]??'-')+' → '+(w.target_versions[k]??'-')).join(' · ')||t('no_inventory'))
     if(w.failure)add(row,'small',w.failure.message)
-    const button=add(row,'button',t('rollback'))
-    button.disabled=!w.can_rollback||['draining','updating','verifying','rolling_back'].includes(w.state)
-    button.onclick=()=>workerAction('workers/'+encodeURIComponent(w.worker_id)+'/rollback')
+    allow(rowAction(row,t('rollback'),()=>workerAction('workers/'+encodeURIComponent(w.worker_id)+'/rollback'),undefined,
+      {pendingLabel:t('worker_state_rolling_back'),toast:t('rollback_started')}),
+      w.can_rollback&&!['draining','updating','verifying','rolling_back'].includes(w.state))
   }
 }
 const databaseOption=c=>c.database==='hyperdrive'&&c.dialect==='mysql'?'hyperdrive_mysql':c.database
@@ -1086,18 +1199,21 @@ async function storagePanel(action){
     add(rules,'p',t('ephemeral')+p.ephemeral.join(', ')+' · '+p.ttl_seconds/3600+t('h_ttl'))
     add(rules,'p',t('durable')+p.durable.join(', ')+t('and_payloads_over')+p.max_bytes+t('bytes'))
     add(rules,'p',t('warn_below')+p.warn_pct+t('free_disk_block_allocations_and_clean')+p.block_pct+'%.')
-  }catch(e){$('storageStatus').textContent=e.message}
+  }catch(e){
+    if(action)throw e
+    $('storageStatus').textContent=e.message
+  }
 }
-$('testStorage').onclick=()=>storagePanel('test')
-$('saveStorage').onclick=()=>storagePanel('save')
-for(const button of document.querySelectorAll('[data-database]'))button.onclick=async()=>{
+onAction($('testStorage'),()=>storagePanel('test'),{pendingLabel:t('testing')})
+onAction($('saveStorage'),()=>storagePanel('save'),{pendingLabel:t('saving'),successLabel:t('saved'),toast:true})
+for(const button of document.querySelectorAll('[data-database]'))onAction(button,async()=>{
   // Load the saved settings first so they cannot replace the choice.
   await storagePanel()
   openPage('system')
   $('storageOptions').open=true
   $('database').value=button.dataset.database
   $('storageOptions').scrollIntoView()
-}
+})
 let waitlistPage=1, waitlistPending=[]
 const waitlistSelected=new Set()
 function waitlistNote(email){
@@ -1105,7 +1221,7 @@ function waitlistNote(email){
 }
 function syncWaitlistSelection(){
   $('waitlistSelected').textContent=t('waitlist_selected',{count:waitlistSelected.size})
-  $('waitlistApproveSelected').disabled=!waitlistSelected.size
+  allow($('waitlistApproveSelected'),waitlistSelected.size>0)
   $('waitlistSelectAll').checked=waitlistPending.length>0&&waitlistPending.every(id=>waitlistSelected.has(id))
 }
 async function loadWaitlist(){
@@ -1129,39 +1245,44 @@ async function loadWaitlist(){
     add(card,'p',row.email)
     add(card,'p',t(row.status==='approved'?'waitlist_approved':'waitlist_pending')+' · '+when.format(new Date(row.created_at)))
     if(row.status==='pending'){
-      const button=add(card,'button',t('waitlist_approve'))
-      button.onclick=async()=>{
+      rowAction(card,t('waitlist_approve'),async()=>{
         const result=await api('waitlist/'+encodeURIComponent(row.id)+'/approve',{})
         $('waitlistStatus').textContent=waitlistNote(result.email)
+        notice(waitlistNote(result.email))
         waitlistSelected.delete(row.id)
         await loadWaitlist()
-      }
+      })
     }
   }
   $('waitlistPage').textContent=t('waitlist_page',{page:data.page,pages:data.total_pages})
   $('waitlistTotal').textContent=t('waitlist_total',{count:data.total})
-  $('waitlistPrev').disabled=!data.has_prev
-  $('waitlistNext').disabled=!data.has_next
+  allow($('waitlistPrev'),data.has_prev)
+  allow($('waitlistNext'),data.has_next)
   syncWaitlistSelection()
 }
-$('waitlistPrev').onclick=()=>{if(waitlistPage>1){waitlistPage--;loadWaitlist()}}
-$('waitlistNext').onclick=()=>{waitlistPage++;loadWaitlist()}
+async function openWaitlist(step){
+  waitlistPage+=step
+  try{await loadWaitlist()}catch(error){waitlistPage-=step;throw error}
+}
+onAction($('waitlistPrev'),()=>waitlistPage>1&&openWaitlist(-1),{pendingLabel:t('loading')})
+onAction($('waitlistNext'),()=>openWaitlist(1),{pendingLabel:t('loading')})
 $('waitlistSelectAll').onchange=()=>{
   if($('waitlistSelectAll').checked)for(const id of waitlistPending)waitlistSelected.add(id)
   else for(const id of waitlistPending)waitlistSelected.delete(id)
   loadWaitlist()
 }
-$('waitlistApproveSelected').onclick=async()=>{
+onAction($('waitlistApproveSelected'),async()=>{
   const result=await api('waitlist/bulk-approve',{ids:[...waitlistSelected]})
   $('waitlistStatus').textContent=t('waitlist_bulk_done',{approved:result.approved.length,skipped:result.already_approved.length,failed:result.failed.length})
+  notice($('waitlistStatus').textContent)
   waitlistSelected.clear()
   await loadWaitlist()
-}
+})
 async function refresh(){
   if(page==='schedules')return loadSchedules()
   if(page==='waitlist')return loadWaitlist()
   if(page!=='system')return
-  showWorkerUpdates(await api('updates/status'))
+  await loadWorkers()
   if(!$('storageStatus').textContent)storagePanel()
   try{
     const {events}=await api('health/fleet'), log=$('recoveries')
@@ -1170,23 +1291,22 @@ async function refresh(){
     for(const e of events.slice(-5).reverse())add(log,'p',new Date(e.at*1000).toLocaleString(locale)+' · '+e.node_id+' · '+e.reason+' · '+e.scopes.length+t('released'))
   }catch{$('recoveries').textContent=t('recovery_history_unavailable')}
 }
-$('emergency').onclick=async()=>{
-  try{
-    await api('trust/kill-switch/pause',{scope:'tenant',surface:'admin'})
-    $('resumeTrust').hidden=false
-    alert(t('trust_stopped'))
-    refresh()
-  }catch(error){alert(error.message)}
+onAction($('emergency'),async()=>{
+  await api('trust/kill-switch/pause',{scope:'tenant',surface:'admin'})
+  $('resumeTrust').hidden=false
+  BlastoUI.toast(t('trust_stopped'),{kind:'warning'})
+  refresh()
+},{...toastErrors(),pendingLabel:t('rollout_pausing'),successLabel:t('paused')})
+async function resumeAll(reason){
+  await api('trust/kill-switch/resume',{scope:'tenant',surface:'admin',reason})
+  $('resumeTrust').hidden=true
+  notice(t('trust_resumed'))
+  refresh()
 }
-$('resumeTrust').onclick=async()=>{
+onAction($('resumeTrust'),()=>{
   const reason=prompt(t('trust_reason'))
-  if(!reason?.trim())return
-  try{
-    await api('trust/kill-switch/resume',{scope:'tenant',surface:'admin',reason})
-    $('resumeTrust').hidden=true
-    refresh()
-  }catch(error){alert(error.message)}
-}
+  return reason?.trim()&&resumeAll(reason)
+},{...toastErrors(),pendingLabel:t('rollout_resuming')})
 api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 async function aiStatus(){
   const status=await api('workers-ai/status')
@@ -1195,14 +1315,12 @@ async function aiStatus(){
   $('aiStatus').textContent=status.connected?t('server_connected')+' · ****':t('server_disconnected')
   $('aiDisconnect').hidden=!status.connected
 }
-$('workersAi').onsubmit=async e=>{
-  e.preventDefault()
-  const token=$('aiToken').value
+onSave($('workersAi'),async()=>{
+  await api('workers-ai/connect',{account_id:$('accountId').value.trim(),token:$('aiToken').value})
   $('aiToken').value=''
-  await api('workers-ai/connect',{account_id:$('accountId').value.trim(),token})
   await aiStatus()
-}
-$('aiDisconnect').onclick=async()=>{await api('workers-ai/disconnect',{});await aiStatus()}
+},{track:false,pendingLabel:t('connecting'),toast:t('server_connected')})
+onAction($('aiDisconnect'),async()=>{await api('workers-ai/disconnect',{});await aiStatus()},{toast:t('server_disconnected')})
 const presets=[
 {"id":"claude","label":"Claude Code CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"haiku","medium":"sonnet","high":"opus"},"extra_models":["claude-haiku-5-5","claude-sonnet-5-6","claude-opus-5-5","claude-opus-5-6"],"env":null,"local":false,"config":{"options":{"stream_json":true}}},
 {"id":"codex","label":"Codex CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.2-sol"},"extra_models":["gpt-6.3-astra"],"env":null,"local":false,"config":{"options":{"stream_json":true}}},
@@ -1296,6 +1414,7 @@ function addPreset(p){
   if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push(t('replace_the_placeholders_in_advanced'))
   if(p.env)notes.push(t('set_variable',{name:p.env}))
   if(p.cost==='paid'&&!cfg.allow_paid_fallback)notes.push(t('needs_allow_paid_fallback'))
+  BlastoUI.setFormDirty($('aiConfig'))
   $('saved').textContent=[...notes,t('save_settings_to_apply')].join(' · ')
   showPresets()
 }
@@ -1332,11 +1451,9 @@ function renderConnections(){
     const fields=add(info,'div','');fields.className='row'
     for(const key of c.env_vars)add(fields,'code',key+' '+c.masked_preview[key])
     if(!c.is_default)
-      add(row,'button',t('set_default')).onclick=()=>changeConnection(c,{is_default:true})
+      rowAction(row,t('set_default'),()=>changeConnection(c,{is_default:true}))
     add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
-    add(row,'button',t('delete_alt')).onclick=()=>{
-      if(confirm(t('confirm_credentials',{account:c.account_label})))return changeConnection(c)
-    }
+    rowAction(row,t('delete_alt'),()=>confirm(t('confirm_credentials',{account:c.account_label}))&&changeConnection(c),'btn-danger')
   }
   if(!rows.childElementCount)add(rows,'p',connections.length?t('no_matches_try_another_search'):
     t('add_a_service_account_or'))
@@ -1346,6 +1463,7 @@ async function reloadConnections(message=''){
   connections=(await api('connections')).connections
   renderConnections()
   $('vaultStatus').textContent=message
+  if(message)notice(message)
   $('newConnection').disabled=$('newSecret').disabled=false
 }
 async function changeConnection(c,update){
@@ -1423,8 +1541,9 @@ async function saveConnection(oauth){
   }
   const data={provider,projects,account_label:$('accountLabel').value.trim()}
   if(provider!=='custom')data.is_default=$('defaultAccount').checked
-  $('saveConnection').disabled=$('connectionOAuth').disabled=true
-  try{
+  const [button,other]=oauth?[$('connectionOAuth'),$('saveConnection')]:[$('saveConnection'),$('connectionOAuth')]
+  other.disabled=true
+  const {ok}=await act(button,async()=>{
     if(oauth){
       const {url}=await api('connections/oauth/'+provider+'/start',data)
       $('credentials').replaceChildren()
@@ -1439,12 +1558,9 @@ async function saveConnection(oauth){
     else if(Object.keys(env).length)data.env=env
     await api(editing?'connections/'+editing.id:'connections',data,editing?'PATCH':'POST')
     $('connectionDialog').close()
-  }catch(error){
-    $('connectionError').textContent=error.message
-    return
-  }finally{
-    $('saveConnection').disabled=$('connectionOAuth').disabled=false
-  }
+  },{errorBox:$('connectionError'),pendingLabel:t(oauth?'connecting':'saving'),successLabel:t('done')})
+  other.disabled=false
+  if(!ok||oauth)return
   $('connectionSearch').value=$('category').value=''
   await reloadConnections(provider==='custom'?t('secret_saved'):t('connection_saved'))
 }
@@ -1466,15 +1582,14 @@ const categoryNames={
   'Custom':t('category_custom')
 }
 async function loadHub(){
- const status=$('hubStatus')
- const run=fn=>async e=>{e.preventDefault();try{await fn()}catch(err){status.textContent=err.message}}
- const button=(parent,text,fn)=>{const b=add(parent,'button',text);b.onclick=run(fn);return b}
+ const button=rowAction
  const request=(path,...args)=>api('connectors/'+path,...args)
  const {providers,categories}=await request('providers')
  const manual=p=>{
   const mail=p&&['apple','imap_smtp'].includes(p.provider)
   const dialog=$('hubDialog'),form=$('hubForm')
   form.reset()
+  form.querySelector('.action-error')?.replaceChildren()
   $('hubTitle').textContent=p?p.display_name:$('hubNew').textContent
   $('hubName').value=p?p.display_name:''
   $('hubType').hidden=!!p
@@ -1486,7 +1601,7 @@ async function loadHub(){
   $('hubPreset').onchange=change;change()
   $('hubCancel').onclick=()=>dialog.close()
   dialog.onclose=()=>form.reset()
-  form.onsubmit=run(async()=>{
+  onSave(form,async()=>{
    const type=$('hubType').value,url=$('hubUrl').value,secret=$('hubPassword').value
    const d={account_label:$('hubName').value,email:$('hubEmail').value}
    if(p){
@@ -1494,9 +1609,11 @@ async function loadHub(){
     if(p.presets){d.preset=$('hubPreset').value;if(d.preset==='custom')d.imap=url}
    }else{d.type=type;if(type==='mail_dav')d.imap=url;else d.url=url}
    if(secret)d.credentials=mail||(!p&&type==='mail_dav')?{app_password:secret}:!p&&type==='webhook'?{hmac_secret:secret}:{token:secret}
+   await request(p?'accounts':'custom',d)
    dialog.close()
-   await request(p?'accounts':'custom',d);await accounts()
-  })
+   notice(t('connection_saved'))
+   await accounts()
+  },{track:false,button:$('hubSave'),pendingLabel:t('connecting')})
   dialog.showModal()
  }
  $('hubNew').onclick=()=>manual()
@@ -1508,8 +1625,8 @@ async function loadHub(){
     const provider=a.type?t('hub_'+a.type):providers.find(p=>p.provider===a.provider)?.display_name||a.provider
     add(row,'b',a.account_label);add(row,'small',provider+' · '+t('hub_'+a.health))
     const path=kind+'/'+a.id
-    button(row,t('hub_test'),async()=>{await request(path+'/test',{});status.textContent=t('hub_success');await accounts()})
-    button(row,t('disconnect'),async()=>{await request(path,undefined,'DELETE');await accounts()})
+    button(row,t('hub_test'),async()=>{await request(path+'/test',{});notice(t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
+    button(row,t('disconnect'),async()=>{await request(path,undefined,'DELETE');notice(t('disconnected'));await accounts()},'btn-danger')
    }
   }
  }
@@ -1527,8 +1644,8 @@ async function loadHub(){
     add(row,'b',p.display_name).style.marginRight='auto'
     if(p.auth_modes.includes('oauth')){
      add(row,'small',t('hub_'+p.oauth_mode))
-     const b=button(row,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)})
-     b.className='primary';b.disabled=!p.oauth_available
+     const b=button(row,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)},'btn-primary',{pendingLabel:t('connecting')})
+     allow(b,!!p.oauth_available)
     }
     button(row,t('hub_manual'),()=>manual(p))
    }
@@ -1540,13 +1657,13 @@ async function recoveryPanel(action){
   const describe=value=>t('recovery_'+value.replaceAll(' ','_'))
   const buttons=[$('makeSnapshot'),$('safeRollout'),$('recover')]
   const result=$('recoveryResult')
-  buttons.forEach(b=>b.disabled=true)
+  let failure
+  buttons.forEach(b=>allow(b,false))
   try{
     if(action){
-      result.textContent=t('working')+'…'
       const r=await api(action,action==='updates/rollback'?{snapshot_id:$('snapshotList').value,component:$('restoreScope').value||undefined}:{})
-      result.textContent=!r.ok?describe(r.incident.reason)+' · '+t('recovery_check'):
-        r.steps?t('recovery_summary',{updated:r.steps.filter(x=>x.status==='updated').length,skipped:r.steps.filter(x=>x.status==='skipped').length}):t('done')
+      if(!r.ok)failure=Error(describe(r.incident.reason)+' · '+t('recovery_check'))
+      result.textContent=!r.ok?'':r.steps?t('recovery_summary',{updated:r.steps.filter(x=>x.status==='updated').length,skipped:r.steps.filter(x=>x.status==='skipped').length}):t('done')
     }
     const {components,migrations,snapshots,watchdog,active,incidents}=await api('recovery/status')
     const labels={core:'Blasto Core',admin:'Blasto Admin',bots:'Blasto Bots',vibe:'Blasto Vibe',pulse:'Blasto Pulse',
@@ -1566,14 +1683,18 @@ async function recoveryPanel(action){
         ...components.filter(c=>c.update_adapter_configured).map(c=>new Option(labels[c.component],c.component))]))
     }
     $('snapshotList').onchange()
-    buttons.forEach(b=>b.disabled=!!active)
-    $('recover').disabled=!!active||!snapshots.length
+    buttons.forEach(b=>allow(b,!active))
+    allow($('recover'),!active&&snapshots.length>0)
     if(active)setTimeout(()=>recoveryPanel(),3000)
-  }catch(e){result.textContent=e.status===409?t('recovery_busy'):e.message;buttons.forEach(b=>b.disabled=false)}
+  }catch(e){
+    failure=e.status===409?Error(t('recovery_busy')):e
+    if(!action)result.textContent=failure.message
+    buttons.forEach(b=>allow(b,true))
+  }
+  if(action&&failure)throw failure
 }
-$('makeSnapshot').onclick=()=>recoveryPanel('recovery/snapshots')
-$('safeRollout').onclick=()=>recoveryPanel('updates/rollout')
-$('recover').onclick=()=>recoveryPanel('updates/rollback')
+for(const [id,path] of [['makeSnapshot','recovery/snapshots'],['safeRollout','updates/rollout'],['recover','updates/rollback']])
+  onAction($(id),()=>recoveryPanel(path),{toast:true})
 const opPath='connectors/1password', remotePath='remote-sessions'
 let remoteId='', remoteTimer, remoteFps=15, remotePoint, remoteGeneration=0
 const remoteView=$('remoteView')
@@ -1586,7 +1707,7 @@ function remoteCall(action,data,method){
   remoteUpdates=remoteUpdates.then(run,run)
   return remoteUpdates
 }
-function remoteError(e){$('error').textContent=e.message}
+const remoteError=notify
 async function refreshRemote(selected=''){
   const {sessions}=await api(remotePath)
   $('remoteList').replaceChildren(new Option(t('choose_session'),''),...sessions.map(s=>new Option(s.worker+' · '+(s.title||s.app_name||s.mode)+' · '+s.controller,s.id)))
@@ -1633,27 +1754,26 @@ async function selectRemote(){
   }
   if(id===remoteId)$('remoteLogin').replaceChildren(...logins)
 }
-$('remoteRefresh').onclick=selectRemote
+onAction($('remoteRefresh'),selectRemote,{pendingLabel:t('loading')})
 $('remoteList').onchange=selectRemote
-$('remoteStart').onsubmit=async e=>{
-  e.preventDefault()
-  const data=Object.fromEntries(new FormData(e.target))
-  if(data.mode==='browser'&&!data.url){$('error').textContent=t('enter_a_browser_url');return}
+onSave($('remoteStart'),async()=>{
+  const data=Object.fromEntries(new FormData($('remoteStart')))
+  if(data.mode==='browser'&&!data.url)throw Error(t('enter_a_browser_url'))
   const {session}=await api(remotePath,data)
   await refreshRemote(session.id)
-}
-$('remoteClose').onclick=async()=>{await remoteCall('',undefined,'DELETE');await refreshRemote()}
-for(const btn of document.querySelectorAll('[data-handoff]'))btn.onclick=async()=>{
+},{track:false,pendingLabel:t('connecting')})
+onAction($('remoteClose'),async()=>{await remoteCall('',undefined,'DELETE');await refreshRemote()})
+for(const btn of document.querySelectorAll('[data-handoff]'))onAction(btn,async()=>{
   const {session}=await remoteCall('/control',{action:btn.dataset.handoff})
   $('remoteOwner').textContent=t('control')+session.controller
-}
+})
 $('remoteWindow').onchange=e=>remoteCall('/focus',{mode:'app',window_id:e.target.value})
 $('remoteSpeed').onchange=async e=>{
   const fps=Number(e.target.value)
   await remoteCall('',{fps,scale:fps===6?.5:1,quality:fps===6?45:80},'PATCH')
   remoteFps=fps
 }
-function sendRemote(type,data){return remoteCall('/input',{source:'human',type,...data}).catch(()=>{$('error').textContent=t('take_control_before_sending_input')})}
+function sendRemote(type,data){return remoteCall('/input',{source:'human',type,...data}).catch(()=>notify(t('take_control_before_sending_input')))}
 function remoteCoords(e){
   const r=remoteView.getBoundingClientRect(),clamp=x=>Math.max(0,Math.min(1,x))
   return {nx:clamp((e.clientX-r.left)/r.width),ny:clamp((e.clientY-r.top)/r.height)}
@@ -1673,45 +1793,48 @@ remoteView.onkeydown=remoteView.onkeyup=e=>{
   if(e.key==='Escape')return
   e.preventDefault();sendRemote(e.type==='keydown'?'key_down':'key_up',{key:e.key})
 }
-$('remoteType').onsubmit=e=>{e.preventDefault();sendRemote('type_text',{text:e.target.elements.text.value});e.target.reset()}
+onSave($('remoteType'),async()=>{
+  const form=$('remoteType')
+  try{await remoteCall('/input',{source:'human',type:'type_text',text:form.elements.text.value})}
+  catch{throw Error(t('take_control_before_sending_input'))}
+  form.reset()
+},{track:false,pendingLabel:t('sending')})
 function fillRemote(fields){
-  if($('remoteLogin').value)return remoteCall('/fill-credential',{...JSON.parse($('remoteLogin').value),fields})
+  if(!$('remoteLogin').value)throw Error(t('remote_no_login'))
+  return remoteCall('/fill-credential',{...JSON.parse($('remoteLogin').value),fields})
 }
-$('remoteFill').onclick=()=>fillRemote(['username','password'])
-$('remoteOtp').onclick=()=>fillRemote(['totp'])
+onAction($('remoteFill'),()=>fillRemote(['username','password']))
+onAction($('remoteOtp'),()=>fillRemote(['totp']))
 async function coreEntries(){
   const {secrets}=await api('secrets?provider=core_secrets')
   $('coreEntries').replaceChildren(...secrets.map(i=>{
-    const row=document.createElement('p'),remove=document.createElement('button')
+    const row=document.createElement('p')
     row.textContent=[i.label,i.kind,i.username,...i.domains].filter(Boolean).join(' · ')+' '
-    remove.textContent=t('delete_alt')
-    remove.onclick=async()=>{await api('secrets/'+i.id,undefined,'DELETE');await coreEntries()}
-    row.append(remove);return row
+    rowAction(row,t('delete_alt'),async()=>{await api('secrets/'+i.id,undefined,'DELETE');notice(t('deleted')+i.label);await coreEntries()},'btn-danger')
+    return row
   }))
 }
 const coreForm=$('coreVault')
 $('coreKind').onchange=()=>{
   const login=$('coreKind').value==='login'
-  $('coreLogin').hidden=!login;coreForm.elements.value.hidden=login
+  $('coreLogin').hidden=!login;$('coreValue').hidden=login
 }
-coreForm.onsubmit=async e=>{
-  e.preventDefault()
+onSave(coreForm,async()=>{
   const {kind,label,domain,username,password,totp_secret,value}=Object.fromEntries(new FormData(coreForm))
   await api('secrets',kind==='login'?{kind,label,domains:domain?[domain]:[],username,password,totp_secret}:{kind,label,value})
   coreForm.reset();$('coreKind').onchange();await coreEntries()
-}
+},{track:false,pendingLabel:t('saving'),successLabel:t('saved'),toast:t('secret_saved')})
 async function opStatus(){
   const s=await api(opPath+'/status')
   $('opStatus').textContent=s.healthy?t('connected_label')+s.vault_count+t('vaults'):s.configured?t('connection_unavailable'):t('disconnected')
   $('opRemove').hidden=!s.configured
 }
-$('opSetup').onsubmit=async e=>{
-  e.preventDefault()
-  const {mode,connect_url,token}=Object.fromEntries(new FormData(e.target))
+onSave($('opSetup'),async()=>{
+  const {mode,connect_url,token}=Object.fromEntries(new FormData($('opSetup')))
   await api(opPath+'/configure',{mode,connect_url,[mode==='connect'?'connect_token':'service_account_token']:token})
-  e.target.reset();await opStatus()
-}
-$('opRemove').onclick=async()=>{await api(opPath,undefined,'DELETE');await opStatus()}
+  $('opSetup').reset();await opStatus()
+},{track:false,pendingLabel:t('connecting'),toast:t('connection_saved')})
+onAction($('opRemove'),async()=>{await api(opPath,undefined,'DELETE');await opStatus()},{toast:t('disconnected')})
 
 const ctxPath='context/system',ctxKeys=['core_url','vibe_url','bots_url']
 let contextState
@@ -1727,14 +1850,13 @@ function drawContext(){
     add(row,'small',e.category.replace('_',' ')+' · '+e.source_service+(e.pinned?t('pinned_label'):''))
     add(row,'div',e.content)
     const actions=add(row,'div','');actions.className='row'
-    add(actions,'button',t('edit')).onclick=()=>{
+    const saved={toast:t('saved')}
+    rowAction(actions,t('edit'),()=>{
       const content=prompt(t('edit_context'),e.content)?.trim()
-      if(content)contextAction(()=>api(path,{content},'PATCH'))
-    }
-    add(actions,'button',e.pinned?t('unpin'):t('pin')).onclick=()=>contextAction(()=>api(path,{pinned:!e.pinned},'PATCH'))
-    add(actions,'button',t('forget')).onclick=()=>{
-      if(confirm(t('forget_this_entry_across_services_on')))contextAction(()=>api(path,{},'DELETE'))
-    }
+      return content&&contextAction(()=>api(path,{content},'PATCH'))
+    },undefined,saved)
+    rowAction(actions,e.pinned?t('unpin'):t('pin'),()=>contextAction(()=>api(path,{pinned:!e.pinned},'PATCH')),undefined,saved)
+    rowAction(actions,t('forget'),()=>confirm(t('forget_this_entry_across_services_on'))&&contextAction(()=>api(path,{},'DELETE')),'btn-danger',saved)
   }
   if(!entries.length)add(list,'p',q||cat?t('no_matching_entries'):t('no_learned_entries_yet'))
 }
@@ -1756,23 +1878,21 @@ async function contextAction(action,loadPeers=false){
     status.textContent=typeof result==='string'?result:action?t('saved_label'):''
   }catch(err){
     if(contextState)$('ctxAuto').checked=contextState.auto_learn
-    status.textContent=err.message
+    status.textContent=action?'':err.message
+    if(action)throw err
   }
 }
 $('ctxAuto').onchange=()=>contextAction(()=>api(ctxPath+'/settings',{auto_learn:$('ctxAuto').checked},'PUT'))
-$('ctxForm').onsubmit=event=>{
-  event.preventDefault()
-  contextAction(async()=>{
-    await api(ctxPath+'/learn',{explicit:true,entry:{category:$('ctxCategory').value,content:$('ctxContent').value}})
-    $('ctxContent').value=''
-  })
-}
+onSave($('ctxForm'),()=>contextAction(async()=>{
+  await api(ctxPath+'/learn',{explicit:true,entry:{category:$('ctxCategory').value,content:$('ctxContent').value}})
+  $('ctxContent').value=''
+}),{track:false,pendingLabel:t('saving'),successLabel:t('saved')})
 function savePeers(){
   const peers=Object.fromEntries(ctxKeys.map(k=>[k,$('ctx_'+k).value.trim()]))
   return api(ctxPath+'/settings',{peers},'PUT')
 }
-$('ctxSave').onclick=()=>contextAction(savePeers,true)
-$('ctxSync').onclick=()=>contextAction(async()=>{
+onAction($('ctxSave'),()=>contextAction(savePeers,true),{pendingLabel:t('saving'),successLabel:t('saved'),toast:true})
+onAction($('ctxSync'),()=>contextAction(async()=>{
   const {peers}=await savePeers()
   const targets=[...new Set(Object.values(peers).filter(Boolean))]
   if(!targets.length)return t('enter_a_peer_url_first')
@@ -1790,7 +1910,7 @@ $('ctxSync').onclick=()=>contextAction(async()=>{
     }catch{messages.push(target+t('failed_check_the_url_sign_in'))}
   }
   return messages.join(' ')
-},true)
+},true))
 async function showGuide(change){
   const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
   const {progress,steps,backend,database}=walkthrough
@@ -1807,9 +1927,9 @@ async function showGuide(change){
     return li
   }))
 }
-$('guideDismiss').onclick=()=>showGuide({dismissed:true})
-$('guideOpen').onclick=async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()}
-$('guideRefresh').onclick=()=>showGuide()
+onAction($('guideDismiss'),()=>showGuide({dismissed:true}))
+onAction($('guideOpen'),async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()},{pendingLabel:t('loading')})
+onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
 async function mailSettings(){
   const status=await api('email/status')
   const config=status.config||{}
@@ -1831,15 +1951,13 @@ async function mailSettings(){
     const label=document.createElement('label'),box=document.createElement('input')
     box.type='checkbox';box.checked=value
     box.onchange=async()=>{
-      try{await api('notifications/email/preferences',{[key]:box.checked},'PUT')}
-      catch(e){box.checked=!box.checked;$('mailResult').textContent=e.message}
+      try{await api('notifications/email/preferences',{[key]:box.checked},'PUT');notice(t('saved'))}
+      catch(e){box.checked=!box.checked;notify(e)}
     }
     label.append(box,' '+(messages['mail_'+key]||key.replaceAll('_',' ')));return label
   }))
 }
-$('mailConfig').onsubmit=async event=>{
-  event.preventDefault()
-  try{
+onSave($('mailConfig'),async()=>{
     const body={provider:$('mailProvider').value,transport:$('mailTransport').value,from:$('mailFrom').value,
       from_name:$('mailFromName').value,reply_to:$('mailReplyTo').value,username:$('mailUsername').value,
       smtp_host:$('mailSmtpHost').value,smtp_port:$('mailSmtpPort').value}
@@ -1847,52 +1965,51 @@ $('mailConfig').onsubmit=async event=>{
     if($('mailPassword').value)body.password=$('mailPassword').value
     if(body.provider==='cloudflare'&&body.token){body.api_token=body.token;body.account_id=body.username}
     await api('email/config',body,'PUT')
-    $('mailResult').textContent=t('email_settings_saved')
     await mailSettings()
     await showGuide()
-  }catch(e){$('mailResult').textContent=e.message}
-}
+},{toast:t('email_settings_saved')})
 for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]){
-  $(id).onclick=async()=>{
-    try{
-      const r=await api('email/test',{to:id==='mailTest'?$('testTo').value:undefined})
-      $(result).textContent=!r.ok?t('delivery_failed_check_sender_configuration'):r.mode==='outbox'?t('saved_to_the_development_outbox'):t('accepted_for_delivery')
-      await showGuide()
-      if(id==='mailTest')await mailSettings()
-    }catch(e){$(result).textContent=t('check_the_test_recipient_in_settings')}
-  }
+  onAction($(id),async()=>{
+    $(result).textContent=''
+    let r
+    try{r=await api('email/test',{to:id==='mailTest'?$('testTo').value:undefined})}
+    catch{throw Error(t('check_the_test_recipient_in_settings'))}
+    if(!r.ok)throw Error(t('delivery_failed_check_sender_configuration'))
+    $(result).textContent=r.mode==='outbox'?t('saved_to_the_development_outbox'):t('accepted_for_delivery')
+    await showGuide()
+    if(id==='mailTest')await mailSettings()
+  },{pendingLabel:t('sending')})
 }
-showGuide().catch(e=>$('error').textContent=e.message)
+showGuide().catch(notify)
 async function licensePanel(action='status',data){
   const note=$('licenseNote')
   const buttons=$('license').querySelectorAll('button')
-  buttons.forEach(b=>b.disabled=true)
+  if(action==='status')buttons.forEach(b=>b.disabled=true)
   note.textContent=t('checking_license')
   try{
     const s=await api('license/'+action,data)
     if(s.code==='LICENSE_SUSPENDED'){
       switcherUI.suspend()
       note.textContent=''
-      return
+      if(action==='status')return
+      throw Error(t('license_suspended'))
     }
-    if(action!=='status'&&!s.valid){
-      note.textContent='Blasto Admin · '+s.status.replaceAll('_',' ')
-      return
-    }
+    if(action!=='status'&&!s.valid)throw Error('Blasto Admin · '+s.status.replaceAll('_',' '))
     $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+
       t('trial_days_remaining')+(s.trial_days_remaining??'-')
     if(action!=='status')switcherUI.refresh(true)
     note.textContent=action==='status'?'':t('license_activated')
-  }catch(e){note.textContent=e.message}
-  finally{buttons.forEach(b=>b.disabled=false)}
+  }catch(e){
+    note.textContent=action==='status'?e.message:''
+    if(action!=='status')throw e
+  }finally{if(action==='status')buttons.forEach(b=>b.disabled=false)}
 }
 for(const [id,action,field] of [['activateLicense','activate','license_key'],['redeemLicense','redeem','code']]){
-  $(id).onsubmit=e=>{
-    e.preventDefault()
+  onSave($(id),async()=>{
     const input=$(id).querySelector('input')
-    licensePanel(action,{[field]:input.value.trim()})
+    await licensePanel(action,{[field]:input.value.trim()})
     input.value=''
-  }
+  },{track:false,pendingLabel:t('checking'),toast:t('license_activated')})
 }
 let voice, voiceId=null
 function showVoice(settings){
@@ -1906,16 +2023,13 @@ function showVoice(settings){
     row.className=name.className='row';info.className='identity'
     add(name,'b',m.label)
     if(m.id===voice.default_model)add(name,'span',t('default')).className='badge plus'
-    else add(row,'button',t('set_default')).onclick=()=>saveVoice({default_model:m.id})
+    else rowAction(row,t('set_default'),()=>saveVoice({default_model:m.id}))
     add(info,'small',[m.provider,m.model,m.family,m.speed,m.voice&&t('voice_label')+m.voice,m.realtime&&t('realtime')].filter(Boolean).join(' · '))
     add(row,'button',t('edit')).onclick=()=>openVoice(m)
-    const remove=add(row,'button',t('remove'))
-    remove.disabled=voice.models.length===1
-    remove.onclick=()=>{
-      if(!confirm(t('remove_alt')+m.label+'?'))return
+    allow(rowAction(row,t('remove'),()=>{
       const models=voice.models.filter(x=>x!==m)
-      return saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
-    }
+      return confirm(t('remove_alt')+m.label+'?')&&saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
+    },'btn-danger'),voice.models.length>1)
   }
 }
 async function saveVoice(update){
@@ -1925,7 +2039,7 @@ async function saveVoice(update){
   const {resolved,...saved}=voice
   cfg.voice_models=saved
   $('json').value=JSON.stringify(cfg,null,2)
-  $('voiceStatus').textContent=t('voice_settings_saved')
+  notice(t('voice_settings_saved'))
 }
 function openVoice(m){
   voiceId=m?.id??null
@@ -1938,15 +2052,14 @@ function openVoice(m){
   $('voiceDialog').showModal()
 }
 $('newVoice').onclick=()=>openVoice()
-$('voiceForm').onsubmit=async e=>{
-  e.preventDefault()
+onSave($('voiceForm'),async()=>{
   const entry={id:$('voiceId').value,label:$('voiceLabel').value.trim()||$('voiceId').value,provider:$('voiceProvider').value,
     model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:$('voiceSpeed').value||null,
     voice:$('voiceName').value.trim()||null,realtime:$('voiceModelRealtime').checked}
   if(!voiceId&&voice.models.some(m=>m.id===entry.id))throw Error(t('that_id_is_taken'))
   await saveVoice({models:voiceId?voice.models.map(m=>m.id===voiceId?entry:m):[...voice.models,entry]})
   $('voiceDialog').close()
-}
+},{track:false,errorBox:$('voiceForm').querySelector('.minus'),pendingLabel:t('saving'),successLabel:t('saved')})
 $('voiceEnabled').onchange=$('voiceRealtime').onchange=$('voiceBargeIn').onchange=$('voiceDefault').onchange=()=>
   saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked,realtime:$('voiceRealtime').checked,
     barge_in:$('voiceBargeIn').checked,default_voice:$('voiceDefault').value.trim()||null}})
@@ -1967,12 +2080,13 @@ async function loadAccess(message=''){
   const {policy,status}=await api('mfa/policy')
   mfaPolicy=policy;me=status.user_id
   users=(await api('users')).users
-  $('mfaMode').value=policy.mode
-  $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
-  checkboxes('mfaRoles',Object.fromEntries(Object.keys(roles.core).map(r=>[r,r])),policy.required_roles)
-  checkboxes('mfaAllowed',mfaNames,policy.allowed_methods)
-  checkboxes('mfaRequired',mfaNames,policy.required_methods)
-  $('policySaved').textContent=''
+  if(!isEditing($('mfaPolicy'))){
+    $('mfaMode').value=policy.mode
+    $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
+    checkboxes('mfaRoles',Object.fromEntries(Object.keys(roles.core).map(r=>[r,r])),policy.required_roles)
+    checkboxes('mfaAllowed',mfaNames,policy.allowed_methods)
+    checkboxes('mfaRequired',mfaNames,policy.required_methods)
+  }
   $('userStatus').textContent=message
   $('users').replaceChildren()
   $('appUsers').replaceChildren()
@@ -2007,11 +2121,12 @@ async function loadSessions(message=''){
     add(name,'b',s.username||s.email||s.user_id)
     if(s.current)add(name,'span',t('idp_this_session')).className='badge'
     add(info,'small',t('idp_session_times',{start:when.format(new Date(s.auth_time*1000)),end:when.format(new Date(s.expires*1000))}))
-    add(row,'button',t('idp_revoke')).onclick=async()=>{
-      if(!confirm(t('idp_revoke_confirm')))return
+    const revoke=async()=>{
       await api('admin/sso/sessions/'+s.id,undefined,'DELETE')
+      notice(t('revoked'))
       await loadSessions(t('revoked'))
     }
+    rowAction(row,t('idp_revoke'),()=>confirm(t('idp_revoke_confirm'))&&revoke(),'btn-danger')
   }
 }
 function userRow(u){
@@ -2026,20 +2141,20 @@ function userRow(u){
   const required=mfaPolicy.mode==='required'||mfaPolicy.mode==='required_for_roles'&&mfaPolicy.required_roles.includes(u.core_role)
   add(info,'small',['2FA · '+(u.mfa_methods.map(m=>m.label).join(', ')||t('no_methods')),required&&t('required')].filter(Boolean).join(' · '))
   add(row,'button',t('edit')).onclick=()=>openUser(u)
-  add(row,'button','2FA').onclick=()=>openMethods(u.id)
+  rowAction(row,'2FA',()=>openMethods(u.id),undefined,{pendingLabel:t('loading')})
   if(u.id==='owner')return
   const path='users/'+u.id
-  add(row,'button',u.has_token?t('rotate_token'):t('issue_token')).onclick=async()=>{
-    if(u.has_token&&!confirm(t('rotate_the_api_token_the_current')))return
+  const finish=async message=>{notice(message);await loadAccess(message)}
+  const issue=async()=>{
     const {token}=await api(path+'/token',{})
     await loadAccess(t('copy_now_shown_only_once')+token)
+    $('userStatus').scrollIntoView({block:'center'})
   }
-  if(u.has_token)add(row,'button',t('revoke_token')).onclick=async()=>{
-    if(confirm(t('revoke_the_api_token_of')+userTitle(u)+'?')){await api(path+'/token',{revoke:true});await loadAccess(t('token_revoked'))}
-  }
-  add(row,'button',t('remove')).onclick=async()=>{
-    if(confirm(t('remove_alt')+userTitle(u)+'?')){await api(path,undefined,'DELETE');await loadAccess(t('user_removed'))}
-  }
+  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),()=>(!u.has_token||confirm(t('rotate_the_api_token_the_current')))&&issue())
+  const revoke=async()=>{await api(path+'/token',{revoke:true});await finish(t('token_revoked'))}
+  if(u.has_token)rowAction(row,t('revoke_token'),()=>confirm(t('revoke_the_api_token_of')+userTitle(u)+'?')&&revoke(),'btn-danger')
+  const remove=async()=>{await api(path,undefined,'DELETE');await finish(t('user_removed'))}
+  rowAction(row,t('remove'),()=>confirm(t('remove_alt')+userTitle(u)+'?')&&remove(),'btn-danger')
 }
 function openUser(u=null){
   editingUser=u
@@ -2095,8 +2210,7 @@ function appGrants(){
   return apps
 }
 $('newUser').onclick=$('newIdentity').onclick=()=>openUser()
-$('userForm').onsubmit=async e=>{
-  e.preventDefault()
+onSave($('userForm'),async()=>{
   const projects=Object.fromEntries(Array.from($('userProjects').querySelectorAll('select'),s=>[s.dataset.project,s.value]).filter(([,role])=>role))
   const data={email:$('userEmail').value.trim()||null,display_name:$('userDisplay').value.trim()||null,projects}
   if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
@@ -2105,16 +2219,15 @@ $('userForm').onsubmit=async e=>{
   if(data.username===null&&!data.email)throw Error(t('enter_an_email_or_a_username'))
   await api(editingUser?'users/'+editingUser.id:'users',data,editingUser?'PUT':'POST')
   $('userDialog').close()
+  notice(t('user_saved'))
   await loadAccess(t('user_saved'))
-}
+},{track:false,errorBox:$('userForm').querySelector('.minus'),pendingLabel:t('saving'),successLabel:t('saved')})
 $('mfaMode').onchange=()=>$('mfaRolesRow').hidden=$('mfaMode').value!=='required_for_roles'
-$('mfaPolicy').onsubmit=async e=>{
-  e.preventDefault()
+onSave($('mfaPolicy'),async()=>{
   await api('mfa/policy',{mode:$('mfaMode').value,required_roles:chosen('mfaRoles'),
     allowed_methods:chosen('mfaAllowed'),required_methods:chosen('mfaRequired')},'PUT')
   await loadAccess()
-  $('policySaved').textContent=t('saved')
-}
+})
 async function openMethods(id){
   const path='users/'+id+'/mfa', {methods,status}=await api(path)
   const reload=async()=>{await loadAccess();await openMethods(id)}
@@ -2127,12 +2240,12 @@ async function openMethods(id){
     row.className='row';info.className='identity'
     add(info,'b',m.label)
     add(info,'small',mfaNames[m.type]+' · '+(m.last_used_at?t('last_used')+new Date(m.last_used_at).toLocaleString(locale):t('not_used_yet')))
-    add(row,'button',t('rename')).onclick=async()=>{
+    const rename=async label=>{await api(path+'/'+m.id,{label},'PATCH');await reload()}
+    rowAction(row,t('rename'),()=>{
       const label=prompt(t('name'),m.label)?.trim()
-      if(label){await api(path+'/'+m.id,{label},'PATCH');await reload()}
-    }
-    add(row,'button',t('remove')).onclick=async()=>{
-      if(!confirm(t('remove_alt')+m.label+'?'))return
+      return label&&rename(label)
+    })
+    const remove=async()=>{
       try{await api(path+'/'+m.id,undefined,'DELETE')}
       catch(error){
         if(error.status!==409)throw error
@@ -2141,6 +2254,7 @@ async function openMethods(id){
       }
       await reload()
     }
+    rowAction(row,t('remove'),()=>confirm(t('remove_alt')+m.label+'?')&&remove(),'btn-danger')
   }
   if(!methods.length)add($('methodList'),'p',t('no_methods_yet'))
   $('addMethod').onclick=async()=>{await openMfa({user:id,methods,enroll:mfaPolicy.allowed_methods});await reload()}
@@ -2197,7 +2311,10 @@ async function submitMfa(key){
   const task=mfaTask, enroll=!!task.enroll, path='users/'+task.user+'/mfa'
   $('mfaError').hidden=true
   $('mfaErrorText').textContent=''
+  const button=$(key?'mfaKey':'mfaSubmit')
   $('mfaSubmit').disabled=$('mfaKey').disabled=true
+  button.dataset.state='busy'
+  button.setAttribute('aria-busy','true')
   try{
     let proof={challenge_id:task.setup?.challenge_id,code:$('mfaCode').value}
     if(key||enroll&&!task.setup){
@@ -2212,7 +2329,11 @@ async function submitMfa(key){
     $('mfaDialog').close()
     task.done()
   }catch(error){$('mfaErrorText').textContent=error.message;$('mfaError').hidden=false;$('mfaError').scrollIntoView({block:'nearest'})}
-  finally{$('mfaSubmit').disabled=$('mfaKey').disabled=false}
+  finally{
+    $('mfaSubmit').disabled=$('mfaKey').disabled=false
+    delete button.dataset.state
+    button.removeAttribute('aria-busy')
+  }
 }
 $('mfaForm').onsubmit=e=>{e.preventDefault();return submitMfa(false)}
 $('mfaKey').onclick=()=>submitMfa(true)
@@ -2233,11 +2354,12 @@ function unlock({user_id}){
   })()
 }
 async function settings(){
+  api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   loadHub().catch(e=>$('hubStatus').textContent=e.message)
   recoveryPanel()
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
-  mailSettings().catch(e=>$('mailResult').textContent=e.message)
+  mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction(null,true)
   updatePanel()
   const {projects}=await api('projects')
@@ -2276,7 +2398,9 @@ async function settings(){
   }
   await reloadConnections()
 }
-$('save').onclick=async()=>{
+// Searching the presets is not a change to the settings.
+$('aiConfig').oninput=event=>{if(!event.target.closest('#catalog'))BlastoUI.setFormDirty($('aiConfig'))}
+onAction($('save'),async()=>{
   if($('advanced').open)cfg=JSON.parse($('json').value)
   else{
     cfg.coordinator={...cfg.coordinator,auto_pr:$('autoPr').checked}
@@ -2285,8 +2409,10 @@ $('save').onclick=async()=>{
     if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   }
-  await api('config',cfg,'PUT');settings()
-}
+  await api('config',cfg,'PUT')
+  BlastoUI.setFormDirty($('aiConfig'),'saved')
+  await settings()
+},{pendingLabel:t('saving'),successLabel:t('saved'),toast:t('settings_saved'),onError:()=>BlastoUI.setFormDirty($('aiConfig'),'error')})
 function sourceControl(){
   const results=$('vResults'), detail=$('vDetail')
   let saved={}
@@ -2301,15 +2427,12 @@ function sourceControl(){
   const read=(path,binding)=>api('vcs/'+path+'?'+new URLSearchParams(binding))
   const write=(path,binding)=>api('vcs/'+path,binding)
   function action(button,fn){
-    button.onclick=async()=>{
-      button.disabled=true
-      detail.textContent=t('loading')
-      try{
-        const result=await fn()
-        detail.textContent=result===undefined?'':JSON.stringify(result,null,2)
-      }catch(e){detail.textContent=e.message}
-      finally{button.disabled=false}
-    }
+    onAction(button,()=>{
+      const work=fn()
+      return work&&Promise.resolve(work).then(result=>{
+        detail.textContent=result?JSON.stringify(result,null,2):''
+      })
+    },{pendingLabel:t('loading')})
   }
   function reset(){
     results.replaceChildren()
@@ -2406,39 +2529,48 @@ function sourceControl(){
 }
 sourceControl()
 window.onunhandledrejection=e=>{
-  $('error').textContent=e.reason
+  notify(e.reason)
   const dialog=document.querySelector('dialog[open]')
   if(dialog){
     const error=dialog.querySelector('.minus')||add(dialog,'p','')
-    error.className='minus';error.textContent=e.reason
+    error.className='minus';error.textContent=e.reason?.message||e.reason
   }
 }
 settings()
-setInterval(refresh,5000)
-</script></html>
+// Pause while hidden, and leave rows alone while one of their buttons reports its state.
+setInterval(()=>{if(!document.hidden&&!document.querySelector('.btn[data-state]'))refresh()},5000)
+</script></body></html>
 `
 
-export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-turnstile="__TURNSTILE__"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>[[blasto_core]]</title>
+export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-turnstile="__TURNSTILE__" data-module="core" data-blasto-module="core"><head>
+__THEME_HEAD__
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>[[blasto_core]]</title>
+<link rel="stylesheet" href="/blasto-ui.css?v=2.0.0">
 <style>
-:root{color-scheme:light dark}body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}
-h1{margin:.25em 0}small,code{opacity:.8}code,output{overflow-wrap:anywhere}
-label,output,code{display:block;margin:.8em 0}input:not([type=checkbox]),button{display:block;box-sizing:border-box;width:100%;padding:.7em;border:1px solid #8888;border-radius:8px;font:inherit}
-button{background:#315ac6;color:white;cursor:pointer;margin:1em 0;font-weight:600}button:disabled{opacity:.5}
-#forgotToggle,#recoveryBack{background:none;color:LinkText;border:0;padding:0;width:auto;font-weight:600;text-align:left}
-section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{position:sticky;top:0;background:Canvas}
-.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:#9b1c1c;color:#fff;border:3px solid #5c1010;border-radius:10px;font-size:1.2rem;font-weight:700;line-height:1.4}
-.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:#fff;color:#9b1c1c;display:inline-flex;align-items:center;justify-content:center;font-size:1.15em;font-weight:800}
+main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
+h1{margin:.25em 0}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
+label,output,main code{display:block;margin:.8em 0}
+input:not([type=checkbox]),textarea,#account select,#security select{display:block;width:100%;margin-top:6px}
+input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:16px}
+input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}fieldset{min-width:0;border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
+main .btn{width:100%;margin:8px 0}
+#forgotToggle,#recoveryBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
+section{margin:1.5em 0;border-top:1px solid var(--line)}
+#message:not(:empty){position:sticky;top:8px;z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
+.login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
+.login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:var(--blasto-danger-solid);color:var(--blasto-on-danger);display:inline-flex;align-items:center;justify-content:center;font-weight:800}
 .login-error strong{font-weight:800}
-[hidden]{display:none!important}.cf-turnstile:empty{display:none}
-</style><body>
+.cf-turnstile:empty{display:none}
+</style>
+</head><body><main>
 <strong>[[blasto_core]]</strong>
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1>
 <div id="loginError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="loginErrorText"></strong></div>
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
 <a hidden id="ssoSign">[[sso_sign]]</a>
-<button hidden id="emergency">[[sso_emergency]]</button>
+<button class="btn btn-secondary" hidden id="emergency">[[sso_emergency]]</button>
 <form id="account" method="post">
 <label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
 <label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
@@ -2458,7 +2590,7 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[aud_tag]]<input id="aud"></label><label>[[allowed_email]]<input type="email" id="email"></label></div></section>
 </div>
 <div class="cf-turnstile" data-action="login"></div>
-<button id="submit"></button></form>
+<button class="btn btn-primary" id="submit"></button></form>
 <details hidden id="waitlist"><summary>[[signup_toggle]]</summary>
 <form id="waitForm">
 <label>[[signup_name]]<input name="name" autocomplete="name" required></label>
@@ -2466,27 +2598,27 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[signup_company]]<input name="company" autocomplete="organization"></label>
 <label>[[signup_use]]<input name="use_case"></label>
 <div class="cf-turnstile" data-action="waitlist"></div>
-<button>[[signup_send]]</button></form>
+<button class="btn btn-secondary">[[signup_send]]</button></form>
 <p role="status" id="waitStatus"></p>
 <a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
-<p id="forgotRow"><button type="button" id="forgotToggle">[[forgot_password]]</button></p>
+<p id="forgotRow"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button></p>
 <section id="recovery">
 <h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
-<button type="button" id="forgot">[[send_reset_code]]</button>
+<button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button type="button" id="resetPassword">[[reset_password]]</button>
+<button type="button" class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
 <p>[[verify_email]]</p>
-<button type="button" id="verifyRequest">[[send_verification_code]]</button>
-<button type="button" id="confirmEmail">[[verify_email]]</button>
+<button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
+<button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
 <p role="status" id="recoveryStatus"></p>
-<button type="button" id="recoveryBack">[[back_to_sign_in]]</button>
+<button type="button" class="btn btn-ghost" id="recoveryBack">[[back_to_sign_in]]</button>
 <div class="cf-turnstile" data-action="recovery"></div></section>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
-<button hidden id="linkSso">[[sso_link]]</button> <button hidden id="logoutSso">[[sso_logout]]</button>
+<button class="btn btn-secondary" hidden id="linkSso">[[sso_link]]</button> <button class="btn btn-secondary" hidden id="logoutSso">[[sso_logout]]</button>
 <form id="ssoConfig" hidden>
 <label><input type="checkbox" id="sso_broker_enabled"> [[sso_enabled]]</label>
 <label>[[client_id]]<input id="client_id"></label>
@@ -2504,9 +2636,11 @@ section{margin:1.5em 0;border-top:1px solid #8886}a{color:LinkText}#message{posi
 <label>[[sso_recovery]]<input type="password" autocomplete="off" id="break_glass"></label>
 <label>[[sso_policy]]<textarea rows="8" id="advancedPolicy"></textarea></label>
 <label>[[sso_apps]]<textarea rows="5" autocomplete="off" id="ssoApps"></textarea></label>
-<button>[[sso_save]]</button></form></section><form id="providers" method="post"><button>[[save_sign_in_options]]</button></form>
+<button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 <section><h2>[[programmatic_api_token]]</h2>[[for_cli_clients_and_automation]]
-<button id="rotate">[[generate_token]]</button><button hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
+<button class="btn btn-secondary" id="rotate">[[generate_token]]</button><button class="btn btn-secondary" hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
+</main>
+<script src="/blasto-ui.js?v=2.0.0"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -2527,7 +2661,6 @@ language.onchange=async()=>{
   }catch{
     language.disabled=false
     language.value=document.documentElement.lang
-    document.getElementById('error')?.replaceChildren(t('invalid_request'))
     showLoginError(t('invalid_request'))
   }
 }
@@ -2548,6 +2681,7 @@ function loginFailure(err){
   if(!text||/failed to fetch|networkerror|load failed/i.test(text))return t('login_unreachable')
   return text
 }
+BlastoUI.initTheme()
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
 $('title').textContent=settings?t('auth_security'):setup?t('set_up_blasto'):t('sign_in')
 $('submit').textContent=settings?t('update_username_and_password'):setup?t('create_owner'):t('sign_in')
@@ -2619,14 +2753,19 @@ async function request(path,data){
   if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
 }
-function action(element,fn){
-  element[element.tagName==='FORM'?'onsubmit':'onclick']=async e=>{
+function action(element,fn,pendingLabel=t('working_label')){
+  const form=element.tagName==='FORM'
+  element[form?'onsubmit':'onclick']=async e=>{
     e.preventDefault()
-    const button=e.submitter||element
-    button.disabled=true
     clearLoginError()
-    try{await fn()}catch(err){showLoginError(loginFailure(err));resetTurnstile(element.tagName==='FORM'?element:element.closest('#recovery')||element.closest('details')||document)}
-    finally{button.disabled=false}
+    // The banner above the form shows the error, so the inline box stays off the page.
+    const {ok,error}=await BlastoUI.runAction(e.submitter||(form?element.querySelector('button'):element),fn,
+      {pendingLabel,errorBox:document.createElement('div')})
+    if(error){
+      showLoginError(loginFailure(error))
+      resetTurnstile(form?element:element.closest('#recovery')||element.closest('details')||document)
+    }
+    return ok
   }
 }
 const ssoPath='/api/auth/sso/', configPath='/api/admin/sso/config'
@@ -2671,7 +2810,9 @@ if(settings){
     $('advancedPolicy').value=JSON.stringify({provider_domains,members,group_role_mapping,native_redirects},null,2)
     $('ssoConfig').hidden=false
   }).catch(()=>{showLoginError(t('sso_error'))})
+  $('ssoConfig').oninput=()=>BlastoUI.setFormDirty($('ssoConfig'))
   action($('ssoConfig'),async()=>{
+    BlastoUI.setFormDirty($('ssoConfig'),'saving')
     try{
       const data=JSON.parse($('advancedPolicy').value)
       for(const key of [...fields,'client_secret','break_glass'])data[key]=$(key).value
@@ -2683,9 +2824,13 @@ if(settings){
       if(!res.ok)throw Error()
       buttons(data.sso_broker_enabled)
       $('client_secret').value=$('break_glass').value=$('ssoApps').value=''
-      $('message').textContent=t('sso_saved')
-    }catch{throw Error(t('sso_error'))}
-  })
+      BlastoUI.setFormDirty($('ssoConfig'),'saved')
+      BlastoUI.toast(t('sso_saved'),{kind:'success'})
+    }catch{
+      BlastoUI.setFormDirty($('ssoConfig'),'error')
+      throw Error(t('sso_error'))
+    }
+  },t('saving'))
   action($('linkSso'),async()=>location.assign((await request(ssoPath+'link/confirm?'+langParam,{})).url))
   action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
 }
@@ -2695,13 +2840,12 @@ $('inviteCode').required=setup
 action($('waitForm'),async()=>{
   const form=$('waitForm'), status=$('waitStatus')
   status.textContent=''
-  clearLoginError()
   try{
     await request('/api/v1/waitlist',withTurnstile(form,{...Object.fromEntries(new FormData(form)),language:document.documentElement.lang,source:'core'}))
     form.reset()
     status.textContent=t('signup_sent')
-  }catch(err){showLoginError(err instanceof TypeError?t('signup_unavailable'):loginFailure(err));resetTurnstile(form)}
-})
+  }catch(err){throw err instanceof TypeError?Error(t('signup_unavailable')):err}
+},t('sending'))
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 $('forgotRow').hidden=$('recovery').hidden=setup
 function recoveryNote(text){

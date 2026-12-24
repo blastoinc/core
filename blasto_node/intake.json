@@ -156,6 +156,7 @@
         "/api/jobs/{id}/resume",
         "/api/jobs/{id}/stop",
         "/api/preferences",
+        "/api/profile/theme",
         "/api/projects",
         "/api/projects/{id}",
         "/api/review",
@@ -163,7 +164,9 @@
         "/api/tasks/submit",
         "/api/v1/core-safety/bundles/import",
         "/api/v1/core-safety/bundles/status",
-        "/api/v1/core-safety/bundles/sync"
+        "/api/v1/core-safety/bundles/sync",
+        "/blasto-ui.css",
+        "/blasto-ui.js"
       ]
     },
     {

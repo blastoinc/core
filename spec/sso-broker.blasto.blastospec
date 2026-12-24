@@ -123,7 +123,7 @@
       "refresh_token_ttl_seconds": 604800,
       "refresh_rotation": true,
       "subject": "Core user ID",
-      "claims": ["iss", "sub", "aud", "azp", "sid", "iat", "exp", "auth_time", "amr", "token_use", "preferred_username", "name", "core_role", "app", "app_role", "permissions", "apps"],
+      "claims": ["iss", "sub", "aud", "azp", "sid", "iat", "exp", "auth_time", "amr", "token_use", "preferred_username", "name", "core_role", "app", "app_role", "permissions", "apps", "theme_preference"],
       "optional_claims": ["nonce", "email", "email_verified"],
       "command_center_claims": ["tenant_id", "role", "store_ids", "team_ids", "product_scopes", "surface", "manifest"]
     },
