@@ -999,7 +999,7 @@ class Fleet:
         if store is not None:
             store.request_user_id = current
             lang = user_language(s, current) or lang
-        if method == "POST" and path in turnstile.ACTIONS:
+        if method == "POST" and (path in turnstile.ACTIONS or path in turnstile.LIMITS):
             blocked = turnstile.guard(path, data, ip, turnstile.hostname_of(base), lang or "en", str(self.root))
             if blocked:
                 return blocked
