@@ -1,6 +1,7 @@
 /** Optional Cloudflare Turnstile checks and public-form rate limits. */
 
 import { allows, decide, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 
@@ -90,7 +91,9 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
     if (!allows("turnstileVerdict", { success: result.success, result_hostname: result.hostname, result_action: result.action,
       hostname, expected_action: expectedAction })) return { status: 403, code: "TURNSTILE_FAILED" as const }
     return null
-  } catch {
+  } catch (error) {
+    // A policy runtime failure is a service failure, not a failed challenge.
+    if (isBlastoRuntimeError(error)) throw error
     return { status: 403, code: "TURNSTILE_FAILED" as const }
   }
 }

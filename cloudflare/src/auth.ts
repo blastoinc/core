@@ -197,7 +197,8 @@ function providers(data: Data, owner: Owner | null) {
   const gh = data.github, cf = data.access
   const github = gh ? { id: gh.id.trim(), user: gh.user.trim(), secret: (gh.secret || owner?.github?.secret).trim() } : null
   const access = cf ? { domain: cf.domain.trim().toLowerCase(), aud: cf.aud.trim(), email: cf.email.trim() } : null
-  if (!allows("signInProviders", { github, access })) throw Error()
+  // The client secret stays here. The policy only learns whether one is set.
+  if (!allows("signInProviders", { github: github && { ...github, secret: !!github.secret }, access })) throw Error()
   return { github, access }
 }
 

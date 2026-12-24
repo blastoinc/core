@@ -1,7 +1,7 @@
 // Connected accounts and custom connections. src/connectors.ts and src/connections.ts keep the sealed credentials.
 import {
     parsed, text, yes, isText, isFlag, isList, isRecord, given, units, choice, item, alnum, numeric, plainId, hasControl,
-    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts
+    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind
 } from "./facts.blasto";
 
 export function smallNumber(value: string): i64 {
@@ -99,7 +99,8 @@ export function connectorMessage(value: string): boolean {
     if (!isList(m, "/to") || units(m, "/to") < 1 || !isText(m, "/subject") || !isText(m, "/body")) { return false; }
     for (let i: i64 = 0; i < units(m, "/to"); i++) {
         const address = text(m, item("/to", i));
-        if (!isText(m, item("/to", i)) || address.includes("\r") || address.includes("\n")) { return false; }
+        // A recipient too long to inspect arrives as its length only, so it is refused.
+        if (!isText(m, item("/to", i)) || factKind(m, item("/to", i)) === "l" || address.includes("\r") || address.includes("\n")) { return false; }
     }
     return true;
 }

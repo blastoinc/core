@@ -40,10 +40,11 @@ export function accessTeam(domain: string): boolean {
         isAlnum(team.slice(team.chars() - 1, team.chars()));
 }
 
+/// The host keeps the GitHub client secret and reports only whether it is set.
 export function signInProviders(value: string): boolean {
     const m = parsed(value);
     if (isRecord(m, "/github") &&
-        !(nonEmpty(m, "/github/id") && nonEmpty(m, "/github/user") && nonEmpty(m, "/github/secret"))) { return false; }
+        !(nonEmpty(m, "/github/id") && nonEmpty(m, "/github/user") && (nonEmpty(m, "/github/secret") || yes(m, "/github/secret")))) { return false; }
     return !isRecord(m, "/access") ||
         (nonEmpty(m, "/access/aud") && nonEmpty(m, "/access/email") && accessTeam(text(m, "/access/domain")));
 }
