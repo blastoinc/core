@@ -1,8 +1,9 @@
 set -eu
 repo=${BLASTO_NODE_REPO:-${FOREMAN_REPO:-}}
 if [ -n "$repo" ]; then
-    git clone --depth=1 "https://github.com/$repo.git" checkout
-else
+    GIT_TERMINAL_PROMPT=0 git clone --depth=1 "https://github.com/$repo.git" checkout || rm -rf checkout
+fi
+if [ ! -d checkout/.git ]; then
     git init checkout
     git -C checkout -c user.name=Blasto -c user.email=worker@example.invalid commit --allow-empty -m Initialize
 fi
