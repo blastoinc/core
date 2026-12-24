@@ -209,12 +209,18 @@ Configure the companion services' own authentication settings according to
 their release documentation. Blasto desktop and mobile apps need no client
 registration, because Core has [built-in clients](SSO_BROKER.md#built-in-desktop-and-mobile-clients) for them.
 
+Self-hosted Core uses the `local` object backend by default and stores files in
+the persistent `/data` volume. Files survive a Core restart. Optional
+`file_server` nodes (`blasto file-server`) can back the `node` object backend
+on the internal network.
+
 Enable optional infrastructure with
 `docker compose --profile postgres --profile minio up -d`. Configure clients
-to use postgres:5432 and minio:9000 on the internal network. Enabling a profile
-does not migrate data. Back up volumes and secrets before updates. Keep
-`.env` private. Run `docker compose down` without volume removal to stop
-containers. Disable a host worker separately with the installer.
+to use postgres:5432 and minio:9000 on the internal network. Point Core S3
+storage at `http://minio:9000` only after setting `"allow_http_endpoint": "true"`.
+Enabling a profile does not migrate data. Back up volumes and secrets before
+updates. Keep `.env` private. Run `docker compose down` without volume removal
+to stop containers. Disable a host worker separately with the installer.
 
 For Kubernetes, run one Python Core replica with persistent storage at
 `/data`, a Secret for credentials, internal Services for the companion

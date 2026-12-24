@@ -386,7 +386,7 @@ def overview(u, rows, active, starts):
 
 def run(s, running, now, route="status", data=None, worker=None):
     data = data or {}
-    nodes = {k: n for k, n in s["nodes"].items() if n.get("role") != "model_server"}
+    nodes = {k: n for k, n in s["nodes"].items() if n.get("role") not in ("model_server", "file_server")}
     if worker is not None and "worker_updates" not in s and not data.keys() & {
         "worker_classes", "installed_versions", "healthy", "update_result"
     }:

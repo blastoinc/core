@@ -20,12 +20,16 @@ export interface Config {
   region?: string
   bucket?: string
   prefix?: string
+  directory?: string
+  allow_http_endpoint?: string
+  replication?: string
 }
 
 export function validateConfig(input: Partial<Config>): Config {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("invalid config")
   const cfg: Config = { database: "durable_object", objects: "local", ...input }
   const fields = ["database", "objects", "dialect", "endpoint", "region", "bucket", "prefix",
+    "directory", "allow_http_endpoint", "replication",
     "account", "container", "project_id", "sas_token_env", "shared_key_env", "credential_env",
     "hmac_access_key_env", "hmac_secret_env", "service_account_env"]
   if (Object.entries(cfg).some(([key, value]) => !fields.includes(key) || typeof value !== "string") ||
@@ -34,6 +38,12 @@ export function validateConfig(input: Partial<Config>): Config {
     throw Error("invalid storage configuration")
   if (cfg.prefix && (!/^[\w/-]+$/.test(cfg.prefix) || cfg.prefix.startsWith("/") || cfg.prefix.includes("//")))
     throw Error("invalid prefix")
+  if (cfg.directory !== undefined && (!cfg.directory || cfg.directory.trim() !== cfg.directory || cfg.directory.includes("\0")))
+    throw Error("invalid directory")
+  if (cfg.allow_http_endpoint !== undefined && !["true", "false"].includes(cfg.allow_http_endpoint))
+    throw Error("invalid HTTP endpoint setting")
+  if (cfg.replication !== undefined && (!/^[1-9][0-9]*$/.test(cfg.replication)))
+    throw Error("invalid replication")
   for (const [key, value] of Object.entries(cfg))
     if (key.endsWith("_env") && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw Error("invalid secret name")
   if (cfg.objects === "azure_blob") {
@@ -50,12 +60,48 @@ export function validateConfig(input: Partial<Config>): Config {
   }
   if (cfg.endpoint !== undefined) {
     const url = new URL(cfg.endpoint)
-    if (url.protocol !== "https:" || url.username || url.password || url.href !== url.origin + "/")
+    const allowHttp = ["s3", "r2"].includes(cfg.objects) && cfg.allow_http_endpoint === "true"
+    if ((url.protocol !== "https:" && !(allowHttp && url.protocol === "http:")) ||
+        url.username || url.password || url.href !== url.origin + "/")
       throw Error("invalid endpoint")
   }
   if (cfg.objects === "s3" && (!cfg.endpoint || !/^[a-z0-9-]+$/.test(cfg.region ?? "") ||
       !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(cfg.bucket ?? ""))) throw Error("invalid S3 configuration")
   return cfg
+}
+
+const KEY = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+export function checkKey(key: string) {
+  if (!key || key.length > 1024 || key.startsWith("/") || key.endsWith("/") || key.includes("//") ||
+      key.split("/").some(part => part === "." || part === "..") || !KEY.test(key))
+    throw Error("invalid object request")
+  return key
+}
+
+export async function fileScope(current: string) {
+  if (/^[A-Za-z0-9._-]+$/.test(current) && current !== "." && current !== "..") return current
+  return "u-" + (await sha256Hex(current)).slice(0, 32)
+}
+
+async function sha256Hex(text: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("")
+}
+
+export async function signLink(secret: string, method: string, key: string, expires: number) {
+  const cryptoKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  const signed = await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(method + "\n" + key + "\n" + expires))
+  return Array.from(new Uint8Array(signed), b => b.toString(16).padStart(2, "0")).join("")
+}
+
+export async function selectReplicas(nodes: Record<string, any>[], key: string, replication = "", now = Date.now() / 1000, ttl = 120) {
+  const healthy = nodes.filter(n => n.role === "file_server" && !n.revoked && (n.retry_at ?? 0) <= now &&
+    now - (n.last_heartbeat ?? 0) < ttl)
+  const ranked = (await Promise.all(healthy.map(async n =>
+    [await sha256Hex(key + ":" + n.node_id), n] as const))).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([, n]) => n)
+  const wanted = replication ? Number(replication) : (ranked.length >= 2 ? 2 : 1)
+  return ranked.slice(0, ranked.length >= 2 ? Math.min(wanted, ranked.length) : Math.min(1, ranked.length))
 }
 
 const bytes = new TextEncoder()
@@ -123,9 +169,16 @@ async function googleToken(account: { client_email: string, private_key: string 
 
 export class Storage {
   config: Config
+  nodes: Record<string, any>
+  secrets: Record<string, string>
+  ttl: number
 
-  constructor(private env: Env, private local: DurableObjectStorage, input: Partial<Config>) {
+  constructor(private env: Env, private local: DurableObjectStorage, input: Partial<Config>,
+              nodes: Record<string, any> = {}, secrets: Record<string, string> = {}, ttl = 120) {
     this.config = validateConfig(input)
+    this.nodes = nodes
+    this.secrets = secrets
+    this.ttl = ttl
   }
 
   status() {
@@ -172,9 +225,114 @@ export class Storage {
     return request(new URL("/" + cfg.bucket + "/" + key, cfg.endpoint), method, { Authorization: "Bearer " + token }, body)
   }
 
-  async object(id: string, method: "GET" | "PUT" | "HEAD" | "DELETE", body?: string) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(id) || !["GET", "PUT", "HEAD", "DELETE"].includes(method) ||
+  async list(prefix = "") {
+    if (prefix) checkKey(prefix.replace(/\/$/, "") || prefix)
+    if (this.config.objects === "local") {
+      const parts = await this.local.list({ prefix: "object:" })
+      const keys = new Set<string>()
+      for (const name of parts.keys()) {
+        const key = String(name).slice("object:".length).replace(/:\d{6}$/, "")
+        if (!prefix || key === prefix || key.startsWith(prefix.replace(/\/$/, "") + "/")) keys.add(key)
+      }
+      return [...keys].sort()
+    }
+    if (this.config.objects === "node") {
+      const keys = new Set<string>()
+      for (const node of Object.values(this.nodes).filter(n => n.role === "file_server")) {
+        try {
+          for (const key of await this.nodeRequest(node, "", "LIST") as string[]) keys.add(key)
+        } catch {
+          node.retry_at = Date.now() / 1000 + 30
+        }
+      }
+      return [...keys].filter(key => !prefix || key === prefix || key.startsWith(prefix.replace(/\/$/, "") + "/")).sort()
+    }
+    throw Error("listing is not available for this backend")
+  }
+
+  private async nodeRequest(node: Record<string, any>, key: string, method: string, body?: string) {
+    const secret = this.secrets[node.node_id]
+    if (!secret) throw Error("object store unavailable")
+    const expires = Math.floor(Date.now() / 1000) + 60
+    const signedMethod = method === "LIST" ? "GET" : method
+    const path = key ? "/objects/" + key.split("/").map(encodeURIComponent).join("/") : "/objects"
+    const url = new URL(path, node.endpoint_url.replace(/\/+$/, "") + "/")
+    url.search = "exp=" + expires + "&sig=" + await signLink(secret, signedMethod, key, expires)
+    const payload = method === "PUT" ? Uint8Array.from(body ?? "", c => c.charCodeAt(0)) : undefined
+    const response = await fetch(url, { method: signedMethod, redirect: "error",
+      headers: { Authorization: "Bearer " + secret }, body: payload })
+    if (method === "HEAD") return response.ok
+    if (method === "LIST") return response.ok ? await response.json() : []
+    if (!response.ok) throw Error("object store unavailable")
+    if (method !== "GET") return true
+    return Array.from(new Uint8Array(await response.arrayBuffer()), b => String.fromCharCode(b)).join("")
+  }
+
+  private async nodeObject(key: string, method: string, body?: string) {
+    const replicas = await selectReplicas(Object.values(this.nodes), key, this.config.replication ?? "", Date.now() / 1000, this.ttl)
+    if (!replicas.length) throw Error("object store unavailable")
+    if (method === "PUT") {
+      let written = 0
+      for (const node of replicas) {
+        try { await this.nodeRequest(node, key, "PUT", body); written++ }
+        catch { node.retry_at = Date.now() / 1000 + 30 }
+      }
+      if (!written) throw Error("object store unavailable")
+      return
+    }
+    if (method === "DELETE") {
+      for (const node of replicas) {
+        try { await this.nodeRequest(node, key, "DELETE") }
+        catch { node.retry_at = Date.now() / 1000 + 30 }
+      }
+      return
+    }
+    for (const node of replicas) {
+      try {
+        const result = await this.nodeRequest(node, key, method)
+        if (method === "HEAD") { if (result) return true; continue }
+        return result
+      } catch {
+        node.retry_at = Date.now() / 1000 + 30
+      }
+    }
+    if (method === "HEAD") return false
+    throw Error("object store unavailable")
+  }
+
+  async catchUp(nodeId: string) {
+    if (this.config.objects !== "node") return
+    const target = this.nodes[nodeId]
+    if (!target || target.role !== "file_server") return
+    const keys = new Set<string>()
+    for (const node of Object.values(this.nodes).filter(n => n.role === "file_server" && n.node_id !== nodeId)) {
+      try { for (const key of await this.nodeRequest(node, "", "LIST") as string[]) keys.add(key) }
+      catch { node.retry_at = Date.now() / 1000 + 30 }
+    }
+    let present = new Set<string>()
+    try { present = new Set(await this.nodeRequest(target, "", "LIST") as string[]) }
+    catch { target.retry_at = Date.now() / 1000 + 30; return }
+    for (const key of keys) {
+      if (present.has(key)) continue
+      const replicas = await selectReplicas(Object.values(this.nodes), key, this.config.replication ?? "", Date.now() / 1000, this.ttl)
+      if (!replicas.some(n => n.node_id === nodeId)) continue
+      for (const node of replicas) {
+        if (node.node_id === nodeId) continue
+        try {
+          const body = await this.nodeRequest(node, key, "GET") as string
+          await this.nodeRequest(target, key, "PUT", body)
+          break
+        } catch { node.retry_at = Date.now() / 1000 + 30 }
+      }
+    }
+  }
+
+  async object(id: string, method: "GET" | "PUT" | "HEAD" | "DELETE" | "LIST", body?: string) {
+    if (method === "LIST") return this.list(id)
+    checkKey(id)
+    if (!["GET", "PUT", "HEAD", "DELETE"].includes(method) ||
         (method === "PUT") !== (typeof body === "string")) throw Error("invalid object request")
+    if (this.config.objects === "node") return this.nodeObject(id, method, body)
     const prefix = this.config.prefix?.replace(/\/$/, "")
     const key = prefix ? prefix + "/" + id : id
     if (this.config.objects === "azure_blob") return this.azure(key, method, body)

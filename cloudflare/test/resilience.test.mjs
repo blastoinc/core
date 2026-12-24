@@ -23,7 +23,7 @@ function local() {
 }
 
 test("configuration validation and discovery", () => {
-  assert.deepEqual(metadata.capabilities.object_backends, ["local", "r2", "s3", "azure_blob", "gcs"])
+  assert.deepEqual(metadata.capabilities.object_backends, ["local", "r2", "s3", "azure_blob", "gcs", "node"])
   assert.deepEqual(metadata.capabilities.db_backends, ["durable_object", "d1", "hyperdrive"])
   assert.equal(validateConfig(azure).endpoint, "https://example.blob.core.windows.net")
   assert.equal(validateConfig(gcs).endpoint, "https://storage.googleapis.com")
@@ -31,6 +31,8 @@ test("configuration validation and discovery", () => {
     { ...gcs, project_id: "" }, { ...gcs, hmac_secret_env: "KEY" }, { ...s3, endpoint: "http://bad" },
     { ...azure, credential_env: "a=b" }, { ...s3, prefix: "../" }, { secret: "inline" }])
     assert.throws(() => validateConfig(input))
+  assert.equal(validateConfig({ ...s3, endpoint: "http://minio:9000/", allow_http_endpoint: "true" }).endpoint,
+    "http://minio:9000/")
 })
 
 test("signed HTTP adapters probe, read and clean up", async t => {
@@ -69,6 +71,9 @@ test("R2 binding aliases and multipart local deletion", async () => {
   await store.object("test", "DELETE")
   assert.equal(await store.object("test", "HEAD"), false)
   assert.equal(await store.object("test", "GET"), "")
+  await store.object("docs/readme.txt", "PUT", "kept")
+  assert.deepEqual(await store.list("docs"), ["docs/readme.txt"])
+  await assert.rejects(store.object("../secret", "PUT", "no"))
 })
 
 test("checkpoint hydration across DB settings and object threshold", async () => {
