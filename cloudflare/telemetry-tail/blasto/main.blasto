@@ -1,0 +1,286 @@
+// Tail and Analytics share one bounded input and one delivery plan per invocation.
+interface Policy {
+    scripts: string[]; slow_wall_ms: u32; slow_cpu_ms: u32;
+    max_batch: u32; max_events: u32; scan: u32; lookback_ms: u32;
+}
+
+interface Sample {
+    script: string; outcome: string; status: u32; wall_ms: i64; cpu_ms: i64;
+    errors: i64; requests: i64; path: string; name: string; message: string;
+    logs: string; timestamp: string;
+}
+
+interface Input { policy: Policy; source: string; samples: Sample[]; }
+interface Attributes {
+    outcome: string; errors: i64; requests: i64; source: string;
+    kind: string; fingerprint: string; timestamp: string;
+}
+interface Event {
+    service: string; severity_hint: string; route: string; status_code: u32;
+    duration_ms: i64; cpu_time_ms: i64; message: string; exception_class: string;
+    logs: string; attributes: Attributes;
+}
+interface Signal { bot_id: string; service: string; source: string; signal: string; }
+interface Batch { events: Event[]; signals: Signal[]; }
+interface Plan { batches: Batch[]; accepted: u32; }
+
+function route(request: string): string {
+    if (request === "GET /health") { return "health"; }
+    if (request === "POST /poll") { return "poll"; }
+    return "invalid";
+}
+
+function health(): string {
+    return "{\"ok\":true,\"service\":\"blasto-cf-telemetry-tail\"}";
+}
+
+function positive(raw: string, fallback: u32, ceiling: u32): u32 {
+    const text = raw.trim();
+    if (text === "" || text.length > 9) { return fallback; }
+    for (let i = 0; i < text.length; i++) {
+        if (!"0123456789".includes(text.charAt(i))) { return fallback; }
+    }
+    const n = u32(text);
+    if (n === 0) { return fallback; }
+    return n > ceiling ? ceiling : n;
+}
+
+function policy(env: Map<string,string>): Policy {
+    const defaults = "blasto-admin,core-safety,blasto-pulse,blasto-bots,command-center,blasto-vibe,agent-foreman,blasto-dev,blasto-sso-broker,blasto-oauth-broker";
+    const scripts = env.get("TELEMETRY_SCRIPTS") ?? defaults;
+    const result: Policy = {
+        scripts: scripts.split(",").map(s => s.trim()).filter(s => s !== "" && s !== "blasto-cf-telemetry-tail"),
+        slow_wall_ms: positive(env.get("SLOW_WALL_MS") ?? "", 2000, 3600000),
+        slow_cpu_ms: positive(env.get("SLOW_CPU_MS") ?? "", 1000, 3600000),
+        max_batch: positive(env.get("MAX_BATCH_SIZE") ?? "", 10, 25),
+        max_events: positive(env.get("MAX_EVENTS_PER_FLUSH") ?? "", 40, 100),
+        scan: 128, lookback_ms: 300000,
+    };
+    return result;
+}
+
+function exhausted(outcome: string): boolean {
+    return ["exceededCpu","exceededMemory","exceededResources","exceededLimits"].includes(outcome);
+}
+
+function classify(outcome: string, status: u32, wall_ms: i64, cpu_ms: i64, slow_wall_ms: u32, slow_cpu_ms: u32): string {
+    if (exhausted(outcome) || ["exception","scriptThrewException","internalError","unknown","responseStreamDisconnected","startupFailure"].includes(outcome)) {
+        return "exception";
+    }
+    if (status >= 500 && status < 600) { return "http_5xx"; }
+    if (cpu_ms >= i64(slow_cpu_ms)) { return "slow_cpu"; }
+    if (wall_ms >= i64(slow_wall_ms)) { return "slow_wall"; }
+    return "ignore";
+}
+
+function severity(kind: string, outcome: string): string {
+    if (kind === "exception" && (exhausted(outcome) || outcome === "internalError")) { return "critical"; }
+    if (kind === "exception" || kind === "http_5xx") { return "high"; }
+    if (kind === "slow_cpu" || kind === "slow_wall") { return "medium"; }
+    return "low";
+}
+
+function breaker_signal(kind: string, outcome: string): string {
+    if (kind === "exception" && exhausted(outcome)) { return "invariant"; }
+    if (kind === "exception" || kind === "http_5xx") { return "error"; }
+    return "none";
+}
+
+// Suppress the entire affected field. This also covers quoted values with spaces,
+// multi-cookie headers, structured log arguments and truncated credentials.
+function redact(value: string): string {
+    const text = value.toLowerCase();
+    const markers: string[] = ["bearer","basic ","ghp_","gho_","ghs_","ghu_","ghr_","github_pat_",
+        "sk-","sk_","rk_live_","xai-","akia","asia","bt_","xox","aiza","eyj",
+        "password","passwd","token","secret","authorization","cookie","credential",
+        "api_key","api-key","api key","apikey","access_key","access-key","accesskey",
+        "private key","private_key","private-key","email","phone","ssn","session",
+        "user_id","user-id","userid","?","@","%","://"];
+    if (markers.some(m => text.includes(m))) { return "[REDACTED]"; }
+    // Also suppress opaque JWTs, IP addresses and long numeric identifiers,
+    // including formatted phone, national ID and payment card numbers.
+    if (text.split(".").length >= 3 || text.split(":").length >= 3) { return "[REDACTED]"; }
+    let digits = 0;
+    for (const b of Bytes.fromString(text)) {
+        if (b >= 48 && b <= 57) {
+            digits++;
+            if (digits >= 9) { return "[REDACTED]"; }
+        }
+    }
+    return value;
+}
+
+// Collapse volatile numeric IDs, UUIDs and whitespace. Only hash redacted fields.
+// This bounded rolling hash is a grouping key, never an authentication primitive.
+function normalized(value: string): string {
+    let result = "";
+    let digit = false;
+    for (const segment of value.toLowerCase().trim().split("/")) {
+        if (segment.length === 36 && segment.includes("-")) {
+            result += "/#";
+            continue;
+        }
+        result += "/";
+        digit = false;
+        for (let i = 0; i < segment.length; i++) {
+            const c = segment.charAt(i);
+            if ("0123456789".includes(c)) {
+                if (!digit) { result += "#"; }
+                digit = true;
+            } else {
+                if (c.trim() === "") {
+                    if (!result.endsWith(" ")) { result += " "; }
+                } else { result += c; }
+                digit = false;
+            }
+        }
+    }
+    return result;
+}
+
+function fingerprint(service: string, kind: string, status: u32, path: string, message: string): string {
+    const key = [service.toLowerCase(), kind, status.toString(), normalized(redact(path)), normalized(redact(message))].join("|");
+    let hash: i64 = 17;
+    for (const b of Bytes.fromString(key)) {
+        hash = (hash * 257 + i64(b)) % 1000000000000037;
+    }
+    // Use one identifier. Core redacts standalone digit runs as possible PII.
+    return "cf_" + hash.toString();
+}
+
+function batch_decision(accepted: u32, pending: u32, max_events: u32, max_batch: u32): string {
+    if (accepted >= max_events) { return "drop"; }
+    if (pending + 1 >= max_batch || accepted + 1 >= max_events) { return "flush"; }
+    return "keep";
+}
+
+function plan(input: Input): Plan {
+    const p = input.policy;
+    let batches: Batch[] = [];
+    let events: Event[] = [];
+    let signals: Signal[] = [];
+    let accepted: u32 = 0;
+    for (const s of input.samples) {
+        const decision = batch_decision(accepted, events.length, p.max_events, p.max_batch);
+        if (decision === "drop") { break; }
+        // Core and its safety gateway are also producers. Never tail our own writes.
+        const destination = s.path.stripSuffix("/");
+        if (destination === "/api/intake/telemetry" || destination === "/api/trust/breakers/signals") { continue; }
+        if (s.script === "" || s.script.bytes() > 128 || s.script === "blasto-cf-telemetry-tail" || redact(s.script) !== s.script) { continue; }
+        if (input.source === "cf_analytics" && !p.scripts.includes(s.script)) { continue; }
+
+        let kind = classify(s.outcome, s.status, s.wall_ms, s.cpu_ms, p.slow_wall_ms, p.slow_cpu_ms);
+        if (s.errors > 0) { kind = "exception"; }
+        if (kind === "ignore") { continue; }
+
+        // Core bounds text in UTF-8 bytes. Omit entire oversized diagnostics
+        // before grouping so the sent message and the grouping key agree.
+        const path = s.path.bytes() > 256 ? "" : redact(s.path);
+        const name = s.name.bytes() > 128 ? "" : redact(s.name);
+        const fallback = kind + " " + s.status.toString();
+        const message = s.message.bytes() > 512 || s.message.trim() === "" ? fallback : redact(s.message);
+        const logs = redact(s.logs).split("\n").slice(0,50).join("\n");
+        // Core assigns its own tenant-scoped fingerprint. Keep the normalized
+        // producer key alongside the other Cloudflare-specific attributes.
+        const event: Event = {
+            service: s.script, severity_hint: severity(kind, s.outcome),
+            route: path, status_code: s.status, duration_ms: s.wall_ms, cpu_time_ms: s.cpu_ms,
+            exception_class: name, message: message, logs: logs,
+            attributes: { outcome: redact(s.outcome), source: input.source, errors: s.errors, requests: s.requests,
+                kind: kind, timestamp: s.timestamp,
+                fingerprint: fingerprint(s.script, kind, s.status, path, name + " " + message) },
+        };
+        events.push(event);
+        const signal = breaker_signal(kind, s.outcome);
+        if (signal !== "none") {
+            const hit: Signal = { bot_id: s.script, service: s.script, source: "pulse", signal: signal };
+            signals.push(hit);
+        }
+        accepted += 1;
+        if (decision === "flush") {
+            const batch: Batch = { events: events, signals: signals };
+            batches.push(batch);
+            events = events.slice(0, 0);
+            signals = signals.slice(0, 0);
+        }
+    }
+    if (events.length > 0) {
+        const last: Batch = { events: events, signals: signals };
+        batches.push(last);
+    }
+    const result: Plan = { batches: batches, accepted: accepted };
+    return result;
+}
+
+test(route("GET /health") === "health");
+test(route("GET /poll") === "invalid");
+test(route("POST /poll") === "poll");
+test(health() === "{\"ok\":true,\"service\":\"blasto-cf-telemetry-tail\"}");
+test(positive(" 9 ", 5, 10) === 9);
+test(positive("120", 5, 10) === 10);
+test(positive("-1", 5, 10) === 5);
+test(positive("0", 5, 10) === 5);
+test(classify("ok", 200, 99, 9, 100, 10) === "ignore");
+test(classify("success", 499, 1, 1, 100, 10) === "ignore");
+test(classify("clientDisconnected", 0, 1, 1, 100, 10) === "ignore");
+test(classify("ok", 500, 150, 15, 100, 10) === "http_5xx");
+test(classify("success", 599, 0, 0, 100, 10) === "http_5xx");
+test(classify("ok", 600, 0, 0, 100, 10) === "ignore");
+test(classify("exception", 503, 110, 11, 100, 10) === "exception");
+test(classify("scriptThrewException", 0, 0, 0, 100, 10) === "exception");
+test(classify("exceededCpu", 200, 0, 0, 100, 10) === "exception");
+test(classify("ok", 204, 100, 0, 100, 10) === "slow_wall");
+test(classify("success", 200, 0, 10, 100, 10) === "slow_cpu");
+test(severity("exception", "exceededMemory") === "critical");
+test(severity("exception", "exception") === "high");
+test(severity("http_5xx", "ok") === "high");
+test(severity("slow_cpu", "ok") === "medium");
+test(severity("slow_wall", "ok") === "medium");
+test(severity("ignore", "ok") === "low");
+test(breaker_signal("exception", "exceededResources") === "invariant");
+test(breaker_signal("exception", "exception") === "error");
+test(breaker_signal("http_5xx", "ok") === "error");
+test(breaker_signal("slow_cpu", "ok") === "none");
+test(breaker_signal("ignore", "ok") === "none");
+test(redact("safe diagnostic") === "safe diagnostic");
+test(redact("Bearer value") === "[REDACTED]");
+test(redact("ghp_fixture") === "[REDACTED]");
+test(redact("gho_fixture") === "[REDACTED]");
+test(redact("github_pat_fixture") === "[REDACTED]");
+test(redact("sk-fixture") === "[REDACTED]");
+test(redact("xai-fixture") === "[REDACTED]");
+test(redact("AKIAEXAMPLE") === "[REDACTED]");
+test(redact("https://example.test/?password=value") === "[REDACTED]");
+test(redact("ToKeN = value") === "[REDACTED]");
+test(redact("secret=value") === "[REDACTED]");
+test(redact("{\"api_key\":\"value\"}") === "[REDACTED]");
+test(redact("Authorization: Basic value") === "[REDACTED]");
+test(redact("cookie: a=b; c=d") === "[REDACTED]");
+test(redact("header.payload.signature") === "[REDACTED]");
+test(redact("Basic fixture") === "[REDACTED]");
+test(redact("name@example.test") === "[REDACTED]");
+test(redact("111-22-3333") === "[REDACTED]");
+test(redact("0000 0000 0000 0000") === "[REDACTED]");
+test(redact("192.0.2.1") === "[REDACTED]");
+test(redact("2001:db8::1") === "[REDACTED]");
+test(fingerprint("w","exception",0,"/items/2","Failed 42") === fingerprint("w","exception",0,"/items/34"," failed   3 "));
+test((fingerprint("w","http_5xx",500,"/","") !== fingerprint("w","http_5xx",501,"/","")) === true);
+test((fingerprint("a","exception",0,"/","") !== fingerprint("b","exception",0,"/","")) === true);
+test(fingerprint("w","exception",0,"/","token=a") === fingerprint("w","exception",0,"/","token=b"));
+test(batch_decision(0,0,3,2) === "keep");
+test(batch_decision(1,1,3,2) === "flush");
+test(batch_decision(2,0,3,2) === "flush");
+test(batch_decision(3,0,3,2) === "drop");
+
+function main(op: string, value: string): void {
+    if (op === "route") { console.log(route(value)); }
+    else if (op === "health") { console.log(health()); }
+    else if (op === "redact") { console.log(redact(value)); }
+    else if (op === "policy") {
+        const env: Map<string,string> = JSON.parse(value);
+        console.log(JSON.stringify(policy(env)));
+    } else if (op === "plan") {
+        const input: Input = JSON.parse(value);
+        console.log(JSON.stringify(plan(input)));
+    }
+}

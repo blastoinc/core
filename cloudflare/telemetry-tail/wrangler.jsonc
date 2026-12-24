@@ -1,0 +1,9 @@
+{
+  "name": "blasto-cf-telemetry-tail",
+  "upload_source_maps": false,
+  "minify": true,
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": false,
+  "triggers": { "crons": ["*/5 * * * *"] }
+}
