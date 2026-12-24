@@ -4,7 +4,9 @@ import { buildSync } from "esbuild"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 const src = fileURLToPath(new URL("../src/index.ts", import.meta.url))
-const script = buildSync({ entryPoints: [src], bundle: true, format: "esm", write: false }).outputFiles[0]
+const script = buildSync({
+  alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
+  external: ["file:*"], entryPoints: [src], bundle: true, format: "esm", write: false }).outputFiles[0]
   .contents
 const { default: broker } = await import(
   "data:text/javascript;base64," + Buffer.from(script).toString("base64")
@@ -80,4 +82,16 @@ test("every catalog provider returns cancel to the signed Core callback", async 
     const ok = await run("callback/" + item.provider + "?code=returned&state=" + state)
     assert.equal(new URL(ok.headers.get("location")).searchParams.get("code"), "returned")
   }
+})
+
+test("a Blasto runtime failure returns 503 instead of a client error", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const Original = WebAssembly.Instance
+  WebAssembly.Instance = class extends Original { constructor() { super(...arguments); throw new WebAssembly.RuntimeError("boom") } }
+  try {
+    assert.equal((await run("health")).status, 503)
+    assert.equal((await start("https://core.blasto.dev/callback")).status, 503)
+  } finally { WebAssembly.Instance = Original }
+  assert.equal((await run("health")).status, 200)
+  assert.equal((await run("missing")).status, 400)
 })

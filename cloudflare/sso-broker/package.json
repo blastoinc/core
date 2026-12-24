@@ -2,7 +2,10 @@
   "name": "blasto-sso-broker",
   "private": true,
   "type": "module",
+  "imports": { "#blasto-program": "./src/blasto-program.ts" },
   "scripts": {
+    "build:blasto": "node scripts/build-blasto.mjs",
+    "test:blasto": "node scripts/build-blasto.mjs --test-only",
     "check": "../node_modules/.bin/tsc --noEmit -p tsconfig.json",
     "test": "node --test test/sso_broker.test.mjs"
   }

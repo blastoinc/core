@@ -40,6 +40,11 @@ jobs:
         run: cmp spec/sso-broker.blasto.blastospec spec/sso-broker.blastospec
       - name: Check compiled-only packaging
         run: node scripts/verify_compiled_distribution.mjs
+      - name: Check committed Blasto Wasm matches the .blasto source
+        run: |
+          node cloudflare/scripts/build-blasto.mjs --check
+          node cloudflare/sso-broker/scripts/build-blasto.mjs --check
+          node cloudflare/oauth-broker/scripts/build-blasto.mjs --check
 
   cloudflare-tests:
     runs-on: ubuntu-latest

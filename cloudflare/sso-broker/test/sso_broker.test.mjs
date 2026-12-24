@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url"
 import { buildSync } from "esbuild"
 
 const { outputFiles } = buildSync({
+  alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
+  external: ["file:*"],
   stdin: { contents: ["index","keys","policy","sessions","instances","codes","i18n","providers/index"]
     .map(name=>'export * from "./'+name+'"').join("\n"), resolveDir:fileURLToPath(new URL("../src/",import.meta.url)) },
   bundle:true, format:"esm", write:false,
@@ -370,4 +372,66 @@ test("optional Turnstile protects the broker email form",async t=>{
     headers:{ Origin:api.issuer } }),{ ...env, TURNSTILE_SITE_KEY:"site-key" },db).then(response=>assert.equal(response.status,503))
   const disabled=await (await api.handle(new Request(api.issuer+"/authorize?"+new URLSearchParams(params)),env,db)).text()
   assert.doesNotMatch(disabled,/cf-turnstile/)
+})
+
+test("long Accept-Language and ui_locales values start a bounded number of Wasm instances", async t => {
+  const Original = WebAssembly.Instance
+  let count = 0
+  WebAssembly.Instance = class extends Original { constructor(...args) { super(...args); count++ } }
+  t.after(() => { WebAssembly.Instance = Original })
+  const commas = ",".repeat(4096)
+  const db = new Store()
+  db.put("client:alpha", client)
+  const before = process.memoryUsage().arrayBuffers
+  const started = performance.now()
+  count = 0
+  assert.equal(api.language(new Request(api.issuer, { headers: { "Accept-Language": commas } })), "en")
+  assert.ok(count <= 1, "Accept-Language started " + count + " instances")
+  count = 0
+  assert.equal(api.language(new Request(api.issuer + "/?ui_locales=" + commas, { headers: { "Accept-Language": commas } }), commas), "en")
+  assert.ok(count <= 2, "ui_locales started " + count + " instances")
+  count = 0
+  const commasResponse = await api.handle(new Request(api.issuer + "/authorize?" + new URLSearchParams({ ...params, ui_locales: commas }),
+    { headers: { "Accept-Language": commas } }), env, db)
+  assert.equal(commasResponse.status, 200)
+  assert.match(await commasResponse.text(), /<html lang="en"/)
+  const longCount = count
+  count = 0
+  await api.handle(new Request(api.issuer + "/authorize?" + new URLSearchParams({ ...params, ui_locales: "fr" }),
+    { headers: { "Accept-Language": "fr" } }), env, db)
+  assert.equal(longCount, count, "long headers started " + longCount + " instances, short ones " + count)
+  assert.ok(longCount <= 6, "request started " + longCount + " instances")
+  // Spanish still wins when it is inside the bounded prefix, and a huge tail cannot add work.
+  assert.equal(api.language(new Request(api.issuer, { headers: { "Accept-Language": "en;q=.1,es-MX" } })), "es")
+  assert.equal(api.language(new Request(api.issuer, { headers: { "Accept-Language": "fr" } }), "es"), "es")
+  count = 0
+  const junk = "x".repeat(60000)
+  assert.equal(api.language(new Request(api.issuer, { headers: { "Accept-Language": junk } }), junk), "en")
+  assert.ok(count <= 2)
+  const many = Array.from({ length: 3000 }, (_, i) => "l" + i).join(",") + ",es"
+  assert.equal(api.language(new Request(api.issuer, { headers: { "Accept-Language": many } })), "en")
+  const elapsed = performance.now() - started
+  const grown = process.memoryUsage().arrayBuffers - before
+  assert.ok(elapsed < 5000, "took " + elapsed + " ms")
+  assert.ok(grown < 64 * 1024 * 1024, "array buffers grew by " + grown)
+})
+
+test("a Blasto runtime failure returns 503 instead of a client error", async t => {
+  const db = new Store()
+  db.put("client:alpha", client)
+  const errors = []
+  t.mock.method(console, "error", (...args) => errors.push(args.join(" ")))
+  const Original = WebAssembly.Instance
+  WebAssembly.Instance = class extends Original { constructor() { super(...arguments); throw new WebAssembly.RuntimeError("boom") } }
+  t.after(() => { WebAssembly.Instance = Original })
+  const page = await api.handle(new Request(api.issuer + "/authorize?" + new URLSearchParams(params)), env, db)
+  assert.equal(page.status, 503)
+  const token = await api.handle(new Request(api.issuer + "/token", { method: "POST", body: new URLSearchParams(grant) }), env, db)
+  assert.equal(token.status, 503)
+  assert.deepEqual(await token.json(), { error: "server_error" })
+  WebAssembly.Instance = Original
+  assert.ok(errors.some(line => line.includes("Blasto runtime failure")), errors.join("\n"))
+  // Real client errors still return 400.
+  const bad = await api.handle(new Request(api.issuer + "/token", { method: "POST", body: new URLSearchParams({ ...grant, code: "missing" }) }), env, db)
+  assert.equal(bad.status, 400)
 })

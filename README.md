@@ -425,6 +425,20 @@ back off while local execution continues. Use `worker` for queues owned by the
 control plane. Standalone mode still needs access to any remote providers, sources,
 or GitHub operations you choose.
 
+## Build and test the Cloudflare Workers
+
+Core, the SSO broker and the OAuth broker each run `blasto/main.blasto` through a WASI bridge. Normal tests and Wrangler use the committed `generated/blasto/program.wasm` in each Worker directory. TypeScript handles Cloudflare bindings and I/O.
+
+To change Blasto logic, use Node.js 22 or newer and a Blasto compiler with the `wasm32-wasip1` target. Set `BLASTO_BIN` to the compiler path or put `blasto` on your PATH. From the repository root, run
+
+```sh
+for worker in cloudflare cloudflare/sso-broker cloudflare/oauth-broker; do
+  (cd "$worker" && npm run test:blasto && npm run build:blasto) || exit 1
+done
+```
+
+Commit each updated Wasm file with its source. The SSO broker uses the parent directory's npm dependencies.
+
 ## Quickstart
 
 Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer) or use the

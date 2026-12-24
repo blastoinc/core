@@ -1060,7 +1060,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 @media(min-width:768px){#menu{display:none!important}}
 @media(max-width:767px){
   .layout{display:block;margin:16px auto;padding:0 max(12px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px))}
-  #sidebar,.appBar #appActions{display:none}
+  #sidebar,.appBar #topTools{display:none}
+  .appBar #apps{flex-shrink:1}
+  #signOut{flex:none;padding-inline:8px}
   input:not([type=checkbox]),select,textarea{font-size:var(--blasto-text-input-mobile)}
 }
 @media(max-width:639px){
@@ -1115,6 +1117,7 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <div id="topTools"><div id="appActions" class="toolbar">
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
 <a hidden id="updateHint" class="badge" href="#settings"></a><button class="btn btn-ghost" id="helpOpen" data-blasto-nav-close>[[help_name]]</button><button class="btn btn-ghost" id="theme">[[light_dark]]</button><button class="btn btn-danger" id="emergency">[[trust_pause]]</button><button class="btn btn-secondary" id="resumeTrust" hidden>[[trust_resume]]</button></div></div>
+<button type="button" class="btn btn-ghost" id="signOut">[[sign_out]]</button>
 <button id="menu" class="icon-btn" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button></header>
 <div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
 <div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
@@ -1602,7 +1605,6 @@ function placeNav(){
 BlastoUI.initNavSheet($('navSheet'))
 phone.onchange=placeNav
 placeNav()
-$('sheetLogout').onclick=()=>$('logout').click()
 async function api(path,data,method=data?'POST':'GET'){
   const url=new URL('/api/'+path,location.origin)
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
@@ -1996,14 +1998,17 @@ function rowAction(row,label,action,style,opts){
   return button
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
-onAction($('logout'),async()=>{
+const signOut=async()=>{
+  const response=await fetch('/auth/logout',{method:'POST'})
+  if(!response.ok)throw Error(t('request_failed',{status:response.status}))
   switcherUI.logout()
-  await fetch('/auth/logout',{method:'POST'})
   sessionStorage.removeItem('blasto_core')
   sessionStorage.removeItem('foreman')
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
-},{...toastErrors(),pendingLabel:t('signing_out')})
+}
+for(const id of ['signOut','sheetLogout','logout'])
+  onAction($(id),signOut,{...toastErrors(),pendingLabel:t('signing_out')})
 let serverModels=[], configuredModels=[], aiConnected=false
 const modelStatus=online=>t(online?'provider_online':'provider_offline')
 function modelOptions(options,name,p={}){

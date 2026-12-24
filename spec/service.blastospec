@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 24,
+  "revision": 26,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -21,6 +21,7 @@
   },
   "architecture": {
     "boundaries": [
+      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes and local origin policy. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -112,13 +113,13 @@
       "severity": "must"
     },
     {
-      "id": "context-window-ceiling",
-      "rule": "Planned in the context ceiling pull request. At job submission both runtimes estimate the prompt's tokens and reject it with HTTP 413 CONTEXT_LIMIT_EXCEEDED above the resolved model's context window minus a reply budget of 20 percent, clamped to 4,096 through 16,384 tokens. A provider's options.context_window or options.max_context_tokens overrides the built-in window. Clients such as Blasto Bots manage their own conversation context. Core never shortens a prompt.",
+      "id": "shared-ui-kit",
+      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. On phones, placeNav moves navigation and tools into the menu and keeps Sign out in the header.",
       "severity": "must"
     },
     {
-      "id": "shared-ui-kit",
-      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Serve it as public GET /blasto-ui.css and /blasto-ui.js behind Core safety. The kit's theme script comes first in head, before any stylesheet. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider.",
+      "id": "user-theme-preference",
+      "rule": "Keep theme_preference and preferred_language in user_preferences for the authenticated or authorized delegated user. Updating either field preserves the other. Delete the preferences with the user. Profiles and OpenID Connect claims use the saved theme or system. The readable theme cookie and browser storage control presentation only.",
       "severity": "must"
     },
     {
@@ -217,6 +218,11 @@
       "severity": "must"
     },
     {
+      "id": "dashboard-sign-out",
+      "rule": "The signed-in Core dashboard shows a localized Sign out control in the top header on every view in both runtimes. Unsigned login and setup screens omit it. The header (signOut), mobile menu (sheetLogout) and Access page (logout) use the same signOut handler. POST /auth/logout ends the Core session. On success, clear the app switcher and session data and return to sign-in. On failure, report the error and allow retry.",
+      "severity": "must"
+    },
+    {
       "id": "tenant-isolation",
       "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Shared resources are limited to platform OAuth application configuration (including oauth.blasto.dev), public health and capability metadata and server-side use of designated organization AI API defaults. Never share another user's credentials.",
       "severity": "must"
@@ -309,6 +315,18 @@
         "min_supported_version": "v1"
       },
       "endpoints": [
+        {
+          "method": "GET",
+          "path": "/blasto-ui.css",
+          "auth": "none",
+          "notes": "Public Blasto UI stylesheet behind Core safety. Returns text/css with a one-day public cache lifetime."
+        },
+        {
+          "method": "GET",
+          "path": "/blasto-ui.js",
+          "auth": "none",
+          "notes": "Public Blasto UI browser script behind Core safety. Returns text/javascript with a one-day public cache lifetime."
+        },
         {
           "method": "GET",
           "path": "/api/help/docs",
@@ -501,6 +519,22 @@
             }
           },
           "notes": "Implemented in both runtimes, also as PATCH and POST. Saves the theme of the selected user. Any other value returns 400 and changes nothing. Sets the readable blasto_theme_preference cookie with Path=/, Max-Age=31536000 and SameSite=Lax, plus Secure on HTTPS and Domain=.blasto.dev on blasto.dev hosts. The browser mirrors it in localStorage as blasto.theme_preference."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/profile/theme",
+          "auth": "bearer_or_session",
+          "request_fields": { "theme_preference": { "type": "string", "required": true } },
+          "response_fields": { "theme_preference": { "type": "string" } },
+          "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
+        },
+        {
+          "method": "POST",
+          "path": "/api/profile/theme",
+          "auth": "bearer_or_session",
+          "request_fields": { "theme_preference": { "type": "string", "required": true } },
+          "response_fields": { "theme_preference": { "type": "string" } },
+          "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
         },
         {
           "method": "POST",

@@ -1,7 +1,7 @@
 // Assert that customer packages contain only compiled output.
 // Usage: node scripts/verify_compiled_distribution.mjs [Wrangler --outdir directory ...]
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -54,7 +54,13 @@ function checkWrangler(file) {
 function checkBundle(directory) {
   // Wrangler always adds a generated README.md to --outdir and never uploads it.
   const files = readdirSync(directory, { recursive: true }).filter(file => file !== "README.md")
-  check(files.length === 1 && files[0] === "index.js", directory, `expected only index.js, found ${files.join(", ") || "nothing"}`)
+  check(files.includes("index.js"), directory, "missing index.js")
+  for (const file of files) {
+    if (file === "index.js") continue
+    const path = join(directory, file)
+    check(file.endsWith(".wasm") && lstatSync(path).isFile() && WebAssembly.validate(readFileSync(path)),
+      directory, `unexpected or invalid bundle file: ${file}`)
+  }
   if (!files.includes("index.js")) return
   const script = readFileSync(join(directory, "index.js"), "utf8")
   check(!script.includes("sourceMappingURL"), directory, "index.js references a source map")

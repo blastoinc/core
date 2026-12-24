@@ -1,11 +1,12 @@
+import { invoke } from "./blasto-runtime"
 import { digest, random } from "./keys"
 import { check, type Store, type Data, required } from "./store"
 import { redirectAllowed } from "./instances"
 
 export function authorize(client: Data, q: Data) {
   check(q.client_id === client.client_id && redirectAllowed(client,required(q.redirect_uri)))
-  check(q.response_type === "code" && q.scope?.split(" ").includes("openid") &&
-    q.code_challenge_method === "S256" && /^[\w-]{43}$/.test(required(q.code_challenge)) &&
+  check(q.response_type === "code" && typeof q.scope === "string" && invoke("scope", q.scope.replaceAll("\0", "_")) === "true" &&
+    q.code_challenge_method === "S256" && invoke("challenge", required(q.code_challenge)) === "true" &&
     required(q.state) && required(q.nonce) && [undefined,"none","login"].includes(q.prompt))
   if (q.idp) check(client.providers.includes(q.idp))
 }
@@ -19,7 +20,7 @@ export async function issue(db: Store, client: Data, q: Data, session: string) {
 }
 
 export async function redeem(db: Store, client: Data, input: Data) {
-  check(input.grant_type === "authorization_code" && /^[A-Za-z0-9._~-]{43,128}$/.test(required(input.code_verifier)))
+  check(input.grant_type === "authorization_code" && invoke("verifier", required(input.code_verifier)) === "true")
   const challenge = await digest(input.code_verifier)
   const key = "code:"+await digest(required(input.code))
   const grant = db.get(key)
