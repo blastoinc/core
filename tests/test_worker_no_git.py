@@ -57,7 +57,7 @@ class WorkerWithoutGitTests(RepoTestCase):
     def execute(self, worker, **job):
         """Run a leased job that Core would not offer to this worker."""
         worker.licensed_until = float("inf")
-        with patch("blasto_node.control_plane.fetch_node_secrets", return_value={"env": {}})  # full lease response when with_providers=True:
+        with patch("blasto_node.control_plane.fetch_node_secrets", return_value={"env": {}}):
             return worker.execute({"id": "job", "prompt": "Fix the parser", **job}, worker.runner, threading.Event())
 
     def test_chat_runs_in_empty_workspace(self):
