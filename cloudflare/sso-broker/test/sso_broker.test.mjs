@@ -304,6 +304,13 @@ test("every upstream provider redirects cancel and completes a bound callback",a
     if (href.includes("bitbucket.org/2.0/user")) return Response.json({uuid:"bb"})
     return Response.json({id:"123",email:"a@example.org",verified:true})
   })
+  const ring=await api.keyring(keysDb)
+  const signing=await crypto.subtle.importKey("jwk",ring.current.private,
+    {name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"])
+  const upstream=async claims=>{
+    const iat=Math.floor(Date.now()/1000)
+    return api.jwt({alg:"RS256",kid:ring.current.public.kid,typ:"JWT"},{...claims,iat,exp:iat+300},signing)
+  }
   let token
   for (const name of names) {
     const started=await go("/authorize",{...params,idp:name})
@@ -322,13 +329,11 @@ test("every upstream provider redirects cancel and completes a bound callback",a
     const issuer=name==="google"?"https://accounts.google.com":
       name==="microsoft"?"https://login.microsoftonline.com/{tenantid}/v2.0":
       name==="oidc-work"?"https://hr.example.com":
-      name==="apple"?"https://appleid.apple.com":
       name==="linkedin"?"https://www.linkedin.com/oauth":
       name==="gitlab"?"https://gitlab.com":
       name==="slack"?"https://slack.com":""
-    token=issuer?await api.sign(keysDb,{iss:name==="microsoft"?issuer.replace("{tenantid}","aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"):issuer,
-      aud:"app",nonce,sub:"user",iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+300,
-      tid:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",email:"a@example.org",email_verified:true}):undefined
+    token=issuer?await upstream({iss:name==="microsoft"?issuer.replace("{tenantid}","aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"):issuer,
+      aud:"app",nonce,sub:"user",tid:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",email:"a@example.org",email_verified:true}):undefined
     const ok=await go("/callback/"+name,{code:"upstream",state:next},cookie(again))
     assert.equal(ok.status,302,name+" "+(await ok.clone().text()))
     assert.ok(location(ok).searchParams.get("code"),name)

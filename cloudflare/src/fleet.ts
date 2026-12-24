@@ -555,10 +555,8 @@ export class Fleet {
       if (!pending || (admin && (pending.owner_user_id ?? "owner") !== current)) return fail(403)
       current = pending.owner_user_id ?? "owner"
       const project = pending.project === "default" ? "" : "?project=" + encodeURIComponent(pending.project)
-      if (url.searchParams.get("error") || !url.searchParams.get("code")) {
-        this.put(flow, null)
+      if (url.searchParams.get("error") || !url.searchParams.get("code"))
         return redirect("/" + project + (project ? "&" : "?") + "oauth=connect#settings", setCookie(flow, "", 0))
-      }
       if (method === "GET") return continueWithPost()
       valid(method === "POST")
       this.put(flow, null)

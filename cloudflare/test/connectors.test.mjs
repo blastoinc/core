@@ -56,6 +56,7 @@ for (const mode of ["broker", "direct"])
     await api("oauth/google/callback", { code: "code", state }, 400)
     const again = await api("oauth/google/start", {})
     const cancelled = await mf.dispatchFetch("https://core.blasto.dev/api/connectors/oauth/google/callback?error=access_denied&state=" + again.state, {
+      redirect: "manual",
       headers: { Authorization: "Bearer admin" },
     })
     assert.equal(cancelled.status, 302)
