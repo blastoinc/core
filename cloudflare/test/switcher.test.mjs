@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 
-const source = buildSync({ entryPoints: ["src/switcher.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
-const { switcher, origin, siblingOrigin } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
+const source = buildSync({
+  entryPoints: ["src/switcher.ts"], bundle: true, format: "esm", write: false, platform: "node",
+  alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+}).outputFiles[0].text
+const { switcher, origin, siblingOrigin, switcherMenu } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 const ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]
 const env = Object.fromEntries(ids.map(id => [id.toUpperCase().replace("-", "_") + "_PUBLIC_URL", "https://" + id + ".test"]))
 const state = { valid: true, status: "active", entitlements: { products: [...ids].reverse().concat("bots") } }
@@ -75,6 +79,14 @@ test("only validated origins, local HTTP is opt-in", () => {
     "https://placeholder.test", "https://-a", "https://bad\\host", "javascript:alert(1)", null])
     assert.equal(origin(value, true), null, value)
   assert.equal(origin("https://CORE.test:443/", false), "https://core.test")
+})
+
+test("menu decisions keep Core current and offer jump only for two or more apps", () => {
+  assert.deepEqual(switcherMenu([]), { jump: false, rows: [{ id: "core", current: true }] })
+  assert.deepEqual(switcherMenu(["core"]), { jump: false, rows: [{ id: "core", current: true }] })
+  assert.deepEqual(switcherMenu(["vibe", "core"]), {
+    jump: true, rows: [{ id: "vibe", current: false }, { id: "core", current: true }],
+  })
 })
 
 test("Worker icon bundle matches every original SVG byte", () => {

@@ -32,7 +32,8 @@ export function evaluateHealth(node: Data, now: number, ttl = 120): Health {
 }
 
 /** Tell whether a worker may take jobs. Resource pressure can hide a reported recovery behind degraded. */
-export const claimable = (node: Data) => ["healthy", "degraded"].includes(node.health) && node.reported !== "recovering"
+export const claimable = (node: Data) =>
+  ["healthy", "degraded"].includes(node.health) && node.reported !== "recovering" && node.paused !== true
 
 export function evaluateFleetHealth(nodes: Data, now: number, ttl = 120) {
   return Object.fromEntries(Object.entries(nodes).map(([id, n]) => [id, evaluateHealth(n, now, ttl)]))

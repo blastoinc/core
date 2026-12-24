@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 31,
+  "revision": 34,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -21,7 +21,7 @@
   },
   "architecture": {
     "boundaries": [
-      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes and local origin policy. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
+      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes, local origin policy, app-switcher catalog, destination and menu decisions, and per-node pause, resume, delete-after-revoke and claim decisions. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -466,7 +466,7 @@
               "type": "array"
             }
           },
-          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs."
+          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs. Each node includes paused, true when that machine is held."
         },
         {
           "method": "GET",
@@ -1239,7 +1239,7 @@
           "method": "GET",
           "path": "/api/app-switcher",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. Return 402 LICENSE_SUSPENDED on invalid licenses. The signed-in dashboard always shows the top-left switcher with the current app icon, Blasto Core and a chevron. The menu lists entitled apps in canonical order, marks Blasto Core with aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The signed-in dashboard always shows the top-left switcher with the current app icon, Blasto Core and a chevron. The menu lists entitled apps in canonical order, marks Blasto Core with aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
         },
         {
           "method": "GET",
@@ -1654,7 +1654,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/claim",
           "auth": "worker_token",
-          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings."
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings. A paused node or a paused fleet returns task null and does not take a new lease. An already running job may finish."
         },
         {
           "method": "POST",
@@ -1679,7 +1679,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys. The paused field is true when the fleet is paused or this node is paused, so the worker stops claiming new jobs without losing registration."
         },
         {
           "method": "POST",
@@ -1763,6 +1763,30 @@
           "path": "/api/nodes/{id}/revoke",
           "auth": "bearer_or_session",
           "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/nodes/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Permanently removes a revoked node and leftover token, reservation, file-server and update state. Returns 409 if the node is not revoked, and 404 if it does not exist."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/delete",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Alias of DELETE /api/nodes/{id}."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/pause",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Sets the node's paused flag so it stays registered, finishes a running job, and claims no new work. Other nodes keep claiming. Unknown nodes return 404."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/resume",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Clears the node's paused flag so it can claim jobs again on the next heartbeat or claim. Unknown nodes return 404."
         },
         {
           "method": "POST",
@@ -2041,7 +2065,7 @@
           "method": "GET",
           "path": "/api/nodes",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Lists nodes."
+          "notes": "Implemented in both runtimes. Lists nodes. Each node includes paused."
         },
         {
           "method": "GET",

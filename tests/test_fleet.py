@@ -45,9 +45,9 @@ class FleetTests(RepoTestCase):
         self.api("nodes/register", {"node_id": name, "providers": ["codex"], "max_concurrency": 2}, token)
         return token
 
-    def rejected(self, status, *args):
+    def rejected(self, status, *args, **kwargs):
         with self.assertRaises(HTTPError) as caught:
-            self.api(*args)
+            self.api(*args, **kwargs)
         self.assertEqual(status, caught.exception.code)
 
     def test_local_worker_pairing_and_opt_out(self):
@@ -322,6 +322,61 @@ class FleetTests(RepoTestCase):
         event = {"type": "thinking", "summary": "Checking files"}
         self.api("nodes/b/heartbeat", {"lease_ids": [lid], "streams": {lid: [event]}}, b)
         self.assertEqual([event], self.api("jobs/" + job["id"])["events"])
+
+    def test_per_node_pause_and_resume(self):
+        a, b = self.node("a"), self.node("b")
+        self.assertFalse(self.api("nodes")["nodes"][0]["paused"])
+        self.api("tasks/submit", {"tasks": [{"id": "one", "prompt": "one"}, {"id": "two", "prompt": "two"}]})
+        first = self.api("nodes/a/claim", {}, a)
+        self.assertEqual(first["task"]["id"], "one")
+        self.api("nodes/a/pause", {})
+        listed = {n["node_id"]: n for n in self.api("nodes")["nodes"]}
+        self.assertTrue(listed["a"]["paused"])
+        self.assertFalse(listed["b"]["paused"])
+        state_nodes = {n["node_id"]: n for n in self.api("state")["nodes"]}
+        self.assertTrue(state_nodes["a"]["paused"])
+        self.assertFalse(state_nodes["b"]["paused"])
+        self.assertTrue(self.api("nodes/a/heartbeat", {}, a)["paused"])
+        self.assertFalse(self.api("nodes/b/heartbeat", {}, b)["paused"])
+        self.assertIsNone(self.api("nodes/a/claim", {}, a)["task"])
+        second = self.api("nodes/b/claim", {}, b)
+        self.assertEqual(second["task"]["id"], "two")
+        self.api("nodes/a/complete", {"lease_id": first["lease_id"], "status": "review"}, a)
+        self.assertEqual(self.api("jobs/one")["status"], "review")
+        self.api("nodes/a/resume", {})
+        self.assertFalse(self.api("nodes/a/heartbeat", {}, a)["paused"])
+        self.assertFalse({n["node_id"]: n["paused"] for n in self.api("nodes")["nodes"]}["a"])
+        self.api("tasks/submit", {"id": "three", "prompt": "three"})
+        self.assertEqual(self.api("nodes/a/claim", {}, a)["task"]["id"], "three")
+        self.rejected(401, "nodes/a/pause", {}, "")
+        self.rejected(401, "nodes/b/pause", {}, b)
+        self.rejected(404, "nodes/missing/pause", {})
+        self.rejected(404, "nodes/missing/resume", {})
+
+    def test_delete_machine_after_revoke(self):
+        token = self.node("gone")
+        self.node("keep")
+        self.rejected(409, "nodes/gone", method="DELETE")
+        self.rejected(409, "nodes/gone/delete", {})
+        self.assertIn("gone", {n["node_id"] for n in self.api("nodes")["nodes"]})
+        self.api("nodes/gone/revoke", {})
+        self.api("nodes/gone", method="DELETE")
+        listed = {n["node_id"] for n in self.api("nodes")["nodes"]}
+        self.assertNotIn("gone", listed)
+        self.assertIn("keep", listed)
+        state_nodes = {n["node_id"] for n in self.api("state")["nodes"]}
+        self.assertNotIn("gone", state_nodes)
+        self.assertIn("keep", state_nodes)
+        self.rejected(404, "nodes/gone", method="DELETE")
+        self.rejected(404, "nodes/missing/delete", {})
+        other = self.node("alias")
+        self.api("nodes/alias/revoke", {})
+        self.api("nodes/alias/delete", {})
+        self.assertNotIn("alias", {n["node_id"] for n in self.api("nodes")["nodes"]})
+        with self.assertRaises(HTTPError) as caught:
+            self.api("nodes/keep", method="DELETE", token="")
+        self.assertEqual(401, caught.exception.code)
+        self.rejected(401, "nodes/keep/delete", {}, token)
 
     def test_no_insecure_worker_transport(self):
         args = build_parser().parse_args(

@@ -1,71 +1,67 @@
-import apps from "../../blasto_node/switcher.json"
+import { invoke } from "./blasto-runtime"
 import { appAccess, type User } from "./rbac"
 import type { Env } from "./index"
 
-const siblingHost: Record<string, string> = {
-  "command-center": "command", core: "core", vibe: "vibe", pulse: "pulse", bots: "bots", admin: "admin",
+const ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"] as const
+
+function field(value: unknown) {
+  if (typeof value === "string") return { text: value, set: value !== "" }
+  if (value === undefined || value === null || value === "") return { text: "", set: false }
+  return { text: "\n", set: true }
+}
+
+function limit(value: unknown) {
+  if (value === undefined) return { ok: true, values: ["*"] }
+  if (!Array.isArray(value)) return { ok: false, values: [] as string[] }
+  return { ok: true, values: value.filter((item): item is string => typeof item === "string") }
 }
 
 export function origin(value: unknown, local: boolean) {
-  if (typeof value !== "string" || !/^https?:\/\/(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]+)?\/?$/.test(value))
-    return null
-  try {
-    const url = new URL(value), host = url.hostname
-    if (url.port === "0" || host.length > 253 || host === "0.0.0.0" || host === "[::]") return null
-    if (!host.startsWith("[")) {
-      if (host !== value.split("/")[2].split(":")[0].toLowerCase()) return null
-      if (host.split(".").some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ||
-          ["invalid", "placeholder", "changeme", "your-domain", "example"].includes(label))) return null
-    }
-    if (url.protocol === "http:" && !(local && ["localhost", "127.0.0.1"].includes(host))) return null
-    return url.origin
-  } catch { return null }
+  const given = typeof value === "string"
+  const result = invoke("switcherOrigin", JSON.stringify({ value: given ? value : "", given, local }))
+  return result === "" ? null : result
 }
 
 export function siblingOrigin(host: unknown, id: string) {
-  if (typeof host !== "string" || !host) return null
-  const name = host.split(":")[0].toLowerCase()
-  const prefix = siblingHost[id]
-  if (!prefix) return null
-  if (name === "dev.blasto.dev" || name.endsWith(".dev.blasto.dev"))
-    return origin("https://" + prefix + ".dev.blasto.dev", false)
-  if (name === "blasto.dev" || name.endsWith(".blasto.dev"))
-    return origin("https://" + prefix + ".blasto.dev", false)
-  return null
+  const result = invoke("switcherSibling", JSON.stringify({ host: typeof host === "string" ? host : "", id }))
+  return result === "" ? null : result
 }
 
 type License = { valid: boolean, status: string, entitlements: Record<string, unknown> }
 
 export function switcher(state: License, user: User | undefined, env: Env, host?: string) {
-  const entitled_apps: (typeof apps[number] & { web_url: string })[] = []
-  if (state.valid && ["active", "grace"].includes(state.status) && user?.active) {
-    const { products, instance_urls } = state.entitlements
-    const limits = [products]
-    for (const key of ["core", "command_center"]) {
-      const { scopes } = appAccess(user, key)
-      if ("product_scopes" in scopes) limits.push(scopes.product_scopes)
-    }
-    const admin = appAccess(user, "admin")
-    const operator = ["admin", "operator"].includes(admin.role) ||
-      admin.permissions.some(p => ["admin:read", "admin:operate", "admin:admin"].includes(p))
-    for (const app of apps) {
-      const key = app.id
-      if (key === "admin" ? !operator :
-          !limits.every(items => Array.isArray(items) && (items.includes("*") || items.includes(key)))) continue
-      const prefix = key.toUpperCase().replace("-", "_")
-      let value: unknown = env[`${prefix}_PUBLIC_URL`]
-      if (key === "core") value ||= env.BLASTO_PUBLIC_URL || env.FOREMAN_PUBLIC_URL
-      if (key !== "admin") value ||= env[`${prefix}_URL`]
-      if (key === "core") value ||= env.CORE_SSO_URL
-      const overridden = Boolean(instance_urls && typeof instance_urls === "object" && Object.hasOwn(instance_urls, key))
-      if (overridden) value = (instance_urls as Record<string, unknown>)[key]
-      const web_url = origin(value, env.BLASTO_LOCAL_MODE === "true") ||
-        (!overridden && (value === undefined || value === null || value === "") ? siblingOrigin(host, key) : null)
-      if (web_url) entitled_apps.push({ ...app, web_url })
-    }
+  const scopes = (key: string) => {
+    const { scopes } = appAccess(user, key)
+    return "product_scopes" in scopes ? limit(scopes.product_scopes) : { ok: true, values: ["*"] }
   }
-  let revision = 2166136261
-  for (const byte of new TextEncoder().encode(JSON.stringify(entitled_apps)))
-    revision = Math.imul(revision ^ byte, 16777619) >>> 0
-  return { api_version: "1", switcher: { current_app: "core", revision, entitled_apps } }
+  const admin = appAccess(user, "admin")
+  const operator = ["admin", "operator"].includes(admin.role) ||
+    admin.permissions.some(p => ["admin:read", "admin:operate", "admin:admin"].includes(p))
+  const urls = state.entitlements?.instance_urls
+  const dests = ids.map(id => {
+    const prefix = id.toUpperCase().replace("-", "_")
+    const pub = field(env[`${prefix}_PUBLIC_URL`])
+    const blasto = field(env.BLASTO_PUBLIC_URL)
+    const foreman = field(env.FOREMAN_PUBLIC_URL)
+    const app = field(env[`${prefix}_URL`])
+    const sso = field(env.CORE_SSO_URL)
+    const overridden = Boolean(urls && typeof urls === "object" && Object.hasOwn(urls, id))
+    const instance = field(overridden ? (urls as Record<string, unknown>)[id] : "")
+    return {
+      id, public_url: pub.text, public_set: pub.set, blasto_url: blasto.text, blasto_set: blasto.set,
+      foreman_url: foreman.text, foreman_set: foreman.set, app_url: app.text, app_set: app.set,
+      sso_url: sso.text, sso_set: sso.set, instance_url: instance.text, overridden,
+    }
+  })
+  return JSON.parse(invoke("switcherBuild", JSON.stringify({
+    valid: state.valid === true, status: String(state.status ?? ""), active: user?.active === true,
+    operator, local: env.BLASTO_LOCAL_MODE === "true", host: host ?? "",
+    products: state.entitlements?.products === undefined ? { ok: false, values: [] as string[] } : limit(state.entitlements.products),
+    core_limit: scopes("core"), command_limit: scopes("command_center"),
+    dests,
+  })))
+}
+
+export function switcherMenu(ids: string[]) {
+  return JSON.parse(invoke("switcherMenu", JSON.stringify({ ids }))) as { jump: boolean, rows: { id: string, current: boolean }[] }
 }

@@ -870,7 +870,7 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin) return failure(401)
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
-      if (intake && isBlastoRuntimeError(e)) throw e
+      if (isBlastoRuntimeError(e)) throw e
       if (e instanceof Reject) return e.response(lang)
       if (trust || schedules || bundles || intake) {
         if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",

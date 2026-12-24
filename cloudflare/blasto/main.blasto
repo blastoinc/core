@@ -1,4 +1,6 @@
 import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
+import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 function route(request: string): string {
     if (request === "GET /api/capabilities") { return "capabilities"; }
     if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
@@ -49,6 +51,44 @@ test(intakeRoute("GET","/api/intake/simulate-error") === "missing");
 test(limitText("éé",3) === "é");
 test(numberOf("-1") === 0);
 
+test(nodeRoute("POST","/api/nodes/a/pause") === "pause");
+test(nodeRoute("POST","/api/nodes/a/resume") === "resume");
+test(nodeRoute("DELETE","/api/nodes/a") === "delete");
+test(nodeRoute("POST","/api/nodes/a/delete") === "delete");
+test(nodeRoute("POST","/api/nodes/a/revoke") === "");
+test(nodeRoute("GET","/api/nodes/a") === "");
+test(held(true) === true);
+test(held(false) === false);
+test(nodePaused(true,false) === true);
+test(nodePaused(false,true) === true);
+test(nodePaused(false,false) === false);
+test(keepPaused(false,true) === true);
+test(keepPaused(true,true) === false);
+test(claimable("healthy","healthy",false) === true);
+test(claimable("degraded","healthy",false) === true);
+test(claimable("healthy","recovering",false) === false);
+test(claimable("healthy","healthy",true) === false);
+test(mayClaim(false,"healthy","healthy",false) === true);
+test(mayClaim(true,"healthy","healthy",false) === false);
+test(nodeAction("{\"action\":\"pause\",\"exists\":true,\"revoked\":false}") === "{\"status\":200,\"code\":\"\",\"paused\":true,\"remove\":false}");
+test(nodeAction("{\"action\":\"resume\",\"exists\":true,\"revoked\":false}") === "{\"status\":200,\"code\":\"\",\"paused\":false,\"remove\":false}");
+test(nodeAction("{\"action\":\"delete\",\"exists\":true,\"revoked\":false}") === "{\"status\":409,\"code\":\"revoke_machine_first\",\"paused\":false,\"remove\":false}");
+test(nodeAction("{\"action\":\"delete\",\"exists\":true,\"revoked\":true}") === "{\"status\":200,\"code\":\"\",\"paused\":false,\"remove\":true}");
+test(nodeAction("{\"action\":\"pause\",\"exists\":false,\"revoked\":false}") === "{\"status\":404,\"code\":\"not_found\",\"paused\":false,\"remove\":false}");
+test(heldFlags("{\"fleet_paused\":false,\"nodes\":[{\"id\":\"a\",\"paused\":true,\"health\":\"healthy\",\"reported\":\"healthy\"},{\"id\":\"b\",\"paused\":false,\"health\":\"healthy\",\"reported\":\"healthy\"}]}") === "{\"a\":true,\"b\":false}");
+test(claimableIds("{\"fleet_paused\":false,\"nodes\":[{\"id\":\"a\",\"paused\":true,\"health\":\"healthy\",\"reported\":\"healthy\"},{\"id\":\"b\",\"paused\":false,\"health\":\"healthy\",\"reported\":\"healthy\"}]}") === "[\"b\"]");
+
+test(switcherOrigin("{\"value\":\"https://CORE.test:443/\",\"given\":true,\"local\":false}") === "https://core.test");
+test(switcherOrigin("{\"value\":\"http://localhost:8765\",\"given\":true,\"local\":true}") === "http://localhost:8765");
+test(switcherOrigin("{\"value\":\"http://localhost:8765\",\"given\":true,\"local\":false}") === "");
+test(switcherOrigin("{\"value\":\"https://example.com\",\"given\":true,\"local\":false}") === "");
+test(switcherSibling("{\"host\":\"core.blasto.dev\",\"id\":\"command-center\"}") === "https://command.blasto.dev");
+test(switcherSibling("{\"host\":\"core.dev.blasto.dev\",\"id\":\"core\"}") === "https://core.dev.blasto.dev");
+test(switcherSibling("{\"host\":\"localhost\",\"id\":\"core\"}") === "");
+test(switcherMenu("{\"ids\":[]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\",\"current\":true}]}");
+test(switcherMenu("{\"ids\":[\"vibe\",\"core\"]}") === "{\"jump\":true,\"rows\":[{\"id\":\"vibe\",\"current\":false},{\"id\":\"core\",\"current\":true}]}");
+test(switcherMenu("{\"ids\":[\"core\"]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\",\"current\":true}]}");
+
 function main(op: string, value: string): void {
     if (op === "intakeRoute") { console.log(intakePermission(value)); }
     else if (op === "decodeIntake") { console.log(decodeIntake(value)); }
@@ -56,4 +96,20 @@ function main(op: string, value: string): void {
     else if (op === "route") { console.log(route(value)); }
     else if (op === "host") { console.log(loopback(value)); }
     else if (op === "origin") { console.log(origin(value)); }
+    else if (op === "nodeRoute") {
+        const parts = value.split(" ");
+        console.log(nodeRoute(parts[0] ?? "", parts[1] ?? ""));
+    }
+    else if (op === "nodeAction") { console.log(nodeAction(value)); }
+    else if (op === "held") { console.log(held(value === "true")); }
+    else if (op === "heldFlags") { console.log(heldFlags(value)); }
+    else if (op === "claimableIds") { console.log(claimableIds(value)); }
+    else if (op === "mayClaimNode") { console.log(mayClaimNode(value)); }
+    else if (op === "nodePausedFlag") { console.log(nodePausedFlag(value)); }
+    else if (op === "keepPausedFlag") { console.log(keepPausedFlag(value)); }
+    else if (op === "claimableNode") { console.log(claimableNode(value)); }
+    else if (op === "switcherBuild") { console.log(switcherBuild(value)); }
+    else if (op === "switcherOrigin") { console.log(switcherOrigin(value)); }
+    else if (op === "switcherSibling") { console.log(switcherSibling(value)); }
+    else if (op === "switcherMenu") { console.log(switcherMenu(value)); }
 }
