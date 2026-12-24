@@ -13,7 +13,7 @@ from test_ui import serve
 
 from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, merge_config
-from blasto_node.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, server
+from blasto_node.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, LOGIN, server
 
 
 class FleetTests(RepoTestCase):
@@ -266,6 +266,10 @@ class FleetTests(RepoTestCase):
     def test_dashboard(self):
         for text in ["Light / Dark", "Setup Walkthrough", "Help &amp; Docs", "<dialog"]:
             self.assertIn(text, HTML)
+        header = re.search(r'<header class="appBar">.*?</header>', HTML, re.S).group(0)
+        self.assertIn('id="signOut"', header)
+        self.assertIn("Sign out", header)
+        self.assertNotIn('id="signOut"', LOGIN)
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)
         self.assertEqual(sections, [("general", ""), ("access", " hidden"), ("connections", " hidden"),

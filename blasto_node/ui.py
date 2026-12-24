@@ -1075,7 +1075,7 @@ header.appBar{height:48px;padding:0 16px;flex-wrap:nowrap;border:0;border-bottom
 <div id="apps"><div class="mark"><img src="/repo-icons/core.svg" alt=""><span>[[blasto_core]]</span></div></div>
 <button id="menu" aria-label="[[menu]]">☰</button><div id="appActions">
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
-<a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button></div></header>
+<a hidden id="updateHint" class="badge" href="#settings"></a><button id="helpOpen">[[help_name]]</button><button id="theme">[[light_dark]]</button><button id="emergency">[[trust_pause]]</button><button id="resumeTrust" hidden>[[trust_resume]]</button><button id="signOut">[[sign_out]]</button></div></header>
 <div id="connectError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="connectErrorText"></strong></div>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button id="helpClose">[[close]]</button></div>
@@ -1883,7 +1883,7 @@ function rowAction(row,label,action){
   return button
 }
 const list=value=>value.split(',').map(x=>x.trim()).filter(Boolean)
-$('logout').onclick=async()=>{
+const signOut=async()=>{
   switcherUI.logout()
   await fetch('/auth/logout',{method:'POST'})
   sessionStorage.removeItem('blasto_core')
@@ -1891,6 +1891,7 @@ $('logout').onclick=async()=>{
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
 }
+$('logout').onclick=$('signOut').onclick=signOut
 let serverModels=[], configuredModels=[], aiConnected=false
 const modelStatus=online=>t(online?'provider_online':'provider_offline')
 function modelOptions(options,name,p={}){
