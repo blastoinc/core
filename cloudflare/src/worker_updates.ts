@@ -175,7 +175,7 @@ function record(s: Data, name: string, report: Data) {
 }
 
 export function run(s: Data, running: Data[], now: number, route = "status", data: Data = {}, worker?: string): Data {
-  const nodes = Object.fromEntries(Object.entries<Data>(s.nodes).filter(([, n]) => n.role !== "model_server"))
+  const nodes = Object.fromEntries(Object.entries<Data>(s.nodes).filter(([, n]) => n.role !== "model_server" && n.role !== "file_server"))
   if (worker && !s.worker_updates && !["worker_classes", "installed_versions", "healthy", "update_result"].some(k => k in data))
     return {}
   if (!s.worker_updates && route === "rollout" && data.dry_run) s = { ...s }

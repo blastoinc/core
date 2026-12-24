@@ -39,7 +39,9 @@ from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
 from .human import now as timestamp
+from .file_servers import advertised_url, file_server, serve_objects
 from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_backend
+from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from . import context_limit, environment, remote_desktop, schedules, trust
@@ -180,6 +182,12 @@ class LocalJob:
     reviews: dict
 
 
+@dataclass
+class FileDownload:
+    body: bytes
+    mime: str = "application/octet-stream"
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -250,6 +258,8 @@ def node_status(node, now, ttl):
     if node.get("revoked") or node.get("health") == "offline" or age >= ttl or node.get("retry_at", 0) > now:
         return "offline"
     if node.get("role") == "model_server" and not node["models"]:
+        return "offline"
+    if node.get("role") == "file_server" and not node.get("endpoint_url"):
         return "offline"
     return "stale" if age > ttl / 2 else "online"
 
@@ -620,6 +630,7 @@ class Fleet:
         self.root = Path(root)
         self.frames = {}
         self.ttl = ttl
+        self._upload = None
 
     def peek(self):
         path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
@@ -632,7 +643,8 @@ class Fleet:
         """Return the fleet state and its workers with a recent heartbeat, by ID."""
         state, now = self.peek(), time.time()
         return state, {name: node for name, node in state.get("nodes", {}).items()
-                       if node.get("role") != "model_server" and node_status(node, now, self.ttl) == "online"}
+                       if node.get("role") not in ("model_server", "file_server")
+                       and node_status(node, now, self.ttl) == "online"}
 
     def identify(self, state, auth, cookies, assertion):
         owner = state.get("owner")
@@ -768,6 +780,9 @@ class Fleet:
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
                lang=None, surface="", *, _tick=None, ip=""):
         path = self.root / "fleet.json"
+        self._upload = data if isinstance(data, (bytes, bytearray)) else None
+        if self._upload is not None:
+            data = {}
         # Help reads an atomic snapshot and never loads the fleet credential store.
         if url.partition("?")[0] in ("/api/help/docs", "/api/help/ask"):
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
@@ -1079,12 +1094,12 @@ class Fleet:
             entry = tokens.get(token.partition(".")[0])
             if not entry or not hmac.compare_digest(entry["hash"], digest(token)):
                 raise Denied()
-            if (path == "/api/config" or checkpoint or fetch_secrets) and entry.get("role") == "model_server":
+            if (path == "/api/config" or checkpoint or fetch_secrets) and entry.get("role") in ("model_server", "file_server"):
                 raise Denied()
             current = store.request_user_id = entry.get("owner_user_id", "owner")
             if infer:
                 node = nodes.get(entry.get("node_id"))
-                if not node or node.get("role") == "model_server" or node_status(node, now, self.ttl) == "offline":
+                if not node or node.get("role") in ("model_server", "file_server") or node_status(node, now, self.ttl) == "offline":
                     raise Denied()
                 uid, claim = current, {}
                 if path != "/api/nodes/model-release" and (
@@ -1157,6 +1172,8 @@ class Fleet:
         if path.startswith("/api/storage/"):
             from .control_plane import storage_request
             return storage_request(s, self.root, method, path, data)
+        if path == "/api/files" or path.startswith("/api/files/"):
+            return self._files(s, method, path, current)
         cfg = user_config(s, current)
         configured = cfg.get("providers", {})
         if path == "/api/projects" and method == "POST":
@@ -1416,13 +1433,13 @@ class Fleet:
             return {"node": nodes[name], "status": "setup_required",
                     "hint": t("container_hint", lang)}
         if path == "/api/nodes/tokens":
-            if data.get("role", "worker") not in ("worker", "model_server"):
+            if data.get("role", "worker") not in ("worker", "model_server", "file_server"):
                 raise ValueError()
             tid = secrets.token_hex(12)
             token = tid + "." + secrets.token_urlsafe(32)
             tokens[tid] = {"hash": digest(token), "role": data.get("role"), "owner_user_id": current}
             result = {"token_id": tid, "token": token, "control_plane": base}
-            if data.get("role") != "model_server":
+            if data.get("role") not in ("model_server", "file_server"):
                 result["join_command"] = f"blasto worker --control-plane {shlex.quote(base)} --token {token} --execute"
             return result
         if path == "/api/tasks/submit":
@@ -1508,6 +1525,7 @@ class Fleet:
             for tid in list(tokens):
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
+            s.get("file_secrets", {}).pop(name, None)
             for j in running:
                 if j["node_id"] == name:
                     release(j)
@@ -1522,7 +1540,7 @@ class Fleet:
             if node_id in nodes and not entry.get("node_id") and not nodes[node_id].get("revoked"):
                 raise Conflict()
             role = data.get("role", "worker")
-            if role not in ("worker", "model_server"):
+            if role not in ("worker", "model_server", "file_server"):
                 raise ValueError()
             if entry.get("role") not in (None, role) or (
                 entry.get("node_id") and nodes[node_id].get("role", "worker") != role
@@ -1531,6 +1549,11 @@ class Fleet:
             entry.update(node_id=node_id, role=role)
             if role == "model_server":
                 nodes[node_id] = model_server(data, now)
+                return {"ok": True, "config_version": s["config_version"]}
+            if role == "file_server":
+                strings(data.get("labels", []))
+                nodes[node_id] = file_server(data, now)
+                s.setdefault("file_secrets", {})[node_id] = token
                 return {"ok": True, "config_version": s["config_version"]}
             strings(data["providers"])
             if token.startswith("local.") and cfg == DEFAULT:
@@ -1588,6 +1611,17 @@ class Fleet:
                 raise Denied()
             node.update(model_state(data.get("models", node["models"]),
                                     data.get("active_requests", node["active_requests"])), last_heartbeat=now)
+            return dict(ok=True, config_version=s["config_version"], paused=paused, revoked=False,
+                        lease_ids=[], ttl=self.ttl)
+        if node.get("role") == "file_server":
+            if worker[2] == "claim":
+                return {"task": None}
+            if worker[2] != "heartbeat":
+                raise Denied()
+            missed = now - node.get("last_heartbeat", 0) >= self.ttl
+            node["last_heartbeat"] = now
+            if missed or data.get("catch_up"):
+                Storage(self.root, s.get("storage", {}), nodes, s.get("file_secrets", {}), self.ttl).catch_up(node_id)
             return dict(ok=True, config_version=s["config_version"], paused=paused, revoked=False,
                         lease_ids=[], ttl=self.ttl)
         node["last_heartbeat"] = now
@@ -1768,6 +1802,31 @@ class Fleet:
         task_update(s, j["task_id"], j["status"], uid)
         return {"ok": True}
 
+    def _files(self, state, method, path, current):
+        key = path[len("/api/files"):].lstrip("/")
+        storage = Storage(self.root, state.get("storage", {}), state.get("nodes"), state.get("file_secrets", {}), self.ttl)
+        scope = file_scope(current)
+        prefix = scope + "/"
+        if method == "GET" and not key:
+            keys = [item[len(prefix):] for item in storage.list_objects(scope) if item.startswith(prefix)]
+            return {"keys": keys}
+        if not key:
+            raise ValueError()
+        check_key(key)
+        scoped = prefix + key
+        if method in ("PUT", "POST"):
+            body = self._upload if getattr(self, "_upload", None) is not None else b""
+            storage.object(scoped, bytes(body))
+            return {"ok": True, "key": key}
+        if method == "GET":
+            if not storage.object(scoped, method="HEAD"):
+                return 404, {}, ""
+            return FileDownload(storage.object(scoped))
+        if method == "DELETE":
+            storage.object(scoped, method="DELETE")
+            return {"ok": True}
+        raise ValueError()
+
 
 def resolve_pick(*levels):
     """Return (provider, model) from the most specific level that names a provider.
@@ -1816,7 +1875,7 @@ def connected_providers(s, store, config, uid, project, now, ttl):
             select_server(s["nodes"], load, model, now, ttl) for model in offered(spec))
 
     live = [n for key, n in s["nodes"].items()
-            if n.get("role") != "model_server" and node_status(n, now, ttl) != "offline"
+            if n.get("role") not in ("model_server", "file_server") and node_status(n, now, ttl) != "offline"
             and issuers.get(key, "owner") in ("owner", uid)
             and not (key == "local" and "local" in s["tokens"] and uid != "owner")]
     return {name for name in config.providers if any(serves(n, name) for n in live)}
@@ -1946,6 +2005,32 @@ class ModelServer(NodeClient):
             ))
             self.version = registered["config_version"]
         return self.api(self.prefix + "heartbeat", state)["ttl"]
+
+
+class FileServer(NodeClient):
+    def __init__(self, args, updater=None):
+        super().__init__(args, updater)
+        directory = args.directory or str(Path.cwd() / ".blasto-file-server")
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        self.httpd = serve_objects(directory, args.token, args.host, args.port)
+        self.endpoint_url = advertised_url(args.host, self.httpd.server_port, args.endpoint_url or "")
+
+    def tick(self):
+        args = self.args
+        if not self.version:
+            registered = self.api("nodes/register", dict(
+                node_id=self.name, role="file_server", endpoint_url=self.endpoint_url,
+                labels=list(filter(None, args.labels.split(","))),
+            ))
+            self.version = registered["config_version"]
+        return self.api(self.prefix + "heartbeat", {"catch_up": True})["ttl"]
+
+    def run(self):
+        try:
+            return super().run()
+        finally:
+            self.httpd.shutdown()
+            self.httpd.server_close()
 
 
 class Worker(NodeClient):

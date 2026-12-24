@@ -1,14 +1,82 @@
 """Standalone storage adapters. Connection secrets never enter fleet configuration."""
 
+import hashlib
+import hmac
 import json
 import os
 import re
+import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .contract import StorageConfig, metadata
 from .storage_policy import WORKER_STORAGE_RULES
+
+KEY_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+READ_CURSOR = 0
+
+
+def check_key(key):
+    if not isinstance(key, str) or not key or len(key) > 1024 or key.startswith("/") or key.endswith("/"):
+        raise ValueError("invalid object request")
+    if "\\" in key or "\x00" in key or "//" in key:
+        raise ValueError("invalid object request")
+    parts = key.split("/")
+    if any(part in (".", "..") or not KEY_SEGMENT.fullmatch(part) for part in parts):
+        raise ValueError("invalid object request")
+    return key
+
+
+def file_scope(current):
+    if isinstance(current, str) and KEY_SEGMENT.fullmatch(current) and current not in (".", ".."):
+        return current
+    return "u-" + hashlib.sha256(str(current).encode()).hexdigest()[:32]
+
+
+def sign_link(secret, method, key, expires):
+    message = f"{method}\n{key}\n{int(expires)}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+def verify_link(secret, method, key, expires, signature, now=None):
+    try:
+        expires = int(expires)
+    except (TypeError, ValueError):
+        return False
+    if expires < (now if now is not None else time.time()) or not isinstance(signature, str):
+        return False
+    expected = sign_link(secret, method, key, expires)
+    return hmac.compare_digest(expected, signature)
+
+
+def replica_count(nodes, configured=""):
+    healthy = len(nodes)
+    if healthy < 1:
+        return 0
+    try:
+        wanted = int(configured) if configured else (2 if healthy >= 2 else 1)
+    except ValueError as exc:
+        raise ValueError("invalid replication") from exc
+    if wanted < 1:
+        raise ValueError("invalid replication")
+    return min(wanted, healthy) if healthy >= 2 else 1
+
+
+def select_replicas(nodes, key, replication="", now=None, ttl=120):
+    now = time.time() if now is None else now
+    healthy = []
+    for node in nodes:
+        if node.get("role") != "file_server" or node.get("revoked"):
+            continue
+        age = now - node.get("last_heartbeat", 0)
+        if node.get("retry_at", 0) > now or age >= ttl:
+            continue
+        healthy.append(node)
+    ranked = sorted(healthy, key=lambda n: hashlib.sha256(f"{key}:{n['node_id']}".encode()).hexdigest())
+    return ranked[:replica_count(ranked, replication)]
 
 
 def validate_config(data: dict) -> StorageConfig:
@@ -27,6 +95,14 @@ def validate_config(data: dict) -> StorageConfig:
     prefix = cfg.get("prefix", "")
     if not re.fullmatch(r"[\w/-]*", prefix, re.ASCII) or prefix.startswith("/") or "//" in prefix:
         raise ValueError("invalid prefix")
+    if "directory" in cfg:
+        directory = cfg["directory"]
+        if not directory or "\x00" in directory or directory.strip() != directory:
+            raise ValueError("invalid directory")
+    if cfg.get("allow_http_endpoint", "false") not in ("true", "false"):
+        raise ValueError("invalid HTTP endpoint setting")
+    if "replication" in cfg and (not cfg["replication"].isdigit() or int(cfg["replication"]) < 1):
+        raise ValueError("invalid replication")
     for field, value in cfg.items():
         if field.endswith("_env") and not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", value):
             raise ValueError("invalid secret name")
@@ -43,7 +119,9 @@ def validate_config(data: dict) -> StorageConfig:
         cfg.setdefault("endpoint", "https://storage.googleapis.com")
     if "endpoint" in cfg:
         url = urlsplit(cfg["endpoint"])
-        if (url.scheme != "https" or not url.hostname or url.username is not None or url.path not in ("", "/")
+        allow_http = cfg["objects"] in ("s3", "r2") and cfg.get("allow_http_endpoint") == "true"
+        scheme_ok = url.scheme == "https" or (allow_http and url.scheme == "http")
+        if (not scheme_ok or not url.hostname or url.username is not None or url.path not in ("", "/")
                 or url.query or url.fragment or re.search(r"[\s\\?#]", cfg["endpoint"])):
             raise ValueError("invalid endpoint")
     if cfg["objects"] in ("s3", "r2", "gcs"):
@@ -55,9 +133,16 @@ def validate_config(data: dict) -> StorageConfig:
 
 
 class Storage:
-    def __init__(self, root, config):
-        self.root = Path(root) / "objects"
+    def __init__(self, root, config, nodes=None, secrets=None, ttl=120):
+        self.state_dir = Path(root)
         self.config = validate_config(config)
+        directory = self.config.get("directory")
+        self.root = Path(directory) if directory else self.state_dir / "objects"
+        if not self.root.is_absolute():
+            self.root = (self.state_dir / self.root).resolve()
+        self.nodes = nodes
+        self.secrets = secrets if secrets is not None else {}
+        self.ttl = ttl
 
     def query(self, sql, params=()):
         cfg = self.config
@@ -97,24 +182,67 @@ class Storage:
         update = "ON DUPLICATE KEY UPDATE data=VALUES(data)" if mysql else "ON CONFLICT(id) DO UPDATE SET data=excluded.data"
         self.query(f"INSERT INTO foreman_{table} (id,data) VALUES (?,?) {update}", (key, json.dumps(value)))
 
+    def object_path(self, key):
+        check_key(key)
+        root = self.root.resolve()
+        path = (root / key).resolve()
+        if path != root and root not in path.parents:
+            raise ValueError("invalid object request")
+        return path
+
+    def list_objects(self, prefix=""):
+        if prefix:
+            check_key(prefix.rstrip("/")) if prefix.rstrip("/") else None
+        cfg = self.config
+        if cfg["objects"] == "local":
+            if not self.root.exists():
+                return []
+            keys = []
+            for path in self.root.rglob("*"):
+                if not path.is_file() or path.name.startswith(".tmp-"):
+                    continue
+                key = path.relative_to(self.root).as_posix()
+                try:
+                    check_key(key)
+                except ValueError:
+                    continue
+                if not prefix or key == prefix or key.startswith(prefix.rstrip("/") + "/"):
+                    keys.append(key)
+            return sorted(keys)
+        if cfg["objects"] == "node":
+            keys = set()
+            for node in self._file_nodes():
+                try:
+                    listed = self._node_request(node, "", method="LIST")
+                    keys.update(listed if isinstance(listed, list) else [])
+                except Exception:
+                    self._backoff(node)
+            return sorted(k for k in keys if not prefix or k == prefix or k.startswith(prefix.rstrip("/") + "/"))
+        raise ValueError("listing is not available for this backend")
+
     def object(self, key, body=None, *, method=None):
         method = method or ("GET" if body is None else "PUT")
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or method not in ("PUT", "GET", "HEAD", "DELETE"):
+        if method == "LIST":
+            return self.list_objects(key or "")
+        check_key(key)
+        if method not in ("PUT", "GET", "HEAD", "DELETE"):
             raise ValueError("invalid object request")
         if (method == "PUT") != isinstance(body, bytes):
             raise ValueError("invalid body")
         cfg = self.config
         if cfg["objects"] == "local":
-            path = self.root / key
+            path = self.object_path(key)
             if method == "HEAD":
                 return path.is_file()
             if method == "DELETE":
-                return path.unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
+                return
             if method == "GET":
                 return path.read_bytes()
-            self.root.mkdir(mode=0o700, exist_ok=True)
-            path.write_bytes(body)
+            self._write_atomic(path, body)
             return
+        if cfg["objects"] == "node":
+            return self._node_object(key, method, body)
         prefix = cfg.get("prefix", "").rstrip("/")
         key = f"{prefix}/{key}" if prefix else key
         try:
@@ -146,6 +274,142 @@ class Storage:
             client.put_object(**args, Body=body)
         except Exception as exc:
             raise ValueError("object store unavailable") from exc
+
+    def _write_atomic(self, path, body):
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(body)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        except Exception:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def _fleet_nodes(self):
+        if self.nodes is not None:
+            return list(self.nodes.values()) if isinstance(self.nodes, dict) else list(self.nodes)
+        path = self.state_dir / "fleet.json"
+        if not path.exists():
+            return []
+        state = json.loads(path.read_text())
+        self.secrets = self.secrets or state.get("file_secrets", {})
+        return list(state.get("nodes", {}).values())
+
+    def _file_nodes(self):
+        return [n for n in self._fleet_nodes() if n.get("role") == "file_server"]
+
+    def _backoff(self, node):
+        node["retry_at"] = time.time() + 30
+
+    def _node_secret(self, node):
+        secret = self.secrets.get(node["node_id"])
+        if not secret:
+            path = self.state_dir / "fleet.json"
+            if path.exists():
+                secret = json.loads(path.read_text()).get("file_secrets", {}).get(node["node_id"])
+        if not secret:
+            raise ValueError("object store unavailable")
+        return secret
+
+    def _node_request(self, node, key, method="GET", body=None):
+        secret = self._node_secret(node)
+        expires = int(time.time()) + 60
+        quoted = "/".join(quote(part, safe="") for part in key.split("/")) if key else ""
+        path = "/objects/" + quoted if key else "/objects"
+        url = node["endpoint_url"].rstrip("/") + path
+        if method == "LIST":
+            url = node["endpoint_url"].rstrip("/") + "/objects"
+        link = f"{url}?exp={expires}&sig={sign_link(secret, method if method != 'LIST' else 'GET', key, expires)}"
+        headers = {"Authorization": "Bearer " + secret, "User-Agent": "blasto-node"}
+        req = urllib.request.Request(link, body, headers, method="GET" if method == "LIST" else method)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                if method == "HEAD":
+                    return True
+                data = response.read()
+                if method == "LIST":
+                    return json.loads(data.decode() or "[]")
+                return data if method == "GET" else True
+        except urllib.error.HTTPError as exc:
+            if method == "HEAD" and exc.code == 404:
+                return False
+            raise
+
+    def _node_object(self, key, method, body):
+        replicas = select_replicas(self._file_nodes(), key, self.config.get("replication", ""), ttl=self.ttl)
+        if not replicas:
+            raise ValueError("object store unavailable")
+        if method == "PUT":
+            written = 0
+            for node in replicas:
+                try:
+                    self._node_request(node, key, "PUT", body)
+                    written += 1
+                except Exception:
+                    self._backoff(node)
+            if written < 1:
+                raise ValueError("object store unavailable")
+            return
+        if method == "DELETE":
+            for node in replicas:
+                try:
+                    self._node_request(node, key, "DELETE")
+                except Exception:
+                    self._backoff(node)
+            return
+        global READ_CURSOR
+        order = replicas[READ_CURSOR % len(replicas):] + replicas[:READ_CURSOR % len(replicas)]
+        READ_CURSOR += 1
+        last = None
+        for node in order:
+            try:
+                result = self._node_request(node, key, method)
+                if method == "HEAD":
+                    if result:
+                        return True
+                    continue
+                return result
+            except Exception as exc:
+                last = exc
+                self._backoff(node)
+        if method == "HEAD":
+            return False
+        raise ValueError("object store unavailable") from last
+
+    def catch_up(self, node_id):
+        nodes = {n["node_id"]: n for n in self._file_nodes()}
+        target = nodes.get(node_id)
+        if not target or self.config["objects"] != "node":
+            return
+        keys = set()
+        for node in nodes.values():
+            if node["node_id"] == node_id:
+                continue
+            try:
+                keys.update(self._node_request(node, "", method="LIST") or [])
+            except Exception:
+                self._backoff(node)
+        try:
+            present = set(self._node_request(target, "", method="LIST") or [])
+        except Exception:
+            self._backoff(target)
+            return
+        for key in keys - present:
+            replicas = select_replicas(list(nodes.values()), key, self.config.get("replication", ""), ttl=self.ttl)
+            if target not in replicas and target["node_id"] not in {n["node_id"] for n in replicas}:
+                continue
+            for node in replicas:
+                if node["node_id"] == node_id:
+                    continue
+                try:
+                    body = self._node_request(node, key, "GET")
+                    self._node_request(target, key, "PUT", body)
+                    break
+                except Exception:
+                    self._backoff(node)
 
     def _azure(self, key, method, body):
         from azure.storage.blob import BlobClient
