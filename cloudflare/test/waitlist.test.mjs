@@ -5,6 +5,7 @@ import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
+import { faultBlastoOps } from "./fixtures/blasto_fault.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const unit = buildSync({
@@ -148,4 +149,17 @@ test("owner waitlist routes require auth and support review after a public join"
   assert.deepEqual(bulk.already_approved, ["a"])
   assert.deepEqual(bulk.failed, ["missing"])
   assert.equal(bulk.emails_sent, 0)
+})
+
+test("policy runtime failures in waitlist pagination propagate instead of HTTP 400", async () => {
+  const store = memory()
+  api.record(store, { name: "Cy", email: "cy@example.org" }, "c")
+  const restore = faultBlastoOps(["waitlistPage"])
+  try {
+    await assert.rejects(api.route({}, store, "GET", new URL("https://core.example/api/waitlist?page=1&limit=2"), {}),
+      error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+  // Invalid pagination is still refused with 400.
+  assert.equal((await api.route({}, store, "GET", new URL("https://core.example/api/waitlist?page=nope"), {})).status, 400)
+  assert.equal((await api.route({}, store, "GET", new URL("https://core.example/api/waitlist?page=1&limit=2"), {})).status, 200)
 })

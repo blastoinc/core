@@ -2,6 +2,7 @@
 
 import { address, configured, send, type MailEnv } from "./email"
 import { allows, ask, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import { normalizeLanguage, type Language } from "./languages"
 
@@ -135,7 +136,9 @@ export async function route(env: MailEnv, store: Store, method: string, url: URL
   if (action === "list") {
     try {
       return Response.json(listing(store, url))
-    } catch {
+    } catch (e) {
+      // A policy runtime failure is a service failure, not invalid pagination.
+      if (isBlastoRuntimeError(e)) throw e
       return Response.json({ ok: false, error: "Invalid input" }, { status: 400 })
     }
   }

@@ -1,4 +1,5 @@
 import { allows, holds, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { VERSION } from "./update"
 
 export const ORDER = ["core", "admin", "bots", "vibe", "pulse", "worker_regular", "worker_ai"]
@@ -269,7 +270,10 @@ export class ComponentUpdates {
       return { ok: true, snapshot_id: snap.id, steps }
     } catch (e) {
       if (e instanceof Busy) throw e
-      return this.recover(s, e instanceof Timeout ? "slot timeout" : "update failed")
+      const recovered = await this.recover(s, e instanceof Timeout ? "slot timeout" : "update failed")
+      // Recovery and lease cleanup still run, but a policy runtime failure is reported as 503.
+      if (isBlastoRuntimeError(e)) throw e
+      return recovered
     }
   }
 }

@@ -1,5 +1,6 @@
 import { address } from "./email"
 import { allows, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import { resolveLanguage, type Language } from "./languages"
 
@@ -42,7 +43,11 @@ async function admin(env: SignupEnv, path: string, payload: object, lang: Langua
     if (reply === "limited") return failure(429, "RATE_LIMITED", lang, "signup_unavailable")
     if (reply === "refused") return Response.json(body, { status: response.status, headers })
     if (reply === "accepted") return Response.json(body, { headers })
-  } catch { /* Never expose transport details. */ }
+  } catch (e) {
+    // A local policy runtime failure is not an Admin outage.
+    if (isBlastoRuntimeError(e)) throw e
+    /* Never expose transport details. */
+  }
   return failure(502, "ADMIN_UNAVAILABLE", lang, "signup_unavailable", headers)
 }
 
