@@ -1,6 +1,7 @@
 import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
 import type { Language } from "./languages"
 import { allows, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
 import { OWNER_ID, backfillOwnerApps, check, usersOf, type User } from "./rbac"
@@ -96,7 +97,9 @@ async function accessLogin(config: Access, assertion: string) {
     const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
     const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"])
     return await crypto.subtle.verify(algorithm, key, decode(parts[2]), encoder.encode(parts[0] + "." + parts[1]))
-  } catch {
+  } catch (e) {
+    // A policy runtime failure is a service failure, not an invalid assertion.
+    if (isBlastoRuntimeError(e)) throw e
     return false
   }
 }

@@ -159,7 +159,11 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
         try {
           await sessions.allow(db,c,session,await providers.connection(env,c,live.identity.idp))
           return redirect(target(q,{ code:await issue(db,c,q,session) }))
-        } catch { audit(db,"session_denied",c.client_id) }
+        } catch (error) {
+          // A policy runtime failure is a service failure, not a denied session.
+          if (isBlastoRuntimeError(error)) throw error
+          audit(db,"session_denied",c.client_id)
+        }
       }
       if (q.prompt === "none") return redirect(target(q,{ error:"login_required" }))
       const name = q.idp || (q.login_hint && realm(c,q.login_hint))

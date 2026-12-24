@@ -1,5 +1,6 @@
 import { decode, publicKey } from "./core_safety"
 import { allows, ask, holds, urlFacts } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
 
 export const bundleBase = "/api/v1/core-safety/bundles/"
@@ -156,7 +157,9 @@ export class SafetyBundles {
         error = "invalid_bundle"
         await this.install(bundle, kind)
         error = null
-      } catch {
+      } catch (e) {
+        // A policy runtime failure is local, not an unavailable feed, and must not postpone the next refresh.
+        if (isBlastoRuntimeError(e)) throw e
         // Report only fixed error codes. Never expose the URL, token or response.
       }
       this.storage.sql.exec("INSERT INTO safety_state(kind,attempt) VALUES(?,?) ON CONFLICT(kind) DO UPDATE SET attempt=excluded.attempt",
