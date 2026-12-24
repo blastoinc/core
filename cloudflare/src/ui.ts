@@ -294,7 +294,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <details id="storageOptions"><summary>[[configure_storage]]</summary>
 <div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
 <optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
-<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option></select></label></div>
+<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option><option value="node">[[node]]</option></select></label></div>
 <p>[[for_s3_or_standalone_r2_configure]]</p>
 <div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
 <label>[[region]] <input id="region"></label><label>[[prefix]] <input id="prefix"></label>
@@ -761,7 +761,7 @@ const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAcco
 function storageVisibility(){
   const type=$('objects').value
   const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
-  const show={endpoint:type!=='local',prefix:type!=='local',
+  const show={endpoint:type!=='local'&&type!=='node',prefix:type!=='local'&&type!=='node',
     bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
     shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
   for(const [k,visible] of Object.entries(show)){
