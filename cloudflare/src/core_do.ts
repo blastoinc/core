@@ -644,7 +644,7 @@ export class ForemanState extends DurableObject<Env> {
           const headers = { "Cache-Control": "no-store" }
           if (!state.valid) return Response.json({ code: "LICENSE_SUSPENDED", renewUrl: state.renewUrl },
             { status: 402, headers })
-          return Response.json(switcher(state, this.access.users()[current], this.env), { headers })
+          return Response.json(switcher(state, this.access.users()[current], this.env, url.hostname), { headers })
         }
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
         if (Access.handles(path))

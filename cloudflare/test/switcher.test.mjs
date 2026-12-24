@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 
-const source = buildSync({ entryPoints: ["src/switcher.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
-const { switcher, origin } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
+const source = buildSync({
+  entryPoints: ["src/switcher.ts"], bundle: true, format: "esm", write: false, platform: "node",
+  alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+}).outputFiles[0].text
+const { switcher, origin, siblingOrigin, switcherMenu } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 const ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]
 const env = Object.fromEntries(ids.map(id => [id.toUpperCase().replace("-", "_") + "_PUBLIC_URL", "https://" + id + ".test"]))
 const state = { valid: true, status: "active", entitlements: { products: [...ids].reverse().concat("bots") } }
@@ -39,6 +43,32 @@ test("scopes narrow products, admin requires independent authorization, suspensi
   assert.deepEqual(list({ core: { scopes: { product_scopes: [] } } }), [])
 })
 
+test("blasto.dev hosts fall back to sibling origins when explicit URLs are unset", () => {
+  const owner = { ...user, core_role: "owner" }
+  const entitled = { ...state, entitlements: { products: ["*"] } }
+  const prod = switcher(entitled, owner, {}, "core.blasto.dev").switcher.entitled_apps
+  assert.deepEqual(prod.map(app => [app.id, app.web_url]), [
+    ["command-center", "https://command.blasto.dev"],
+    ["core", "https://core.blasto.dev"],
+    ["vibe", "https://vibe.blasto.dev"],
+    ["pulse", "https://pulse.blasto.dev"],
+    ["bots", "https://bots.blasto.dev"],
+    ["admin", "https://admin.blasto.dev"],
+  ])
+  const dev = switcher(entitled, owner, {}, "core.dev.blasto.dev").switcher.entitled_apps
+  assert.deepEqual(dev.map(app => app.web_url), [
+    "https://command.dev.blasto.dev", "https://core.dev.blasto.dev", "https://vibe.dev.blasto.dev",
+    "https://pulse.dev.blasto.dev", "https://bots.dev.blasto.dev", "https://admin.dev.blasto.dev",
+  ])
+  assert.equal(switcher(entitled, owner, { CORE_PUBLIC_URL: "https://core.tenant.test" }, "core.blasto.dev")
+    .switcher.entitled_apps.find(app => app.id === "core").web_url, "https://core.tenant.test")
+  assert.equal(switcher({ ...entitled, entitlements: { products: ["*"], instance_urls: { vibe: "https://vibe.tenant.test" } } },
+    owner, {}, "core.blasto.dev").switcher.entitled_apps.find(app => app.id === "vibe").web_url, "https://vibe.tenant.test")
+  assert.deepEqual(switcher(entitled, owner, {}, "core.customer.test").switcher.entitled_apps, [])
+  assert.equal(siblingOrigin("core.blasto.dev", "command-center"), "https://command.blasto.dev")
+  assert.equal(siblingOrigin("localhost", "core"), null)
+})
+
 test("only validated origins, local HTTP is opt-in", () => {
   for (const value of ["http://localhost:8765", "http://127.0.0.1"]) {
     assert.equal(origin(value, false), null)
@@ -49,6 +79,14 @@ test("only validated origins, local HTTP is opt-in", () => {
     "https://placeholder.test", "https://-a", "https://bad\\host", "javascript:alert(1)", null])
     assert.equal(origin(value, true), null, value)
   assert.equal(origin("https://CORE.test:443/", false), "https://core.test")
+})
+
+test("menu decisions keep Core current and offer jump only for two or more apps", () => {
+  assert.deepEqual(switcherMenu([]), { jump: false, rows: [{ id: "core", current: true }] })
+  assert.deepEqual(switcherMenu(["core"]), { jump: false, rows: [{ id: "core", current: true }] })
+  assert.deepEqual(switcherMenu(["vibe", "core"]), {
+    jump: true, rows: [{ id: "vibe", current: false }, { id: "core", current: true }],
+  })
 })
 
 test("Worker icon bundle matches every original SVG byte", () => {

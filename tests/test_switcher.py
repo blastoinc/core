@@ -5,7 +5,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from blasto_node.switcher import origin, switcher
+from blasto_node.switcher import origin, sibling_origin, switcher
 from blasto_node.ui import server
 from test_licensing import PUBLIC, signed
 from test_runner import RepoTestCase, agent
@@ -68,6 +68,22 @@ class SwitcherTests(unittest.TestCase):
         self.assertEqual(self.ids(), [])
         self.state.update(status="grace", valid=False)
         self.assertEqual(self.ids(), [])
+
+    def test_sibling_fallback(self):
+        self.user["core_role"] = "owner"
+        self.state["entitlements"]["products"] = ["*"]
+        apps = switcher(self.state, self.user, {}, "core.blasto.dev")["switcher"]["entitled_apps"]
+        self.assertEqual([item["web_url"] for item in apps],
+                         ["https://command.blasto.dev", "https://core.blasto.dev", "https://vibe.blasto.dev",
+                          "https://pulse.blasto.dev", "https://bots.blasto.dev", "https://admin.blasto.dev"])
+        apps = switcher(self.state, self.user, {}, "core.dev.blasto.dev")["switcher"]["entitled_apps"]
+        self.assertEqual(apps[0]["web_url"], "https://command.dev.blasto.dev")
+        self.assertEqual(switcher(self.state, self.user, {"CORE_PUBLIC_URL": "https://core.tenant.test"},
+                                  "core.blasto.dev")["switcher"]["entitled_apps"][1]["web_url"],
+                         "https://core.tenant.test")
+        self.assertEqual(switcher(self.state, self.user, {}, "core.customer.test")["switcher"]["entitled_apps"], [])
+        self.assertEqual(sibling_origin("core.blasto.dev", "command-center"), "https://command.blasto.dev")
+        self.assertIsNone(sibling_origin("localhost", "core"))
 
     def test_origins(self):
         for host in ("localhost", "127.0.0.1"):
