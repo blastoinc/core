@@ -1,6 +1,6 @@
 // Core as the OpenID Connect provider of its own stack, kept the same as blasto_node/idp.py.
 import {
-    parsed, text, yes, given, isNull, isText, isFlag, isList, isWhole, within, units, choice, item, alnum, numeric, isAlnum,
+    parsed, amount, text, yes, given, isNull, isText, isFlag, isList, isWhole, within, units, choice, item, alnum, numeric, isAlnum,
     trimmed, hasControl, listHas, madeOf, safeId, methodOf, pathOf
 } from "./facts.blasto";
 import { appId } from "./rbac.blasto";
@@ -129,6 +129,9 @@ export function authorizeRequest(value: string): string {
 }
 
 /// A PKCE verifier of 43 to 128 unreserved characters.
+/// The host keeps the verifier and reports its UTF-16 length and whether every character is unreserved.
 export function codeVerifier(value: string): boolean {
-    return value.chars() >= 43 && value.chars() <= 128 && alnum(value, "_.~-");
+    const m = parsed(value);
+    const length = i64(amount(m, "/length", 0.0));
+    return length >= 43 && length <= 128 && yes(m, "/charset");
 }

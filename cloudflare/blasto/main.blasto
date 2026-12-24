@@ -209,12 +209,12 @@ test(authorizeRequest("{\"\":\"o3\",\"/response_type\":\"s4:code\",\"/code_chall
 test(authorizeRequest("{\"\":\"o4\",\"/response_type\":\"s4:code\",\"/code_challenge_method\":\"s4:S256\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/prompt\":\"s10:none login\"}") === "invalid_request");
 test(authorizeRequest("{\"\":\"o4\",\"/response_type\":\"s4:code\",\"/code_challenge_method\":\"s4:S256\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/surface\":\"s5:watch\"}") === "invalid_request");
 test(authorizeRequest("{\"\":\"o4\",\"/response_type\":\"s4:code\",\"/code_challenge_method\":\"s4:S256\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/scope\":\"s5:email\"}") === "invalid_scope");
-test(codeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === true);
-test(codeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === false);
-test(codeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === true);
-test(codeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === false);
-test(codeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.") === true);
-test(codeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+") === false);
+test(codeVerifier("{\"/length\":\"i43\",\"/charset\":\"t\"}") === true);
+test(codeVerifier("{\"/length\":\"i42\",\"/charset\":\"t\"}") === false);
+test(codeVerifier("{\"/length\":\"i128\",\"/charset\":\"t\"}") === true);
+test(codeVerifier("{\"/length\":\"i129\",\"/charset\":\"t\"}") === false);
+test(codeVerifier("{\"/length\":\"i43\",\"/charset\":\"t\"}") === true);
+test(codeVerifier("{\"/length\":\"i43\",\"/charset\":\"f\"}") === false);
 test(bundleTime("2024-02-29T00:00:00Z") === true);
 test(bundleTime("2026-12-31T23:59:59.999Z") === true);
 test(bundleTime("2026-02-29T00:00:00Z") === false);

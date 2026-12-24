@@ -1,5 +1,5 @@
 // Core secrets and the 1Password connector. Secret values never reach this module.
-import { parsed, text, yes, units, item, filled, choice, onlyTexts, alnum } from "./facts.blasto";
+import { parsed, text, yes, units, item, filled, choice, onlyTexts, alnum, factKind } from "./facts.blasto";
 
 export function secretItem(value: string): boolean {
     const m = parsed(value);
@@ -25,7 +25,8 @@ export function onePasswordRoute(request: string): boolean {
 export function onePasswordRead(value: string): boolean {
     const m = parsed(value);
     for (const key of ["/vault", "/item"]) {
-        if (text(m, key) !== "" && !alnum(text(m, key), "_-")) { return false; }
+        // An identifier too long to inspect arrives as its length only, so it is refused.
+        if (factKind(m, key) === "l" || (text(m, key) !== "" && !alnum(text(m, key), "_-"))) { return false; }
     }
     const mode = text(m, "/mode");
     return mode === "mock" || mode === "connect" || mode === "op" || (mode === "service_account" && yes(m, "/service_token"));

@@ -397,6 +397,12 @@ ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_ou
   return answer({ code })
 }
 
+// The PKCE verifier stays here. The policy gets only its length and whether it uses allowed characters.
+function verifierShape(value: unknown) {
+  const verifier = String(value ?? "")
+  return { length: verifier.length, charset: /^[A-Za-z0-9_.~-]+$/.test(verifier) }
+}
+
 async function token(c: Context, request: Request, data: Data) {
   const { fleet } = c, calling = await callingClient(c, request, data), client = calling?.client
   if (!calling || !client || (!client.public && !calling.proven)) return fail("invalid_client", 401)
@@ -408,7 +414,7 @@ async function token(c: Context, request: Request, data: Data) {
     delete codes[key]
     fleet.put("idp_codes", codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
-        !holds("codeVerifier", String(data.code_verifier ?? "")) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
+        !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
     const issued = await issue(c, client, grant as Grant & Data)
     return issued ? json(issued) : fail("invalid_grant")
   }
@@ -539,7 +545,9 @@ export async function route(c: Context, request: Request): Promise<Response> {
     if (endpoint === "token") return await token(c, request, data)
     if (endpoint === "introspect") return await introspect(c, request, data)
     return await (endpoint === "revoke" ? revoke(c, data) : logout(c, request, data))
-  } catch {
+  } catch (error) {
+    // A policy runtime failure is a service failure, not an invalid request.
+    if (isBlastoRuntimeError(error)) throw error
     return fail("invalid_request")
   }
 }
