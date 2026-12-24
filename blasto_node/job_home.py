@@ -1,0 +1,193 @@
+"""Per-job HOME directories for isolated CLI runs."""
+
+import json
+import os
+import re
+import shutil
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+_SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,80}")
+_CLAUDE_ACCOUNT_KEYS = ("oauthAccount", "userID")
+
+
+def _resolved(path):
+    try:
+        return Path(path).expanduser().resolve()
+    except OSError:
+        return Path(path).expanduser()
+
+
+def _temporary_roots():
+    roots = {_resolved("/tmp"), _resolved(tempfile.gettempdir())}
+    if tmpdir := os.environ.get("TMPDIR"):
+        roots.add(_resolved(tmpdir))
+    return roots
+
+
+def is_temporary_path(path):
+    """True when path is the system temporary directory or lives inside it."""
+    resolved = _resolved(path)
+    for root in _temporary_roots():
+        if resolved == root or root in resolved.parents:
+            return True
+    return False
+
+
+def _account_home():
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError):
+        return Path.home()
+
+
+def job_homes_root():
+    """Writable directory for isolated job homes, never under the system temp dir."""
+    candidates = []
+    if home := os.environ.get("HOME"):
+        candidates.append(Path(home) / ".blasto-node" / "job-homes")
+    candidates.append(_account_home() / ".blasto-node" / "job-homes")
+    if state := os.environ.get("XDG_STATE_HOME"):
+        candidates.append(Path(state) / "blasto-node" / "job-homes")
+    candidates.append(Path("/var/tmp") / "blasto-node-job-homes")
+    for candidate in candidates:
+        if is_temporary_path(candidate):
+            continue
+        try:
+            candidate.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(candidate, 0o700)
+        except OSError:
+            continue
+        if candidate.is_dir() and os.access(candidate, os.W_OK) and not is_temporary_path(candidate):
+            return candidate
+    raise OSError("no writable isolated job home directory outside the system temporary directory")
+
+
+def _host_home():
+    if home := os.environ.get("HOME"):
+        return Path(home)
+    return None
+
+
+def _regular_file(path):
+    try:
+        return path.is_file() and not path.is_symlink()
+    except OSError:
+        return False
+
+
+def _copy_secret(src, dest):
+    if not _regular_file(src):
+        return False
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(dest.parent, 0o700)
+    dest.write_bytes(src.read_bytes())
+    os.chmod(dest, 0o600)
+    return True
+
+
+def _write_secret(dest, data):
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(dest.parent, 0o700)
+    dest.write_bytes(data)
+    os.chmod(dest, 0o600)
+
+
+def _codex_auth_source(host_home):
+    if custom := os.environ.get("CODEX_HOME"):
+        candidate = Path(custom) / "auth.json"
+        if _regular_file(candidate):
+            return candidate
+    if host_home is None:
+        return None
+    candidate = host_home / ".codex" / "auth.json"
+    return candidate if _regular_file(candidate) else None
+
+
+def _claude_config_dir(host_home):
+    if custom := os.environ.get("CLAUDE_CONFIG_DIR"):
+        return Path(custom)
+    if host_home is None:
+        return None
+    return host_home / ".claude"
+
+
+def _claude_account_source(host_home):
+    sources = []
+    if host_home is not None:
+        sources.append(host_home / ".claude.json")
+    config_dir = _claude_config_dir(host_home)
+    if config_dir is not None:
+        sources.append(config_dir / ".claude.json")
+    for candidate in sources:
+        if _regular_file(candidate):
+            return candidate
+    return None
+
+
+def _minimal_claude_account(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    minimal = {key: data[key] for key in _CLAUDE_ACCOUNT_KEYS if key in data}
+    return minimal or None
+
+
+def install_cli_logins(home):
+    """Copy only host Codex and Claude login files into the isolated job home."""
+    home = Path(home)
+    host_home = _host_home()
+    if source := _codex_auth_source(host_home):
+        _copy_secret(source, home / ".codex" / "auth.json")
+    config_dir = _claude_config_dir(host_home)
+    if config_dir is not None:
+        _copy_secret(config_dir / ".credentials.json", home / ".claude" / ".credentials.json")
+    if source := _claude_account_source(host_home):
+        if minimal := _minimal_claude_account(source):
+            payload = (json.dumps(minimal, separators=(",", ":")) + "\n").encode()
+            _write_secret(home / ".claude.json", payload)
+            _write_secret(home / ".claude" / ".claude.json", payload)
+
+
+def isolated_cli_env(home):
+    home = str(home)
+    return {
+        "HOME": home,
+        "XDG_CONFIG_HOME": home + "/.config",
+        "XDG_DATA_HOME": home + "/.local/share",
+        "XDG_CACHE_HOME": home + "/.cache",
+        "CODEX_HOME": home + "/.codex",
+        "CLAUDE_CONFIG_DIR": home + "/.claude",
+    }
+
+
+def _job_dir_name(job_id):
+    token = uuid4().hex
+    if isinstance(job_id, str) and _SAFE_ID.fullmatch(job_id):
+        return f"{job_id}-{token}"
+    return token
+
+
+@contextmanager
+def isolated_job_home(job_id=None):
+    """Create a 0700 per-job HOME, install CLI logins, and delete it afterwards."""
+    root = job_homes_root()
+    home = root / _job_dir_name(job_id)
+    home.mkdir(mode=0o700)
+    os.chmod(home, 0o700)
+    try:
+        for name in (".config", ".local", ".local/share", ".cache", ".codex", ".claude"):
+            path = home / name
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(path, 0o700)
+        install_cli_logins(home)
+        yield home
+    finally:
+        shutil.rmtree(home, ignore_errors=True)

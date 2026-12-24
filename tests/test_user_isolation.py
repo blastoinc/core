@@ -335,6 +335,7 @@ class ServiceIsolation(IsolationCases, unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         home, *dirs = map(Path, json.loads(result.stdout))
         self.assertNotEqual(home, self.root)
+        self.assertFalse(home.is_relative_to(Path(tempfile.gettempdir()).resolve()))
         self.assertTrue(all(d.is_relative_to(home) for d in dirs))
         self.assertFalse(home.exists())
 

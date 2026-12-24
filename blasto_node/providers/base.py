@@ -5,7 +5,6 @@ import re
 import shutil
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -17,6 +16,7 @@ from ..connections import make_redactor
 from ..context_limit import OPTIONS
 from ..environment import CREDENTIAL_NAMES
 from ..events import current_sink, parse_line
+from ..job_home import isolated_cli_env, isolated_job_home
 from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
 
@@ -155,9 +155,8 @@ class CodingProvider(ABC):
     ) -> ProviderResult:
         env = self.build_env()
         if self.secrets and self.secrets.isolated:
-            with tempfile.TemporaryDirectory() as home:
-                env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config",
-                           XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+            with isolated_job_home(self.secrets.lease_id) as home:
+                env.update(isolated_cli_env(home))
                 return self._run(prompt, cwd, timeout, cancel, event_sink, env)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)
 

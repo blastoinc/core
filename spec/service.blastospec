@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 34,
+  "revision": 35,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -191,6 +191,11 @@
     {
       "id": "multi-repo-worker",
       "rule": "A worker that registers without a repo is not bound to one checkout and may claim jobs for any repo. A worker with another repo may not. Unless its workspace is a checkout of the job's repo, the worker runs the job from a clone of the GitHub repository in its state directory. It fetches with the job's own GitHub credential before each run, and blocks the job if that fails. Only the owner's jobs without a bot or intake may fall back to the machine's GitHub token. Tenants never share a clone. Each bot or intake job gets its own clone, which no other job can use and which the worker deletes when the job ends. Other jobs of the same user may reuse one. Tokens never appear in arguments, URLs, git configuration, errors or logs. An idle worker removes reusable clones unused for 24 hours. Chat and voice jobs without a repo never open a pull request.",
+      "severity": "must"
+    },
+    {
+      "id": "isolated-cli-home",
+      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. When the worker host has Codex or Claude subscription logins, the worker copies only ~/.codex/auth.json, ~/.claude/.credentials.json and the minimal Claude account entry into the job home with mode 0600. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. Each job gets its own home, and the worker deletes that home when the job ends.",
       "severity": "must"
     },
     {
