@@ -350,6 +350,31 @@ class FleetTests(RepoTestCase):
         self.rejected(404, "nodes/missing/pause", {})
         self.rejected(404, "nodes/missing/resume", {})
 
+    def test_delete_machine_after_revoke(self):
+        token = self.node("gone")
+        self.node("keep")
+        self.rejected(409, "nodes/gone", method="DELETE")
+        self.rejected(409, "nodes/gone/delete", {})
+        self.assertIn("gone", {n["node_id"] for n in self.api("nodes")["nodes"]})
+        self.api("nodes/gone/revoke", {})
+        self.api("nodes/gone", method="DELETE")
+        listed = {n["node_id"] for n in self.api("nodes")["nodes"]}
+        self.assertNotIn("gone", listed)
+        self.assertIn("keep", listed)
+        state_nodes = {n["node_id"] for n in self.api("state")["nodes"]}
+        self.assertNotIn("gone", state_nodes)
+        self.assertIn("keep", state_nodes)
+        self.rejected(404, "nodes/gone", method="DELETE")
+        self.rejected(404, "nodes/missing/delete", {})
+        other = self.node("alias")
+        self.api("nodes/alias/revoke", {})
+        self.api("nodes/alias/delete", {})
+        self.assertNotIn("alias", {n["node_id"] for n in self.api("nodes")["nodes"]})
+        with self.assertRaises(HTTPError) as caught:
+            self.api("nodes/keep", method="DELETE", token="")
+        self.assertEqual(401, caught.exception.code)
+        self.rejected(401, "nodes/keep/delete", {}, token)
+
     def test_no_insecure_worker_transport(self):
         args = build_parser().parse_args(
             ["worker", "--control-plane", "http://example.org", "--token", "test"]

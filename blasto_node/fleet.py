@@ -1609,6 +1609,29 @@ class Fleet:
             return 404, {}, ""
         if match and method == "GET" and not match[2]:
             return LocalJob(match[1], entries)
+        drop = ((method == "DELETE" and re.fullmatch(r"/api/nodes/([\w.-]+)", path))
+                or (method == "POST" and re.fullmatch(r"/api/nodes/([\w.-]+)/delete", path)))
+        if drop:
+            name = drop[1]
+            if name not in nodes:
+                return 404, {}, ""
+            if not nodes[name].get("revoked"):
+                return 409, {"error": t("revoke_machine_first", lang or "en")}, ""
+            del nodes[name]
+            updates = s.get("worker_updates", {})
+            updates.get("workers", {}).pop(name, None)
+            updates.get("overrides", {}).pop(name, None)
+            for rid, reservation in list(s.get("reservations", {}).items()):
+                if name in (reservation["worker"], reservation["server"]):
+                    del s["reservations"][rid]
+            for tid in list(tokens):
+                if tokens[tid].get("node_id") == name:
+                    del tokens[tid]
+            s.get("file_secrets", {}).pop(name, None)
+            for j in running:
+                if j["node_id"] == name:
+                    release(j)
+            return {"ok": True}
         if method != "POST":
             return None
         if path == "/api/nodes/model-server":

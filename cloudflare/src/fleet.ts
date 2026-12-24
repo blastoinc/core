@@ -1567,6 +1567,23 @@ export class Fleet {
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })
     }
+    const drop = (method === "DELETE" && path.match(/^\/api\/nodes\/([\w.-]+)$/))
+      || (method === "POST" && path.match(/^\/api\/nodes\/([\w.-]+)\/delete$/))
+    if (drop) {
+      const id = drop[1]
+      if (!safe(id) || !nodes[id]) return failure(404)
+      if (!nodes[id].revoked) return failure(409, t("revoke_machine_first", lang))
+      delete nodes[id]
+      this.live.delete(id)
+      delete s.worker_updates?.workers[id]
+      delete s.worker_updates?.overrides[id]
+      for (const [k, r] of Object.entries<Data>(s.reservations ?? {}))
+        if (r.worker === id || r.server === id) delete s.reservations[k]
+      for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
+      if (s.file_secrets) delete s.file_secrets[id]
+      for (const j of running) if (j.node_id === id) release(j)
+      return json({ ok: true })
+    }
     if (method !== "POST") return null
     if (path === "/api/control") {
       if (d.action === "resume" && new Trust(s, current, now).paused({})) throw new Reject("paused")

@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 31,
+  "revision": 32,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1763,6 +1763,18 @@
           "path": "/api/nodes/{id}/revoke",
           "auth": "bearer_or_session",
           "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/nodes/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Permanently removes a revoked node and leftover token, reservation, file-server and update state. Returns 409 if the node is not revoked, and 404 if it does not exist."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/delete",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Alias of DELETE /api/nodes/{id}."
         },
         {
           "method": "POST",
