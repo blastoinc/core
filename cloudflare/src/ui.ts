@@ -102,6 +102,8 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
 <div class="row"><label>[[provider]] <select id="modelProvider"></select></label>
 <label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
+<label>[[speed_mode]] <select id="providerSpeed"><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
+<span id="providerStatus" class="badge"></span>
 <button id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
 <details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">[[save_settings]]</button> <small id="saved"></small></p></article>
@@ -313,6 +315,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <form id="scheduleForm" hidden>
 <div class="row"><label>[[name]] <input id="scheduleName" required></label><label>[[project]] <select id="scheduleProject"></select></label></div>
 <label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
+<label>[[speed_mode]] <select id="scheduleSpeed"><option value="">[[default]]</option><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
 <div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
 <option value="interval">[[schedule_interval]]</option><option value="daily">[[schedule_daily]]</option>
 <option value="event">[[schedule_event]]</option></select></label>
@@ -571,6 +574,7 @@ function scheduleEditor(record){
   $('scheduleProject').value=target
   $('scheduleProject').disabled=!!record
   $('schedulePrompt').value=record?.task.prompt||''
+  $('scheduleSpeed').value=record?.task.speed_mode||''
   $('scheduleKind').value=trigger?.kind||'interval'
   $('scheduleSeconds').value=trigger?.every_seconds||3600
   $('scheduleTime').value=trigger?.time||''
@@ -591,6 +595,8 @@ $('scheduleForm').onsubmit=async event=>{
     kind==='event'?{kind,event_type:$('scheduleType').value,filter:record?.trigger.filter}:
     {kind,every_seconds:Number($('scheduleSeconds').value)}
   const task={...record?.task,prompt:$('schedulePrompt').value}
+  if($('scheduleSpeed').value)task.speed_mode=$('scheduleSpeed').value
+  else delete task.speed_mode
   const body={name:$('scheduleName').value,task,project:$('scheduleProject').value}
   if(!record||JSON.stringify(trigger)!==JSON.stringify(record.trigger))body.trigger=trigger
   $('scheduleSave').disabled=true
@@ -658,12 +664,18 @@ $('logout').onclick=async()=>{
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
 }
-let serverModels=[], aiConnected=false
+let serverModels=[], configuredModels=[], aiConnected=false
+const modelStatus=online=>t(online?'provider_online':'provider_offline')
 function modelOptions(options,name,p={}){
   const preset=presets.find(item=>item.id===name)||presets.find(item=>item.id===p.type)
   const extra=(p.type||name)==='model_server'?serverModels:p.type==='claude'?['opus','sonnet','haiku']:[]
-  const models=[p.model,...extra,...Object.values(p.options?.tier_models||{}),...Object.values(preset?.models||{})]
-  options.replaceChildren(...[...new Set(models.filter(Boolean))].map(m=>new Option(m,m)))
+  const listed=configuredModels.find(item=>item.provider===name)?.models||[]
+  const models=[p.model,...extra,...Object.values(p.options?.tier_models||{}),...listed.map(m=>m.model),
+    ...Object.values(preset?.models||{}),...(preset?.extra_models||[])]
+  options.replaceChildren(...[...new Set(models.filter(Boolean))].map(m=>{
+    const item=listed.find(entry=>entry.model===m)
+    return new Option(item?m+' · '+modelStatus(item.online):m,m)
+  }))
 }
 let release, updating=false
 async function checkUpdate(refresh){
@@ -844,18 +856,18 @@ $('workersAi').onsubmit=async e=>{
 }
 $('aiDisconnect').onclick=async()=>{await api('workers-ai/disconnect',{});await aiStatus()}
 const presets=[
-{"id":"claude","label":"Claude Code CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"haiku","medium":"sonnet","high":"opus"},"env":null,"local":false,"config":{"options":{"stream_json":true}}},
-{"id":"codex","label":"Codex CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.2-sol"},"env":null,"local":false,"config":{"options":{"stream_json":true}}},
-{"id":"gemini_cli","label":"Gemini CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"flash-lite","medium":"flash","high":"pro"},"env":null,"local":false,"config":{}},
+{"id":"claude","label":"Claude Code CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"haiku","medium":"sonnet","high":"opus"},"extra_models":["claude-haiku-5-5","claude-sonnet-5-6","claude-opus-5-5","claude-opus-5-6"],"env":null,"local":false,"config":{"options":{"stream_json":true}}},
+{"id":"codex","label":"Codex CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.2-sol"},"extra_models":["gpt-6.3-astra"],"env":null,"local":false,"config":{"options":{"stream_json":true}}},
+{"id":"gemini_cli","label":"Gemini CLI","category":"subscription_cli","auth":"subscription_cli","cost":"included","models":{"low":"flash-lite","medium":"flash","high":"pro"},"extra_models":["gemini-3.5-flash-lite","gemini-4-neon","gemini-4-carbon","gemini-4-fable"],"env":null,"local":false,"config":{}},
 {"id":"aider","label":"Aider","category":"subscription_cli","auth":"api_key","cost":"paid","models":{"low":"haiku","medium":"sonnet","high":"opus"},"env":"ANTHROPIC_API_KEY","local":true,"config":{"type":"command","model":"sonnet","cost":"paid","command":["aider","--model","{model}","--yes","--message","{prompt}"],"options":{"tier_models":{"low":"haiku","medium":"sonnet","high":"opus"}}}},
 {"id":"opencode","label":"OpenCode","category":"subscription_cli","auth":"subscription_cli","cost":"paid","models":{"low":"anthropic/claude-haiku-5-5","medium":"anthropic/claude-sonnet-5-6","high":"anthropic/claude-opus-5-6"},"env":null,"local":true,"config":{"type":"command","model":"anthropic/claude-sonnet-5-6","cost":"paid","command":["opencode","run","--model","{model}","{prompt}"],"options":{"tier_models":{"low":"anthropic/claude-haiku-5-5","medium":"anthropic/claude-sonnet-5-6","high":"anthropic/claude-opus-5-6"}}}},
-{"id":"anthropic","label":"Anthropic API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"},"env":"ANTHROPIC_API_KEY","local":false,"config":{"type":"openai_compatible","model":"claude-sonnet-5-6","cost":"paid","options":{"base_url":"https://api.anthropic.com/v1","api_key_env":"ANTHROPIC_API_KEY","tier_models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"}}}},
+{"id":"anthropic","label":"Anthropic API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"},"extra_models":["claude-opus-5-5"],"env":"ANTHROPIC_API_KEY","local":false,"config":{"type":"openai_compatible","model":"claude-sonnet-5-6","cost":"paid","options":{"base_url":"https://api.anthropic.com/v1","api_key_env":"ANTHROPIC_API_KEY","tier_models":{"low":"claude-haiku-5-5","medium":"claude-sonnet-5-6","high":"claude-opus-5-6"}}}},
 {"id":"openai","label":"OpenAI API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"},"env":"OPENAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gpt-6.2-sol","cost":"paid","options":{"base_url":"https://api.openai.com/v1","api_key_env":"OPENAI_API_KEY","tier_models":{"low":"gpt-6-luna","medium":"gpt-6.2-sol","high":"gpt-6.3-astra"}}}},
-{"id":"xai","label":"xAI Grok API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"},"env":"XAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"grok-4.3","cost":"paid","options":{"base_url":"https://api.x.ai/v1","api_key_env":"XAI_API_KEY","tier_models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"}}}},
-{"id":"gemini_api","label":"Google Gemini API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"},"env":"GEMINI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gemini-4-neon","cost":"paid","options":{"base_url":"https://generativelanguage.googleapis.com/v1beta/openai","api_key_env":"GEMINI_API_KEY","tier_models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"}}}},
+{"id":"xai","label":"xAI Grok API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"},"extra_models":["grok-4.20-0309-reasoning"],"env":"XAI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"grok-4.3","cost":"paid","options":{"base_url":"https://api.x.ai/v1","api_key_env":"XAI_API_KEY","tier_models":{"low":"grok-4.20-0309-non-reasoning","medium":"grok-4.3","high":"grok-4.7"}}}},
+{"id":"gemini_api","label":"Google Gemini API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"},"extra_models":["gemini-4-fable"],"env":"GEMINI_API_KEY","local":false,"config":{"type":"openai_compatible","model":"gemini-4-neon","cost":"paid","options":{"base_url":"https://generativelanguage.googleapis.com/v1beta/openai","api_key_env":"GEMINI_API_KEY","tier_models":{"low":"gemini-3.5-flash-lite","medium":"gemini-4-neon","high":"gemini-4-carbon"}}}},
 {"id":"workers_ai","label":"Cloudflare Workers AI","category":"cloud_api","auth":"cloudflare_ai","cost":"paid","models":{"low":"@cf/zai-org/glm-4.7-flash","medium":"@cf/openai/gpt-oss-120b","high":"@cf/zai-org/glm-5.3"},"env":"CLOUDFLARE_API_TOKEN","local":false,"config":{"type":"openai_compatible","model":"@cf/openai/gpt-oss-120b","cost":"paid","options":{"base_url":"https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1","api_key_env":"CLOUDFLARE_API_TOKEN","tier_models":{"low":"@cf/zai-org/glm-4.7-flash","medium":"@cf/openai/gpt-oss-120b","high":"@cf/zai-org/glm-5.3"}}}},
 {"id":"openrouter_free","label":"OpenRouter Free","category":"cloud_api","auth":"api_key","cost":"free","models":{"low":"google/gemma-4-31b-it:free","medium":"google/gemma-4-31b-it:free","high":"nvidia/nemotron-3-ultra-550b-a55b:free"},"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"google/gemma-4-31b-it:free","cost":"free","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"google/gemma-4-31b-it:free","medium":"google/gemma-4-31b-it:free","high":"nvidia/nemotron-3-ultra-550b-a55b:free"}}}},
-{"id":"openrouter_paid","label":"OpenRouter Paid","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"},"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"anthropic/claude-sonnet-5.6","cost":"paid","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"}}}},
+{"id":"openrouter_paid","label":"OpenRouter Paid","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"},"extra_models":["openai/gpt-6-luna","openai/gpt-6.2-sol","openai/gpt-6.3-astra","anthropic/claude-haiku-5.5","anthropic/claude-opus-5.5","x-ai/grok-4.20-0309-non-reasoning","x-ai/grok-4.20-0309-reasoning","x-ai/grok-4.3","x-ai/grok-4.7","google/gemini-3.5-flash-lite","google/gemini-4-neon","google/gemini-4-carbon","google/gemini-4-fable"],"env":"OPENROUTER_API_KEY","local":false,"config":{"type":"openrouter","model":"anthropic/claude-sonnet-5.6","cost":"paid","options":{"api_key_env":"OPENROUTER_API_KEY","tier_models":{"low":"deepseek/deepseek-v4.1-flash","medium":"anthropic/claude-sonnet-5.6","high":"anthropic/claude-opus-5.6"}}}},
 {"id":"deepseek","label":"DeepSeek API","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"deepseek-flash","medium":"deepseek-flash","high":"deepseek-v4-pro"},"env":"DEEPSEEK_API_KEY","local":false,"config":{"type":"openai_compatible","model":"deepseek-flash","cost":"paid","options":{"base_url":"https://api.deepseek.com","api_key_env":"DEEPSEEK_API_KEY","tier_models":{"low":"deepseek-flash","medium":"deepseek-flash","high":"deepseek-v4-pro"}}}},
 {"id":"groq","label":"Groq","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"openai/gpt-oss-20b","medium":"openai/gpt-oss-120b","high":"openai/gpt-oss-120b"},"env":"GROQ_API_KEY","local":false,"config":{"type":"openai_compatible","model":"openai/gpt-oss-120b","cost":"paid","options":{"base_url":"https://api.groq.com/openai/v1","api_key_env":"GROQ_API_KEY","tier_models":{"low":"openai/gpt-oss-20b","medium":"openai/gpt-oss-120b","high":"openai/gpt-oss-120b"}}}},
 {"id":"fireworks","label":"Fireworks AI","category":"cloud_api","auth":"api_key","cost":"paid","models":{"low":"accounts/fireworks/models/glm-5p3-flash","medium":"accounts/fireworks/models/glm-5p3","high":"accounts/fireworks/models/kimi-k3p1-pro"},"env":"FIREWORKS_API_KEY","local":false,"config":{"type":"openai_compatible","model":"accounts/fireworks/models/glm-5p3","cost":"paid","options":{"base_url":"https://api.fireworks.ai/inference/v1","api_key_env":"FIREWORKS_API_KEY","tier_models":{"low":"accounts/fireworks/models/glm-5p3-flash","medium":"accounts/fireworks/models/glm-5p3","high":"accounts/fireworks/models/kimi-k3p1-pro"}}}},
@@ -874,7 +886,7 @@ function showPresets(){
   const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
   $('presets').replaceChildren()
   for(const p of presets){
-    const models=[...new Set(Object.values(p.models))].join(' → ')
+    const models=[...new Set([...Object.values(p.models),...(p.extra_models||[])])].join(' · ')
     const details=[presetGroups[p.category],t(p.cost),p.env,models].filter(Boolean).join(' · ')
     if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
     const row=add($('presets'),'div','');row.className='row preset'
@@ -901,7 +913,16 @@ function modelSettings(name){
 $('modelProvider').onchange=()=>{
   const name=$('modelProvider').value, p=cfg.providers[name]
   $('providerModel').value=p?.model||''
+  $('providerSpeed').value=p?.options?.speed_mode||'standard'
+  const entry=configuredModels.find(item=>item.provider===name)
+  $('providerStatus').textContent=entry?modelStatus(entry.online):''
+  $('providerStatus').hidden=!entry
   modelOptions($('providerModels'),name,p)
+}
+$('providerSpeed').onchange=()=>{
+  const p=cfg.providers[$('modelProvider').value]
+  p.options={...p.options,speed_mode:$('providerSpeed').value}
+  $('json').value=JSON.stringify(cfg,null,2)
 }
 $('providerModel').oninput=()=>{
   const p=cfg.providers[$('modelProvider').value], value=$('providerModel').value.trim()
@@ -1873,6 +1894,7 @@ async function settings(){
   projectList=projects
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
   const doc=await api('config');cfg=doc.config
+  configuredModels=doc.model_catalog?.providers||[]
   serverModels=(await api('nodes')).nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
   modelSettings()
   aiConnected=doc.workers_ai_connected

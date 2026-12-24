@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .models import ProviderConfig, QueueConfig, Task
-from .presets import TIERS, default_models, family, speed
+from .presets import SPEED_MODES, TIERS, additional_models, default_models, family, speed, speed_mode
 from .voice import model_for
 
 _HIGH = re.compile(
@@ -123,21 +123,32 @@ def offered(spec: ProviderConfig) -> dict[str, list[str]]:
     for tier in TIERS:
         if tier in tiers:
             models.setdefault(tiers[tier], []).append(tier)
+    for model in additional_models(spec):
+        models.setdefault(model, [])
     return models
 
 
 def infer_provider(config: QueueConfig, model: str) -> str | None:
     """Return the only provider that offers model and may run it, or None if none or several do."""
-    names = [n for n, spec in config.providers.items() if model in offered(spec) and config.affords(spec.with_model(model))]
+    names = [n for n, spec in config.providers.items()
+             if (pick := spec.canonical_model(model)) in offered(spec) and config.affords(spec.with_model(pick))]
     return names[0] if len(names) == 1 else None
 
 
-def model_catalog(config: QueueConfig, connected: set[str]) -> list[dict]:
+def model_catalog(config: QueueConfig, connected: set[str], served: set[str] | None = None) -> list[dict]:
     """Describe every configured provider and its models. Keep in sync with cloudflare/src/routing.ts."""
+    def metadata(spec, online):
+        return {
+            "online": online, "status": "online" if online else "offline",
+            "speed_mode": speed_mode(spec.options.get("speed_mode")), "speed_modes": list(SPEED_MODES),
+        }
+
     return [{
         "provider": name, "type": spec.type, "connected": name in connected, "default_model": spec.model or None,
+        **metadata(spec, name in connected),
         "models": [{
             "model": model, "tiers": tiers,
+            **metadata(spec, name in connected and (spec.type != "model_server" or served is None or model in served)),
             "family": family(model, spec.type, name, spec.options.get("base_url", "")),
             "speed": speed(model, spec.options, tier_models(spec)),
             "allowed": config.affords(spec.with_model(model)),
@@ -159,7 +170,8 @@ def tune(spec: ProviderConfig, difficulty: str) -> ProviderConfig:
 
 
 def select(spec: ProviderConfig, task: Task, difficulty: str, voice: dict | None = None) -> ProviderConfig:
-    """Return the settings task would run with on spec. A model the task picked is used as it is."""
+    """Apply task-specific settings before any automatic tier or voice selection."""
+    spec = spec.for_task(task)
     if task.model and task.provider == spec.name:
         return spec
     tuned = tune(spec, difficulty)
@@ -182,6 +194,7 @@ def describe(spec: ProviderConfig, task: Task | None = None) -> dict[str, str]:
         "model": spec.model or "default",
         "family": family(spec.model, spec.type, spec.name, spec.options.get("base_url", "")),
         "speed": speed(spec.model, spec.options, tier_models(spec)),
+        "speed_mode": speed_mode((task and task.speed_mode) or spec.options.get("speed_mode")),
     }
     return {**result, "work_type": classify_work(task)} if task else result
 

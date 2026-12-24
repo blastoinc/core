@@ -6,9 +6,19 @@ from urllib.parse import unquote
 
 from .contract import metadata
 from .human import now
+from .presets import canonical_pick
 
 VERSION = metadata()["api_version"]
 CAPABILITIES = metadata()["capabilities"]
+
+
+def migrated_pick(state, uid, item):
+    """Project picks use the reader's settings. Schedules always run as their owner."""
+    if not item.get("model"):
+        return item
+    config = state.get("config", {}) if uid == "owner" else state.get("user_configs", {}).get(uid, {})
+    model = canonical_pick(config.get("providers", {}), item.get("provider"), item["model"])
+    return item | {"model": model}
 
 
 def validate_user_id(value):
@@ -66,7 +76,7 @@ def route(state, method, path, data, current):
         if path == "/api/projects/shared":
             uid = current
             return dict(api_version=VERSION, projects=[
-                dict(projects[pid], role=shares[uid]["role"])
+                dict(migrated_pick(state, uid, projects[pid]), role=shares[uid]["role"])
                 for pid, shares in grants.items() if uid in shares and pid in projects
             ])
 

@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 _held = threading.local()
 
-from . import environment
+from . import ai_keys, environment
 from .human import now
 from .i18n import t
 from .models import _check_name
@@ -243,13 +243,16 @@ class SecretStore:
         self.app = document.get("github_app")
         self.workers_ai = document.get("workers_ai")
         self.user_workers_ai = document.get("user_workers_ai", {})
+        self.ai_defaults = document.get("ai_defaults", {})
+        self.user_ai_keys = document.get("user_ai_keys", {})
 
     def _owned(self, owner_user_id):
         return [i for i in self._items if i.get("owner_user_id", "owner") == owner_user_id]
 
     def _save(self):
         document = dict(connections=self._items, github_app=self.app, workers_ai=self.workers_ai,
-                        user_workers_ai=self.user_workers_ai)
+                        user_workers_ai=self.user_workers_ai, ai_defaults=self.ai_defaults,
+                        user_ai_keys=self.user_ai_keys)
         if self._key:
             document = _seal(document, self._key)
         root = self.path.parent
@@ -272,6 +275,21 @@ class SecretStore:
                 os.replace(tmp.name, self.path)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+
+    def set_ai_key(self, provider, key, uid=None):
+        """Only an explicit deployment default uses the global namespace."""
+        keys = self.ai_defaults if uid is None else self.user_ai_keys.setdefault(uid, {})
+        if key is None:
+            keys.pop(provider, None)
+        else:
+            keys[provider] = key
+        if uid is not None and not keys:
+            self.user_ai_keys.pop(uid)
+        self._save()
+
+    def clear_ai_keys(self, uid):
+        if self.user_ai_keys.pop(uid, None):
+            self._save()
 
     def set_workers_ai(self, credentials, owner_user_id="owner"):
         if owner_user_id == "owner":
@@ -364,15 +382,19 @@ class SecretStore:
 
     def values(self, owner_user_id="owner"):
         credentials = self.workers_ai if owner_user_id == "owner" else self.user_workers_ai.get(owner_user_id)
-        return self._values(self._owned(owner_user_id), [credentials])
+        return self._values(self._owned(owner_user_id), [credentials]) + list(
+            self.user_ai_keys.get(owner_user_id, {}).values())
 
     def redaction_values(self):
         """Worker reports can include output from concurrent leases for different users."""
-        return self._values(self._items, [self.workers_ai, *self.user_workers_ai.values()])
+        return self._values(self._items, [self.workers_ai, *self.user_workers_ai.values()]) + [
+            key for keys in self.user_ai_keys.values() for key in keys.values()]
 
     def _values(self, items, credentials):
         values = [v for item in items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
         values += [i["oauth"]["refresh_token"] for i in items if (i.get("oauth") or {}).get("refresh_token")]
+        values.extend(self.ai_defaults.values())
+        values.extend(os.environ[k].strip() for k in ai_keys.ENV if k in os.environ)
         values.extend(v for k, v in os.environ.items() if k in environment.CREDENTIAL_NAMES or k in (
             "BLASTO_CONNECTOR_KEY",
             "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET",
@@ -459,9 +481,11 @@ class SecretStore:
                 chosen[_group(item)] = item
         return list(chosen.values())
 
-    def resolve(self, project="default", ids=None, owner_user_id="owner"):
+    def resolve(self, project="default", ids=None, owner_user_id="owner", *, refresh=True):
+        """Status and API key lookups skip unrelated OAuth refreshes."""
         items = self._scoped(project, ids, owner_user_id=owner_user_id)
-        self.refresh(items, owner_user_id)
+        if refresh:
+            self.refresh(items, owner_user_id)
         return {k: v for item in items for k, v in item["env"].items()}
 
     def github(self, project, account_id=None, owner_user_id="owner"):

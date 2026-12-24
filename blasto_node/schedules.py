@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import Task
 from .rbac import has_permission
+from .tenants import migrated_pick
 from .trust import Reject, require
 
 BASE = "/api/v1/schedules"
@@ -140,9 +141,12 @@ def route(state, caller, current, method, path, params, data, now, submit):
         return all(params[k] == fields.get(k) for k in
                    ("project", "source_kind", "bot_id", "conversation_id", "vibe_project_id", "status") if k in params)
 
+    def migrated(record):
+        return dict(record, task=migrated_pick(state, record["owner_user_id"], record["task"]))
+
     ok = dict(ok=True, api_version="v1")
     if path == BASE and not write:
-        return dict(ok, schedules=[r for r in records.values() if visible(r) and matches(r)])
+        return dict(ok, schedules=[migrated(r) for r in records.values() if visible(r) and matches(r)])
     creating = path == BASE and method == "POST"
     key, _, action = path[len(BASE) + 1:].partition("/")
     record = records.get(key)
@@ -151,13 +155,14 @@ def route(state, caller, current, method, path, params, data, now, submit):
     if not write and action == "runs":
         return dict(ok, runs=state.get("schedule_runs", {}).get(key, []))
     if not write and not action:
-        return dict(ok, schedule=record)
+        return dict(ok, schedule=migrated(record))
     if method == "DELETE" and not action:
         del records[key]
         state.get("schedule_runs", {}).pop(key, None)
         return dict(ok, deleted=True, id=key)
     if method == "POST" and action == "run":
-        return dict(ok, schedule=record, run=fire(state, record, now, True, submit))
+        run = fire(state, record, now, True, submit)
+        return dict(ok, schedule=migrated(record), run=run)
     at = stamp(now)
     if creating or (method == "PATCH" and not action):
         try:
@@ -186,6 +191,7 @@ def route(state, caller, current, method, path, params, data, now, submit):
     else:
         raise Reject("not_found")
     record["updated_at"] = at
+    record = migrated(record)
     records[record["id"]] = record
     result = dict(ok, schedule=record)
     return (201, result, "") if creating else result

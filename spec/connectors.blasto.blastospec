@@ -11,7 +11,7 @@
     "Partition accounts, custom connectors, Apple device snapshots, OAuth states, PKCE verifiers, grants, refresh tokens and secrets by owner_user_id. Check ownership before consuming state or dispatching requests.",
     "Resolve defaults per user and provider. Never fall back to another user's keys, Workers AI account, 1Password configuration, Core vault or AI provider, model and voice settings.",
     "Keep preferences, workspaces and sessions private. Explicit project grants expose eligible jobs only. Resolve worker credentials from the live job owner.",
-    "Only platform OAuth app credentials and broker configuration at oauth.blasto.dev and public health and capability metadata are shared."
+    "Only platform OAuth app credentials and broker configuration at oauth.blasto.dev and public health and capability metadata are shared by connectors. Core may use designated organization AI API defaults for model inference as specified in ai-models.blastospec. Connector credentials stay private."
   ],
   "response_required": ["api_version", "capabilities"],
   "contracts": {

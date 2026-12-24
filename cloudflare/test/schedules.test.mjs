@@ -95,6 +95,19 @@ test("CRUD, filters, owner isolation, pause, edit and resume", async t => {
   await api(path, undefined, { status: 404 })
 })
 
+test("Scheduled tasks save the canonical model and carry the speed preference into the queue", async t => {
+  const api = server(t)
+  const task = { prompt: "Review changes", provider: "codex", model: "gpt-5.4", speed_mode: "speed" }
+  await api(base, { ...body, task: { ...task, speed_mode: "turbo" } }, { status: 400 })
+  const { schedule } = await api(base, { ...body, task }, { status: 201 })
+  assert.equal(schedule.task.model, "gpt-6.3-astra")
+  const path = base + "/" + schedule.id
+  assert.deepEqual((await api(path)).schedule.task, schedule.task)
+  const { run } = await api(path + "/run", {})
+  const job = await api("/api/jobs/" + run.job_id)
+  assert.deepEqual([job.owner_user_id, job.model, job.speed_mode], ["alice", "gpt-6.3-astra", "speed"])
+})
+
 test("alarm claims once, submits through the ordinary queue and rearms", async t => {
   const api = server(t)
   await api("/api/projects", { id: "demo", name: "Demo", repos: ["org/repo"] })

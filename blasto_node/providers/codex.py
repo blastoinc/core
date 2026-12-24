@@ -20,6 +20,9 @@ class CodexProvider(CodingProvider):
             cmd += ["--model", config.model]
         if effort := options.get("reasoning_effort"):
             cmd += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        if tier := options.get("service_tier"):
+        tier = options.get("service_tier")
+        if not tier and options.get("speed_mode") in ("fast", "speed"):
+            tier = "fast"
+        if tier:
             cmd += ["-c", f"service_tier={json.dumps(tier)}"]
         return [*cmd, *config.extra_args, "--", prompt]

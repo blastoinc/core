@@ -11,6 +11,17 @@ function registry() {
     tenantRoute(state, method, "/api/" + path, data ?? {}, user).json()
 }
 
+test("Shared model picks respect a reader's local deployment", async () => {
+  const project = { id: "default", provider: "chat", model: "gpt-4o" }
+  const state = { projects: { default: project }, user_configs: { bob: { providers: { chat: { type: "ollama" } } } },
+    project_shares: { default: { alice: { role: "viewer" }, bob: { role: "viewer" } } } }
+  for (const [user, model] of [["alice", "gpt-6.3-astra"], ["bob", "gpt-4o"]]) {
+    const result = await tenantRoute(state, "GET", "/api/projects/shared", {}, user).json()
+    assert.deepEqual(result.projects, [{ ...project, role: "viewer", model }])
+  }
+  assert.equal(project.model, "gpt-4o")
+})
+
 test("workspace claims are stable and isolated across provisioning", async () => {
   const api = registry()
   const owner = await api("tenants/me")

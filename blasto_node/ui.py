@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__, auth, core_safety, human, idp, presets, reviews, safety_bundles, signup, trust, turnstile
 from .redaction import scrub
 from .i18n import format_date, format_time, normalize_language, render, resolve_language, t
+from .auto import model_catalog
 from .browser import BrowserSessions
 from .connections import OAUTH_REASON, SecretStore, redact
 from .daemon import license_routes
@@ -65,18 +66,18 @@ def snapshot(runner, exclude=()):
     visible = [j for j in jobs if j.task_id not in exclude]
     counts = Counter(j.status for j in visible)
     active = Counter(j.provider for j in jobs if j.status == "running")
-    providers = {}
+    providers = {p["provider"]: p for p in model_catalog(runner.config, set())}
     for name, provider in runner.config.providers.items():
         until = runner.router.states[name].unavailable_until
         path = runner.state.root / "cooldowns" / f"{name}.json"
         cooldown = max(0, until - time.monotonic())
         if path.exists():
             cooldown = max(cooldown, json.loads(path.read_text())["until"] - time.time())
-        providers[name] = {
+        providers[name].update({
             "active": active[name],
             "max_concurrency": provider.max_concurrency,
             "cooldown_s": round(cooldown, 1),
-        }
+        })
     metrics = runner.router.metrics()
     for n, m in metrics.items():
         attempts = [(i, a) for j in jobs for i, a in enumerate(j.attempts) if a["provider"] == n]
@@ -439,6 +440,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         local["counts"] = dict.fromkeys(local["counts"], 0)
                     if self.current != "owner":
                         local.update(providers={}, provider_metrics={})
+                    for name, provider in result["providers"].items():
+                        local["providers"].setdefault(name, {}).update(provider)
                     local["jobs"].extend(result["jobs"])
                     local["provider_metrics"].update(result["provider_metrics"])
                     for j in result["jobs"]:
@@ -1040,6 +1043,8 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
 <div class="row"><label>[[provider]] <select id="modelProvider"></select></label>
 <label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
+<label>[[speed_mode]] <select id="providerSpeed"><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
+<span id="providerStatus" class="badge"></span>
 <button id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
 <details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
 <p><button class="primary" id="save">[[save_settings]]</button> <small id="saved"></small></p></article>
@@ -1251,6 +1256,7 @@ dialog form,dialog label{display:grid;gap:10px}dialog input{width:100%}
 <form id="scheduleForm" hidden>
 <div class="row"><label>[[name]] <input id="scheduleName" required></label><label>[[project]] <select id="scheduleProject"></select></label></div>
 <label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
+<label>[[speed_mode]] <select id="scheduleSpeed"><option value="">[[default]]</option><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
 <div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
 <option value="interval">[[schedule_interval]]</option><option value="daily">[[schedule_daily]]</option>
 <option value="event">[[schedule_event]]</option></select></label>
@@ -1509,6 +1515,7 @@ function scheduleEditor(record){
   $('scheduleProject').value=target
   $('scheduleProject').disabled=!!record
   $('schedulePrompt').value=record?.task.prompt||''
+  $('scheduleSpeed').value=record?.task.speed_mode||''
   $('scheduleKind').value=trigger?.kind||'interval'
   $('scheduleSeconds').value=trigger?.every_seconds||3600
   $('scheduleTime').value=trigger?.time||''
@@ -1529,6 +1536,8 @@ $('scheduleForm').onsubmit=async event=>{
     kind==='event'?{kind,event_type:$('scheduleType').value,filter:record?.trigger.filter}:
     {kind,every_seconds:Number($('scheduleSeconds').value)}
   const task={...record?.task,prompt:$('schedulePrompt').value}
+  if($('scheduleSpeed').value)task.speed_mode=$('scheduleSpeed').value
+  else delete task.speed_mode
   const body={name:$('scheduleName').value,task,project:$('scheduleProject').value}
   if(!record||JSON.stringify(trigger)!==JSON.stringify(record.trigger))body.trigger=trigger
   $('scheduleSave').disabled=true
@@ -1596,12 +1605,18 @@ $('logout').onclick=async()=>{
   for(const name of Object.keys(sessionStorage))if(name.startsWith('blasto.help.'))sessionStorage.removeItem(name)
   location.reload()
 }
-let serverModels=[], aiConnected=false
+let serverModels=[], configuredModels=[], aiConnected=false
+const modelStatus=online=>t(online?'provider_online':'provider_offline')
 function modelOptions(options,name,p={}){
   const preset=presets.find(item=>item.id===name)||presets.find(item=>item.id===p.type)
   const extra=(p.type||name)==='model_server'?serverModels:p.type==='claude'?['opus','sonnet','haiku']:[]
-  const models=[p.model,...extra,...Object.values(p.options?.tier_models||{}),...Object.values(preset?.models||{})]
-  options.replaceChildren(...[...new Set(models.filter(Boolean))].map(m=>new Option(m,m)))
+  const listed=configuredModels.find(item=>item.provider===name)?.models||[]
+  const models=[p.model,...extra,...Object.values(p.options?.tier_models||{}),...listed.map(m=>m.model),
+    ...Object.values(preset?.models||{}),...(preset?.extra_models||[])]
+  options.replaceChildren(...[...new Set(models.filter(Boolean))].map(m=>{
+    const item=listed.find(entry=>entry.model===m)
+    return new Option(item?m+' · '+modelStatus(item.online):m,m)
+  }))
 }
 let release, updating=false
 async function checkUpdate(refresh){
@@ -1787,7 +1802,7 @@ function showPresets(){
   const group=$('presetGroup').value, query=$('presetSearch').value.trim().toLowerCase()
   $('presets').replaceChildren()
   for(const p of presets){
-    const models=[...new Set(Object.values(p.models))].join(' → ')
+    const models=[...new Set([...Object.values(p.models),...(p.extra_models||[])])].join(' · ')
     const details=[presetGroups[p.category],t(p.cost),p.env,models].filter(Boolean).join(' · ')
     if(group&&p.category!==group||!(p.label+' '+details).toLowerCase().includes(query))continue
     const row=add($('presets'),'div','');row.className='row preset'
@@ -1814,7 +1829,16 @@ function modelSettings(name){
 $('modelProvider').onchange=()=>{
   const name=$('modelProvider').value, p=cfg.providers[name]
   $('providerModel').value=p?.model||''
+  $('providerSpeed').value=p?.options?.speed_mode||'standard'
+  const entry=configuredModels.find(item=>item.provider===name)
+  $('providerStatus').textContent=entry?modelStatus(entry.online):''
+  $('providerStatus').hidden=!entry
   modelOptions($('providerModels'),name,p)
+}
+$('providerSpeed').onchange=()=>{
+  const p=cfg.providers[$('modelProvider').value]
+  p.options={...p.options,speed_mode:$('providerSpeed').value}
+  $('json').value=JSON.stringify(cfg,null,2)
 }
 $('providerModel').oninput=()=>{
   const p=cfg.providers[$('modelProvider').value], value=$('providerModel').value.trim()
@@ -2786,6 +2810,7 @@ async function settings(){
   projectList=projects
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
   const doc=await api('config');cfg=doc.config
+  configuredModels=doc.model_catalog?.providers||[]
   serverModels=(await api('nodes')).nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
   modelSettings()
   aiConnected=doc.workers_ai_connected

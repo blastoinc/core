@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import events, human, planner
+from . import ai_keys, events, human, planner
 from .connections import SecretStore
 from .licensing import LicenseManager
 from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, transition, with_additions
@@ -286,13 +286,21 @@ class QueueRunner:
         project = (self.config.control_plane or {}).get("project", "default")
         store = SecretStore(self.state.root)
         snippet = store.context(project, selected=True)["prompt_snippet"]
-        return self.task_secrets(store.resolve(project), snippet, store.values())
+        credentials = self.task_secrets(store.resolve(project), snippet, store.values())
+        for spec in self.config.providers.values():
+            if target := ai_keys.target(spec):
+                private, default = ai_keys.keys(store, target, "owner", credentials.env)
+                if key := private or spec.env.get(ai_keys.PROVIDERS[target]["env"]) or default:
+                    credentials.local_ai_keys[spec.name, target] = key
+        return credentials
 
     def check(self, tasks: list[Task]) -> None:
-        """Reject tasks that pick a provider missing from the config."""
+        """Validate picks and normalize local task files before planning or scheduling."""
         for task in tasks:
             if task.provider and task.provider not in self.config.providers:
                 raise ValueError(f"task {task.id}: unknown provider {task.provider}")
+            if task.provider and task.model:
+                task.model = self.config.providers[task.provider].canonical_model(task.model)
 
     def pending(self, tasks: list[Task], limit: int | None = None) -> list[Task]:
         """Return only tasks that can start now."""
@@ -529,6 +537,7 @@ class QueueRunner:
                     "model": provider.config.model,
                     "family": record.resolved["family"],
                     "speed": record.resolved["speed"],
+                    "speed_mode": record.resolved["speed_mode"],
                     "outcome": result.outcome,
                     "exit_code": result.exit_code,
                     "duration_s": result.duration_s,

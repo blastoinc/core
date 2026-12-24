@@ -11,6 +11,14 @@ const script = buildSync({
     export default worker
     export class Fixture extends ForemanState {
       async fetch(request) {
+        if (new URL(request.url).pathname === "/api/fixture/reload-keys") {
+          const rows = this.fleet.sql.exec("SELECT data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()
+          await this.fleet.loadConnections()
+          return Response.json({ count: rows.length, sealed: rows.every(({ data }) => {
+            const row = JSON.parse(data)
+            return !!row.iv && !!row.data && !data.includes("fixture-")
+          }) })
+        }
         if (new URL(request.url).pathname === "/api/fixture/sso") {
           const key = await digest(this.fleet.get("owner").key)
           this.fleet.put("sso", { sso_broker_enabled: true })
@@ -40,16 +48,18 @@ const script = buildSync({
   bundle: true, format: "esm", write: false, alias, external: ["cloudflare:workers"],
 }).outputFiles[0].text
 
-function server(t) {
+function server(t, bindings = {}, reply) {
   const calls = []
   const mf = new Miniflare({
     script, modules: true, compatibilityDate: "2026-01-01",
     durableObjects: { CORE_STATE: { className: "Fixture", useSQLite: true } },
     bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption",
       BLASTO_OAUTH_GOOGLE_CLIENT_ID: "client", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "test-secret",
-      GITHUB_CLIENT_ID: "client", GITHUB_CLIENT_SECRET: "test-secret" },
+      GITHUB_CLIENT_ID: "client", GITHUB_CLIENT_SECRET: "test-secret", ...bindings },
     outboundService: async req => {
-      calls.push({ url: req.url, auth: req.headers.get("Authorization"), body: await req.text() })
+      calls.push({ url: req.url, auth: req.headers.get("Authorization"),
+        mode: req.headers.get("X-Blasto-Speed-Mode"), body: await req.text() })
+      if (reply) return reply(req)
       return Response.json({ access_token: "test-access", refresh_token: "test-refresh", expires_in: 1,
         choices: [{ message: { content: "ok" } }] })
     },
@@ -75,6 +85,136 @@ function server(t) {
   }
   return { api, request, calls, join, mf }
 }
+
+test("AI key overrides are encrypted, private and fall back to project, deployment, then environment keys", async t => {
+  const { api, request } = server(t, { OPENAI_API_KEY: "fixture-env-1111" })
+  const global = "ai/keys/global/openai", own = "ai/keys/user/openai"
+  const put = { method: "PUT" }, clear = { method: "DELETE" }
+  const status = (scope, source, hint, global_configured = true) => ({
+    ok: true, scope, provider: "openai", configured: source !== "none", source, hint,
+    global_configured, user_override: source === "user",
+  })
+  assert.deepEqual(await api(undefined, global), status("global", "global", "****1111"))
+  assert.deepEqual(await api(undefined, global, { api_key: "fixture-org-2222" }, put),
+    status("global", "global", "****2222"))
+  await api("owner", own, { api_key: "fixture-owner-3333" }, put)
+  await api("alice", "connections", { provider: "openai", projects: ["demo"], value: "fixture-vault-4444" })
+  await api("alice", "ai/keys/user/codex", { api_key: "fixture-personal-5555" }, put)
+  assert.deepEqual(await api(undefined, "fixture/reload-keys"), { count: 3, sealed: true })
+  assert.deepEqual(await api("alice", own + "?project=demo"), status("user", "user", "****5555"))
+  assert.deepEqual(await api("bob", own), status("user", "global", "****2222"))
+  assert.deepEqual(await api("alice", "ai/keys/user/OPENAI_API_KEY", { api_key: "abc" }, put),
+    status("user", "user", "****"))
+  assert.deepEqual(await api("alice", own + "?project=demo", undefined, clear), status("user", "user", "****4444"))
+  assert.deepEqual(await api("alice", own), status("user", "global", "****2222"))
+  assert.deepEqual(await api(undefined, global, undefined, clear), status("global", "global", "****1111"))
+  assert.deepEqual(await api("owner", own), status("user", "user", "****3333"))
+  assert.deepEqual(await api("bob", own), status("user", "global", "****1111"))
+  assert.equal((await api("bob", "ai/keys/user/anthropic")).source, "none")
+  for (const api_key of [null, [], "   ", "fixture-key\nextra", "a".repeat(8193)])
+    await request("alice", own, { api_key }, { ...put, status: 400 })
+  await request(undefined, "ai/keys/user/CORE_API_TOKEN", undefined, { status: 400 })
+})
+
+test("Personal AI key writes ignore forged identities, and only an undelegated owner manages defaults", async t => {
+  const { api, request } = server(t)
+  const global = "ai/keys/global/xai", own = "ai/keys/user/grok"
+  const value = { api_key: "fixture-personal-0001", user_id: "victim" }
+  await request(undefined, own, undefined, { token: "", status: 401 })
+  await request("victim", global, value, { method: "PUT", status: 403 })
+  await api(undefined, "users", { id: "sam", username: "sam", core_role: "member" })
+  const { token } = await api(undefined, "users/sam/token", {})
+  for (const method of ["GET", "PUT", "DELETE"])
+    await request("owner", global, method === "GET" ? undefined : value, { token, method, status: 403 })
+  await request(undefined, own, { ...value, surface: "carplay" }, { method: "PUT", token, status: 403 })
+  await api("victim", own, value, { token, method: "PUT" })
+  assert.equal((await api("victim", own)).configured, false)
+  assert.equal((await api("sam", own)).hint, "****0001")
+  assert.equal((await api("victim", own, undefined, { token, method: "DELETE" })).source, "none")
+  assert.deepEqual((await api("sam", "connections")).connections, [])
+  await api("sam", own, value, { method: "PUT" })
+  await api(undefined, "users/sam", undefined, { method: "DELETE" })
+  assert.equal((await api("sam", own)).configured, false)
+})
+
+test("AI chat uses live lease owner credentials and a fixed endpoint, without exposing keys to workers", async t => {
+  const { api, request, calls } = server(t)
+  const provider = "team", model = "gpt-6.3-astra", put = { method: "PUT" }
+  const options = { base_url: "https://api.openai.com/v1", api_key_env: "OPENAI_API_KEY" }
+  const configure = (user, settings) => api(user, "config", { allow_paid_fallback: true,
+    providers: { team: { type: "openai_compatible", model, options: settings } } }, put)
+  const own = "ai/keys/user/openai"
+  await api(undefined, "ai/keys/global/openai", { api_key: "fixture-global-1111" }, put)
+  await api("alice", own, { api_key: "fixture-alice-2222" }, put)
+  const { token } = await api(undefined, "nodes/tokens", {})
+  await api(undefined, "nodes/register", { node_id: "cpu", ai_proxy: true, providers: [provider],
+    requires_env: { team: "OPENAI_API_KEY" }, max_concurrency: 2 }, { token })
+  const leases = {}
+  for (const user of ["alice", "bob"]) {
+    const result = await configure(user, options)
+    assert.equal(result.model_catalog.providers[0].connected, true)
+    assert.doesNotMatch(JSON.stringify(result), /fixture-/)
+    const ctx = { bot_id: "bot", task_id: user }
+    const { lease_token } = await api(user, "trust/leases", { ...ctx, scopes: ["jobs:submit"] })
+    await api(user, "tasks/submit", { ...ctx, lease_token, id: user, provider, model, speed_mode: "fast", prompt: "hello" })
+    const { lease_id, task } = await api(undefined, "nodes/cpu/claim", {}, { token })
+    assert.equal(task.owner_user_id, user)
+    leases[user] = lease_id
+    assert.deepEqual(await api(undefined, "nodes/secrets", { lease_id }, { token }), { env: {}, ai_providers: [provider] })
+  }
+  const chat = { model, provider, messages: [{ role: "user", content: "hello" }], owner_user_id: "bob",
+    proxy: { url: "https://evil.invalid" } }
+  const send = (lease_id, status = 200, extra = {}) =>
+    request(undefined, "nodes/ai-chat", { ...chat, lease_id, ...extra }, { token, status })
+  await send(undefined, 403)
+  await send("unknown", 403)
+  await send(leases.alice, 403, { model: "another" })
+  await send(leases.alice, 403, { provider: "different" })
+  await send(leases.alice)
+  await send(leases.bob)
+  await api("alice", own, undefined, { method: "DELETE" })
+  await send(leases.alice)
+  assert.deepEqual(calls.map(c => c.auth), ["Bearer fixture-alice-2222", "Bearer fixture-global-1111",
+    "Bearer fixture-global-1111"])
+  for (const call of calls) {
+    assert.equal(call.url, "https://api.openai.com/v1/chat/completions")
+    assert.equal(call.mode, "fast")
+    assert.deepEqual(JSON.parse(call.body), { model, messages: chat.messages, service_tier: "priority" })
+  }
+  for (const changed of [{ base_url: "https://api.openai.com.evil.invalid/v1" }, { api_key_env: "OTHER_KEY" }]) {
+    await configure("alice", { ...options, ...changed })
+    await send(leases.alice, 403)
+  }
+  assert.equal(calls.length, 3)
+  await api(undefined, "nodes/cpu/complete", { lease_id: leases.bob, status: "completed" }, { token })
+  await send(leases.bob, 403)
+})
+
+test("A pinned provider can fall back through the proxy and upstream key echoes stay private", async t => {
+  const secret = "fixture-legacy-test", model = "example:free", provider = "openrouter"
+  const { api, request, calls } = server(t, {}, req => Response.json({
+    choices: [{ message: { content: req.headers.get("Authorization") } }],
+  }))
+  await api(undefined, "ai/keys/global/openrouter_free", { api_key: secret }, { method: "PUT" })
+  await api("sam", "config", { providers: { codex: { fallback_order: [provider] }, openrouter: { model } } },
+    { method: "PUT" })
+  await api("sam", "tasks/submit", { id: "legacy", prompt: "hello", provider: "codex", model: "gpt-6-luna", speed_mode: "speed" })
+  const { token } = await api(undefined, "nodes/tokens", {})
+  const registration = { node_id: "cpu", providers: [provider], requires_env: { openrouter: "OPENROUTER_API_KEY" } }
+  await api(undefined, "nodes/register", registration, { token })
+  assert.equal((await api(undefined, "nodes/cpu/claim", {}, { token })).task, null)
+  await api(undefined, "nodes/register", { ...registration, ai_proxy: true }, { token })
+  const { lease_id } = await api(undefined, "nodes/cpu/claim", {}, { token })
+  assert.deepEqual(await api(undefined, "nodes/secrets", { lease_id }, { token }), { env: {}, ai_providers: [provider] })
+  const body = { provider, model, lease_id, messages: [{ role: "user", content: "hello" }] }
+  const failed = await request(undefined, "nodes/ai-chat", body, { token, status: 502 })
+  assert.equal(calls[0].url, "https://openrouter.ai/api/v1/chat/completions")
+  assert.equal(calls[0].auth, "Bearer " + secret)
+  assert.equal(calls[0].mode, "speed")
+  assert.ok(!(await failed.text()).includes(secret))
+  assert.ok(!JSON.stringify(await api("sam", "trust/audit")).includes(secret))
+  assert.equal((await api(undefined, "ai/keys/global/openrouter", undefined, { method: "DELETE" })).source, "none")
+})
 
 test("only service credentials can select a tenant", async t => {
   const { api, request, mf } = server(t)

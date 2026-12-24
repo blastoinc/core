@@ -1,4 +1,5 @@
 import { scrub } from "./redaction"
+import { canonicalModel } from "./routing"
 import { metadata } from "./contract"
 import { t } from "./i18n"
 import type { Language } from "./languages"
@@ -77,6 +78,8 @@ export async function ask(env: Env, identity: string, language: Language, data: 
   try {
     const suffix = Array.from(new TextEncoder().encode(identity), b => b.toString(16).padStart(2, "0")).join("")
     const config = JSON.parse(env[`BLASTO_AI_${suffix}`] ?? "")
+    if (["openai", "anthropic"].includes(config.provider))
+      config.model = canonicalModel(config.model, config.provider, config.endpoint)
     const content = JSON.stringify({ index: articles.map(a => [a.id, a.title]),
       articles: hits.map(a => ({ ...a, body: [...a.body].slice(0, 6000).join("") })), conversation })
     const answer = await complete(config, system, content)

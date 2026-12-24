@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from . import __version__
 from .contract import metadata
 from .i18n import t
+from .presets import canonical_model
 
 STOP = set("""a an and are as at be can do for from how i in is it my of on or the to what where with you
 al como con cual de del donde el en es esta la las los mi o para por puedo que se un una y""".split())
@@ -103,6 +104,8 @@ def ask(data, language, user_id):
 
     try:
         config = json.loads(os.environ["BLASTO_AI_" + user_id.encode().hex()])
+        if config["provider"] in ("openai", "anthropic"):
+            config["model"] = canonical_model(config["model"], config["provider"], config.get("endpoint"))
         from .redaction import scrub
         answer = complete(config, system, json.dumps(context, ensure_ascii=False))
         return dict(result, answer=scrub(answer), ai_configured=True, provider=config["provider"], model=config["model"])

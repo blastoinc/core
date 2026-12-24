@@ -22,7 +22,7 @@ import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -33,6 +33,7 @@ from . import (USER_AGENT, __version__, access, auth as browser_auth, events, id
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, infer_provider, model_catalog, offered, tier_models
+from .presets import MODEL_ALIASES, SPEED_MODES, canonical_pick, migrate_config
 from .contract import DATABASE_OPTIONS, metadata
 from .health import heartbeat, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
@@ -42,10 +43,10 @@ from .human import now as timestamp
 from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_backend
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import context_limit, environment, remote_desktop, schedules, trust
+from . import ai_keys, context_limit, environment, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
-    REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_repo, task_title,
+    REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
     transition, with_additions,
 )
 from .toolchains import advertisement, discover_toolchains, matches, registry
@@ -185,13 +186,15 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request_json(url, token, data=None, method=None, *, timeout=15):
+def request_json(url, token, data=None, method=None, *, timeout=15, speed_mode=None):
     req = urllib.request.Request(
         url,
         None if data is None else json.dumps(data).encode(),
         {"User-Agent": USER_AGENT, "Authorization": "Bearer " + token, "Content-Type": "application/json"},
         method=method,
     )
+    if speed_mode in ("fast", "speed"):
+        req.add_header("X-Blasto-Speed-Mode", speed_mode)
     with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as response:
         return json.load(response)
 
@@ -203,12 +206,24 @@ def current_user(caller, user_id):
 
 
 def user_config(state, uid):
-    if uid == "owner":
-        return state["config"]
-    configs = state.setdefault("user_configs", {})
-    if uid not in configs:
-        configs[uid] = copy.deepcopy(DEFAULT)
-    return configs[uid]
+    configs, key = (state, "config") if uid == "owner" else (state.setdefault("user_configs", {}), uid)
+    if key not in configs:
+        configs[key] = copy.deepcopy(DEFAULT)
+    migrated = migrate_config(configs[key])
+    if migrated != configs[key]:
+        configs[key] = migrated
+        state["config_version"] = state.get("config_version", 1) + 1
+    return configs[key]
+
+
+def worker_config(cfg, speed_modes):
+    """Older workers reject unknown provider options, even when they are unused."""
+    if speed_modes:
+        return cfg
+    legacy = copy.deepcopy(cfg)
+    for spec in legacy.get("providers", {}).values():
+        spec.get("options", {}).pop("speed_mode", None)
+    return legacy
 
 
 def user_language(state, uid):
@@ -229,20 +244,27 @@ def workers_ai_chat(credentials, payload, lang, observe=None):
     token = credentials["token"]
     if not token or not credentials["account_id"]:
         return 503, {"error": t("server_ai_missing", lang)}, ""
+    return provider_chat(workers_ai_url(credentials["account_id"]), token, payload, lang, observe, workers_ai=True)
+
+
+def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=None):
+    """Make a fixed-destination request outside the fleet lock. Never relay upstream errors."""
     try:
-        reply = request_json(workers_ai_url(credentials["account_id"]), token, payload, timeout=120)
+        options = {"speed_mode": mode} if mode in ("fast", "speed") else {}
+        reply = request_json(url, token, payload, timeout=120, **options)
         message = reply["choices"][0]["message"]
-        if isinstance(message["content"], str) and token not in json.dumps(message, ensure_ascii=False):
+        if isinstance(message["content"], str) and json.dumps(token)[1:-1] not in json.dumps(message):
             message = scrub(message)
             if observe:
                 message = observe(reply.get("usage"), message)
             return {"choices": [{"message": message}]}
     except HTTPError as exc:
         exc.close()
-        return exc.code, {"error": t("server_ai_error", lang)}, ""
+        code = exc.code if 400 <= exc.code <= 599 else 502
+        return code, {"error": t("server_ai_error", lang) if workers_ai else t("server_chat_error", lang, code=code)}, ""
     except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError):
         pass
-    return 502, {"error": t("server_ai_invalid", lang)}, ""
+    return 502, {"error": t("server_ai_invalid", lang) if workers_ai else t("server_chat_error", lang, code=502)}, ""
 
 
 def node_status(node, now, ttl):
@@ -436,6 +458,67 @@ def release(job):
         job["status"] = "waiting"
 
 
+def lease_providers(state, store, node, project, job, *, announce=False):
+    """Resolve keys only for authorized routes under this claim's current owner."""
+    uid = job.get("owner_user_id", "owner")
+    config = queue_config(state, uid)
+    if not config:
+        return {}
+    router, task = TaskRouter(config), task_from(job)
+    if node.get("task_routing") is not True:
+        task.auto_model_selection = None
+    connections = store.resolve(project, owner_user_id=uid, refresh=False)
+    providers = {}
+    for name in router.preview(task):
+        if name not in node["providers"]:
+            continue
+        spec = router.effective(name, task)
+        target = ai_keys.target(spec)
+        if not target or not spec.model:
+            continue
+        # Existing project connections already supply the worker's environment.
+        # Preserve direct requests (including custom headers) unless a saved key wins.
+        if (announce and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
+                and ai_keys.PROVIDERS[target]["env"] in connections
+                and (spec.type == "openrouter" or spec.options.get("api_key_env"))):
+            continue
+        models = {spec.model}
+        if router.automatic(task) and not (task.provider == name and task.model):
+            # A worker can load the prompt from a spec URL before classifying the task.
+            models.update(tier_models(spec).values())
+        paid = config.allow_paid_fallback and not spec.included_only
+        if not paid:
+            models = {m for m in models if target == "openrouter" and m.endswith(":free")}
+            if not models:
+                continue
+        private, default = ai_keys.keys(store, target, uid, connections)
+        if key := private or default:
+            providers[name] = (spec, target, key, models)
+    return providers
+
+
+def lease_chat(state, store, node, project, job, data):
+    if not data.get("lease_id"):
+        raise Denied()
+    providers = lease_providers(state, store, node, project, job)
+    name = data.get("provider")
+    if name not in providers:
+        raise Denied()
+    spec, target, key, models = providers[name]
+    model = spec.canonical_model(model_id(data["model"]))
+    if model not in models:
+        raise Denied()
+    messages = data["messages"]
+    if not isinstance(messages, list) or not messages:
+        raise ValueError()
+    payload = {"model": model, "messages": messages}
+    if target == "openai" and spec.options.get("speed_mode") in ("fast", "speed"):
+        payload["service_tier"] = "priority"
+    base = spec.options.get("base_url", ai_keys.PROVIDERS[target]["base_url"]).rstrip("/")
+    return functools.partial(provider_chat, base + "/chat/completions", key, payload,
+                             mode=spec.options.get("speed_mode"))
+
+
 def node_secrets(state, store, node_id, data, now):
     """Derive the project from exactly one live claim, ignoring any supplied project."""
     node = state["nodes"].get(node_id)
@@ -444,12 +527,16 @@ def node_secrets(state, store, node_id, data, now):
     if not data.get("lease_id") and not data.get("task_id"):
         raise Denied()
     project, job = live_claim(state, node_id, data, now)
+    result = {"env": {}}
+    if providers := lease_providers(state, store, node, project, job, announce=True):
+        result["ai_providers"] = list(providers)
     if job.get("bot_id"):
-        return {"env": {}}  # bot tasks use scoped connector operations, never the project vault
+        return result  # bot tasks use scoped connector operations, never the project vault
     requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
     ids = [key for group in requested for key in group] if requested else None
     try:
-        return {"env": store.resolve(project, ids, job.get("owner_user_id", "owner"))}
+        result["env"] = store.resolve(project, ids, job.get("owner_user_id", "owner"))
+        return result
     except PermissionError:
         raise Denied() from None
 
@@ -807,7 +894,7 @@ class Fleet:
                 result = error.response(user_language(state, store.request_user_id) or lang)
 
             if read_only:
-                if url.startswith(("/api/connections", "/api/secrets")):
+                if url.startswith(("/api/connections", "/api/secrets", "/api/ai/keys/")):
                     return result  # already projected to public metadata
                 return redact(result, store.values(store.request_user_id), keys=False)
             # Keep application credentials out of fleet.json, including on upgrades.
@@ -918,10 +1005,14 @@ class Fleet:
         if caller and not (oauth and oauth[2] == "callback"):
             verified = access.session_token(mfa, cookies)
             access.authorize(s, caller, method, path, pid, verified, now)
+            if path.startswith("/api/ai/keys/global/") and current != caller.user["id"]:
+                raise Refused(t("trust_forbidden", lang))
             params = {k: v[0] for k, v in parse_qs(query).items()}
             bound = caller.user.get("token_surface") if caller.kind == "token" else None
             source = trust.surface(bound, surface, params.get("surface"), data.get("surface"))
             if bound and method != "GET" and not path.startswith("/api/trust/"):
+                raise trust.Reject("carplay_forbidden")
+            if source == "carplay" and method != "GET" and path.startswith("/api/ai/keys/"):
                 raise trust.Reject("carplay_forbidden")
             if path.startswith("/api/trust/"):
                 if method == "POST" and path == "/api/trust/leases" and caller.user["core_role"] != "owner":
@@ -945,7 +1036,10 @@ class Fleet:
             if path == "/api/control" and data.get("action") == "resume" and trust.Trust(s, current, now).paused({}):
                 raise trust.Reject("paused")
             if access.handles(path):
-                return access.handle(s, caller, method, path, data, base, verified, now)
+                result = access.handle(s, caller, method, path, data, base, verified, now)
+                if method == "DELETE" and result == {"ok": True} and re.fullmatch(r"/api/users/[^/]+", path):
+                    store.clear_ai_keys(path.rsplit("/", 1)[1])
+                return result
             if idp.manages(path):
                 return idp.manage(s, caller, method, path, data, login)
         if path.startswith(("/api/trust/", schedules.BASE)) and not caller:
@@ -1037,6 +1131,11 @@ class Fleet:
                              command, outputs=reply[1] if isinstance(reply, tuple) else reply,
                              risk=trust.tier(command["action"], command.get("risk_tier")))
             return reply
+        if endpoint := re.fullmatch(r"/api/ai/keys/(global|user)/([\w-]+)", path):
+            if not caller:
+                raise Denied()
+            _check_name("project", pid)
+            return ai_keys.route(store, method, endpoint[1], endpoint[2], data, current, pid)
         if endpoint := re.fullmatch(r"/api/(connections|secrets)(?:/([\w.-]+))?", path):
             if not privileged:
                 raise Denied()
@@ -1060,7 +1159,7 @@ class Fleet:
             return 404, {}, ""
         worker = re.fullmatch(r"/api/nodes/([\w.-]+)/(claim|heartbeat|complete)", path)
         infer = method == "POST" and path in ("/api/nodes/model-route", "/api/nodes/model-release",
-                                               "/api/nodes/workers-ai")
+                                               "/api/nodes/workers-ai", "/api/nodes/ai-chat")
         fetch_secrets = path == "/api/nodes/secrets" and method == "POST"
         latest = re.fullmatch(r"/api/state/checkpoints/([\w.:-]+)/latest", path)
         checkpoint = (latest and method == "GET") or (path == "/api/state/checkpoints" and method == "POST")
@@ -1086,14 +1185,16 @@ class Fleet:
                 node = nodes.get(entry.get("node_id"))
                 if not node or node.get("role") == "model_server" or node_status(node, now, self.ttl) == "offline":
                     raise Denied()
-                uid, claim = current, {}
+                uid, claim, proxy = current, {}, None
                 if path != "/api/nodes/model-release" and (
-                    "lease_id" in data or "task_id" in data or any(
+                    path == "/api/nodes/ai-chat" or "lease_id" in data or "task_id" in data or any(
                         j.get("node_id") == node["node_id"] and j["status"] == "running"
                         for queue in s.get("queues", {}).values() for j in queue.values())
                 ):
-                    _, claim = live_claim(s, node["node_id"], data, now)
+                    project_id, claim = live_claim(s, node["node_id"], data, now)
                     uid = claim.get("owner_user_id", "owner")
+                    if path == "/api/nodes/ai-chat":
+                        proxy = lease_chat(s, store, node, project_id, claim, data)
                 observe = None
                 if path != "/api/nodes/model-release":
                     def clean(value):
@@ -1107,6 +1208,8 @@ class Fleet:
                         self.policy_transaction(uid, "worker", lambda p: p.model_result(
                             claim, reserved, usage, output))
                         return output
+                if proxy:
+                    return lambda: proxy(user_language(s, uid), observe)
                 return inference(s, store, node, path, data, now, self.ttl, uid, observe)
             if fetch_secrets:
                 return node_secrets(s, store, entry.get("node_id"), data, now)
@@ -1159,10 +1262,28 @@ class Fleet:
             return storage_request(s, self.root, method, path, data)
         cfg = user_config(s, current)
         configured = cfg.get("providers", {})
+
+        def catalog_for_user(config):
+            if not config or not caller or not has_permission(caller.user, "settings:read"):
+                return {}
+            served = available_server_models(s, now, self.ttl)
+            live = connected_providers(s, store, config, current, pid, now, self.ttl, served)
+            return {p["provider"]: p for p in model_catalog(config, live, served)}
+
+        def catalog_response():
+            config = queue_config(s, current)
+            return {
+                "auto_model_selection": bool(config and config.router.auto_model_selection),
+                "speed_modes": list(SPEED_MODES), "model_aliases": MODEL_ALIASES,
+                "providers": list(catalog_for_user(config).values()),
+            }
+
+        migrated_project = functools.partial(tenants.migrated_pick, s, current)
         if path == "/api/projects" and method == "POST":
             project = Project(
                 data["id"], data["name"], data["repos"], data.get("primary_repo"), data.get("tasks_url"),
-                provider=data.get("provider"), model=data.get("model"),
+                provider=data.get("provider"), model=migrated_project(data).get("model"),
+                speed_mode=data.get("speed_mode"),
                 max_active_tasks=data.get("max_active_tasks"),
             )
             if project.provider and project.provider not in configured:
@@ -1174,11 +1295,12 @@ class Fleet:
             return projects[project.id]
         if method == "PUT" and (update := re.fullmatch(r"/api/projects/([\w.-]+)", path)):
             key = update[1]
-            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks", "provider", "model"}:
+            if data.keys() - {"name", "repos", "primary_repo", "tasks_url", "max_active_tasks",
+                              "provider", "model", "speed_mode"}:
                 raise ValueError()
             if data.get("provider") and data["provider"] not in configured:
                 raise ValueError()
-            projects[key] = asdict(Project(**(projects[key] | data)))
+            projects[key] = asdict(Project(**migrated_project(projects[key] | data)))
             return projects[key]
         project, jobs = projects[pid], queues[pid]
 
@@ -1186,8 +1308,10 @@ class Fleet:
             return not caller or has_permission(caller.user, "project:read", key)
 
         if path == "/api/projects" and method == "GET":
-            choices = {n: {"type": p.get("type", n), "model": p.get("model")} for n, p in configured.items()}
-            return {"projects": [p for key, p in projects.items() if readable(key)], "active_project": pid,
+            available = catalog_for_user(queue_config(s, current))
+            choices = {n: {"type": p.get("type", n), "model": p.get("model"), **available.get(n, {})}
+                       for n, p in configured.items()}
+            return {"projects": [migrated_project(p) for key, p in projects.items() if readable(key)], "active_project": pid,
                     "providers": choices}
         if path == "/api/voice-models" and method in ("GET", "PUT"):
             settings = cfg.get("voice_models")
@@ -1209,13 +1333,17 @@ class Fleet:
             nodes[node_id]["last_heartbeat"] = now
         health = recover_offline_workers(s, all_jobs, now, self.ttl, release, manual[1] if manual else None)
         if manual or (method == "GET" and path == "/api/health/fleet"):
-            return metadata() | health
+            return metadata() | health | {"providers": catalog_for_user(queue_config(s, current))}
         for j in all_jobs:
             migrate_result_model(j)
             if not j.get("title"):
                 j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
                 release(j)
+            if j.get("model") and j["status"] in ("waiting", "paused", "stopped", "needs_human"):
+                uid = j.get("owner_user_id", "owner")
+                owner_cfg = s["config"] if uid == "owner" else s.get("user_configs", {}).get(uid, {})
+                j["model"] = canonical_pick(owner_cfg.get("providers", {}), j.get("provider"), j["model"])
 
         def visible(job):
             key = job.get("project", "default")
@@ -1253,26 +1381,35 @@ class Fleet:
                 return latest_checkpoint(s, self.root, scope)
             return save_checkpoint(s, self.root, redact(data, [auth[7:], *store.redaction_values()]), now)
         paused = (self.root / "STOP").exists()
+        if path == "/api/ai/models" and method == "GET":
+            query_fields = parse_qs(query, keep_blank_values=True)
+            provider = query_fields.get("provider", [None])[0]
+            if provider and provider not in configured:
+                raise ValueError()
+            result = catalog_response()
+            if "model" in query_fields:
+                model = query_fields["model"][0]
+                check_pick(provider or "default", model)
+                result["canonical_model"] = canonical_pick(configured, provider, model)
+            return result
         if path == "/api/config" and method in ("GET", "PUT"):
             if method == "PUT":
                 cfg = data.get("config", data)
                 validate(cfg)
+                cfg = migrate_config(cfg)
                 if current == "owner":
                     s["config"] = cfg
                 else:
                     s["user_configs"][current] = cfg
                 s["config_version"] += 1
+            if not privileged:
+                cfg = worker_config(cfg, parse_qs(query).get("speed_modes") == ["1"])
             if not privileged and not cfg.get("router", {}).get("auto_model_selection"):
                 # Only automatic routing uses voice models, and older workers reject settings they do not know.
                 cfg = {k: v for k, v in cfg.items() if k != "voice_models"}
             result = {"config": cfg, "config_version": s["config_version"], "workers_ai_connected": connected}
             if privileged:
-                config = queue_config(s, current)
-                live = connected_providers(s, store, config, current, pid, now, self.ttl) if config else set()
-                result["model_catalog"] = {
-                    "auto_model_selection": bool(config and config.router.auto_model_selection),
-                    "providers": model_catalog(config, live) if config else [],
-                }
+                result["model_catalog"] = catalog_response()
             elif settings := user_config(s, current).get("voice_models"):
                 result["voice_models"] = settings  # for tasks that select a model automatically on their own
             return result
@@ -1340,6 +1477,7 @@ class Fleet:
                 "project": pid,
                 "preferred_language": lang or "en",
                 "nodes": listing,
+                "providers": catalog_for_user(config),
                 "provider_metrics": metrics,
                 "reviews": {k: v for k, v in entries.items()
                             if k in jobs or (current == "owner" and k not in queues[pid])},
@@ -1457,10 +1595,12 @@ class Fleet:
                     fields.setdefault("difficulty", data["difficulty"])
                 fields.pop("smart_routing", None)
                 fields["auto_model_selection"] = smart_routing(raw, data, surface)
+                fields["speed_mode"] = next((level["speed_mode"] for level in (raw, data, project)
+                                             if level.get("speed_mode") is not None), None)
                 provider, model = resolve_pick(raw, data, project)
                 if model and not provider and config:
                     provider = infer_provider(config, model)
-                fields["provider"], fields["model"] = provider, model
+                fields["provider"], fields["model"] = provider, canonical_pick(configured, provider, model)
                 task = Task(**fields)
                 if task.provider and task.provider not in configured:
                     raise ValueError()
@@ -1492,6 +1632,8 @@ class Fleet:
                     labels=data.get("labels", []),
                     project=pid,
                 )
+                if task.speed_mode is None:
+                    del queues[pid][task.id]["speed_mode"]
             policy.queued(pid, [queues[pid][task.id] for task in tasks], data)
             return {
                 "task_ids": [task.id for task in tasks],
@@ -1560,11 +1702,14 @@ class Fleet:
                     "providers",
                     "requires_model",
                     "requires_env",
+                    "ai_proxy",
                     "provider_metrics",
                     "task_routing",
                 )
                 if k in data
             } | report | {"max_concurrency": capacity}
+            if data.get("speed_modes") is True:
+                node["speed_modes"] = True
             node.update(advertisement(data))
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
@@ -1657,14 +1802,14 @@ class Fleet:
                     task = task_from(j)
                     if worker_node.get("task_routing") is not True:
                         task.auto_model_selection = None  # older workers only follow the saved settings
-                    pool = [task.provider] if task.provider else router.preview(task)
-                    required = worker_node.get("requires_env", {})
-                    env = store.resolve(j.get("project", "default"), owner_user_id=uid) if required else {}
+                    pool = router.preview(task)
+                    env = store.resolve(j.get("project", "default"), owner_user_id=uid, refresh=False)
                     return any(
                         p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
                             nodes, load, router.effective(p, task).model, now, self.ttl))
-                        and (p not in required or required[p] in env)
+                        and ai_keys.available(store, router.config.providers[p], uid, env, worker_node,
+                                              bot=bool(j.get("bot_id")))
                         and has_model(router, worker_node, p, task)
                         and worker_node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
@@ -1712,7 +1857,7 @@ class Fleet:
                         project_id, selected=True, owner_user_id=uid)["prompt_snippet"]
                     claimed = j | {"prompt_snippet": snippet} if snippet else j
                     if uid != "owner":
-                        claimed = claimed | {"job_config": user_config(s, uid)}
+                        claimed = claimed | {"job_config": worker_config(user_config(s, uid), node.get("speed_modes") is True)}
                     if scope_id(j) in s.get("checkpoints", {}):
                         claimed = claimed | {"checkpoint_scope": scope_id(j)}
                     return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
@@ -1798,22 +1943,33 @@ def smart_routing(raw, data, surface=""):
     return True if (bots or rated_bot) and not picked else None
 
 
-def connected_providers(s, store, config, uid, project, now, ttl):
+def available_server_models(s, now, ttl):
+    """Use the same capacity and heartbeat checks as a model reservation."""
+    served = set()
+    for name, count in model_load(s, now).items():
+        node = s["nodes"][name]
+        if count < node["max_concurrency"] and node_status(node, now, ttl) == "online":
+            served.update(node["models"])
+    return served
+
+
+def connected_providers(s, store, config, uid, project, now, ttl, served=None):
     """Return the providers that a live worker can run for this user right now."""
     issuers = {t["node_id"]: t.get("owner_user_id", "owner") for t in s["tokens"].values() if t.get("node_id")}
-    load, credentials = model_load(s, now), ai_credentials(store, uid)
-    env = store.resolve(project, owner_user_id=uid)
+    if served is None:
+        served = available_server_models(s, now, ttl)
+    credentials = ai_credentials(store, uid)
+    env = store.resolve(project, owner_user_id=uid, refresh=False)
 
     def serves(node, name):
-        spec, needed = config.providers[name], node.get("requires_env", {}).get(name)
-        if name not in node.get("providers", []) or (needed and needed not in env):
+        spec = config.providers[name]
+        if name not in node.get("providers", []) or not ai_keys.available(store, spec, uid, env, node):
             return False
         if node.get("provider_metrics", {}).get(name, {}).get("cooldown_remaining_s", 0) > 0:
             return False
         if spec.type == "workers_ai":
             return bool(credentials["token"] and credentials["account_id"])
-        return spec.type != "model_server" or any(
-            select_server(s["nodes"], load, model, now, ttl) for model in offered(spec))
+        return spec.type != "model_server" or not served.isdisjoint(offered(spec))
 
     live = [n for key, n in s["nodes"].items()
             if n.get("role") != "model_server" and node_status(n, now, ttl) != "offline"
@@ -1822,7 +1978,7 @@ def connected_providers(s, store, config, uid, project, now, ttl):
     return {name for name in config.providers if any(serves(n, name) for n in live)}
 
 
-RESOLVED = ("provider", "model", "family", "speed", "work_type")
+RESOLVED = ("provider", "model", "family", "speed", "speed_mode", "work_type")
 
 
 def queue_config(s, current="owner"):
@@ -1842,7 +1998,10 @@ def resolved_route(config, job):
     try:
         task, router = task_from(job), TaskRouter(config)
         if name := job.get("result_provider"):
-            return describe(replace(config.providers[name], model=job.get("result_model")), task)
+            # Do not upgrade the actual model reported by an older worker.
+            ran = copy.copy(config.providers[name])
+            ran.model = job.get("result_model")
+            return describe(ran, task)
         names = router.preview(task)
         return router.resolve(names[0], task) if names else None
     except (ValueError, KeyError, TypeError):  # e.g. a provider removed since
@@ -1904,7 +2063,8 @@ class NodeClient:
         self.pool = None
 
     def api(self, path, data=None, *, timeout=15):
-        return request_json(self.base + path + self.query, self.args.token, data, timeout=timeout)
+        query = self.query.replace("?", "&", 1) if "?" in path else self.query
+        return request_json(self.base + path + query, self.args.token, data, timeout=timeout)
 
     def run(self):
         try:
@@ -1957,7 +2117,7 @@ class Worker(NodeClient):
         }
 
     def reload(self):
-        doc = self.api("config")
+        doc = self.api("config?speed_modes=1")
         local = json.loads(Path(self.args.local_config).read_text()) if self.args.local_config else {}
         if self.args.token.startswith("local."):
             from .presets import PRESETS, provider_config
@@ -2022,7 +2182,9 @@ class Worker(NodeClient):
                 "providers": available,
                 "requires_model": requires_model,
                 "requires_env": requires_env,
+                "ai_proxy": True,
                 "task_routing": True,  # honors auto_model_selection on a task
+                "speed_modes": True,
                 "max_concurrency": cfg.max_jobs,
                 "provider_metrics": self.quota,
                 **self.report(runner),
@@ -2061,7 +2223,8 @@ class Worker(NodeClient):
             origin = _git(runner.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git")
             if not origin.replace(":", "/").endswith("/" + job["repo"]):
                 return {"status": "blocked", "error": "Checkout does not match selected repository"}
-        env = fetch_node_secrets(self.api, job)
+        lease = fetch_node_secrets(self.api, job, with_providers=True)
+        env = lease["env"]
         github_token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
         if re.fullmatch(r"https://\S+", task.prompt.strip()):
             from .sources import read_text
@@ -2078,6 +2241,8 @@ class Worker(NodeClient):
         sha = runner.resolve_ref()
         credentials = runner.task_secrets(env, job.get("prompt_snippet"), [self.args.token])
         credentials.lease_id = job.get("lease_id")
+        credentials.ai_providers = tuple(lease.get("ai_providers", ()))
+        credentials.ai_api = self.api
         credentials.isolated = bool(job.get("bot_id")) or job.get("owner_user_id", "owner") != "owner"
         if scope := job.get("checkpoint_scope"):
             previous = self.api("state/checkpoints/" + scope + "/latest")

@@ -61,10 +61,11 @@ def system_context_route(root, method, path, query, data):
         return 500, failure("storage_error", "Cannot access system context"), ""
 
 
-def fetch_node_secrets(api, job):
+def fetch_node_secrets(api, job, *, with_providers=False):
     """Resolve credentials against the claim, never a worker-supplied project."""
     lease = {"task_id": job["id"], "lease_id": job["lease_id"]}
-    return api("nodes/secrets", lease)["env"]
+    response = api("nodes/secrets", lease)
+    return response if with_providers else response["env"]
 
 
 def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id=""):

@@ -1,0 +1,63 @@
+{
+  "speed_modes": ["standard", "fast", "speed"],
+  "families": [
+    {
+      "providers": ["codex", "openai", "api.openai.com"],
+      "namespace": "openai",
+      "models": {
+        "gpt-6-luna": [
+          "luna", "gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-5-mini", "gpt-5-nano",
+          "gpt-5.1-mini", "gpt-5.2-mini", "gpt-5.3-mini", "gpt-5.4-mini", "gpt-5.4-nano",
+          "codex-mini", "codex-mini-latest", "gpt-5.1-codex-mini", "gpt-5.3-codex-spark"
+        ],
+        "gpt-6.2-sol": ["sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2"],
+        "gpt-6.3-astra": [
+          "astra", "gpt-6", "gpt-6.3", "gpt-4", "gpt-4-turbo", "gpt-4o", "chatgpt-4o-latest", "gpt-4.1",
+          "gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5-pro",
+          "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5-chat-latest", "gpt-5.1-chat-latest", "gpt-5.2-chat-latest",
+          "codex", "codex-1", "codex-latest", "gpt-codex", "gpt-5-codex", "gpt-5.1-codex", "gpt-5.5-codex",
+          "gpt-5.1-codex-max", "gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.4-codex"
+        ]
+      }
+    },
+    {
+      "providers": ["claude", "anthropic", "api.anthropic.com"],
+      "namespace": "anthropic",
+      "models": {
+        "claude-haiku-5-5": ["claude-3-haiku", "claude-3-5-haiku", "claude-3.5-haiku", "claude-haiku-4-5", "claude-haiku-4.5", "haiku-4.5", "claude-haiku-5.5"],
+        "claude-sonnet-5-6": [
+          "claude-3-5", "claude-3-7", "claude-3.5", "claude-3.7", "claude-3-sonnet", "claude-3-5-sonnet", "claude-3-7-sonnet",
+          "claude-3.5-sonnet", "claude-3.7-sonnet", "claude-sonnet-4", "claude-4-sonnet",
+          "claude-sonnet-4-5", "claude-sonnet-4.5", "claude-sonnet-4-6", "claude-sonnet-4.6",
+          "sonnet-4.5", "sonnet-4.6", "claude-sonnet-5-5", "claude-sonnet-5.5", "claude-sonnet-5.6"
+        ],
+        "claude-opus-5-5": ["opus-5.5", "claude-opus-5.5"],
+        "claude-opus-5-6": [
+          "claude-3-opus", "claude-4-opus", "claude-opus-4", "claude-opus-4-1", "claude-opus-4.1",
+          "claude-opus-4-5", "claude-opus-4.5", "claude-opus-4-6", "claude-opus-4.6",
+          "opus-4", "opus-4.5", "opus-4.6", "opus-4-5", "opus-4-6", "opus-5.6", "claude-opus-5.6"
+        ]
+      }
+    },
+    {
+      "providers": ["grok", "xai", "api.x.ai"],
+      "namespace": "x-ai",
+      "models": {
+        "grok-4.20-0309-non-reasoning": ["grok-3-mini", "grok-3-mini-fast", "grok-4-fast-non-reasoning", "grok-4-1-fast-non-reasoning"],
+        "grok-4.20-0309-reasoning": ["grok-4.20-reasoning"],
+        "grok-4.3": [],
+        "grok-4.7": ["grok-2", "grok-2-1212", "grok-3", "grok-3-fast", "grok-4", "grok-4-0709", "grok-4.1", "grok-4-1", "grok-4-fast-reasoning", "grok-4-1-fast-reasoning", "grok-code-fast-1"]
+      }
+    },
+    {
+      "providers": ["gemini_cli", "gemini_api", "generativelanguage.googleapis.com"],
+      "namespace": "google",
+      "models": {
+        "gemini-3.5-flash-lite": ["gemini-1.5-flash-8b", "gemini-2.0-flash-lite", "gemini-2.5-flash-lite"],
+        "gemini-4-neon": ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash", "gemini-flash-latest"],
+        "gemini-4-carbon": ["gemini-1.5", "gemini-2.0", "gemini-2.5", "gemini-1.5-pro", "gemini-2.0-pro", "gemini-2.5-pro", "gemini-pro", "gemini-pro-latest"],
+        "gemini-4-fable": ["fable", "gemini-fable"]
+      }
+    }
+  ]
+}

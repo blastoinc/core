@@ -6,6 +6,8 @@ Both dashboards embed ui_json(). After editing the catalog, paste its output ove
 
 import json
 import re
+from copy import deepcopy
+from pathlib import Path
 from urllib.parse import urlsplit
 
 CATEGORIES = {
@@ -15,13 +17,94 @@ CATEGORIES = {
 }
 TIERS = ("low", "medium", "high")
 SPEEDS = ("fast", "standard", "deep")
+_CATALOG = json.loads(Path(__file__).with_name("ai_models.json").read_text(encoding="utf-8"))
+SPEED_MODES = tuple(_CATALOG["speed_modes"])
+_MODELS = {key: tuple(group["models"]) for group in _CATALOG["families"] for key in group["providers"]}
+MODEL_ALIASES = {alias: model for group in _CATALOG["families"]
+                 for model, aliases in group["models"].items() for alias in aliases}
+
+
+def speed_mode(value=None):
+    """An execution preference, independent of inferred model speed and difficulty."""
+    if value is None:
+        return "standard"
+    if value not in SPEED_MODES:
+        raise ValueError("invalid speed_mode")
+    return value
+
+
+def _qualified(namespace, model):
+    if namespace == "anthropic":
+        model = re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", model)
+    return f"{namespace}/{model}"
+
+
+# Qualified IDs keep the vendor namespace and OpenRouter's dotted Claude versions.
+_QUALIFIED = []
+for _group in _CATALOG["families"]:
+    for _model, _aliases in _group["models"].items():
+        _target = _qualified(_group["namespace"], _model)
+        _QUALIFIED.append(_target)
+        for _alias in [*_aliases, _model]:
+            _key = _group["namespace"] + "/" + _alias
+            if _key != _target:
+                MODEL_ALIASES[_key] = _target
+
+_CURRENT = set(_QUALIFIED).union(*_MODELS.values())
+
+
+def canonical_model(model, kind=None, base_url=None):
+    """Upgrade only known aliases. Leave local IDs, deployments and unrecognized revisions intact."""
+    if not isinstance(model, str) or not model or kind in ("ollama", "model_server", "workers_ai", "command"):
+        return model
+    host = urlsplit(base_url or "").hostname or ""
+    if host in _LOCAL_HOSTS or host.endswith(".openai.azure.com"):
+        return model
+    key = model.lower()
+    if key.startswith("us.openai.gpt-"):
+        pick = canonical_model(model[10:])
+        return model if pick == model[10:] else "us.openai." + pick
+    # Only strip a release suffix if the base is itself a known selection.
+    base = re.sub(r"-(?:latest|20\d\d-?\d\d-?\d\d|00[12])$", "", key)
+    return MODEL_ALIASES.get(key, MODEL_ALIASES.get(base, base if base in _CURRENT else model))
+
+
+def canonical_pick(providers, provider, model):
+    """Resolve a pick with the configured adapter, including renamed local servers."""
+    spec = providers.get(provider, {})
+    return canonical_model(model, spec.get("type", provider), spec.get("options", {}).get("base_url"))
+
+
+def migrate_config(config):
+    """Copy saved provider choices without editing source records, prompts or historical results."""
+    result = deepcopy(config)
+    for name, provider in result.get("providers", {}).items():
+        options = provider.get("options") or {}
+        kind, url = provider.get("type") or name, options.get("base_url")
+        if "model" in provider:
+            provider["model"] = canonical_model(provider["model"], kind, url)
+        tiers = options.get("tier_models")
+        if isinstance(tiers, dict):
+            options["tier_models"] = {k: canonical_model(v, kind, url) for k, v in tiers.items()}
+    for entry in (result.get("voice_models") or {}).get("models", []):
+        if "model" in entry:
+            entry["model"] = canonical_model(entry["model"], entry.get("provider"))
+    return result
+
+
+def additional_models(spec):
+    """Explicit choices beyond automatic tiers. Keep free OpenRouter configurations free."""
+    if spec.type == "openrouter" and spec.cost == "paid":
+        return tuple(_QUALIFIED)
+    key = urlsplit(spec.options.get("base_url") or "").hostname if spec.type == "openai_compatible" else spec.type
+    return _MODELS.get(key, ())
 
 # First match wins. Keep these patterns in sync with cloudflare/src/routing.ts.
 _FAMILIES = [(label, re.compile(pattern, re.I)) for label, pattern in (
-    ("Claude", r"claude|anthropic|haiku|sonnet|opus|fable"),
+    ("Claude", r"claude|anthropic|haiku|sonnet|opus"),
     ("Codex / OpenAI", r"codex|openai|gpt|\bo[1-9]\b"),
     ("Grok", r"grok|\bxai\b"),
-    ("Gemini", r"gemini|gemma|google"),
+    ("Gemini", r"gemini|gemma|google|fable"),
     ("DeepSeek", r"deepseek"),
     ("Mistral", r"mistral|codestral|devstral"),
     ("Qwen", r"qwen"),
@@ -41,12 +124,15 @@ _EFFORT = {"minimal": "fast", "low": "fast", "high": "deep", "xhigh": "deep", "m
 
 def _preset(id, label, category, type, models, *, auth, cost, model=None, **extra):
     models = dict(zip(TIERS, models))
+    choices = _QUALIFIED if type == "openrouter" and cost == "paid" else _MODELS.get(id, ())
     return {
         "id": id,
         "label": label,
         "category": category,
         "type": type,
         "models": models,
+        "available_models": list(dict.fromkeys([*models.values(), *choices])),
+        "speed_modes": list(SPEED_MODES),
         "model": model or models["medium"],
         "auth": auth,
         "cost": cost,
@@ -200,9 +286,12 @@ def speed(model, options=None, tiers=None):
 
 def ui_json():
     """Return the catalog as the JSON array embedded in both dashboards, one preset per line."""
-    rows = [
-        {**{k: p[k] for k in ("id", "label", "category", "auth", "cost", "models")},
-         "env": p["api_key_env"], "local": bool(p["command"]), "config": provider_config(p)}
-        for p in PRESETS
-    ]
+    rows = []
+    for p in PRESETS:
+        row = {k: p[k] for k in ("id", "label", "category", "auth", "cost", "models")}
+        extras = [m for m in p["available_models"] if m not in p["models"].values()]
+        if extras:
+            row["extra_models"] = extras
+        row.update(env=p["api_key_env"], local=bool(p["command"]), config=provider_config(p))
+        rows.append(row)
     return "[\n" + ",\n".join(json.dumps(row, separators=(",", ":")) for row in rows) + "\n]"

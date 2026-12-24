@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from blasto_node.fleet import Denied, Fleet
+from blasto_node.tenants import route
 
 
 class TenantTests(unittest.TestCase):
@@ -47,6 +48,16 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(me["claims"]["email"], "a@example.org")
         for service in spaces:
             self.assertEqual(me["claims"][service + "_workspace_id"], spaces[service]["id"])
+
+    def test_shared_model_uses_the_readers_provider(self):
+        project = dict(id="default", provider="chat", model="gpt-4o")
+        state = dict(projects={"default": project}, project_shares={"default": {
+            user: {"role": "viewer"} for user in ("alice", "bob")}},
+            user_configs={"bob": {"providers": {"chat": {"type": "ollama"}}}})
+        for user, model in (("alice", "gpt-6.3-astra"), ("bob", "gpt-4o")):
+            result = route(state, "GET", "/api/projects/shared", {}, user)
+            self.assertEqual(result["projects"], [dict(project, role="viewer", model=model)])
+        self.assertEqual(project["model"], "gpt-4o")
 
     def test_shares(self):
         path = "projects/default/shares"

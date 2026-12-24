@@ -2,7 +2,7 @@
 
 import re
 
-from .presets import SPEEDS, family, speed
+from .presets import SPEEDS, canonical_model, family, speed
 
 # Suggested defaults. Providers rename these often, so settings can override every field.
 PRESETS = [
@@ -37,6 +37,7 @@ def _entry(raw):
         raise ValueError("voice_models: invalid provider")
     if not isinstance(model, str) or len(model) > 200 or not re.fullmatch(r"[^\s-]\S*", model):
         raise ValueError("voice_models: invalid model")
+    entry["model"] = model = canonical_model(model, provider)
     entry.setdefault("family", family(model, name=provider))
     entry.setdefault("speed", speed(model))
     if not _text(entry["label"]) or not _text(entry["family"]) or entry["speed"] not in SPEEDS:

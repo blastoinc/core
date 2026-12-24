@@ -118,6 +118,7 @@ test("The API contract is versioned and discoverable", async t => {
     component_auto_updates: true, versioned_migrations: true, crash_recovery_rollback: true,
     health_recovery: true, state_sync: true, storage_policy: true,
     model_servers: true, workers_ai: true, in_app_docs: true, help_assistant: true,
+    ai_model_catalog: true, model_migration: true, speed_modes: true, ai_key_overrides: true,
     worker_telemetry: true, capability_routing: true, browser_control: true, human_takeover: true, browser_stream: true,
     multi_tenant_workspaces: true, project_sharing: true, system_wide_bots: true,
     shared_spaces: true, vibe_bot_activity: true,

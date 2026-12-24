@@ -7,7 +7,7 @@ import { alias } from "./fixtures/sql.mjs"
 const build = (entry, options = {}) =>
   buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, ...options }).outputFiles[0].text
 const script = build("src/index.ts", { alias, external: ["cloudflare:workers"] })
-const { automatic, inferProvider, modelCatalog, smartRouting } =
+const { automatic, candidates, canonicalModel, inferProvider, migrateConfig, modelCatalog, resolveRoute, smartRouting, MODEL_ALIASES } =
   await import("data:text/javascript," + encodeURIComponent(build("src/routing.ts")))
 
 const providers = { claude: { model: "own" }, codex: {} }
@@ -60,6 +60,8 @@ test("Only Bots turns without a pick turn it on by default", () => {
 test("A model alone names its provider only when that is unambiguous and allowed", () => {
   assert.equal(inferProvider({ providers }, "opus"), "claude")
   assert.equal(inferProvider({ providers }, "own"), "claude")
+  assert.equal(inferProvider({ providers }, "opus-4.6"), "claude")
+  assert.equal(inferProvider({ providers }, "gpt-5.3-codex"), "codex")
   assert.equal(inferProvider({ providers }, "unknown"), null)
   assert.equal(inferProvider({ providers: { claude: {}, second: { type: "claude" } } }, "opus"), null)
   assert.equal(inferProvider({ providers: { or: mixed } }, "billable"), null)
@@ -71,11 +73,123 @@ test("The catalog lists models, tiers and cost rules", () => {
   const [claude, codex] = modelCatalog({ providers }, name => name === "codex")
   assert.deepEqual([claude.connected, codex.connected, claude.default_model], [false, true, "own"])
   assert.deepEqual(claude.models.map(m => [m.model, m.tiers]),
-    [["own", []], ["haiku", ["low"]], ["sonnet", ["medium"]], ["opus", ["high"]]])
-  assert.deepEqual(codex.models.map(m => [m.model, m.tiers]), [["gpt-6-luna", ["low"]], ["gpt-6.2-sol", ["medium", "high"]]])
-  assert.deepEqual(claude.models[1], { model: "haiku", tiers: ["low"], family: "Claude", speed: "fast", allowed: true })
+    [["own", []], ["haiku", ["low"]], ["sonnet", ["medium"]], ["opus", ["high"]],
+      ["claude-haiku-5-5", []], ["claude-sonnet-5-6", []], ["claude-opus-5-5", []], ["claude-opus-5-6", []]])
+  assert.deepEqual(codex.models.map(m => [m.model, m.tiers]),
+    [["gpt-6-luna", ["low"]], ["gpt-6.2-sol", ["medium", "high"]], ["gpt-6.3-astra", []]])
+  assert.deepEqual(claude.models[1], { model: "haiku", tiers: ["low"], family: "Claude", speed: "fast", allowed: true,
+    speed_mode: "standard", speed_modes: ["standard", "fast", "speed"], online: false, status: "offline" })
   const [routes] = modelCatalog({ providers: { or: mixed } }, () => false)
   assert.deepEqual(routes.models.map(m => m.allowed), [true, true, false])
+})
+
+test("Migration selects current equivalents without changing custom and local models", () => {
+  for (const [old, current] of Object.entries(MODEL_ALIASES)) {
+    assert.equal(canonicalModel(old), current, old)
+    assert.equal(canonicalModel(current), current, current)
+  }
+  for (const [old, current] of [
+    ["gpt-4o-2024-08-06", "gpt-6.3-astra"], ["gpt-4o-mini", "gpt-6-luna"],
+    ["claude-3-5-sonnet-20241022", "claude-sonnet-5-6"], ["claude-opus-4-6", "claude-opus-5-6"],
+    ["anthropic/claude-opus-4.5", "anthropic/claude-opus-5.6"], ["grok-4", "grok-4.7"],
+    ["grok-4.7-latest", "grok-4.7"], ["claude-opus-5-6-latest", "claude-opus-5-6"],
+    ["gemini-1.5-flash-latest", "gemini-4-neon"], ["gemini-2.5-pro", "gemini-4-carbon"],
+    ["us.openai.gpt-5", "us.openai.gpt-6.3-astra"],
+  ]) assert.equal(canonicalModel(old), current)
+  for (const name of ["custom/gpt-5", "gpt-4o-realtime-preview", "gpt-7", "openai/gpt-5:free", "constructor"])
+    assert.equal(canonicalModel(name), name)
+  assert.equal(canonicalModel("gpt-5", "model_server"), "gpt-5")
+  assert.equal(canonicalModel("gpt-5", "openai_compatible", "http://localhost:8000"), "gpt-5")
+  const input = { providers: { codex: { model: "gpt-4.1", options: { tier_models: { low: "gpt-4o-mini" } } } } }
+  const saved = migrateConfig(input)
+  assert.equal(input.providers.codex.model, "gpt-4.1")
+  assert.deepEqual(saved.providers.codex, { model: "gpt-6.3-astra", options: { tier_models: { low: "gpt-6-luna" } } })
+  assert.deepEqual(migrateConfig(saved), saved)
+})
+
+test("Speed preference leaves work detection, tier, affinity and fallback order intact", () => {
+  const config = { providers, router: { auto_model_selection: true } }
+  for (const speed_mode of ["standard", "fast", "speed"]) {
+    for (const [prompt, provider, work_type] of [
+      ["Fix the API endpoint", "codex", "backend_code"], ["Restyle the button", "claude", "ui_ux"],
+      ["Review our code", "claude", "review_analysis"], ["Fix a typo", "claude", "quick_edit"],
+    ]) {
+      const route = resolveRoute(config, { prompt, speed_mode })
+      assert.deepEqual(route, { ...resolveRoute(config, { prompt }), provider, work_type, speed_mode })
+    }
+    const fallback = { ...config, providers: { ...providers, claude: { cost: "paid" } },
+      default_providers: ["claude"], default_fallback: ["codex"] }
+    assert.equal(resolveRoute(fallback, { prompt: "Restyle the button", speed_mode }).provider, "codex")
+    const pinned = { providers: { ...providers, codex: { fallback_order: ["claude"] }, grok: {} },
+      default_fallback: ["grok"] }
+    assert.deepEqual(candidates(pinned, { provider: "codex", speed_mode }).pool, ["codex", "claude"])
+    assert.equal(resolveRoute(config, { provider: "codex", model: "gpt-5", speed_mode }).model, "gpt-6.3-astra")
+  }
+})
+
+test("Offline catalog and live providers agree across settings, projects and fleet", async t => {
+  const { api, register } = server(t)
+  await api("config", { providers: { ...providers, gemini_cli: {}, grok: {} } }, { method: "PUT" })
+  const initial = await api("ai/models")
+  assert.deepEqual(initial, (await api("config")).model_catalog)
+  assert.deepEqual(initial.speed_modes, ["standard", "fast", "speed"])
+  assert.equal(initial.model_aliases["gpt-5.4"], "gpt-6.3-astra")
+  assert.equal((await api("ai/models?model=claude-3-7-sonnet-latest")).canonical_model, "claude-sonnet-5-6")
+  await api("ai/models?provider=unknown&model=abc", undefined, { status: 400 })
+  for (const p of initial.providers) {
+    assert.equal(p.online, false)
+    assert.equal(p.status, "offline")
+    assert.ok(p.models.length)
+    for (const m of p.models) {
+      assert.deepEqual(m.speed_modes, initial.speed_modes)
+      assert.equal(m.status, "offline")
+    }
+  }
+  const models = initial.providers.flatMap(p => p.models)
+  assert.equal(models.find(m => m.model === "gemini-4-fable").family, "Gemini")
+  assert.equal(models.find(m => m.model === "grok-4.7").family, "Grok")
+  assert.equal(models.find(m => m.model === "grok-4.20-0309-reasoning").speed, "deep")
+  for (const path of ["projects", "state", "health/fleet"])
+    assert.equal((await api(path)).providers.codex.models[0].online, false)
+  const token = await register("n", { providers: ["codex"] })
+  await api("ai/models", undefined, { token, status: 401 })
+  for (const path of ["projects", "state", "health/fleet"]) {
+    const { codex, claude } = (await api(path)).providers
+    assert.equal(codex.status, "online")
+    assert.ok(codex.models.every(m => m.online))
+    assert.equal(claude.status, "offline")
+  }
+  await api("nodes/n/revoke", {})
+  assert.equal((await api("state")).providers.codex.online, false)
+})
+
+test("Provider, project, submission and task preferences reach the lease and completion", async t => {
+  const { api, register } = server(t)
+  const put = { method: "PUT" }
+  const config = { providers: { codex: { model: "gpt-4o-mini", options: { speed_mode: "fast" } } } }
+  assert.equal((await api("config", config, put)).config.providers.codex.model, "gpt-6-luna")
+  const job = await api("tasks/submit", { id: "first", model: "gpt-4o", prompt: "hi" }, bots)
+  assert.deepEqual(job.routes.map(r => [r.model, r.speed, r.speed_mode]), [["gpt-6.3-astra", "deep", "fast"]])
+  const project = await api("projects/default", { provider: "codex", model: "gpt-5", speed_mode: "speed" }, put)
+  assert.equal(project.model, "gpt-6.3-astra")
+  assert.equal((await api("tasks/submit", { id: "project", prompt: "x" })).routes[0].speed_mode, "speed")
+  const batch = await api("tasks/submit", { speed_mode: "fast", tasks: [
+    { id: "request", prompt: "x" }, { id: "own", prompt: "y", speed_mode: "standard" }] })
+  assert.deepEqual(batch.routes.map(r => r.speed_mode), ["fast", "standard"])
+  for (const speed_mode of ["turbo", "", false, 1])
+    await api("tasks/submit", { prompt: "no", speed_mode }, { status: 400 })
+  await api("config", { providers: { codex: { options: { speed_mode: "bad" } } } }, { ...put, status: 400 })
+  const token = await register("worker", { providers: ["codex"], speed_modes: true })
+  assert.equal((await api("config", undefined, { token })).config.providers.codex.options.speed_mode, undefined)
+  assert.equal((await api("config?speed_modes=1", undefined, { token })).config.providers.codex.options.speed_mode, "fast")
+  for (const mode of [undefined, "speed", "fast", "standard"]) {
+    const { task, lease_id } = await api("nodes/worker/claim", {}, { token })
+    assert.equal(task.model, "gpt-6.3-astra")
+    assert.equal(task.speed_mode, mode)
+    const resolved = resolveRoute(config, task)
+    await api("nodes/worker/complete", { lease_id, status: "review", provider: "codex", model: task.model, resolved }, { token })
+    assert.deepEqual((await api("jobs/" + task.id)).resolved, resolved)
+  }
 })
 
 test("Bots turns route automatically and older payloads do not change", async t => {

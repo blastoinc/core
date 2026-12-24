@@ -46,6 +46,9 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   GITHUB_CLIENT_SECRET?: string
   CLOUDFLARE_ACCOUNT_ID?: string
   CLOUDFLARE_API_TOKEN?: string
+  [name: `${string}_API_KEY`]: string | undefined
+  AWS_BEARER_TOKEN_BEDROCK?: string
+  AZURE_OPENAI_BASE_URL?: string
   FOREMAN_PUBLIC_URL?: string
   SSO_APP_CLIENTS?: string
   [name: `FOREMAN_OAUTH_${string}`]: string | undefined

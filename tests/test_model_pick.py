@@ -83,6 +83,13 @@ class PickTests(unittest.TestCase):
 
 
 class PickRunTests(RepoTestCase):
+    def test_local_plans_use_canonical_picks_without_rewriting_custom_deployments(self):
+        runner = self.runner({"codex": {}, "local": modelled()})
+        planned = runner.run([Task(provider, "x", provider=provider, model="gpt-4o", speed_mode="fast")
+                              for provider in ("codex", "local")])
+        self.assertEqual([job.pick for job in planned], ["codex/gpt-6.3-astra", "local/gpt-4o"])
+        self.assertEqual([job.resolved["speed_mode"] for job in planned], ["fast", "fast"])
+
     def test_model_reaches_the_command(self):
         runner = self.runner({"a": modelled(), "b": modelled()})
         picked, default = runner.run(
@@ -128,7 +135,8 @@ class PickFleetTests(RepoTestCase):
         self.rejected(400, "projects", demo | {"model": "sonnet"})
         project = self.api("projects", demo | {"provider": "claude", "model": "sonnet"})
         self.assertEqual((project["provider"], project["model"]), ("claude", "sonnet"))
-        self.assertEqual(self.api("projects")["providers"]["claude"], {"type": "claude", "model": None})
+        choice = self.api("projects")["providers"]["claude"]
+        self.assertEqual((choice["type"], choice["model"], choice["online"]), ("claude", None, False))
 
         self.assertEqual(self.picks({"spec": "x"}), [("claude", "sonnet")])
         self.assertEqual(self.picks({"spec": "x", "provider": "codex", "model": "big"}), [("codex", "big")])

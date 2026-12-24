@@ -23,6 +23,7 @@ class LimitTests(unittest.TestCase):
             ("claude-opus-5-6", "openai_compatible", 200_000), ("sonnet", "claude", 200_000),
             ("default", "claude", 200_000), ("anthropic/claude-sonnet-5.6", "openrouter", 200_000),
             ("gemini-2.5-pro", "gemini_cli", 200_000), ("gemini-2.0-flash", "", 200_000),
+            ("gpt-6.3-astra", "codex", 200_000), ("gemini-4-fable", "gemini_cli", 200_000),
             ("gpt-4.1", "", 200_000), ("gpt-5-mini", "codex", 200_000), ("openai/o3", "openrouter", 200_000),
             ("o4-mini", "", 200_000), ("grok-4.3", "grok", 128_000), ("qwen3", "ollama", 32_000),
             ("custom", "model_server", 32_000), ("@cf/zai-org/glm-5.3", "workers_ai", 32_000),

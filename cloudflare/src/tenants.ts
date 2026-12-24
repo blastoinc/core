@@ -1,5 +1,6 @@
 // Blasto Core identities and project grants live in the existing fleet transaction.
 import { metadata } from "./contract"
+import { canonicalPick } from "./routing"
 
 export const { api_version, capabilities } = metadata
 
@@ -18,6 +19,13 @@ export function validateUserId(value: unknown): string {
 
 export function userKey(key: string, current: string) {
   return current === "owner" ? key : key + ":" + encodeURIComponent(current)
+}
+
+/** Project picks use the reader's settings. Schedules always run as their owner. */
+export function migratedPick(state: Data, uid: string, item: Data): Data {
+  if (!item.model) return item
+  const config = uid === "owner" ? state.config : Object.hasOwn(state.user_configs ?? {}, uid) && state.user_configs[uid]
+  return { ...item, model: canonicalPick(config || {}, item.provider, item.model) }
 }
 
 // Escape uppercase and punctuation (including the escape marker) without collisions.
@@ -53,7 +61,7 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
       const uid = validateUserId(current)
       const projects = Object.entries<Data>(grants).flatMap(([pid, shares]) =>
         Object.hasOwn(shares, uid) && Object.hasOwn(s.projects, pid)
-          ? [{ ...s.projects[pid], role: shares[uid].role }] : [])
+          ? [{ ...migratedPick(s, uid, s.projects[pid]), role: shares[uid].role }] : [])
       return json({ projects })
     }
   }

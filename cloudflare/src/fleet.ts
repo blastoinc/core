@@ -10,7 +10,7 @@ import { info } from "./remote_desktop"
 import { API } from "./component_updates"
 import { autoLearnFromJob } from "./system_context"
 import type { Notify } from "./email"
-import { tenantRoute, userKey } from "./tenants"
+import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
 import { heartbeat, recoverOfflineWorkers } from "./health"
@@ -21,10 +21,12 @@ import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
 import { equal, hash, cookie, setCookie, startSession, legacyGithub, type Owner, type Session } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog, secretValues } from "./connections"
+import { AIKeys, keyId, keyProvider } from "./ai_keys"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
 import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport,
-  automatic, inferProvider, modelCatalog, offered, smartRouting } from "./routing"
+  automatic, inferProvider, modelCatalog, offered, smartRouting, canonicalModel, migrateConfig,
+  canonicalPick, speedMode, SPEED_MODES, MODEL_ALIASES } from "./routing"
 import { taskTitle } from "./titles"
 import { resolveVoice, updateVoice } from "./voice"
 import { ensureReview, updateReviews, type ReviewJob } from "./review"
@@ -47,10 +49,23 @@ const defaults = {
   coordinator: { auto_pr: false, auto_merge: false },
 }
 function userConfig(s: Data, current: string): Data {
-  if (current === "owner") return s.config
-  if (!Object.hasOwn(s.user_configs ?? {}, current))
+  if (current !== "owner" && !Object.hasOwn(s.user_configs ?? {}, current))
     s.user_configs = { ...s.user_configs, [current]: structuredClone(defaults) }
-  return s.user_configs[current]
+  const configs = current === "owner" ? s : s.user_configs
+  const key = current === "owner" ? "config" : current
+  const migrated = migrateConfig(configs[key])
+  if (JSON.stringify(migrated) !== JSON.stringify(configs[key])) {
+    configs[key] = migrated
+    s.config_version++
+  }
+  return configs[key]
+}
+
+function workerConfig(c: Data, supportsModes: boolean) {
+  if (supportsModes) return c
+  const legacy = structuredClone(c)
+  for (const p of Object.values<Data>(legacy.providers)) delete p.options?.speed_mode
+  return legacy
 }
 
 const safe = (x: unknown) =>
@@ -71,10 +86,11 @@ function resolvePick(...levels: Data[]) {
   return { provider: null, model }
 }
 function project(
-  { id, name, repos, primary_repo, tasks_url = null, max_active_tasks = null, provider = null, model = null }: Data,
+  { id, name, repos, primary_repo, tasks_url = null, max_active_tasks = null, provider = null, model = null, speed_mode = null }: Data,
   created_at = new Date().toISOString(),
 ) {
   valid(validPick(provider, model))
+  speedMode(speed_mode)
   valid(max_active_tasks === null || positive(max_active_tasks))
   valid(safe(id) && typeof name === "string" && name.trim() && Array.isArray(repos) && repos.every(repository))
   primary_repo ??= repos[0] ?? null
@@ -83,7 +99,7 @@ function project(
     const url = new URL(tasks_url)
     valid(["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
   }
-  return { id, name, repos, primary_repo, tasks_url, max_active_tasks, created_at, provider, model }
+  return { id, name, repos, primary_repo, tasks_url, max_active_tasks, created_at, provider, model, speed_mode }
 }
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0
 const strings = (a: any) => Array.isArray(a) && a.every((v) => typeof v === "string")
@@ -174,8 +190,9 @@ function validate(c: Data) {
     valid(
       typeof (p.model ?? "") === "string" &&
         typeof (p.options ?? {}) === "object" &&
-        Object.keys(p.options ?? {}).every((k) => ["tier_models", ...contextOptions].includes(k) || options[p.type ?? name].includes(k)),
+        Object.keys(p.options ?? {}).every((k) => ["tier_models", "speed_mode", ...contextOptions].includes(k) || options[p.type ?? name].includes(k)),
     )
+    speedMode(p.options?.speed_mode)
     valid(contextOptions.every(k => p.options?.[k] === undefined || positive(p.options[k])))
     const tiers = p.options?.tier_models === undefined ? {} : p.options.tier_models
     valid(tiers !== null && typeof tiers === "object" && !Array.isArray(tiers) && Object.entries(tiers).every(([k, v]) =>
@@ -334,11 +351,13 @@ export class Fleet {
     private ctx: DurableObjectState,
   ) {
     this.ready = !!sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credentials'").toArray().length
+    this.aiKeys = new AIKeys(env)
   }
 
   private cached: Connections["accounts"] = []
 
   private aiTokens = new Map<string, string>()
+  private aiKeys: AIKeys
 
   private async encrypt(value: unknown) {
     const local = !this.env.BLASTO_CONNECTOR_KEY
@@ -352,6 +371,10 @@ export class Fleet {
 
   async loadConnections() {
     if (this.ready) {
+      this.aiKeys.saved.clear()
+      for (const row of this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()) {
+        this.aiKeys.saved.set(String(row.id), await this.decrypt(JSON.parse(String(row.data))))
+      }
       const rows = this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'workers_ai:*' OR id='workers_ai'")
       for (const row of rows.toArray()) {
         const ai = JSON.parse(String(row.data))
@@ -405,6 +428,34 @@ export class Fleet {
   put(id: string, value: unknown) {
     this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
   }
+
+  private clearKey(id: string) {
+    this.sql.exec("DELETE FROM credentials WHERE id=?", id)
+    this.aiKeys.saved.delete(id)
+  }
+
+  clearAIKeys(user: string) {
+    for (const id of this.aiKeys.overrideIds(user)) this.clearKey(id)
+  }
+
+  async keySettings(method: string, name: string, body: Data, project: string, user?: string) {
+    const provider = keyProvider(name)
+    if (!provider || !safe(project)) throw Error()
+    const id = keyId(provider, user)
+    if (method === "PUT") {
+      const value = typeof body.api_key === "string" ? body.api_key.trim() : ""
+      valid(value && value.length <= 16384 && Array.from(value).length <= 8192 &&
+        !/[\p{C}\p{Z}]/u.test(body.api_key.replaceAll(" ", "")))
+      await this.ctx.blockConcurrencyWhile(async () => {
+        this.put(id, await this.encrypt(value))
+        this.aiKeys.saved.set(id, value)
+      })
+    } else if (method === "DELETE") this.clearKey(id)
+    else valid(method === "GET")
+    const accounts = user === undefined ? [] : this.connections("", user).selected(project)
+    return json(this.aiKeys.status(provider, user, accounts))
+  }
+
   private aiCredentials(current = "owner") {
     const key = userKey("workers_ai", current)
     const saved = this.get(key)
@@ -442,20 +493,36 @@ export class Fleet {
 
   // Called after worker authorization, outside the fleet storage transaction.
   async workersAI({ model, messages, metering }: Data, lang: Language, current = "owner") {
-    const fail = reject(lang)
     const ai = this.aiCredentials(current)
-    if (!ai) return fail(503)
+    if (!ai) return reject(lang)(503)
     const url = "https://api.cloudflare.com/client/v4/accounts/" + ai.account_id + "/ai/v1/chat/completions"
+    return this.postChat(url, ai.token, { model, messages }, metering, lang, current)
+  }
+
+  async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language) {
+    const accounts = this.connections("", owner_user_id).selected(proxy.project) ?? []
+    const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts)
+    if (!target) return reject(lang)(503)
+    const payload: Data = { model, messages }
+    if (target.provider.id === "openai" && ["fast", "speed"].includes(proxy.speed_mode))
+      payload.service_tier = "priority"
+    return this.postChat(target.url, target.key, payload, metering, lang, owner_user_id, proxy.speed_mode)
+  }
+
+  private async postChat(url: string, token: string, payload: Data, metering: Data, lang: Language,
+    current: string, mode = "standard") {
+    const fail = reject(lang)
     try {
+      const headers = new Headers({ "Content-Type": "application/json", Authorization: "Bearer " + token })
+      if (mode === "fast" || mode === "speed") headers.set("X-Blasto-Speed-Mode", mode)
       const response = await fetch(url, {
-        method: "POST", redirect: "manual",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + ai.token },
-        body: JSON.stringify({ model, messages }),
+        method: "POST", redirect: "manual", headers,
+        body: JSON.stringify(payload),
       })
       if (!response.ok) return fail(response.status < 400 ? 502 : response.status)
       const result = await response.json<Data>()
       const message = result.choices?.[0]?.message
-      if (typeof message?.content !== "string" || JSON.stringify(message).includes(ai.token)) return fail(502)
+      if (typeof message?.content !== "string" || JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return fail(502)
       const output = scrub(this.connections("", current).redact(message))
       this.trust(current, "worker", policy => policy.modelResult(metering.job, metering.reserved, result.usage, output))
       return json({ choices: [{ message: output }] })
@@ -476,7 +543,8 @@ export class Fleet {
       values.push(...this.aiTokens.values(), this.env.CLOUDFLARE_API_TOKEN ?? "")
     }
     return new Connections(this.cached,
-      [nodeToken, ...values, this.githubApp()?.secret ?? "", this.aiCredentials(current)?.token ?? ""], current)
+      [nodeToken, ...values, ...this.aiKeys.redactions(current, !!nodeToken),
+        this.githubApp()?.secret ?? "", this.aiCredentials(current)?.token ?? ""], current)
   }
 
   async refreshOAuth(origin: string, current = "owner") {
@@ -1009,7 +1077,7 @@ export class Fleet {
     const { s } = this.read()
     if (!s.projects?.[id]) {
       s.projects[id] = { ...s.projects.default, name: id, id, repos: [], primary_repo: null, tasks_url: null,
-        max_active_tasks: null, provider: null, model: null }
+        max_active_tasks: null, provider: null, model: null, speed_mode: null }
       s.queues[id] = {}
       this.write(JSON.stringify(s))
     }
@@ -1017,7 +1085,7 @@ export class Fleet {
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
     readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en",
-    origin = "") {
+    origin = "", readSettings = false) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -1030,7 +1098,7 @@ export class Fleet {
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
     const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
-    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin)
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
@@ -1088,16 +1156,41 @@ export class Fleet {
     const live = Object.values<Data>(s.nodes).filter(n => n.role !== "model_server" && nodeStatus(n, now, ttl) !== "offline" &&
       ["owner", current].includes(issuers.get(n.node_id) ?? "owner"))
     const models = modelPool(s, now, ttl), accounts = this.connections("", current).selected(pid) ?? []
-    return (name: string) => {
+    return (name: string, model?: string) => {
       const p = c.providers[name], type = p.type ?? name
       if (type === "workers_ai" && !this.aiCredentials(current)) return false
-      if (type === "model_server" && ![...offered(name, p).keys()].some(model => models.select(model))) return false
-      return live.some(n => {
-        const needed = n.requires_env?.[name]
-        return n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0) &&
-          (!needed || accounts.some(a => Object.hasOwn(a.env, needed)))
-      })
+      if (type === "model_server" && !(model ? models.select(model) :
+          [...offered(name, p).keys()].some(id => models.select(id)))) return false
+      return live.some(n => n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0) &&
+        this.aiKeys.available(n, name, p, current, accounts))
     }
+  }
+
+  private leaseProviders(s: Data, node: Data, project: string, job: Data, announce = false) {
+    const user = job.owner_user_id ?? "owner", config = userConfig(s, user)
+    const accounts = this.connections("", user).selected(project) ?? []
+    const proxies = new Map<string, Data>()
+    if (job.provider && !Object.hasOwn(config.providers, job.provider)) return proxies
+    for (const name of candidates(config, job).pool) {
+      const spec = config.providers[name]
+      if (!spec || !node.providers.includes(name)) continue
+      const target = this.aiKeys.proxy(name, spec, user, accounts)
+      if (!target) continue
+      // Workers already receive selected project connections on ordinary leases.
+      if (announce && !job.bot_id && target.connection &&
+          (spec.options?.api_key_env || (spec.type ?? name) === "openrouter")) continue
+      const auto = automatic(config, job, node)
+      const pick = effective(name, spec, job, auto, voiceSettings(config))
+      if (!pick.model) continue
+      const models = new Set([pick.model])
+      // A worker may have rated the downloaded spec differently from the submitted URL.
+      if (auto && !(job.provider === name && job.model))
+        for (const [model, tiers] of offered(name, spec)) if (tiers.length) models.add(model)
+      if (!config.allow_paid_fallback || spec.included_only)
+        for (const model of models) if (target.provider.id !== "openrouter" || !model.endsWith(":free")) models.delete(model)
+      if (models.size) proxies.set(name, { name, spec, project, models, speed_mode: pick.options.speed_mode })
+    }
+    return proxies
   }
 
   private dispatch(
@@ -1113,6 +1206,7 @@ export class Fleet {
     lang: Language,
     current: string,
     origin: string,
+    readSettings = false,
   ) {
     const fail = reject(lang)
     const path = url.pathname,
@@ -1124,8 +1218,9 @@ export class Fleet {
     const entry = tokens[token.split(".")[0]]
     const register = path === "/api/nodes/register"
     const fetchSecrets = method === "POST" && path === "/api/nodes/secrets"
+    const chat = path === "/api/nodes/ai-chat"
     const modelRequest = method === "POST" &&
-      ["/api/nodes/model-route", "/api/nodes/model-release", "/api/nodes/workers-ai"].includes(path)
+      (chat || ["/api/nodes/model-route", "/api/nodes/model-release", "/api/nodes/workers-ai"].includes(path))
     const config = !admin && path === "/api/config" && method === "GET"
     if (fetchSecrets || modelRequest || worker || register || config) {
       if (!entry?.hash || !equal(digest, entry.hash)) return fail(401)
@@ -1135,6 +1230,7 @@ export class Fleet {
       if (modelRequest) {
         if (!entry.node_id || !node || node.role === "model_server" || node.revoked || now - node.last_heartbeat >= ttl)
           return fail(403)
+        if (chat && (!d.lease_id || nodeStatus(node, now, ttl) === "offline")) return fail(403)
         let uid = current, job: Data = {}
         if (path !== "/api/nodes/model-release" && ("lease_id" in d || "task_id" in d ||
             Object.values<Data>(s.queues).some(q => Object.values<Data>(q).some(j =>
@@ -1143,6 +1239,14 @@ export class Fleet {
           if (!claim) return fail(403)
           job = claim.job
           uid = job.owner_user_id ?? "owner"
+          if (chat) {
+            valid(modelId(d.model) && Array.isArray(d.messages) && d.messages.length)
+            const proxy = this.leaseProviders(s, node, claim.project, job).get(d.provider)
+            if (!proxy) return fail(403)
+            d.model = canonicalModel(d.model, proxy.spec.type ?? d.provider, proxy.spec.options?.base_url)
+            if (!proxy.models.has(d.model)) return fail(403)
+            d.proxy = proxy
+          }
         }
         if (path !== "/api/nodes/model-release") {
           const vault = this.connections(token, uid)
@@ -1151,6 +1255,7 @@ export class Fleet {
           d.metering = { job: context(job), reserved }
         }
         d.owner_user_id = uid
+        if (chat) return json({ ok: true })
         return serveModel(s, node, path, d, now, ttl, lang, uid)
       }
       if (fetchSecrets) {
@@ -1161,13 +1266,15 @@ export class Fleet {
         if (!d.task_id && !d.lease_id) return fail(403)
         const claim = liveClaim(s, entry.node_id, d, now)
         if (!claim) return fail(403)
-        if (claim.job.bot_id) return json({ env: {} })
+        const providers = [...this.leaseProviders(s, node, claim.project, claim.job, true).keys()]
+        const proxy = providers.length ? { ai_providers: providers } : {}
+        if (claim.job.bot_id) return json({ env: {}, ...proxy })
         const requested = ["connection_ids", "secret_ids"].filter(k => k in d).map(k => d[k])
         if (!requested.every(strings)) return fail(403)
         const vault = this.connections("", claim.job.owner_user_id ?? "owner")
         const selected = vault.selected(claim.project, requested.length ? requested.flat() : undefined)
         if (!selected) return fail(403)
-        return json({ env: Object.assign({}, ...selected.map(a => a.env)) })
+        return json({ env: Object.assign({}, ...selected.map(a => a.env)), ...proxy })
       }
       if (
         (worker || register) &&
@@ -1185,8 +1292,11 @@ export class Fleet {
     const visible = (data: unknown) => json(vault.redact(data))
     const pid = url.searchParams.get("project") || d.project || "default"
     const known = (provider: any) => !provider || Object.hasOwn(c.providers, provider)
+    const migratedProject = (p: Data) => migratedPick(s, current, p)
+    const catalog = () => modelCatalog(c, this.servedProviders(s, c, current, pid, now, ttl))
+    const providers = () => readSettings ? Object.fromEntries(catalog().map(p => [p.provider, p])) : {}
     if (path === "/api/projects" && method === "POST") {
-      const p = project(d)
+      const p = project(migratedProject(d))
       valid(known(p.provider))
       if (projects[p.id]) return fail(409)
       projects[p.id] = p
@@ -1196,18 +1306,20 @@ export class Fleet {
     const update = path.match(/^\/api\/projects\/([\w.-]+)$/)
     if (update && method === "PUT") {
       const id = update[1]
-      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url","max_active_tasks","provider","model"].includes(k)))
+      valid(safe(id) && projects[id] && Object.keys(d).every(k => ["name","repos","primary_repo","tasks_url","max_active_tasks","provider","model","speed_mode"].includes(k)))
       valid(known(d.provider))
-      return json(projects[id] = project({ ...projects[id], ...d }, projects[id].created_at))
+      return json(projects[id] = project(migratedProject({ ...projects[id], ...d }), projects[id].created_at))
     }
     valid(safe(pid) && projects[pid])
-    if (path === "/api/projects" && method === "GET")
+    if (path === "/api/projects" && method === "GET") {
+      const available: Data = providers()
       return visible({
-        projects: Object.values<Data>(projects).filter((p) => readable(p.id)),
+        projects: Object.values<Data>(projects).filter((p) => readable(p.id)).map(migratedProject),
         active_project: pid,
         providers: Object.fromEntries(Object.entries<Data>(c.providers).map(([n, p]) =>
-          [n, { type: p.type ?? n, model: p.model ?? null }])),
+          [n, { type: p.type ?? n, model: p.model ?? null, ...available[n] }])),
       })
+    }
     if (path === "/api/voice-models" && ["GET", "PUT"].includes(method)) {
       if (method === "PUT") {
         c.voice_models = updateVoice(c.voice_models, d)
@@ -1232,7 +1344,7 @@ export class Fleet {
       const events = health.events.map((event: Data) => ({
         ...event, scopes: event.scopes.filter((scope: string) => scopes.has(scope)),
       }))
-      return visible({ ...metadata, ...health, events })
+      return visible({ ...metadata, ...health, events, providers: providers() })
     }
     for (const j of all) {
       // Older completions stored the attempted model in the task's model field.
@@ -1242,6 +1354,11 @@ export class Fleet {
       }
       j.title ||= taskTitle(j.prompt ?? "", j.task_id)
       if (j.lease_expires_at <= now) release(j)
+      if (j.model && ["waiting", "paused", "stopped", "needs_human"].includes(j.status)) {
+        const uid = j.owner_user_id ?? "owner"
+        const config = uid === "owner" ? s.config : Object.hasOwn(s.user_configs ?? {}, uid) ? s.user_configs[uid] : defaults
+        j.model = canonicalPick(config, j.provider, j.model)
+      }
     }
     const running = all.filter((j) => j.status === "running")
     if (path.startsWith("/api/updates/")) {
@@ -1249,10 +1366,19 @@ export class Fleet {
         d = { worker_id: url.searchParams.get("worker_id") }
       return updates.api(s, running, now, method, path, d)
     }
+    const modelSettings = () => ({
+      auto_model_selection: !!c.router?.auto_model_selection,
+      speed_modes: SPEED_MODES, model_aliases: MODEL_ALIASES, providers: catalog(),
+    })
+    if (path === "/api/ai/models" && method === "GET") {
+      const provider = url.searchParams.get("provider"), model = url.searchParams.get("model")
+      valid(known(provider) && validPick(provider || "auto", model))
+      return visible({ ...modelSettings(), ...(model != null && { canonical_model: canonicalPick(c, provider, model) }) })
+    }
     if (path === "/api/config" && ["GET", "PUT"].includes(method)) {
       if (method === "PUT") {
         validate(d.config ?? d)
-        c = d.config ?? d
+        c = migrateConfig(d.config ?? d)
         if (current === "owner") s.config = c
         else s.user_configs[current] = c
         s.config_version++
@@ -1260,11 +1386,10 @@ export class Fleet {
       const { voice_models, ...rest } = c
       // Only automatic routing uses voice models, and older workers reject settings they do not know.
       const config = admin || c.router?.auto_model_selection ? c : rest
-      const extra: Data = admin ? { model_catalog: {
-        auto_model_selection: !!c.router?.auto_model_selection,
-        providers: modelCatalog(c, this.servedProviders(s, c, current, pid, now, ttl)),
-      } } : config === rest && voice_models ? { voice_models } : {} // for tasks that select a model on their own
-      return visible({ config, config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
+      const extra: Data = admin ? { model_catalog: modelSettings() } :
+        config === rest && voice_models ? { voice_models } : {} // for tasks that select a model on their own
+      return visible({ config: admin ? config : workerConfig(config, url.searchParams.get("speed_modes") === "1"),
+        config_version: s.config_version, workers_ai_connected: !!this.aiCredentials(current), ...extra })
     }
     if (method === "GET" && ["/api/state", "/api/nodes", "/api/workers", "/api/toolchains"].includes(path)) {
       const provider_metrics: Data = { ...legacy.provider_metrics }
@@ -1314,6 +1439,7 @@ export class Fleet {
         ...legacy, ...info, project: pid, counts, capabilities: ["system_context", ...info.capabilities, ...API.capabilities],
         paused: s.paused || legacy.paused,
         nodes: listing,
+        providers: { ...legacy.providers, ...providers() },
         provider_metrics,
         max_jobs:
           legacy.max_jobs +
@@ -1427,7 +1553,9 @@ export class Fleet {
         )
         const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
         const pick = resolvePick(raw, d, projects[pid])
-        const { model } = pick, provider = pick.provider ?? (model && inferProvider(c, model))
+        const provider = pick.provider ?? (pick.model && inferProvider(c, pick.model))
+        const model = canonicalPick(c, provider, pick.model)
+        const mode = raw.speed_mode ?? d.speed_mode ?? projects[pid].speed_mode
         const auto_model_selection = smartRouting(raw, d, origin)
         valid(validPick(provider, model) && known(provider))
         if (model && ["openrouter", "workers_ai", "model_server"].includes(c.providers[provider].type ?? provider))
@@ -1455,6 +1583,7 @@ export class Fleet {
           events: [],
           labels: d.labels ?? [],
           provider, model,
+          ...(mode != null && { speed_mode: speedMode(mode) }),
           ...(auto_model_selection !== null && { auto_model_selection }),
           repo, depends_on: [...depends_on], project: pid,
           ...requirements(raw, d),
@@ -1531,7 +1660,9 @@ export class Fleet {
         providers,
         requires_model,
         requires_env,
+        ai_proxy: d.ai_proxy === true || undefined,
         task_routing: d.task_routing === true || undefined, // honors auto_model_selection on a task
+        speed_modes: d.speed_modes === true || undefined,
         max_concurrency,
         provider_metrics,
         ...report,
@@ -1589,6 +1720,7 @@ export class Fleet {
       const issuers = new Map<string, string>()
       for (const token of Object.values<Data>(tokens))
         if (token.node_id) issuers.set(token.node_id, token.owner_user_id ?? "owner")
+      const configs = new Map<string, Data>([[current, c]])
       const canRun = (n: Data, j: Data, issuer = issuers.get(n.node_id) ?? n.owner_user_id ?? "owner") => {
         if (issuer !== "owner" && issuer !== (j.owner_user_id ?? "owner")) return false
         if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
@@ -1596,9 +1728,12 @@ export class Fleet {
         if (Object.keys(j.required_toolchains ?? {}).length &&
             Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
           return false
-        const c = userConfig(s, j.owner_user_id ?? "owner")
+        const user = j.owner_user_id ?? "owner"
+        if (!configs.has(user)) configs.set(user, userConfig(s, user))
+        const c = configs.get(user)!
         const voice = voiceSettings(c)
         const { pool } = candidates(c, j)
+        let accounts: Connections["accounts"] | undefined
         return pool.some((name) => {
           const p = c.providers[name]
           if (!p) return false
@@ -1612,9 +1747,10 @@ export class Fleet {
             const { model } = effective(name, p, j, auto, voice)
             if (!model || !models.select(model)) return false
           }
-          const needed = n.requires_env?.[name]
-          if (needed && !this.connections("", j.owner_user_id ?? "owner").selected(j.project ?? "default")!
-              .some(a => Object.hasOwn(a.env, needed))) return false
+          if (n.requires_env?.[name] || ["openai_compatible", "openrouter"].includes(p.type ?? name)) {
+            accounts ??= this.connections("", user).selected(j.project ?? "default") ?? []
+            if (!this.aiKeys.available(n, name, p, user, accounts, !!j.bot_id)) return false
+          }
           const paid = isPaid(name, p, j, auto, voice)
           return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
@@ -1649,7 +1785,7 @@ export class Fleet {
           const uid = j.owner_user_id ?? "owner"
           const { prompt_snippet } = this.connections("", uid).context(project, true)
           const task: Data = { ...j }
-          if (uid !== "owner") task.job_config = userConfig(s, uid)
+          if (uid !== "owner") task.job_config = workerConfig(userConfig(s, uid), !!n.speed_modes)
           if (!j.bot_id && prompt_snippet) task.prompt_snippet = prompt_snippet
           if (this.get(checkpointKey(uid, scopeId(j)))) task.checkpoint_scope = scopeId(j)
           return json({ ...lease, task })
@@ -1677,7 +1813,7 @@ export class Fleet {
     job.result_model = d.model ?? null
     if (job.pr_url && !job.pr && !job.pr_unlinked) Object.assign(job, { pr: job.pr_url, merge_status: job.merge_status ?? "open" })
     job.resolved = d.resolved && typeof d.resolved === "object" ? Object.fromEntries(
-      ["provider", "model", "family", "speed", "work_type"].filter((k) => k in d.resolved)
+      ["provider", "model", "family", "speed", "speed_mode", "work_type"].filter((k) => k in d.resolved)
         .map((k) => [k, String(d.resolved[k]).slice(0, 200)])) : null
     ensureReview(job)
     policy.finishRun(job, d)

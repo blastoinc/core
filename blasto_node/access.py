@@ -127,6 +127,10 @@ def _needs(method, path, pid):
             return pid, () if read else ("mfa:policy",)
         case ["connections", "context"] if read:
             return pid, tasks
+        case ["ai", "models"] if read:
+            return pid, ("settings:read",)
+        case ["ai", "keys", "user", _]:
+            return pid, ("settings:read",)
         case ["connections" | "secrets", *_]:
             return pid, ("settings:write",)
         case ["config" | "voice-models" | "update", *_]:
