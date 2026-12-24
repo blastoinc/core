@@ -1,4 +1,4 @@
-import { invoke } from "./blasto-runtime"
+import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { Records, check, required, type Data, type Store } from "./store"
 import { digest, issuer, jwks, keyring, random, sign, bytes } from "./keys"
 import { authenticate, configure, register, verifyDomain } from "./instances"
@@ -65,8 +65,7 @@ async function tokens(db: Store, env: Env, c: Data, input: Data) {
 
 export async function handle(r: Request, env: Env, db: Store): Promise<Response> {
   const url = new URL(r.url), path = url.pathname, post = r.method === "POST"
-  const lang = language(r,sessions.read(r,"blasto_language") || url.searchParams.get("ui_locales") || undefined)
-  const t = lang === "es" ? es : en
+  let lang = "en"
   const page = (content: string, status=200, cookie?: string) => new Response(
     '<!doctype html><html lang="'+lang+'" dir="ltr"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'+
     '<title>Blasto</title><style>body{max-width:460px;margin:6vh auto;padding:0 20px;font:16px/1.5 system-ui}'+
@@ -82,6 +81,16 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       btoa(String.fromCharCode(...bytes(xml)))+'"><input type="hidden" name="RelayState" value="'+state+
       '"><button>'+t.continue+'</button></form>',200,cookie)
   let recover: Data | undefined
+  let t = en
+  try {
+    lang = language(r,sessions.read(r,"blasto_language") || url.searchParams.get("ui_locales") || undefined)
+  } catch (error) {
+    // Language selection runs before routing and authentication. A Blasto runtime
+    // failure must not crash the Durable Object or look like a bad request.
+    logBlastoRuntimeError(error)
+    return json({ error:"server_error" },503)
+  }
+  t = lang === "es" ? es : en
   const target = (q: Data, result: Record<string,string>) => q.redirect_uri+"?"+
     new URLSearchParams({ state:q.state, ...result }).toString()
   try {
@@ -208,7 +217,12 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       return redirect(target(q,{ code:await issue(db,c,q,fresh.key) }),fresh.header)
     }
     return json({ error:"invalid_request" },404)
-  } catch {
+  } catch (error) {
+    if (isBlastoRuntimeError(error)) {
+      logBlastoRuntimeError(error)
+      audit(db,"runtime_error")
+      return json({ error:"server_error" },503)
+    }
     audit(db,"denied")
     if (recover?.redirect_uri && recover.state) {
       try { return redirect(target(recover,{ error:"server_error" })) } catch { /* Fall through to the local error page. */ }

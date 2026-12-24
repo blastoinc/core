@@ -1,4 +1,4 @@
-import { invoke } from "./blasto-runtime"
+import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "../../src/i18n"
 import { resolveLanguage } from "../../src/languages"
 import catalog from "../../../blasto_node/catalog.json"
@@ -121,7 +121,12 @@ export default {
       }
       u.searchParams.set("code", q.get("code")!)
       return redirect(u)
-    } catch {
+    } catch (error) {
+      if (isBlastoRuntimeError(error)) {
+        // A Blasto runtime failure is a server problem, not a bad client request.
+        logBlastoRuntimeError(error)
+        return Response.json({ ...meta, error: "server_error" }, { status: 503, headers: { "Cache-Control": "no-store" } })
+      }
       const lang = resolveLanguage(null, req.headers.get("Accept-Language"))
       const path = new URL(req.url).pathname
       if (path.startsWith("/callback/"))

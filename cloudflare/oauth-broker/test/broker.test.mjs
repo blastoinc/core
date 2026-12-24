@@ -83,3 +83,15 @@ test("every catalog provider returns cancel to the signed Core callback", async 
     assert.equal(new URL(ok.headers.get("location")).searchParams.get("code"), "returned")
   }
 })
+
+test("a Blasto runtime failure returns 503 instead of a client error", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const Original = WebAssembly.Instance
+  WebAssembly.Instance = class extends Original { constructor() { super(...arguments); throw new WebAssembly.RuntimeError("boom") } }
+  try {
+    assert.equal((await run("health")).status, 503)
+    assert.equal((await start("https://core.blasto.dev/callback")).status, 503)
+  } finally { WebAssembly.Instance = Original }
+  assert.equal((await run("health")).status, 200)
+  assert.equal((await run("missing")).status, 400)
+})

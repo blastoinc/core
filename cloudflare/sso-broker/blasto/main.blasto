@@ -11,12 +11,6 @@ function route(request: string): string {
     return "federation";
 }
 
-function language(tag: string): string {
-    if (tag === "es" || tag.startsWith("es-")) { return "es"; }
-    if (tag === "en" || tag.startsWith("en-")) { return "en"; }
-    return "";
-}
-
 function pkce(value: string, verifier: boolean): boolean {
     const size = value.chars();
     if (size < 43 || size > 128 || (!verifier && size !== 43)) { return false; }
@@ -32,12 +26,80 @@ function openid(scope: string): boolean {
     return (" " + scope + " ").includes(" openid ");
 }
 
+interface Choice { tag: string, q: float }
+
+function space(c: string): boolean {
+    return " \t\n\r".includes(c) || c === " " || c === "﻿";
+}
+
+function quality(text: string): float {
+    const q = text.trim();
+    if (q === "") { return 0.0; }
+    if (q.startsWith(".")) { return float("0" + q) ?? -1.0; }
+    if (q === "Infinity" || q === "+Infinity") { return 2.0; }
+    return float(q) ?? -1.0;
+}
+
+function language(tag: string): string {
+    if (tag === "es" || tag.startsWith("es-")) { return "es"; }
+    if (tag === "en" || tag.startsWith("en-")) { return "en"; }
+    return "";
+}
+
+// Negotiate one whole Accept-Language, ui_locales or saved preference value.
+// Only the first 512 characters and the first 16 non-empty entries are read,
+// so one call does bounded work no matter how long the header is.
+function negotiate(field: string): string {
+    let list: Choice[] = JSON.parse("[]");
+    const lower = field.toLowerCase();
+    const bounded = lower.chars() > 512 ? lower.slice(0, 512) : lower;
+    const parts: string[] = bounded.split(",");
+    for (let i = 0; i < parts.length; i++) {
+        if (list.length >= 16) { break; }
+        const part = parts[i].trim();
+        if (part === "") { continue; }
+        let tag = part;
+        let q = 1.0;
+        const n = part.chars();
+        let found = false;
+        for (let j = 0; j < n; j++) {
+            if (found || (part.charAt(u32(j)) ?? "") !== ";") { continue; }
+            let k = j + 1;
+            while (k < n && space(part.charAt(u32(k)) ?? "")) { k++; }
+            const rest = part.slice(i64(k), i64(n));
+            if (rest.startsWith("q=")) {
+                tag = part.slice(0, i64(j));
+                q = quality(rest.stripPrefix("q="));
+                found = true;
+            }
+        }
+        if (q > 0.0 && q <= 1.0) { list.push({ tag: tag, q: q }); }
+    }
+    const sorted = list.sortBy(c => 0.0 - c.q);
+    for (const c of sorted) {
+        const lang = language(c.tag.slice(0, 3));
+        if (lang !== "") { return lang; }
+    }
+    return "";
+}
+
 test(route("GET /.well-known/jwks.json") === "jwks");
 test(route("POST /token") === "client");
 test(route("GET /token") === "federation");
 test(route("PUT /authorize") === "invalid");
 test(language("es-mx") === "es");
 test(language("esp") === "");
+test(negotiate("en;q=.1,es-MX") === "es");
+test(negotiate("fr,de,es;q=0.2,en;q=0.3") === "en");
+test(negotiate(",,,") === "");
+test(negotiate("es;q=0,en;q=0") === "");
+test(negotiate("es;q=0") === "");
+test(negotiate("") === "");
+test(negotiate("ES-mx") === "es");
+test(negotiate("en ;q=0.1,es") === "es");
+test(negotiate("esp,en") === "en");
+test(negotiate("*,es;q=0.5") === "es");
+test(negotiate(",".repeat(4096)) === "");
 test(openid("email openid profile") === true);
 test(openid("openid_extra") === false);
 test(pkce("short", true) === false);
@@ -47,7 +109,7 @@ test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABC.~", true) === true);
 
 function main(op: string, value: string): void {
     if (op === "route") { console.log(route(value)); }
-    else if (op === "language") { console.log(language(value)); }
+    else if (op === "language") { console.log(negotiate(value)); }
     else if (op === "scope") { console.log(openid(value)); }
     else if (op === "challenge") { console.log(pkce(value, false)); }
     else if (op === "verifier") { console.log(pkce(value, true)); }

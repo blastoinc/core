@@ -1,4 +1,4 @@
-import { invoke } from "./blasto-runtime"
+import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
 import { clientIp, guard, type TurnstileEnv } from "./turnstile"
@@ -77,7 +77,7 @@ export class ContainerWorker extends DurableObject<Env> {
   }
 }
 
-export default {
+const worker = {
   async fetch(request: Request, env: Env) {
     const failure = await safetyFailure(request, env)
     if (failure) return failure
@@ -139,5 +139,18 @@ export default {
       for (const cookie of cookies) headers.append("Set-Cookie", cookie.replace(/; Secure/gi, ""))
     }
     return new Response(response.body, { status: response.status, headers })
+  },
+}
+
+export default {
+  async fetch(request: Request, env: Env) {
+    try {
+      return await worker.fetch(request, env)
+    } catch (error) {
+      // A Blasto runtime failure (trap, bad module or invalid bridge output) is a server error.
+      if (!isBlastoRuntimeError(error)) throw error
+      logBlastoRuntimeError(error)
+      return Response.json({ error: "Blasto runtime unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } })
+    }
   },
 } satisfies ExportedHandler<Env>

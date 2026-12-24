@@ -11,16 +11,16 @@ export const es: typeof en = {
   facebook:"Facebook", linkedin:"LinkedIn", github:"GitHub", gitlab:"GitLab", bitbucket:"Bitbucket", slack:"Slack",
   discord:"Discord", x:"X", instagram:"Instagram", tiktok:"TikTok", enterprise:"Organización",
 }
+// Negotiate the saved preference (or ui_locales) first, then Accept-Language.
+// Each whole value goes to Blasto once, capped at 512 characters, so a request
+// starts at most two Wasm instances however long or malformed the header is.
+// Blasto reads at most the first 512 characters and 16 non-empty entries.
+const maxLanguageChars = 512
 export function language(r: Request, preferred?: string) {
-  for (const field of [preferred,r.headers.get("Accept-Language")]) {
-    const choices = (field ?? "").toLowerCase().split(",").map(part=>{
-      const [tag,q="1"] = part.trim().split(/;\s*q=/)
-      return { tag, q:Number(q) }
-    }).filter(v=>v.q>0 && v.q<=1).sort((a,b)=>b.q-a.q)
-    for (const {tag} of choices) {
-      const lang = invoke("language", tag.slice(0,3).replaceAll("\0", "_"))
-      if (lang) return lang
-    }
+  for (const field of [preferred, r.headers.get("Accept-Language")]) {
+    if (!field) continue
+    const lang = invoke("language", field.slice(0, maxLanguageChars).replaceAll("\0", "_"))
+    if (lang === "es" || lang === "en") return lang
   }
   return "en"
 }
