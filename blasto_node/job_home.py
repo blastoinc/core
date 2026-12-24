@@ -140,12 +140,16 @@ def _minimal_claude_account(path):
     return minimal or None
 
 
-def install_cli_logins(home):
-    """Copy only host Codex and Claude login files into the isolated job home."""
+def install_cli_logins(home, provider=None, allow_host_login=False):
+    """Copy the active provider's host login files when the job owner is authorized."""
+    if not allow_host_login or provider not in ("codex", "claude"):
+        return
     home = Path(home)
     host_home = _host_home()
-    if source := _codex_auth_source(host_home):
-        _copy_secret(source, home / ".codex" / "auth.json")
+    if provider == "codex":
+        if source := _codex_auth_source(host_home):
+            _copy_secret(source, home / ".codex" / "auth.json")
+        return
     config_dir = _claude_config_dir(host_home)
     if config_dir is not None:
         _copy_secret(config_dir / ".credentials.json", home / ".claude" / ".credentials.json")
@@ -176,8 +180,8 @@ def _job_dir_name(job_id):
 
 
 @contextmanager
-def isolated_job_home(job_id=None):
-    """Create a 0700 per-job HOME, install CLI logins, and delete it afterwards."""
+def isolated_job_home(job_id=None, provider=None, allow_host_login=False):
+    """Create a 0700 per-job HOME, install authorized CLI logins, and delete it afterwards."""
     root = job_homes_root()
     home = root / _job_dir_name(job_id)
     home.mkdir(mode=0o700)
@@ -187,7 +191,7 @@ def isolated_job_home(job_id=None):
             path = home / name
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(path, 0o700)
-        install_cli_logins(home)
+        install_cli_logins(home, provider=provider, allow_host_login=allow_host_login)
         yield home
     finally:
         shutil.rmtree(home, ignore_errors=True)

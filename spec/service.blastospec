@@ -195,7 +195,7 @@
     },
     {
       "id": "isolated-cli-home",
-      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. When the worker host has Codex or Claude subscription logins, the worker copies only ~/.codex/auth.json, ~/.claude/.credentials.json and the minimal Claude account entry into the job home with mode 0600. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. Each job gets its own home, and the worker deletes that home when the job ends.",
+      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. Other tenants and unrelated providers receive neither. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. Each job gets its own home, and the worker deletes that home when the job ends.",
       "severity": "must"
     },
     {

@@ -65,6 +65,8 @@ class TaskSecrets:
 
     lease_id = None
     isolated = False
+    owner_user_id = "owner"
+    host_cli_login = False
     ai_api = None
     ai_providers: tuple[str, ...] = ()
 
@@ -155,7 +157,14 @@ class CodingProvider(ABC):
     ) -> ProviderResult:
         env = self.build_env()
         if self.secrets and self.secrets.isolated:
-            with isolated_job_home(self.secrets.lease_id) as home:
+            allow_host_login = (
+                self.secrets.host_cli_login and self.secrets.owner_user_id == "owner"
+            )
+            with isolated_job_home(
+                self.secrets.lease_id,
+                provider=self.config.type,
+                allow_host_login=allow_host_login,
+            ) as home:
                 env.update(isolated_cli_env(home))
                 return self._run(prompt, cwd, timeout, cancel, event_sink, env)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)

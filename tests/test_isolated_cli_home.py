@@ -57,14 +57,16 @@ class IsolatedCliHomeTests(unittest.TestCase):
             "AWS_SECRET_ACCESS_KEY": "host-aws",
         }, clear=False))
 
-    def _secrets(self):
+    def _secrets(self, owner_user_id="owner", host_cli_login=True):
         secrets = TaskSecrets({})
         secrets.isolated = True
         secrets.lease_id = "lease-test"
+        secrets.owner_user_id = owner_user_id
+        secrets.host_cli_login = host_cli_login
         return secrets
 
-    def _run(self, provider):
-        secrets = self._secrets()
+    def _run(self, provider, owner_user_id="owner", host_cli_login=True):
+        secrets = self._secrets(owner_user_id, host_cli_login)
         with patch.object(provider, "build_command", return_value=[sys.executable, "-c", INSPECT]):
             result = provider.with_secrets(secrets).run("hello", self.work)
         self.assertTrue(result.ok, result.error)
@@ -108,6 +110,8 @@ class IsolatedCliHomeTests(unittest.TestCase):
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))
         self.assertEqual(payload["codex_login"], '{"tokens":{"access":"codex-login"}}')
         self.assertEqual(payload["codex_login_mode"], 0o600)
+        self.assertIsNone(payload["claude_login"])
+        self.assertIsNone(payload["claude_user"])
         self.assertFalse(payload["ssh"])
         self.assertFalse(payload["copied_host_file"])
         self.assertIsNone(payload["openai"])
@@ -122,6 +126,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         payload, home = self._run(ClaudeProvider(ProviderConfig("claude")))
         self.assertEqual(payload["claude_login"], '{"claudeAiOauth":{"accessToken":"claude-login"}}')
         self.assertEqual(payload["claude_login_mode"], 0o600)
+        self.assertIsNone(payload["codex_login"])
         self.assertEqual(payload["claude_user"], {
             "oauthAccount": {"emailAddress": "worker@example.com"},
             "userID": "user-1",
@@ -147,3 +152,35 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertNotEqual(first["home"], second["home"])
         self.assertFalse(home1.exists())
         self.assertFalse(home2.exists())
+
+    def test_owner_bot_job_gets_only_active_provider_login(self):
+        self._write_host_login()
+        payload, home = self._run(CodexProvider(ProviderConfig("codex")), owner_user_id="owner")
+        self.assertEqual(payload["codex_login"], '{"tokens":{"access":"codex-login"}}')
+        self.assertIsNone(payload["claude_login"])
+        self.assertIsNone(payload["claude_user"])
+        self.assertFalse(home.exists())
+
+    def test_other_tenant_job_does_not_receive_host_cli_login(self):
+        self._write_host_login()
+        payload, home = self._run(
+            CodexProvider(ProviderConfig("codex")),
+            owner_user_id="alice",
+            host_cli_login=True,
+        )
+        self.assertIsNone(payload["codex_login"])
+        self.assertIsNone(payload["claude_login"])
+        self.assertIsNone(payload["claude_user"])
+        self.assertFalse(home.exists())
+
+    def test_unrelated_provider_does_not_receive_cli_logins(self):
+        self._write_host_login()
+        provider = CommandProvider(ProviderConfig("cli", command=[sys.executable, "-c", INSPECT, "{prompt}"]))
+        secrets = self._secrets()
+        result = provider.with_secrets(secrets).run("hello", self.work)
+        self.assertTrue(result.ok, result.error)
+        payload = json.loads(result.stdout)
+        self.assertIsNone(payload["codex_login"])
+        self.assertIsNone(payload["claude_login"])
+        self.assertIsNone(payload["claude_user"])
+        self.assertFalse(Path(payload["home"]).exists())
