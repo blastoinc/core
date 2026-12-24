@@ -276,6 +276,14 @@ def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=
     return 502, {"error": t("server_ai_invalid", lang) if workers_ai else t("server_chat_error", lang, code=502)}, ""
 
 
+def held(node):
+    return node.get("paused") is True
+
+
+def node_paused(fleet_paused, node):
+    return bool(fleet_paused or held(node))
+
+
 def node_status(node, now, ttl):
     age = 0 if node.get("external") else now - node["last_heartbeat"]
     if node.get("revoked") or node.get("health") == "offline" or age >= ttl or node.get("retry_at", 0) > now:
@@ -1524,7 +1532,8 @@ class Fleet:
                     if visible(j) and j["node_id"] == name and readable(j.get("project", "default"))
                 ]
                 listing.append(dict(
-                    node, role=node.get("role", "worker"), status=node_status(node, now, self.ttl), active_leases=leases,
+                    node, paused=held(node), role=node.get("role", "worker"),
+                    status=node_status(node, now, self.ttl), active_leases=leases,
                     capabilities={"toolchains": {}, "features": []} | node.get("capabilities", {}) | {
                         "max_concurrency": node.get("max_concurrency", 1), "active_jobs": len(leases)},
                     telemetry=node.get("telemetry", {}) | {"active_browser_sessions": sessions[name]},
@@ -1600,6 +1609,29 @@ class Fleet:
             return 404, {}, ""
         if match and method == "GET" and not match[2]:
             return LocalJob(match[1], entries)
+        drop = ((method == "DELETE" and re.fullmatch(r"/api/nodes/([\w.-]+)", path))
+                or (method == "POST" and re.fullmatch(r"/api/nodes/([\w.-]+)/delete", path)))
+        if drop:
+            name = drop[1]
+            if name not in nodes:
+                return 404, {}, ""
+            if not nodes[name].get("revoked"):
+                return 409, {"error": t("revoke_machine_first", lang or "en")}, ""
+            del nodes[name]
+            updates = s.get("worker_updates", {})
+            updates.get("workers", {}).pop(name, None)
+            updates.get("overrides", {}).pop(name, None)
+            for rid, reservation in list(s.get("reservations", {}).items()):
+                if name in (reservation["worker"], reservation["server"]):
+                    del s["reservations"][rid]
+            for tid in list(tokens):
+                if tokens[tid].get("node_id") == name:
+                    del tokens[tid]
+            s.get("file_secrets", {}).pop(name, None)
+            for j in running:
+                if j["node_id"] == name:
+                    release(j)
+            return {"ok": True}
         if method != "POST":
             return None
         if path == "/api/nodes/model-server":
@@ -1625,7 +1657,7 @@ class Fleet:
                     raise ValueError()
             nodes[name] = dict(node_id=name, role="worker", managed=True, kind="container", last_heartbeat=0,
                                labels=strings(data.get("labels", [])), providers=providers,
-                               repo=project["primary_repo"], max_concurrency=capacity)
+                               repo=project["primary_repo"], max_concurrency=capacity, paused=False)
             return {"node": nodes[name], "status": "setup_required",
                     "hint": t("container_hint", lang)}
         if path == "/api/nodes/tokens":
@@ -1716,6 +1748,12 @@ class Fleet:
                 "task_ids": [task.id for task in tasks],
                 "routes": [{"task_id": task.id, **(resolved_route(config, queues[pid][task.id]) or {})} for task in tasks],
             }
+        if match := re.fullmatch(r"/api/nodes/([\w.-]+)/(pause|resume)", path):
+            name = match[1]
+            if name not in nodes:
+                return 404, {}, ""
+            nodes[name]["paused"] = match[2] == "pause"
+            return {"ok": True}
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
             name = match[1]
             nodes[name]["revoked"] = True
@@ -1749,12 +1787,13 @@ class Fleet:
             ):
                 raise Denied()
             entry.update(node_id=node_id, role=role)
+            keep_paused = node_id in nodes and not nodes[node_id].get("revoked") and held(nodes[node_id])
             if role == "model_server":
-                nodes[node_id] = model_server(data, now)
+                nodes[node_id] = dict(model_server(data, now), paused=keep_paused)
                 return {"ok": True, "config_version": s["config_version"]}
             if role == "file_server":
                 strings(data.get("labels", []))
-                nodes[node_id] = file_server(data, now)
+                nodes[node_id] = dict(file_server(data, now), paused=keep_paused)
                 s.setdefault("file_secrets", {})[node_id] = token
                 return {"ok": True, "config_version": s["config_version"]}
             strings(data["providers"])
@@ -1796,6 +1835,7 @@ class Fleet:
             node.update(advertisement(data))
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
+            node["paused"] = bool(nodes.get(node_id) and not nodes[node_id].get("revoked") and held(nodes[node_id]))
             if nodes.get(node_id, {}).get("revoked"):
                 updates = s.get("worker_updates", {})
                 updates.get("workers", {}).pop(node_id, None)
@@ -1816,7 +1856,7 @@ class Fleet:
                 raise Denied()
             node.update(model_state(data.get("models", node["models"]),
                                     data.get("active_requests", node["active_requests"])), last_heartbeat=now)
-            return dict(ok=True, config_version=s["config_version"], paused=paused, revoked=False,
+            return dict(ok=True, config_version=s["config_version"], paused=node_paused(paused, node), revoked=False,
                         lease_ids=[], ttl=self.ttl)
         if node.get("role") == "file_server":
             if worker[2] == "claim":
@@ -1827,7 +1867,7 @@ class Fleet:
             node["last_heartbeat"] = now
             if missed or data.get("catch_up"):
                 Storage(self.root, s.get("storage", {}), nodes, s.get("file_secrets", {}), self.ttl).catch_up(node_id)
-            return dict(ok=True, config_version=s["config_version"], paused=paused, revoked=False,
+            return dict(ok=True, config_version=s["config_version"], paused=node_paused(paused, node), revoked=False,
                         lease_ids=[], ttl=self.ttl)
         node["last_heartbeat"] = now
         node.update(report)
@@ -1849,7 +1889,7 @@ class Fleet:
             return {
                 "ok": True,
                 "config_version": s["config_version"],
-                "paused": paused,
+                "paused": node_paused(paused, node),
                 "revoked": False,
                 "lease_ids": [j["lease_id"] for j in own if "lease_id" in j],
                 "ttl": self.ttl,

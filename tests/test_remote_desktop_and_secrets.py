@@ -38,6 +38,13 @@ class RemoteTests(unittest.TestCase):
         )["session"]["id"]
         self.path = "remote-sessions/" + self.id
 
+    def without_ephemeral(self, value):
+        if isinstance(value, dict):
+            return {k: self.without_ephemeral(v) for k, v in value.items() if k not in ("expires_at", "sealed")}
+        if isinstance(value, list):
+            return [self.without_ephemeral(v) for v in value]
+        return value
+
     def api(self, path, b=None, method=None):
         r = self.fleet.handle(
             method or ("GET" if b is None else "POST"),
@@ -46,15 +53,18 @@ class RemoteTests(unittest.TestCase):
             "Bearer test",
             "",
         )
+        state = (self.fleet.root / "fleet.json").read_text()
         for secret in (
             SEED,
             LOGIN["password"],
             "secret-token",
             "private-note",
-            "287082",
         ):
             self.assertNotIn(secret, json.dumps(r))
-            self.assertNotIn(secret, (self.fleet.root / "fleet.json").read_text())
+            self.assertNotIn(secret, state)
+        # The six-digit TOTP can appear by chance inside expires_at or sealed ciphertext.
+        self.assertNotIn("287082", json.dumps(self.without_ephemeral(r)))
+        self.assertNotIn("287082", json.dumps(self.without_ephemeral(json.loads(state))))
         return r
 
     def test_session(self):
