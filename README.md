@@ -474,6 +474,10 @@ For autonomous growth, include a plan directly in the watched task list.
 ]
 ```
 
+A worker can also start in an empty or non-git directory. Chat, review, research, plan and bot
+tasks then run in a temporary copy of its files. Tasks that need a repository are blocked with
+an error that says how to fix it.
+
 Each provider starts in its own detached worktree. A `code` job saves `change.patch` if
 anything changed. A `research` job asks for findings, evidence, risks and recommendations
 in `report.md`, falling back to stdout. A `plan` job returns a JSON task array on stdout.

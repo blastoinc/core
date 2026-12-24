@@ -33,7 +33,10 @@ class GitError(RuntimeError):
 
 
 def _git(cwd: Path, *args: str) -> bytes:
-    result = subprocess.run(["git", *args], cwd=cwd, env=execution_env(os.environ), capture_output=True)
+    try:
+        result = subprocess.run(["git", *args], cwd=cwd, env=execution_env(os.environ), capture_output=True)
+    except FileNotFoundError as exc:  # git is not installed
+        raise GitError(f"git {args[0]} failed: {exc}") from exc
     if result.returncode:
         detail = result.stderr.decode(errors="replace").strip()
         raise GitError(f"git {args[0]} failed: {detail}")
@@ -244,6 +247,7 @@ class QueueRunner:
         legacy = self.repo / ".agent-foreman"
         if root == self.repo / ".blasto-node" and not root.exists() and legacy.is_dir():
             root = legacy
+        self.state_root = root  # stays put when a lease gets its own state directory
         self.state = StateStore(root)
         self.license = LicenseManager(self.state.root)
         self.licensed = lambda: self.license.status(periodic=True)["valid"]
@@ -312,6 +316,16 @@ class QueueRunner:
                 schedule.succeed(task.id)
         return plan
 
+    def has_git(self) -> bool:
+        """Return whether the workspace is a git checkout, even one that git cannot read."""
+        try:
+            _git(self.repo, "rev-parse", "--git-dir")
+            return True
+        except GitError:
+            # An empty .git directory is not a repository. Linked worktrees use a .git file.
+            markers = [path / ".git" for path in (self.repo, *self.repo.parents)]
+            return any(m.is_file() or (m / "HEAD").is_file() for m in markers)
+
     def resolve_ref(self) -> str:
         """Return the commit SHA that the configured ref points to."""
         sha = _git(self.repo, "rev-parse", "--verify", f"{self.config.ref}^{{commit}}")
@@ -372,10 +386,13 @@ class QueueRunner:
         return record
 
     def run_task(
-        self, task: Task, sha: str, cancel: threading.Event, reserved: str | None = None,
+        self, task: Task, sha: str | None, cancel: threading.Event, reserved: str | None = None,
         *, secrets: TaskSecrets | None = None,
     ) -> JobRecord:
-        """Run one task to completion, starting with a provider slot from reserve() if given."""
+        """Run one task to completion, starting with a provider slot from reserve() if given.
+
+        Without a sha, the task runs in a scratch copy of a workspace that has no git.
+        """
         record = JobRecord.from_task(task, base_sha=sha, pick=task.pick)
         previous = self.state.load(task.id)
         if previous and previous.prompt == task.prompt:
@@ -455,7 +472,7 @@ class QueueRunner:
         return result
 
     def _attempt(
-        self, task: Task, name: str, sha: str, record: JobRecord, cancel: threading.Event, secrets: TaskSecrets
+        self, task: Task, name: str, sha: str | None, record: JobRecord, cancel: threading.Event, secrets: TaskSecrets
     ) -> ProviderResult:
         """Run one provider in a fresh worktree and add the outcome to the record."""
         route = self.router.route(task, name)
@@ -508,7 +525,10 @@ class QueueRunner:
             prompt += "\nWrite report.md with findings, evidence, risks and recommendations."
         if record.human_answer:
             prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
-        with self._worktree(sha) as worktree:
+        if not sha:
+            provider = copy.copy(provider)
+            provider.git_workspace = False
+        with self._worktree(sha) if sha else self._scratch() as worktree:
             result = self.run_provider(provider, task.kind, prompt, worktree, emit, secrets, cancel)
             if fleet:
                 fleet.policy_transaction("owner", "worker", lambda p: p.audit(
@@ -556,7 +576,7 @@ class QueueRunner:
                     record.report_path = str(dst)
                 elif task.kind == "plan":
                     self.check(planner.write_tasks(output, job_dir / "tasks.json"))
-                else:
+                elif sha:
                     self._capture(worktree, sha, job_dir / "change.patch", record, secrets)
                     if record.patch_path:
                         emit("diff", "change.patch", {"files": record.changed_files})
@@ -584,6 +604,16 @@ class QueueRunner:
                         env=execution_env(os.environ),
                         capture_output=True,
                     )
+
+    @contextmanager
+    def _scratch(self) -> Iterator[Path]:
+        """Copy a workspace without git to a temporary directory, leaving out Blasto's own state."""
+        with tempfile.TemporaryDirectory(prefix="blasto-node-", ignore_cleanup_errors=True) as tmp:
+            skip = {self.state_root, Path(tmp).resolve()}
+            path = Path(tmp).resolve() / "workspace"
+            shutil.copytree(self.repo, path, symlinks=True,
+                            ignore=lambda folder, names: [n for n in names if Path(folder, n) in skip])
+            yield path
 
     @staticmethod
     def _capture(worktree: Path, sha: str, patch_path: Path, record: JobRecord, secrets: TaskSecrets) -> None:

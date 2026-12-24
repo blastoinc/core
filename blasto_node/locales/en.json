@@ -119,6 +119,7 @@
   "server_timeout_error": "Expected a positive timeout",
   "server_ai": "Cloudflare Workers AI",
   "server_chat_error": "Chat request failed ({{code}})",
+  "worker_git_required": "This task needs a git repository, but the worker workspace {{path}} is not a git checkout. Run the worker from a git repository or clone one there.",
   "server_account": "Cloudflare Account ID",
   "server_ai_token": "Workers AI API token",
   "server_api_token": "API token",

@@ -162,6 +162,11 @@
       "severity": "must"
     },
     {
+      "id": "worker-without-git",
+      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo, other code tasks, and code tasks under auto_pr without a stated work type complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
+      "severity": "must"
+    },
+    {
       "id": "rolling-update-safety",
       "rule": "Rolling updates drain work gracefully, verify health and roll back on failure.",
       "severity": "must"
