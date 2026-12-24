@@ -207,8 +207,13 @@ class MfaApiTests(RepoTestCase):
 
     def test_optional_by_default(self):
         self.assertEqual(self.owner("mfa/policy")["policy"], mfa.DEFAULT_POLICY)
+        self.assertEqual(mfa.DEFAULT_POLICY["mode"], "optional")
+        for path in ("state", "users", "auth/me", "trust/caps"):
+            self.owner(path)
         self.enroll_totp()
         self.owner("state")
+        self.owner("trust/caps")
+        self.owner("users")
 
     def test_required_with_totp(self):
         self.owner("mfa/policy", {"mode": "required"}, method="PUT")

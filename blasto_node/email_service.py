@@ -347,6 +347,8 @@ def handle(state, method, path, data, admin, connected, stored, owner_user_id="o
         reset = path.endswith("forgot-password")
         if email and email == address(data.get("email")) and (reset or not owner.get("verified")):
             issue(state, "password_reset" if reset else "email_verification")
+        if reset:
+            return {"ok": True, "mail_configured": configured(state), "recovery_email_set": bool(email)}
         return {"ok": True}
     if method == "POST" and path in ("/api/auth/reset-password", "/api/auth/verify-email/confirm"):
         reset = path.endswith("reset-password")

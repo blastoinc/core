@@ -42,8 +42,12 @@ test("owner codes expire, are rate limited and single use, and reset signs out o
   assert.equal((await call(verify, { token })).status, 400)
   assert.ok((await (await call("email/status")).json()).verified)
   const forgot = "auth/forgot-password"
-  assert.deepEqual(await (await call(forgot, { email: "unknown@example.org" })).json(),
-    await (await call(forgot, { email })).json())
+  const unknown = await (await call(forgot, { email: "unknown@example.org" })).json()
+  const known = await (await call(forgot, { email })).json()
+  assert.deepEqual(unknown, known)
+  assert.equal(known.ok, true)
+  assert.equal(typeof known.mail_configured, "boolean")
+  assert.equal(known.recovery_email_set, true)
   await call(forgot, { email })
   assert.equal(outbox.length, 3)
   const data = { token: outbox.at(-1).text.split(" ").at(-1), password: "changed" }
@@ -106,7 +110,10 @@ test("Worker router protects administrative mail operations and permits public r
   assert.equal((await call("email/test", "POST", "test-admin")).status, 200)
   delete state.env.CORE_API_TOKEN
   assert.equal((await call("email/test", "POST", "legacy-admin")).status, 200)
-  assert.deepEqual(await (await call("auth/forgot-password", "POST")).json(), { ok: true })
+  const forgotBody = await (await call("auth/forgot-password", "POST")).json()
+  assert.equal(forgotBody.ok, true)
+  assert.equal(typeof forgotBody.mail_configured, "boolean")
+  assert.equal(forgotBody.recovery_email_set, true)
 })
 
 test("provider config is encrypted, redacted and selectable", async () => {

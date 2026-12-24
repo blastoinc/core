@@ -12,6 +12,7 @@ from .rbac import CORE_ROLES
 
 METHODS = ("totp", "security_key", "passkey")
 MODES = ("optional", "required", "required_for_roles")
+# MFA stays optional unless an owner saves a required policy.
 DEFAULT_POLICY = {"mode": "optional", "required_roles": [], "allowed_methods": list(METHODS), "required_methods": []}
 ISSUER = "Blasto"
 _UP, _UV, _BE, _AT = 0x01, 0x04, 0x08, 0x40  # authenticator data flags
@@ -66,7 +67,10 @@ def user_satisfies_mfa_policy(user, policy):
 
 
 def enforce_mfa_policy(user, policy, verified_method=None):
-    """Decide whether a user may continue. verified_method is the ID or type of a method they just used."""
+    """Decide whether a user may continue. verified_method is the ID or type of a method they just used.
+
+    When the policy is optional, the user may continue even if no method is enrolled.
+    """
     required = mfa_required_for_user(user, policy)
     methods = qualifying_methods(user, policy)
     accepted = verified_method is not None and any(verified_method in (m["id"], m["type"]) for m in methods)

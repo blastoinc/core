@@ -136,6 +136,10 @@ def _needs(method, path, pid):
     read = method == "GET"
     tasks = ("tasks:read", "project:read") if read else ("tasks:write", "project:write")
     match path.split("/")[2:]:
+        case ["intake", "settings"]:
+            return "default", ("settings:read" if read else "settings:write",)
+        case ["intake", *_]:
+            return "default", tasks
         case ["v1", "schedules", *_]:
             return pid, tasks[:1]  # Check each stored project inside the schedule route.
         case ["trust", *_] | ["v1", "core-safety", "bundles", *_]:
@@ -187,7 +191,11 @@ def _open(caller, status, method, path):
 
 
 def authorize(s, caller, method, path, pid, token, now):
-    """Raise Refused unless the caller passed MFA, where it applies, and holds the permissions needed."""
+    """Raise Refused unless the caller passed MFA, where it applies, and holds the permissions needed.
+
+    MFA is optional by default. Trust, Vibe and owner or admin calls proceed when the saved policy
+    does not require a second factor, including when the user has not enrolled.
+    """
     status = mfa_status(s, caller.user, token, now)
     if caller.kind != "service" and not status["permitted"] and not _open(caller, status, method, path):
         raise Refused("MFA required", mfa=status)

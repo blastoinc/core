@@ -1,3 +1,5 @@
+import { intakeBody } from "./intake-bridge"
+import { invoke, isBlastoRuntimeError } from "./blasto-runtime"
 import { SafetyBundles, bundleBase } from "./safety_bundles"
 import { control, prepare, Reject, surface, tier } from "./trust"
 import { base as scheduleBase } from "./schedules"
@@ -428,6 +430,7 @@ export class ForemanState extends DurableObject<Env> {
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : ""
     const browser = normalizeLanguage(cookie(request, "blasto_language"))
     let lang = resolveLanguage(browser, request.headers.get("Accept-Language"))
+    const intake = path.startsWith("/api/intake/") && invoke("intakeRoute", request.method + " " + path)
     const trust = path.startsWith("/api/trust/")
     const bundles = path.startsWith(bundleBase)
     const schedules = path === scheduleBase || path.startsWith(scheduleBase + "/")
@@ -515,7 +518,7 @@ export class ForemanState extends DurableObject<Env> {
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
-      if ((!get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
+      if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
             "/api/auth/sso/backchannel-logout"].includes(path)) {
         const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate()
@@ -523,6 +526,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
+        intake ? await intakeBody(request) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
         const blocked = await guard(path, body, this.env, clientIp(request), url.hostname, lang, "core")
@@ -532,7 +536,7 @@ export class ForemanState extends DurableObject<Env> {
         throw new TypeError()
       const readOnly = get && path !== "/api/updates/status"
       if (!readOnly && path !== "/api/trust/dry-run") this.initialize()
-      if ((trust || schedules || bundles) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
+      if ((trust || schedules || bundles || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
       const pid = url.searchParams.get("project") || body.project || "default"
       const bound = caller?.kind === "token" ? caller.user.token_surface : undefined
       const source = surface(bound, request.headers.get("X-Blasto-Surface"), url.searchParams.get("surface"), body.surface)
@@ -544,6 +548,17 @@ export class ForemanState extends DurableObject<Env> {
         command!.lease_token = token
       }
       if (caller && !oauthCallback && path.startsWith("/api/")) {
+        if (intake) {
+          this.access.authorize(caller, request.method, intake, "default", verified)
+          if (!get && (bound || source === "carplay")) throw new Reject("carplay_forbidden")
+          const result = await this.fleet.intake(url, request.method, body, current, caller.user, !!token, lang)
+          if (!get) {
+            const database = this.fleet.get("storage")?.database
+            if (database && database !== "durable_object") await this.scheduleAlarm(Date.now() + 1000)
+            this.broadcast("default")
+          }
+          return result
+        }
         this.access.authorize(caller, request.method, path, pid, verified)
         if (bound && !get && !trust) throw new Reject("carplay_forbidden")
         const key = path.match(/^\/api\/ai\/keys\/(global|user)\/([\w.-]+)$/)
@@ -855,8 +870,9 @@ export class ForemanState extends DurableObject<Env> {
       if (!admin) return failure(401)
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
+      if (intake && isBlastoRuntimeError(e)) throw e
       if (e instanceof Reject) return e.response(lang)
-      if (trust || schedules || bundles) {
+      if (trust || schedules || bundles || intake) {
         if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",
           error: t("trust_forbidden", lang) }, { status: e.status })
         return new Reject().response(lang)

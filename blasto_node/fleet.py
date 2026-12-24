@@ -46,7 +46,7 @@ from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_
 from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import ai_keys, context_limit, environment, remote_desktop, schedules, trust
+from . import ai_keys, context_limit, environment, intake, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -489,7 +489,7 @@ def lease_providers(state, store, node, project, job, *, announce=False):
             continue
         # Existing project connections already supply the worker's environment.
         # Preserve direct requests (including custom headers) unless a saved key wins.
-        if (announce and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
+        if (announce and not job.get("intake_provider") and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
                 and ai_keys.PROVIDERS[target]["env"] in connections
                 and (spec.type == "openrouter" or spec.options.get("api_key_env"))):
             continue
@@ -502,7 +502,12 @@ def lease_providers(state, store, node, project, job, *, announce=False):
             models = {m for m in models if target == "openrouter" and m.endswith(":free")}
             if not models:
                 continue
-        private, default = ai_keys.keys(store, target, uid, connections)
+        if job.get("intake_provider"):
+            if target != job["intake_provider"] or name != target:
+                continue
+            private, default = store.user_ai_keys.get(uid, {}).get("intake:" + target), None
+        else:
+            private, default = ai_keys.keys(store, target, uid, connections)
         if key := private or default:
             providers[name] = (spec, target, key, models)
     return providers
@@ -936,7 +941,7 @@ class Fleet:
             if before != after:
                 if state.get("storage", {}).get("database", "durable_object") != "durable_object":
                     storage = Storage(self.root, state["storage"])
-                    keys = ("projects", "queues", "checkpoints", "schedules", "schedule_runs")
+                    keys = ("projects", "queues", "checkpoints", "schedules", "schedule_runs", "intake")
                     storage.save("state", "fleet", {k: state.get(k) for k in keys})
                     storage.save("health", "fleet", dict(nodes=state["nodes"], events=state.get("recoveries", [])))
                 self._write_state(path, after)
@@ -982,7 +987,7 @@ class Fleet:
             path = "/auth/setup"
         context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
-            if path.startswith(("/api/trust/", schedules.BASE)):
+            if path.startswith(("/api/trust/", schedules.BASE, intake.BASE)):
                 raise trust.Reject("forbidden")
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
@@ -1064,11 +1069,13 @@ class Fleet:
             if access.handles(path):
                 result = access.handle(s, caller, method, path, data, base, verified, now)
                 if method == "DELETE" and result == {"ok": True} and re.fullmatch(r"/api/users/[^/]+", path):
-                    store.clear_ai_keys(path.rsplit("/", 1)[1])
+                    deleted = path.rsplit("/", 1)[1]
+                    store.clear_ai_keys(deleted)
+                    s.get("intake", {}).pop(deleted, None)
                 return result
             if idp.manages(path):
                 return idp.manage(s, caller, method, path, data, login)
-        if path.startswith(("/api/trust/", schedules.BASE)) and not caller:
+        if path.startswith(("/api/trust/", schedules.BASE, intake.BASE)) and not caller:
             return 401, dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", lang)), ""
         if path in ("/api/help/docs", "/api/help/ask"):
             from . import help_docs
@@ -1306,6 +1313,17 @@ class Fleet:
             if result is not None:
                 return result
         projects, queues = s["projects"], s["queues"]
+        if path.startswith(intake.BASE):
+            if method != "GET" and source == "carplay":
+                raise trust.Reject("carplay_forbidden")
+
+            def submit(body):
+                result = self.dispatch(s, store, "POST", "/api/tasks/submit", body, auth, base,
+                                       cookies, assertion, origin, mfa, user_id, lang, surface)
+                if not isinstance(result, dict) or result.get("task_ids") != [body["id"]]:
+                    raise ValueError()
+
+            return intake.route(s, store, current, caller, api_client, method, path, data, params, now, lang, submit)
         if path == schedules.BASE or path.startswith(schedules.BASE + "/"):
             if source == "carplay" and method != "GET":
                 raise trust.Reject("carplay_forbidden")
@@ -1878,12 +1896,16 @@ class Fleet:
                         task.auto_model_selection = None  # older workers only follow the saved settings
                     pool = router.preview(task)
                     env = store.resolve(j.get("project", "default"), owner_user_id=uid, refresh=False)
+                    if j.get("intake_provider"):
+                        if worker_node.get("ai_proxy") is not True:
+                            return False
+                        pool = lease_providers(s, store, worker_node, j.get("project", "default"), j)
                     return any(
                         p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
                             nodes, load, router.effective(p, task).model, now, self.ttl))
-                        and ai_keys.available(store, router.config.providers[p], uid, env, worker_node,
-                                              bot=bool(j.get("bot_id")))
+                        and (j.get("intake_provider") or ai_keys.available(
+                            store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id"))))
                         and has_model(router, worker_node, p, task)
                         and worker_node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
@@ -2405,7 +2427,7 @@ class Worker(NodeClient):
         credentials.lease_id = job.get("lease_id")
         credentials.ai_providers = tuple(lease.get("ai_providers", ()))
         credentials.ai_api = self.api
-        credentials.isolated = bool(job.get("bot_id")) or job.get("owner_user_id", "owner") != "owner"
+        credentials.isolated = bool(job.get("bot_id") or job.get("intake_id")) or job.get("owner_user_id", "owner") != "owner"
         if scope := job.get("checkpoint_scope"):
             previous = self.api("state/checkpoints/" + scope + "/latest")
             task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
@@ -2428,7 +2450,8 @@ class Worker(NodeClient):
             events=events.recent(directory),
         )
 
-        if (not job.get("bot_id") and runner.config.coordinator.auto_pr and task.kind == "code" and record.status == "review"
+        if (not job.get("bot_id") and (job.get("pr_only") or runner.config.coordinator.auto_pr)
+                and task.kind == "code" and record.status == "review"
                 and result.get("patch", "").strip() and not cancel.is_set()):
             try:
                 token = github_token or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")

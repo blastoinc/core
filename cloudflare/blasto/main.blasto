@@ -1,3 +1,4 @@
+import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
 function route(request: string): string {
     if (request === "GET /api/capabilities") { return "capabilities"; }
     if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
@@ -40,8 +41,19 @@ test(origin("http://localhost.example") === false);
 test(origin("https://.localhost") === false);
 test(origin("http://localhost:") === false);
 
+test(intakeRoute("POST","/api/intake/telemetry") === "ingest");
+test(intakeRoute("GET","/api/intake/feature-requests") === "list");
+test(intakeRoute("POST","/api/intake/bugs/a/build-pr") === "build");
+test(intakeRoute("POST","/api/intake/bugs/a/deploy") === "missing");
+test(intakeRoute("GET","/api/intake/simulate-error") === "missing");
+test(limitText("éé",3) === "é");
+test(numberOf("-1") === 0);
+
 function main(op: string, value: string): void {
-    if (op === "route") { console.log(route(value)); }
+    if (op === "intakeRoute") { console.log(intakePermission(value)); }
+    else if (op === "decodeIntake") { console.log(decodeIntake(value)); }
+    else if (op === "applyIntake") { console.log(applyIntake(value)); }
+    else if (op === "route") { console.log(route(value)); }
     else if (op === "host") { console.log(loopback(value)); }
     else if (op === "origin") { console.log(origin(value)); }
 }

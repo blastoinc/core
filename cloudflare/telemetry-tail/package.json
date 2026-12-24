@@ -1,0 +1,10 @@
+{
+  "name": "blasto-cf-telemetry-tail",
+  "private": true,
+  "imports": { "#blasto-program": "./src/blasto-program.ts" },
+  "scripts": {
+    "build:blasto": "node scripts/build-blasto.mjs",
+    "test:blasto": "node scripts/build-blasto.mjs --test-only",
+    "dev": "wrangler dev", "deploy": "wrangler deploy --minify", "check": "tsc --noEmit", "test": "node --test"},
+  "devDependencies": {"@cloudflare/workers-types": "^4.20260101.0", "esbuild": "0.27.3", "miniflare": "4.20260426.0", "typescript": "^5.8.0", "wrangler": "^4.50.0"}
+}

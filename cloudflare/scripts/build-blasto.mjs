@@ -19,7 +19,7 @@ const output = "generated/blasto/program.wasm";
 process.env.PATH = join(homedir(), ".cargo/bin") + delimiter + process.env.PATH;
 
 function checkCompiler() {
-  const result = spawnSync(compiler, ["--help"], { encoding: "utf8" });
+  const result = spawnSync(compiler, ["--help"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (result.error) {
     console.error(`Cannot run the Blasto compiler "${compiler}": ${result.error.message}. Set BLASTO_BIN to the Blasto language compiler.`);
     process.exit(1);

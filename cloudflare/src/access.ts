@@ -153,7 +153,9 @@ export class Access {
     return { ...mfa.enforceMfaPolicy(user, this.policy(), method || null), verified: !!method }
   }
 
-  /** Throw Refused unless the caller passed MFA, where it applies, and holds the permissions needed. */
+  /** Throw Refused unless the caller passed MFA, where it applies, and holds the permissions needed.
+   * MFA is optional by default. Trust, Vibe and owner or admin calls proceed when the saved policy
+   * does not require a second factor, including when the user has not enrolled. */
   authorize({ user, kind }: Caller, method: string, path: string, pid: string, verified: string) {
     const status = this.status(user, verified), own = "/api/users/" + user.id + "/mfa"
     // How a caller completes MFA must work before it. Only the first method needs no proof of an earlier one.

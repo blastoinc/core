@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, auth, core_safety, human, idp, presets, reviews, safety_bundles, signup, trust, turnstile
+from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, signup, trust, turnstile
 from .redaction import scrub
 from .i18n import UI_KIT, format_date, format_time, normalize_language, render, resolve_language, t
 from .auto import model_catalog
@@ -253,7 +253,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def route(self, data=None):
             path = self.path.split("?")[0]
             worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
-            if (self.command != "GET" or worker_action) and path not in (
+            if (self.command != "GET" or worker_action or path.startswith(intake.BASE)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
                     "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
                 state = license_request("CHECK", path, {})
@@ -262,7 +262,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
-                if path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_forbidden", self.language()),
                                    code="forbidden"), code=403)
                 else:
@@ -399,7 +399,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 lang = self.language(public=True) if public else None
                 if path.startswith("/api/help/"):
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
-                elif path.startswith(("/api/connectors/", "/api/trust/", "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH):
+                elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH):
                     lang = self.language()
                 result = fleet.handle(
                     self.command,
@@ -483,13 +483,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 else:
                     self.send({}, code=401)
             except Refused as exc:
-                if path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
                     exc.body.update(ok=False, api_version="v1", code="forbidden", error=t("trust_forbidden", self.language()))
                 self.send(exc.body, code=exc.code)
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                if path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                    code="invalid_request"), code=400)
                     return True
@@ -552,6 +552,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     if not 0 <= size <= 16000000:
                         raise ValueError("expected file body")
                     return self.route(self.read_body(size))
+                if (path == intake.BASE + "feature-requests" and self.command == "POST" and 0 < size <= 16000000
+                        and self.headers.get_content_type() == "multipart/form-data"):
+                    return self.route(intake.multipart(self.headers["Content-Type"], self.read_body(size)))
                 if not 0 <= size <= 16000000 or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
@@ -592,7 +595,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             except human.NotQueued as exc:
                 self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
-                if self.path.startswith(("/api/trust/", "/api/v1/schedules", safety_bundles.BASE)):
+                if self.path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
                     return self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                           code="invalid_request"), code=400)
                 if public:
@@ -661,6 +664,7 @@ input:not([type=checkbox]),textarea,#account select,#security select{display:blo
 input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:16px}
 input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}fieldset{min-width:0;border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 main .btn{width:100%;margin:8px 0}
+#forgotToggle,#recoveryBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
 section{margin:1.5em 0;border-top:1px solid var(--line)}
 #message:not(:empty){position:sticky;top:8px;z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
@@ -706,14 +710,20 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <button class="btn btn-secondary">[[signup_send]]</button></form>
 <p role="status" id="waitStatus"></p>
 <a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
-<details hidden id="recovery"><summary>[[forgot_password_or_verify_email]]</summary>
+<p id="forgotRow"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button></p>
+<section id="recovery">
+<h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
-<button class="btn btn-secondary" id="forgot">[[send_reset_code]]</button> <button class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
+<button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
-<button class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
-<div class="cf-turnstile" data-action="recovery"></div></details>
+<button type="button" class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
+<p>[[verify_email]]</p>
+<button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
+<button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
+<p role="status" id="recoveryStatus"></p>
+<button type="button" class="btn btn-ghost" id="recoveryBack">[[back_to_sign_in]]</button>
+<div class="cf-turnstile" data-action="recovery"></div></section>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
@@ -846,6 +856,8 @@ async function request(path,data){
     }
     if(res.status===403&&result.mfa)throw Error(t('verify_with_two_factor_authentication_on'))
     if(res.status>=500)throw Error(t('login_server_error'))
+    if(res.status===400&&(path==='/api/auth/reset-password'||path==='/api/auth/verify-email/confirm'))
+      throw Error(t('invalid_or_expired_reset_code'))
   }
   if(!res.ok)throw Error(({401:t('check_your_credentials_or_sign'),403:t('check_the_current_password_and'),409:t('settings_changed_reload_the_page')})[res.status]||t('check_the_fields_and_try'))
   return res.json()
@@ -860,7 +872,7 @@ function action(element,fn,pendingLabel=t('working_label')){
       {pendingLabel,errorBox:document.createElement('div')})
     if(error){
       showLoginError(loginFailure(error))
-      resetTurnstile(form?element:element.closest('details')||document)
+      resetTurnstile(form?element:element.closest('#recovery')||element.closest('details')||document)
     }
     return ok
   }
@@ -944,20 +956,38 @@ action($('waitForm'),async()=>{
   }catch(err){throw err instanceof TypeError?Error(t('signup_unavailable')):err}
 },t('sending'))
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
-$('recovery').hidden=setup
+$('forgotRow').hidden=$('recovery').hidden=setup
+function recoveryNote(text){
+  $('recoveryStatus').textContent=text
+  $('message').textContent=text
+}
+$('forgotToggle').onclick=()=>{
+  $('recovery').hidden=false
+  $('forgotRow').hidden=true
+  $('recoveryEmail').focus()
+}
+$('recoveryBack').onclick=()=>{
+  $('recovery').hidden=true
+  $('forgotRow').hidden=setup
+  clearLoginError()
+  recoveryNote('')
+}
 for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
   action($(id),async()=>{
-    await request('/api/auth/'+path,withTurnstile($('recovery'),{email:$('recoveryEmail').value}))
-    $('message').textContent=t('if_eligible_check_your_email_for')
+    const result=await request('/api/auth/'+path,withTurnstile($('recovery'),{email:$('recoveryEmail').value}))
+    if(path==='forgot-password'&&result.recovery_email_set===false)recoveryNote(t('recovery_email_missing'))
+    else if(path==='forgot-password'&&result.mail_configured===false)recoveryNote(t('recovery_mail_unconfigured'))
+    else recoveryNote(t('if_eligible_check_your_email_for'))
   })
 }
 action($('confirmEmail'),async()=>{
   await request('/api/auth/verify-email/confirm',withTurnstile($('recovery'),{token:$('code').value.trim()}))
-  $('message').textContent=t('email_verified')
+  recoveryNote(t('email_verified'))
   $('code').value=''
 })
 action($('resetPassword'),async()=>{
   await request('/api/auth/reset-password',withTurnstile($('recovery'),{token:$('code').value.trim(),password:$('replacement').value}))
+  recoveryNote(t('password_reset_complete'))
   location.replace('/')
 })
 action($('account'),async()=>{

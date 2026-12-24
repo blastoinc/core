@@ -14,8 +14,7 @@ export class BlastoRuntimeError extends Error {
 
 // Implement the WASI Preview 1 imports used by generated programs. Give each
 // invocation fresh memory, argv and stdout. Never compile code from a request.
-export function invoke(op: string, input = "") {
-  const maxBytes = 65536;
+export function invoke(op: string, input = "", maxBytes = 65536) {
   const maxStderr = 4096;
   let stderr = "";
   try {
