@@ -73,7 +73,7 @@ const dockerfiles = tracked.filter(file => /(^|[/.])Dockerfile$/.test(file))
 const configs = tracked.filter(file => /(^|\/)wrangler\.jsonc$/.test(file))
 for (const file of ["docker/core.Dockerfile", "docker/worker-flutter.Dockerfile", "cloudflare/container/Dockerfile"])
   check(dockerfiles.includes(file), file, "missing")
-for (const file of ["cloudflare/wrangler.jsonc", "cloudflare/oauth-broker/wrangler.jsonc", "cloudflare/sso-broker/wrangler.jsonc"])
+for (const file of ["cloudflare/wrangler.jsonc", "cloudflare/oauth-broker/wrangler.jsonc", "cloudflare/sso-broker/wrangler.jsonc", "cloudflare/telemetry-tail/wrangler.jsonc"])
   check(configs.includes(file), file, "missing")
 
 dockerfiles.forEach(checkDockerfile)

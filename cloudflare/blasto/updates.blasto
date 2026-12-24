@@ -1,0 +1,140 @@
+// Core releases and the deployment that installs one. src/update.ts calls GitHub and saves the job.
+import {
+    parsed, text, yes, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf
+} from "./facts.blasto";
+
+/// Comparable parts of a plain release version such as v1.2.3 with up to four numbers.
+export function releaseParts(version: string): boolean {
+    const parts: string[] = version.stripPrefix("v").split(".");
+    if (parts.length > 4) { return false; }
+    for (const part of parts) { if (!numeric(part)) { return false; } }
+    return true;
+}
+
+export function releaseNewer(value: string): boolean {
+    const m = parsed(value);
+    const latest = text(m, "/latest");
+    const current = text(m, "/current");
+    if (latest.chars() > 200 || !releaseParts(latest) || !releaseParts(current)) { return false; }
+    const a: string[] = latest.stripPrefix("v").split(".");
+    const b: string[] = current.stripPrefix("v").split(".");
+    for (let i: i64 = 0; i < 4; i++) {
+        const x = float(a.at(i) ?? "0") ?? 0.0;
+        const y = float(b.at(i) ?? "0") ?? 0.0;
+        if (x !== y) { return x > y; }
+    }
+    return false;
+}
+
+export function updateRoute(request: string): string {
+    if (request === "GET /api/update/check") { return "check"; }
+    if (request === "GET /api/update/status") { return "status"; }
+    return request === "POST /api/update" ? "start" : "";
+}
+
+/// The meaning of GitHub's answer. A 404 for the release needs a second look at the repository.
+export function releaseReply(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    if (status === 401 || status === 403) { return "denied"; }
+    if (status === 404) {
+        const repo = whole(m, "/repo_status", 0);
+        if (repo === 0) { return "look"; }
+        if (repo === 401 || repo === 403 || repo === 404) { return "denied"; }
+        return repo >= 200 && repo <= 299 ? "none" : "repo_error";
+    }
+    return status >= 200 && status <= 299 ? "found" : "error";
+}
+
+export function updateWorkflow(value: string): boolean {
+    const m = parsed(value);
+    const repo = text(m, "/repo");
+    const file = text(m, "/file");
+    const parts: string[] = repo.slice(0, 1000).split("/");
+    return parts.length === 2 && alnum(parts[0] ?? "", "_.-") && alnum(parts[1] ?? "", "_.-") && repo.chars() <= 1000 &&
+        !repo.includes("..") && alnum(file, "_.-") && !file.startsWith(".");
+}
+
+/// New code has replaced the old, the deployment took over 20 minutes, or its workflow run may have news.
+export function deployState(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/version") !== text(m, "/from")) { return "succeeded"; }
+    if (amount(m, "/age", 0.0) > 1200000.0) { return "timeout"; }
+    return text(m, "/method") === "workflow" && yes(m, "/dispatched") ? "poll" : "wait";
+}
+
+/// A finished run has two minutes to replace this code.
+export function deployRun(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/status") !== "completed") { return "running"; }
+    if (text(m, "/conclusion") !== "success") { return "failed"; }
+    return amount(m, "/age", 0.0) > 120000.0 ? "stale" : "rollout";
+}
+
+// Coordinated component updates. src/component_updates.ts calls the adapters and stores the state.
+/// Both fields are missing, or hold the same readable value.
+export function sameFact(m: Map<string,string>, left: string, right: string): boolean {
+    const a = m.get(left) ?? "";
+    const b = m.get(right) ?? "";
+    return a === b && !a.startsWith("l") && !a.startsWith("S") && !a.startsWith("x");
+}
+
+export function componentRoute(request: string): boolean {
+    const path = pathOf(request);
+    if (methodOf(request) === "GET") {
+        return ["health", "status", "updates/components", "recovery/status", "recovery/snapshots"].includes(path);
+    }
+    return methodOf(request) === "POST" && ["updates/rollout", "updates/rollback", "recovery/restore",
+        "recovery/snapshots", "recovery/crash-report"].includes(path);
+}
+
+/// "skip" for a migration that already ran, "apply" for the next one, or the reason to refuse it.
+export function migrationStep(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/script") || !isWhole(m, "/version") || whole(m, "/version", 0) < 1 || !yes(m, "/checksum")) {
+        return "migration checksum";
+    }
+    if (isNumber(m, "/current") && amount(m, "/version", 0.0) <= amount(m, "/current", 0.0)) {
+        return yes(m, "/applied") ? "skip" : "migration drift";
+    }
+    const next = isWhole(m, "/current") && whole(m, "/version", 0) === whole(m, "/current", 0) + 1;
+    const safe = text(m, "/phase") === "expand" || (text(m, "/phase") === "contract" && yes(m, "/backward_compatible"));
+    return next && safe ? "apply" : "unsafe migration";
+}
+
+export function rolloutTimeout(value: string): boolean {
+    const m = parsed(value);
+    return isNumber(m, "") && amount(m, "", 0.0) > 0.0 && amount(m, "", 0.0) <= 900.0;
+}
+
+/// A snapshot must report a known version and the schema that Core recorded.
+export function snapshotManifest(value: string): boolean {
+    const m = parsed(value);
+    return releaseName(m, "/version") && sameFact(m, "/schema_version", "/expected_schema");
+}
+
+export function releaseName(m: Map<string,string>, key: string): boolean {
+    return nonEmpty(m, key) && text(m, key) !== "unknown";
+}
+
+export function rolloutTarget(value: string): boolean {
+    return releaseName(parsed(value), "");
+}
+
+/// The deployed component runs the target version, can use its database and has a recent heartbeat.
+export function componentHealthy(value: string): boolean {
+    const m = parsed(value);
+    return sameFact(m, "/version", "/target") && given(m, "/target") && sameFact(m, "/schema_version", "/expected_schema") &&
+        yes(m, "/db_read_write") && isNumber(m, "/age") && amount(m, "/age", -1.0) >= 0.0 &&
+        amount(m, "/age", -1.0) <= amount(m, "/timeout", 0.0);
+}
+
+/// Three crashes in the watchdog window start a recovery, unless the component is already in safe mode.
+export function crashLoop(value: string): boolean {
+    const m = parsed(value);
+    return whole(m, "/crash_count", 0) >= 3 && !yes(m, "/safe_mode");
+}
+
+export function componentName(value: string): boolean {
+    return choice(parsed(value), "", "core admin bots vibe pulse worker_regular worker_ai");
+}

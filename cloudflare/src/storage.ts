@@ -1,3 +1,4 @@
+import { decide, holds, urlFacts } from "./blasto-policy"
 import { metadata } from "./contract"
 import { querySQL } from "./hyperdrive"
 import type { Env } from "./index"
@@ -28,58 +29,23 @@ export interface Config {
 export function validateConfig(input: Partial<Config>): Config {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("invalid config")
   const cfg: Config = { database: "durable_object", objects: "local", ...input }
-  const fields = ["database", "objects", "dialect", "endpoint", "region", "bucket", "prefix",
-    "directory", "allow_http_endpoint", "replication",
-    "account", "container", "project_id", "sas_token_env", "shared_key_env", "credential_env",
-    "hmac_access_key_env", "hmac_secret_env", "service_account_env"]
-  if (Object.entries(cfg).some(([key, value]) => !fields.includes(key) || typeof value !== "string") ||
-      !metadata.capabilities.db_backends.includes(cfg.database) ||
-      !metadata.capabilities.object_backends.includes(cfg.objects) || !["postgres", "mysql"].includes(cfg.dialect ?? "postgres"))
-    throw Error("invalid storage configuration")
-  if (cfg.prefix && (!/^[\w/-]+$/.test(cfg.prefix) || cfg.prefix.startsWith("/") || cfg.prefix.includes("//")))
-    throw Error("invalid prefix")
-  if (cfg.directory !== undefined && (!cfg.directory || cfg.directory.trim() !== cfg.directory || cfg.directory.includes("\0")))
-    throw Error("invalid directory")
-  if (cfg.allow_http_endpoint !== undefined && !["true", "false"].includes(cfg.allow_http_endpoint))
-    throw Error("invalid HTTP endpoint setting")
-  if (cfg.replication !== undefined && (!/^[1-9][0-9]*$/.test(cfg.replication)))
-    throw Error("invalid replication")
-  for (const [key, value] of Object.entries(cfg))
-    if (key.endsWith("_env") && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw Error("invalid secret name")
-  if (cfg.objects === "azure_blob") {
-    if (!/^[a-z0-9]{3,24}$/.test(cfg.account ?? "") ||
-        !/^[a-z0-9](?:[a-z0-9]|-(?!-)){1,61}[a-z0-9]$/.test(cfg.container ?? ""))
-      throw Error("invalid Azure account or container")
-    cfg.endpoint ??= "https://" + cfg.account + ".blob.core.windows.net"
-  }
-  if (cfg.objects === "gcs") {
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(cfg.project_id ?? "") ||
-        !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(cfg.bucket ?? "") ||
-        !!cfg.hmac_access_key_env !== !!cfg.hmac_secret_env) throw Error("invalid GCS configuration")
-    cfg.endpoint ??= "https://storage.googleapis.com"
-  }
-  if (cfg.endpoint !== undefined) {
-    const url = new URL(cfg.endpoint)
-    const allowHttp = ["s3", "r2"].includes(cfg.objects) && cfg.allow_http_endpoint === "true"
-    if ((url.protocol !== "https:" && !(allowHttp && url.protocol === "http:")) ||
-        url.username || url.password || url.href !== url.origin + "/")
-      throw Error("invalid endpoint")
-  }
-  if (cfg.objects === "s3" && (!cfg.endpoint || !/^[a-z0-9-]+$/.test(cfg.region ?? "") ||
-      !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(cfg.bucket ?? ""))) throw Error("invalid S3 configuration")
+  const { db_backends, object_backends } = metadata.capabilities
+  if (cfg.objects === "azure_blob") cfg.endpoint ??= "https://" + cfg.account + ".blob.core.windows.net"
+  if (cfg.objects === "gcs") cfg.endpoint ??= "https://storage.googleapis.com"
+  const refused = decide("storageConfig", { config: cfg, databases: db_backends, stores: object_backends,
+    nul: cfg.directory?.includes?.("\0"), url: cfg.endpoint === undefined ? undefined : urlFacts(cfg.endpoint) })
+  if (refused) throw Error(refused)
   return cfg
 }
 
-const KEY = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
 export function checkKey(key: string) {
-  if (!key || key.length > 1024 || key.startsWith("/") || key.endsWith("/") || key.includes("//") ||
-      key.split("/").some(part => part === "." || part === "..") || !KEY.test(key))
+  if (typeof key !== "string" || !holds("objectKey", key))
     throw Error("invalid object request")
   return key
 }
 
 export async function fileScope(current: string) {
-  if (/^[A-Za-z0-9._-]+$/.test(current) && current !== "." && current !== "..") return current
+  if (holds("plainScope", current)) return current
   return "u-" + (await sha256Hex(current)).slice(0, 32)
 }
 
@@ -100,8 +66,7 @@ export async function selectReplicas(nodes: Record<string, any>[], key: string, 
     now - (n.last_heartbeat ?? 0) < ttl)
   const ranked = (await Promise.all(healthy.map(async n =>
     [await sha256Hex(key + ":" + n.node_id), n] as const))).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([, n]) => n)
-  const wanted = replication ? Number(replication) : (ranked.length >= 2 ? 2 : 1)
-  return ranked.slice(0, ranked.length >= 2 ? Math.min(wanted, ranked.length) : Math.min(1, ranked.length))
+  return ranked.slice(0, Number(decide("replicaCount", { replication, ranked: ranked.length })))
 }
 
 const bytes = new TextEncoder()

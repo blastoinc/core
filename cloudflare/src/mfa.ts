@@ -1,6 +1,7 @@
 // TOTP and WebAuthn verification, and the MFA policy. Keep in sync with blasto_node/mfa.py.
 import { equal } from "./auth"
-import { CORE_ROLES, check, type User } from "./rbac"
+import { allows, decide, verdict } from "./blasto-policy"
+import { check, type User } from "./rbac"
 
 type Data = Record<string, any>
 
@@ -27,9 +28,17 @@ export interface Policy {
   required_methods: string[]
 }
 
+interface Decision {
+  required: boolean
+  enrolled: boolean
+  enrollment_required: boolean
+  method_accepted: boolean
+  permitted: boolean
+  reason: string
+}
+
 export const METHODS = ["totp", "security_key", "passkey"]
 const ISSUER = "Blasto"
-const UP = 0x01, UV = 0x04, BE = 0x08, AT = 0x40 // authenticator data flags
 
 const encoder = new TextEncoder()
 export const encode = (bytes: Uint8Array) =>
@@ -47,46 +56,22 @@ const number = (bytes: Uint8Array) => bytes.reduce((n, b) => n * 256 + b, 0)
 /** Validate a policy and fill in its defaults. */
 export function resolvePolicy(data?: Data | null): Policy {
   const policy = { mode: "optional", required_roles: [], allowed_methods: METHODS, required_methods: [], ...data }
-  check(Object.keys(policy).length === 4, "Invalid MFA policy")
-  const list = (values: unknown, known: string[]) => {
-    check(Array.isArray(values) && values.every((v) => known.includes(v)), "Invalid MFA policy")
-    return [...new Set<string>(values)]
-  }
-  const mode: string = policy.mode
-  check(["optional", "required", "required_for_roles"].includes(mode), "Invalid MFA mode")
-  const required_roles = list(policy.required_roles, Object.keys(CORE_ROLES))
-  const allowed_methods = list(policy.allowed_methods, METHODS)
-  const required_methods = list(policy.required_methods, METHODS)
-  check(allowed_methods.length, "Allow at least one MFA method")
-  check(required_methods.every((m) => allowed_methods.includes(m)), "Required methods must be allowed")
-  check(mode !== "required_for_roles" || required_roles.length, "Choose the roles that need MFA")
-  return { mode, required_roles, allowed_methods, required_methods }
+  const invalid = decide("mfaPolicy", policy)
+  check(!invalid, invalid)
+  const list = (values: string[]) => [...new Set(values)]
+  return { mode: policy.mode, required_roles: list(policy.required_roles), allowed_methods: list(policy.allowed_methods),
+    required_methods: list(policy.required_methods) }
 }
 
-export const mfaRequiredForUser = (user: User, policy: Policy) =>
-  policy.mode === "required" || (policy.mode === "required_for_roles" && policy.required_roles.includes(user.core_role))
-
 const accepted = (policy: Policy) => policy.required_methods.length ? policy.required_methods : policy.allowed_methods
-
-/** The enrolled methods the policy accepts. Any one of required_methods is enough. */
-export const qualifyingMethods = (user: User, policy: Policy) =>
-  user.mfa.filter((m) => accepted(policy).includes(m.type))
-
-/** Whether the user is enrolled well enough. It says nothing about the current session. */
-export const userSatisfiesMfaPolicy = (user: User, policy: Policy) =>
-  !mfaRequiredForUser(user, policy) || qualifyingMethods(user, policy).length > 0
 
 /** Decide whether a user may continue. verified is the ID or type of a method they just used.
  * When the policy is optional, the user may continue even if no method is enrolled. */
 export function enforceMfaPolicy(user: User, policy: Policy, verified?: string | null) {
-  const required = mfaRequiredForUser(user, policy), methods = qualifyingMethods(user, policy)
-  const method_accepted = !!verified && methods.some((m) => m.id === verified || m.type === verified)
-  const permitted = !required || method_accepted
-  return {
-    user_id: user.id, required, enrolled: methods.length > 0, enrollment_required: required && !methods.length,
-    method_accepted, permitted, accepted_methods: accepted(policy),
-    reason: permitted ? "permitted" : methods.length ? "verification_required" : "enrollment_required",
-  }
+  const { mode, required_roles, required_methods, allowed_methods } = policy
+  const { reason, ...decision } = verdict<Decision>("mfaDecision", { mode, required_roles, required_methods, allowed_methods,
+    role: user.core_role, methods: user.mfa.map(({ id, type }) => ({ id, type })), verified: verified ?? "" })
+  return { user_id: user.id, ...decision, accepted_methods: accepted(policy), reason }
 }
 
 // TOTP (RFC 6238)
@@ -198,11 +183,11 @@ function clientData(response: Data, kind: string, challenge: string, origin: str
   return raw
 }
 
-async function authenticatorData(data: Uint8Array, origin: string, verified: boolean) {
+async function authenticatorData(data: Uint8Array, origin: string, type: string) {
   const expected = await sha256(encoder.encode(rpId(origin)))
   check(data.length >= 37 && equal(encode(data.subarray(0, 32)), encode(expected)), "Wrong relying party")
-  check(data[32] & UP, "User presence is required")
-  check(data[32] & UV || !verified, "User verification is required")
+  const refused = decide("mfaFlags", { flags: data[32], type })
+  check(!refused, refused)
   return { flags: data[32], sign_count: number(data.subarray(33, 37)) }
 }
 
@@ -218,9 +203,9 @@ export async function verifyRegistration(credential: Data, challenge: string, or
   const data = attestation.get("authData")
   check(data instanceof Uint8Array, "Invalid attestation")
   const bytes = new Uint8Array(data)
-  const { flags, sign_count } = await authenticatorData(bytes, origin, kind === "passkey")
-  check(flags & AT && bytes.length > 55, "Missing credential")
-  check(kind === "passkey" || !(flags & BE), "Synced credentials must be added as a passkey")
+  const { flags, sign_count } = await authenticatorData(bytes, origin, kind)
+  const refused = decide("mfaFlags", { flags, type: kind, size: bytes.length })
+  check(!refused, refused)
   const end = 55 + number(bytes.subarray(53, 55)), credential_id = encode(bytes.subarray(55, end))
   check(end > 55 && credential_id === credential.id, "Wrong credential")
   const cose = cbor(bytes, end)[0]
@@ -258,11 +243,11 @@ export async function verifyAssertion(credential: Data, challenge: string, origi
   const { response } = credential
   const client = clientData(response, "webauthn.get", challenge, origin)
   const data = decode(response.authenticatorData)
-  const { sign_count } = await authenticatorData(data, origin, method.type === "passkey")
+  const { sign_count } = await authenticatorData(data, origin, method.type)
   const signed = new Uint8Array([...data, ...await sha256(client)])
   check(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, await publicKey(decode(method.public_key!)),
     rawSignature(decode(response.signature)), signed), "Invalid signature")
   // Authenticators without a counter always send 0. Otherwise a repeated count means a cloned key.
-  check(sign_count > method.sign_count! || (sign_count === 0 && method.sign_count === 0), "Signature count did not increase")
+  check(allows("mfaCounter", { count: sign_count, stored: method.sign_count }), "Signature count did not increase")
   return sign_count
 }

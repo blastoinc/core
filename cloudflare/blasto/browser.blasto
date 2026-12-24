@@ -1,0 +1,70 @@
+// Isolated browser sessions, each controlled by either the AI or a person.
+import {
+    parsed, text, yes, unset, isNull, isNumber, isText, units, choice, plainId, within, nonEmpty, alnum, quoted
+} from "./facts.blasto";
+
+/// {"known":true,"id":"...","route":"POST action"} for a path under /api/browser/sessions.
+export function browserRoute(request: string): string {
+    const at = i64(request.indexOf(" ") ?? 0);
+    const method = request.slice(0, at);
+    const path = request.slice(at + 1, request.chars());
+    const base = "/api/browser/sessions";
+    const missing = "{\"known\":false,\"id\":\"\",\"route\":" + quoted(method + " ") + "}";
+    if (path === base) { return "{\"known\":true,\"id\":\"\",\"route\":" + quoted(method + " ") + "}"; }
+    if (!path.startsWith(base + "/")) { return missing; }
+    const parts: string[] = path.stripPrefix(base + "/").slice(0, 1000).split("/");
+    const id = parts[0] ?? "";
+    const verb = parts[1] ?? "session";
+    if (!alnum(id, "_-") || parts.length > 2) { return missing; }
+    if (parts.length === 2 && verb !== "control" && verb !== "action" && verb !== "stream") { return missing; }
+    return "{\"known\":true,\"id\":" + quoted(id) + ",\"route\":" + quoted(method + " " + verb) + "}";
+}
+
+/// A blank page, or an HTTP address without credentials. The host parses the address.
+export function page(m: Map<string,string>): boolean {
+    if (text(m, "/address") === "about:blank") { return true; }
+    if (!nonEmpty(m, "/address") || units(m, "/address") > 10000) { return false; }
+    const protocol = text(m, "/url/protocol");
+    return (protocol === "http:" || protocol === "https:") && !yes(m, "/url/credentials");
+}
+
+export function short(m: Map<string,string>, key: string, limit: i64): boolean {
+    return nonEmpty(m, key) && units(m, key) <= limit;
+}
+
+export function browserAction(value: string): boolean {
+    const m = parsed(value);
+    if (!choice(m, "/action", "navigate click type key scroll screenshot dom_snapshot back forward reload")) { return false; }
+    const action = text(m, "/action");
+    const chosen = !unset(m, "/selector");
+    if (chosen && !short(m, "/selector", 1000)) { return false; }
+    if (action === "navigate") { return page(m); }
+    if (action === "click") { return chosen || (isNumber(m, "/x") && isNumber(m, "/y")); }
+    if (action === "type") { return short(m, "/text", 100000); }
+    if (action === "key") { return short(m, "/key", 200); }
+    if (action === "scroll") { return (unset(m, "/x") || isNumber(m, "/x")) && (unset(m, "/y") || isNumber(m, "/y")); }
+    return true;
+}
+
+export function browserOpen(value: string): boolean {
+    const m = parsed(value);
+    for (const key of ["/bot_id", "/workspace_id", "/worker_id"]) {
+        if (!isNull(m, key) && !plainId(text(m, key))) { return false; }
+    }
+    return page(m) && within(m, "/width", 1, 4096) && within(m, "/height", 1, 4096);
+}
+
+export function browserControl(value: string): boolean {
+    const m = parsed(value);
+    for (const key of ["/actor", "/reason"]) {
+        if (!isNull(m, key) && !short(m, key, 500)) { return false; }
+    }
+    return choice(m, "/controller", "ai human");
+}
+
+/// Why an actor may not act now, or nothing. Only a person ends their own takeover.
+export function browserTurn(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/controller") === text(m, "/actor")) { return ""; }
+    return text(m, "/actor") === "ai" ? "paused_for_human" : "controlled_by_ai";
+}

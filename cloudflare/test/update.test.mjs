@@ -117,3 +117,46 @@ test("visible repository with no releases keeps the empty release message", asyn
   assert.equal(result.error, undefined)
   assert.deepEqual(calls.map(call => call.url), [latest, repo])
 })
+
+test("policy runtime failures in the updater propagate instead of a cached error or failed job", async () => {
+  const update = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/update.ts"], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const { readFileSync } = await import("node:fs")
+  globalThis.BLASTO_PROGRAM ??= new WebAssembly.Module(readFileSync(import.meta.dirname + "/../generated/blasto/program.wasm"))
+  const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
+  const store = {}
+  const fleet = { get: k => store[k], put: (k, v) => { store[k] = v },
+    connections: () => ({ github: () => ({ env: { GITHUB_TOKEN: "t" } }) }) }
+  const updater = new update.Updater({ CORE_RELEASES_TOKEN: "t", CORE_UPDATE_REPO: "blastoinc/core" }, fleet)
+  const original = globalThis.fetch
+  globalThis.fetch = async url => {
+    url = String(url)
+    if (url.endsWith("/releases/latest")) return Response.json({ tag_name: "v9.9.9" })
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: [] })
+    if (url.endsWith("/dispatches")) return new Response(null, { status: 204 })
+    return Response.json({})
+  }
+  const call = (path, method = "GET") => updater.handle(new URL("https://dashboard.test" + path), method, true)
+  const faulted = async (ops, fn) => {
+    const restore = faultBlastoOps(ops)
+    try { await assert.rejects(fn, error => error.name === "BlastoRuntimeError") } finally { restore() }
+  }
+  try {
+    assert.equal((await call("/api/update/check")).status, 200)
+    await faulted(["releaseReply"], () => call("/api/update/check?refresh=1"))
+    await faulted(["releaseNewer"], () => call("/api/update/check?refresh=1"))
+    // An ordinary GitHub failure is still reported as a release error.
+    globalThis.fetch = async () => { throw new Error("offline") }
+    const failed = await call("/api/update/check?refresh=1")
+    assert.equal(failed.status, 200)
+    assert.ok((await failed.json()).error)
+    globalThis.fetch = async url => String(url).includes("/runs?") ? Response.json({ workflow_runs: [] })
+      : String(url).endsWith("/dispatches") ? new Response(null, { status: 204 }) : Response.json({ tag_name: "v9.9.9" })
+    await faulted(["updateWorkflow"], () => call("/api/update", "POST"))
+    store.update = { state: "running", message: "", method: "workflow", from: "0.2.4", started: Date.now(), after: 0 }
+    await faulted(["updateWorkflow"], () => call("/api/update/status"))
+    assert.equal((await call("/api/update/status")).status, 200)
+  } finally { globalThis.fetch = original }
+})

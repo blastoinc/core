@@ -1,0 +1,114 @@
+// Which permission a Core API request needs. src/access.ts resolves the caller and
+// the MFA status and refuses the request when this policy says so.
+import { parsed, text, yes, quoted } from "./facts.blasto";
+
+export function segment(path: string, index: i64): string {
+    const parts: string[] = path.slice(0, 1000).split("/");
+    return parts.at(index) ?? "";
+}
+
+export function hasSegment(path: string, index: i64): boolean {
+    const parts: string[] = path.slice(0, 1000).split("/");
+    return i64(parts.length) > index;
+}
+
+export function among(value: string, choices: string): boolean {
+    const known: string[] = choices.split(" ");
+    return value !== "" && known.includes(value);
+}
+
+/// The permissions a request needs, separated by spaces, or "owner" for owner-only requests.
+export function permissionsFor(method: string, path: string): string {
+    const read = method === "GET";
+    const area = segment(path, 2);
+    const key = segment(path, 3);
+    const action = segment(path, 4);
+    const route = path.slice(5, path.chars());
+    const tasks = read ? "tasks:read project:read" : "tasks:write project:write";
+    if (area === "v1" && key === "schedules") { return read ? "tasks:read" : "tasks:write"; }
+    if (area === "trust" || path.startsWith("/api/v1/core-safety/bundles/")) { return "fleet:manage"; }
+    if (area === "admin" && key === "sso" && among(action, "clients sessions")) { return "settings:write"; }
+    if (among(route, "rbac/roles rbac/check auth/me")) { return ""; }
+    if (route === "mfa/policy") { return read ? "" : "mfa:policy"; }
+    if (area === "ai" && key === "keys" && action === "user") { return "settings:read"; }
+    if (route === "ai/models" && read) { return "settings:read"; }
+    if (route === "connections/context" && read) { return tasks; }
+    if (among(area, "connections secrets")) { return "settings:write"; }
+    if (among(area, "config voice-models update")) { return read ? "settings:read" : "settings:write"; }
+    if (read && (route === "tenants/me" || route === "projects/shared")) { return ""; }
+    if (area === "projects" && key !== "" && action === "shares") { return "project:manage"; }
+    if (route === "projects") { return read ? "tasks:read" : "settings:write"; }
+    if (area === "projects" && key !== "" && !hasSegment(path, 4)) { return "project:manage"; }
+    if (route === "nodes" && read) { return "tasks:read"; }
+    if (among(area, "nodes control sync")) { return "fleet:manage"; }
+    if (route === "review" || route === "github/pulls/merge" || route === "github/pulls/link") {
+        return "tasks:write project:approve";
+    }
+    if (among(area, "state events jobs tasks github")) { return tasks; }
+    return "owner";
+}
+
+/// Requests that name a project in their path are checked against that project.
+export function projectFor(path: string, given: string): string {
+    const key = segment(path, 3);
+    if (segment(path, 2) === "projects" && key !== "" && (segment(path, 4) === "shares" || !hasSegment(path, 4))) {
+        return key;
+    }
+    return given;
+}
+
+/// How a caller completes MFA must work before it. Only the first method needs no proof of an earlier one.
+export function opensMfa(method: string, path: string, own: string, first: boolean): boolean {
+    if (method === "GET") { return path === "/api/mfa/policy" || path === "/api/auth/me" || path === own; }
+    if (method !== "POST") { return false; }
+    return path === own + "/challenge" || path === own + "/verify" || (path === own && first);
+}
+
+/// Requests every signed-in user may make, and user management, which decides per user.
+export function exempt(method: string, path: string): boolean {
+    if (path === "/api/users" || path.startsWith("/api/users/") || path === "/api/profile/theme") { return true; }
+    if (method === "GET") { return path === "/api/help/docs" || path === "/api/app-switcher"; }
+    return method === "POST" && (path === "/api/help/ask" || path === "/api/auth/sso/link/confirm");
+}
+
+export function authorize(value: string): string {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    const path = text(m, "/path");
+    const first = yes(m, "/verified") || !yes(m, "/enrolled");
+    const own = "/api/users/" + text(m, "/user") + "/mfa";
+    if (!yes(m, "/service") && !yes(m, "/permitted") && !opensMfa(method, path, own, first)) {
+        return "{\"decision\":\"mfa\",\"permissions\":[]}";
+    }
+    if (exempt(method, path)) { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }
+    const needed = permissionsFor(method, path);
+    if (needed === "owner") {
+        return yes(m, "/owner") ? "{\"decision\":\"check\",\"permissions\":[]}" : "{\"decision\":\"owner\",\"permissions\":[]}";
+    }
+    let list: string[] = [];
+    if (needed !== "") {
+        for (const permission of needed.split(" ")) { list.push(quoted(permission)); }
+    }
+    return "{\"decision\":\"check\",\"project\":" + quoted(projectFor(path, text(m, "/project"))) +
+        ",\"permissions\":[" + list.join(",") + "]}";
+}
+
+/// Paths of the users, RBAC and MFA endpoints.
+export function accessHandles(path: string): boolean {
+    return path === "/api/users" || (path.startsWith("/api/users/") && !path.includes("\n") && !path.includes("\r")) ||
+        path === "/api/rbac/roles" || path === "/api/rbac/check" || path === "/api/mfa/policy" || path === "/api/auth/me";
+}
+
+export function theme(value: string): boolean {
+    return value === "system" || value === "light" || value === "dark";
+}
+
+/// The attributes of the theme cookie that every Blasto app on this domain shares.
+export function themeCookie(value: string): string {
+    const m = parsed(value);
+    const host = text(m, "/hostname");
+    let cookie = "blasto_theme_preference=" + text(m, "/theme") + "; Path=/; Max-Age=31536000; SameSite=Lax";
+    if (host === "blasto.dev" || host.endsWith(".blasto.dev")) { cookie += "; Domain=.blasto.dev"; }
+    if (text(m, "/protocol") === "https:") { cookie += "; Secure"; }
+    return cookie;
+}

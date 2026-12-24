@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
+import "./fixtures/program.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const source = buildSync({ entryPoints: ["src/voice.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+const source = buildSync({ entryPoints: ["src/voice.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0].text
 const { resolveVoice, updateVoice } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 
 test("Built-in voice models resolve provider, model, family and speed", () => {

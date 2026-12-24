@@ -123,6 +123,14 @@ test("Core returns 503 when the Blasto runtime fails", async t => {
   try {
     const response = await mf.dispatchFetch("https://core.test/api/capabilities")
     assert.equal(response.status, 503)
+    // The system context handler must not report a policy runtime failure as an invalid request.
+    for (const [method, path, body] of [["GET", "/api/context/system", undefined],
+      ["POST", "/api/context/system/learn", { entry: { content: "Run tests" } }],
+      ["POST", "/api/context/system/sync", { entries: [], revision: 0 }]]) {
+      const context = await mf.dispatchFetch("https://core.test" + path, { method,
+        headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
+      assert.equal(context.status, 503, method + " " + path + " " + await context.text())
+    }
   } finally { console.error = original }
   assert.ok(errors.some(line => line.includes("Blasto runtime failure")), errors.join("\n"))
 })

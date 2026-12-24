@@ -1,29 +1,13 @@
+import { allows, ask, holds, verdict } from "./blasto-policy"
+
 export const providers = ["github", "bitbucket", "origin"]
 export const products = ["core", "vibe", "bots", "blasto"]
-const hosts: Record<string, string> = {
-  "github.com": "github", "bitbucket.org": "bitbucket",
-  "origin.cursor.com": "origin", "origin.grok.com": "origin",
-}
-const strategies = new Map([["merge", "merge_commit"], ["squash", "squash"], ["rebase", "fast_forward"]])
 type Data = Record<string, any>
 
 export function repository(repo: string, provider?: string) {
-  let detected
-  const match = repo.match(/^(?:(?:https?|ssh):\/\/)?(?:git@)?([^/:]+\.[^/:]+)[:/](.+\/.+)$/)
-  if (repo.startsWith("origin://")) {
-    detected = "origin"
-    repo = repo.slice(9)
-  } else if (match) {
-    detected = hosts[match[1].toLowerCase()]
-    if (!detected) throw Error("Invalid host")
-    repo = match[2]
-  }
-  repo = repo.replace(/\/+$/, "").replace(/\.git$/, "")
-  provider ||= detected || "github"
-  if (!providers.includes(provider) || detected && provider !== detected ||
-      !/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.includes("..") || repo.split("/").includes("."))
-    throw Error("Invalid repository")
-  return { provider, repo }
+  const { error, ...target } = verdict<{ provider: string, repo: string, error?: string }>("vcsRepository", { repo, provider })
+  if (error) throw Error(error)
+  return target
 }
 
 export const detectProvider = (repo: string, provider?: string) => repository(repo, provider).provider
@@ -33,7 +17,7 @@ export async function execute(provider: string, repo: string, token: string, met
   const bb = provider === "bitbucket", origin = provider === "origin"
   const root = bb ? "https://api.bitbucket.org/2.0/repositories" : origin ?
     originUrl.replace(/\/+$/, "") + "/origin/repos" : "https://api.github.com/repos"
-  if (!root.startsWith("https://") || !token || repository(repo, provider).repo !== repo)
+  if (!allows("vcsEndpoint", { root, token: !!token }) || repository(repo, provider).repo !== repo)
     throw Error("Invalid VCS configuration")
 
   function required(key: string): string {
@@ -55,78 +39,64 @@ export async function execute(provider: string, repo: string, token: string, met
   }
 
   const pulls = bb ? "pullrequests" : "pulls", runs = bb ? "pipelines" : "actions/runs"
-  if (path === "prs") {
-    if (method === "GET") return listing(pulls, "pullRequests")
-    if (method === "POST") {
+  const { action, id, step } = verdict<Record<"action" | "id" | "step", string>>("vcsRoute",
+    { provider, method, path, decoded: path.startsWith("prs") ? path : decodeURIComponent(path) })
+  const pr = pulls + "/" + id, comments = (bb || origin ? pr : "issues/" + id) + "/comments"
+  const run = "/" + encodeURIComponent(id), stage = "pipelines" + run + "/steps/" + encodeURIComponent(step)
+  switch (action) {
+    case "list": return listing(pulls, "pullRequests")
+    case "create": {
       const title = required("title"), head = required("head"), base = required("base"), body = data.body ?? ""
       return call(pulls, bb ? { title, description: body, source: { branch: { name: head } },
         destination: { branch: { name: base } } } : { title, head, base, body })
     }
-  }
-  const match = path.match(/^prs\/([1-9][0-9]*)(?:\/(reviews|comments|merge-status|merge))?$/)
-  if (match) {
-    const [, number, action] = match, pr = pulls + "/" + number
-    const comments = (bb || origin ? pr : "issues/" + number) + "/comments"
-    if (method === "GET") {
-      if (!action) return call(pr)
-      if (action === "reviews") return bb ? (await call(pr)).participants : listing(pr + "/reviews", "reviews")
-      if (action === "comments") return listing(comments, "comments")
-      if (action === "merge-status") {
-        if (bb) {
-          const details = await call(pr + "/mergeability/checks")
-          const flags = (details.values ?? []).map((c: Data) => c.blocking)
-          const complete = flags.length && !details.next && flags.every((flag: unknown) => flag === false)
-          return { mergeable: flags.some(Boolean) ? false : complete ? true : null, details }
-        }
-        const details = await call(pr + (origin ? "/mergeability" : ""))
-        const blocked = (details.state ?? "open").toLowerCase() !== "open" || details.draft
-        return { mergeable: blocked ? false : details.mergeable ?? null, details }
+    case "read": return call(pr)
+    case "reviews": return bb ? (await call(pr)).participants : listing(pr + "/reviews", "reviews")
+    case "comments": return listing(comments, "comments")
+    case "merge-status": {
+      if (bb) {
+        const details = await call(pr + "/mergeability/checks")
+        const checks = [...new Set((details.values ?? []).map((c: Data) => c.blocking ?? null))]
+        return { mergeable: verdict<boolean | null>("vcsMergeable", { checks, more: !!details.next }), details }
       }
+      const details = await call(pr + (origin ? "/mergeability" : ""))
+      const open = verdict<boolean | null>("vcsMergeable", { state: details.state ?? "open", draft: !!details.draft })
+      return { mergeable: open ?? details.mergeable ?? null, details }
     }
-    if (method === "POST") {
-      if (action === "comments") {
-        const body = required("body")
-        return call(comments, bb ? { content: { raw: body } } : { body })
-      }
-      if (action === "reviews") {
-        const event = required("event").toUpperCase()
-        if (!["APPROVE", "REQUEST_CHANGES", "COMMENT"].includes(event)) throw Error("Invalid review")
-        if (!bb) return call(pr + "/reviews", { event, body: data.body ?? "" })
-        if (event === "COMMENT") return call(comments, { content: { raw: required("body") } })
-        return call(pr + (event === "APPROVE" ? "/approve" : "/request-changes"))
-      }
-      if (action === "merge") {
-        const strategy = data.method ?? "merge", mapped = strategies.get(strategy)
-        if (!mapped) throw Error("Invalid merge method")
-        if (bb) return call(pr + "/merge", { merge_strategy: mapped })
-        if (origin) return call(pr + "/merge", { mergeMethod: strategy, expectedHeadSha: data.sha })
-        return call(pr + "/merge", { merge_method: strategy, sha: data.sha }, "PUT")
-      }
+    case "comment": {
+      const body = required("body")
+      return call(comments, bb ? { content: { raw: body } } : { body })
     }
-  }
-  if (method === "GET" && path === "actions") return listing(runs, origin ? "workflowRuns" : "workflow_runs")
-  if (method === "POST" && path === "actions/trigger") {
-    const ref = required("ref")
-    if (bb) {
-      const target: Data = { type: "pipeline_ref_target", ref_type: "branch", ref_name: ref }
-      if (data.workflow) target.selector = { type: "custom", pattern: data.workflow }
-      return call(runs, { target })
+    case "review": {
+      const event = ask("vcsReview", required("event"))
+      if (!event) throw Error("Invalid review")
+      if (!bb) return call(pr + "/reviews", { event, body: data.body ?? "" })
+      if (event === "COMMENT") return call(comments, { content: { raw: required("body") } })
+      return call(pr + (event === "APPROVE" ? "/approve" : "/request-changes"))
     }
-    const workflow = required("workflow")
-    if (!/^[\w.-]+$/.test(workflow) || [".", ".."].includes(workflow)) throw Error("Invalid workflow")
-    return call("actions/workflows/" + workflow + "/dispatches", { ref, inputs: data.inputs ?? {} })
-  }
-  const step = decodeURIComponent(path).match(/^actions\/([\w{}-]+)\/steps\/([\w{}-]+)(\/trigger)?$/)
-  if (bb && step) {
-    const route = "pipelines/" + encodeURIComponent(step[1]) + "/steps/" + encodeURIComponent(step[2])
-    if (method === "POST" && step[3]) return call(route + "/start")
-    if (method === "GET" && !step[3]) return call(route)
-  }
-  const run = decodeURIComponent(path).match(/^actions\/([\w{}-]+)\/(cancel|steps)$/)
-  if (run) {
-    const route = runs + "/" + encodeURIComponent(run[1])
-    if (method === "POST" && run[2] === "cancel") return call(route + (bb ? "/stopPipeline" : "/cancel"))
-    if (method === "GET" && run[2] === "steps") return listing(route + (bb ? "/steps" : "/jobs"), "jobs")
+    case "merge": {
+      const strategy = data.method ?? "merge", mapped = typeof strategy === "string" && ask("vcsMerge", strategy)
+      if (!mapped) throw Error("Invalid merge method")
+      if (bb) return call(pr + "/merge", { merge_strategy: mapped })
+      if (origin) return call(pr + "/merge", { mergeMethod: strategy, expectedHeadSha: data.sha })
+      return call(pr + "/merge", { merge_method: strategy, sha: data.sha }, "PUT")
+    }
+    case "runs": return listing(runs, origin ? "workflowRuns" : "workflow_runs")
+    case "trigger": {
+      const ref = required("ref")
+      if (bb) {
+        const target: Data = { type: "pipeline_ref_target", ref_type: "branch", ref_name: ref }
+        if (data.workflow) target.selector = { type: "custom", pattern: data.workflow }
+        return call(runs, { target })
+      }
+      const workflow = required("workflow")
+      if (!holds("vcsWorkflow", workflow)) throw Error("Invalid workflow")
+      return call("actions/workflows/" + workflow + "/dispatches", { ref, inputs: data.inputs ?? {} })
+    }
+    case "step": return call(stage)
+    case "start": return call(stage + "/start")
+    case "cancel": return call(runs + run + (bb ? "/stopPipeline" : "/cancel"))
+    case "jobs": return listing(runs + run + (bb ? "/steps" : "/jobs"), "jobs")
   }
   throw Error("Invalid VCS operation")
 }

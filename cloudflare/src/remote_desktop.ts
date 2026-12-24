@@ -1,5 +1,6 @@
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
+import { allows, ask, decide } from "./blasto-policy"
 import { check, host, matches, seal, unseal, totp, vault, type Data } from "./secrets_vault"
 import { Connector } from "./onepassword"
 import { bridge } from "./webauthn_bridge"
@@ -11,35 +12,14 @@ export const info = {
       " ",
     ),
 }
-const limits = {
-  fps: [1, 60],
-  quality: [1, 100],
-  scale: [0.1, 4],
-  viewport_width: [1, 16384],
-  viewport_height: [1, 16384],
-}
+const display = ["fps", "quality", "scale", "viewport_width", "viewport_height", "title", "url", "app_name", "mode", "window_id"]
 function settings(s: Data, b: Data) {
-  for (const [k, [lo, hi]] of Object.entries(limits))
-    if (k in b) {
-      const v = b[k]
-      check(Number.isFinite(v) && v >= lo && v <= hi && (k === "scale" || Number.isInteger(v)))
-      s[k] = v
-    }
-  for (const k of ["title", "url", "app_name", "mode", "window_id"])
-    if (k in b) {
-      check(typeof b[k] === "string")
-      s[k] = b[k]
-    }
-  check(["browser", "app", "desktop"].includes(s.mode))
+  const changes = Object.fromEntries(display.filter((k) => k in b).map((k) => [k, b[k]]))
+  check(allows("remoteSettings", { changes, mode: changes.mode ?? s.mode }))
+  Object.assign(s, changes)
 }
 function input(b: Data, s: Data) {
-  const type = b.type || b.action
-  check(
-    "mouse_move mouse_down mouse_up click double_click right_click drag scroll key_down key_up type_text shortcut"
-      .split(" ")
-      .includes(type),
-  )
-  const e: Data = { type, source: b.source ?? "human" }
+  const type = b.type || b.action, e: Data = { type, source: b.source ?? "human" }, fractions: number[] = []
   for (const k of ["button", "dx", "dy", "key", "text", "shortcut", "keys", "modifiers"])
     if (k in b) e[k] = b[k]
   for (const prefix of ["", "to_"])
@@ -51,11 +31,12 @@ function input(b: Data, s: Data) {
         n = prefix + "n" + axis
       if (n in b || p in b) {
         const f = n in b ? b[n] : b[p] / size
-        check(Number.isFinite(f) && f >= 0 && f <= 1)
+        fractions.push(f)
         e[p] = Math.round(f * size)
         e[n] = f
       }
     }
+  check(allows("remoteInput", { type, fractions }))
   return e
 }
 function project({ queue, challenges, ...session }: Data) {
@@ -170,15 +151,16 @@ export class Remote {
       s.audit_trail = s.audit_trail.slice(-200)
     }
     const control = (action: string) => {
-      const modes: Data = { takeover: "human", release_to_ai: "ai", pause_ai: "paused", resume_ai: "ai" }
-      check(Object.hasOwn(modes, action))
-      s.controller = modes[action]
+      const controller = ask("remoteControl", String(action))
+      check(controller)
+      s.controller = controller
       s.controlOwner = s.controller === "ai" ? "ai" : "user"
       for (let i = queue.length - 1; i >= 0; i--)
         if (queue[i].source && queue[i].source !== s.controller) queue.splice(i, 1)
       audit(action, { actor: b.actor ?? "human", reason: b.reason ?? "" })
     }
-    if (route === "frame" && ["GET", "POST"].includes(method)) {
+    const step = ask("remoteRoute", method + " " + route)
+    if (step === "frame") {
       let f: Data = this.frames.get(id) ?? { seq: 0, updated_at: now }
       if (method === "POST") {
         f = { seq: f.seq + 1, updated_at: now }
@@ -197,7 +179,7 @@ export class Remote {
       if (method === "POST") return { seq: f.seq, updated_at: now }
       return { ...frame, frame }
     }
-    if (route === "windows" && ["GET", "POST"].includes(method)) {
+    if (step === "windows") {
       if (method === "POST") {
         check(Array.isArray(b.windows))
         s.windows = b.windows
@@ -205,14 +187,14 @@ export class Remote {
       }
       return { windows: s.windows, active_window_id: s.active_window_id }
     }
-    if (parts[0] === "webauthn" && parts[1] === "challenges") return bridge(s, method, parts.slice(2), b, now)
-    if (method === "GET" && !route) return { session: project(s) }
-    if (method === "DELETE" && !route) {
+    if (step === "webauthn") return bridge(s, method, parts.slice(2), b, now)
+    if (step === "read") return { session: project(s) }
+    if (step === "delete") {
       delete sessions[id]
       this.frames.delete(id)
       return {}
     }
-    if ((method === "PATCH" && !route) || (method === "POST" && route === "focus")) {
+    if (step === "update" || step === "focus") {
       if (route && !("mode" in b)) {
         if ("url" in b) s.mode = "browser"
         else if ("window_id" in b || "app_name" in b) s.mode = "app"
@@ -222,16 +204,17 @@ export class Remote {
       if (route)
         queue.push({ type: "focus", mode: s.mode, app_name: s.app_name, url: s.url, window_id: s.window_id })
       audit(route || "settings")
-    } else if (method !== "POST") return fail(405)
-    else if (route === "control") control(b.action)
-    else if (route === "input") {
+    } else if (step === "405") return fail(405)
+    else if (step === "control") control(b.action)
+    else if (step === "input") {
       const e = input(b, s)
       if (e.source === "human" && (b.takeover === true || b.allow_override === true)) control("takeover")
-      if (!["ai", "human"].includes(e.source) || e.source !== s.controller) return fail(409)
-      check(queue.length < 512)
+      const admission = decide("remoteAdmission", { source: e.source, controller: s.controller, queued: queue.length })
+      if (admission === "conflict") return fail(409)
+      check(admission === "accepted")
       queue.push(e)
       return { input: e }
-    } else if (route === "pending") {
+    } else if (step === "pending") {
       check(b.worker === s.worker)
       const commands = []
       const retained = []
@@ -247,21 +230,14 @@ export class Remote {
       }
       s.queue = retained
       return { commands }
-    } else if (route === "fill-credential") {
+    } else if (step === "fill") {
       if (s.controller === "paused") return fail(409)
       const { provider, item_id, vault_id, fields = ["username", "password"] } = b
-      check(
-        provider === "1password" || (provider === "core_secrets" && state.items[item_id]?.kind === "login"),
-      )
+      check(allows("remoteFill", { provider, kind: state.items[item_id]?.kind, fields }))
       const item =
         provider === "1password" ? await connector.resolve(vault_id, item_id) : state.items[item_id]
       check(!s.url || !(item.domains?.length || item.urls?.length) || matches(item, s.url))
-      check(
-        Array.isArray(fields) &&
-          fields.length &&
-          fields.every((k) => ["username", "password", "totp"].includes(k)),
-      )
-      const values = await Promise.all(fields.map((k) => (k === "totp" ? totp(item.totp_secret) : item[k])))
+      const values = await Promise.all(fields.map((k: string) => (k === "totp" ? totp(item.totp_secret) : item[k])))
       check(values.every(Boolean))
       queue.push({ type: "fill", masked: true, fields, values, url: s.url, expires_at: now + 30000 })
       audit("fill-credential", { provider, fields, masked: true, domain: host(s.url) })

@@ -109,3 +109,22 @@ for (const mode of ["broker", "direct"])
     await api("tasks", { account_id: taskAccount.id, title: "Follow up", list_id: "example" })
     await api("actions/invoke", { account_id: taskAccount.id, action: "profile" })
   })
+
+test("policy runtime failures in the connector hub propagate instead of HTTP 400", async () => {
+  await import("./fixtures/program.mjs")
+  const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
+  const { Hub } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/connectors.ts"], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const data = {}
+  const fleet = { get: k => data[k], put: (k, v) => { data[k] = v }, connections: () => ({ list: () => [] }) }
+  const hub = new Hub(fleet, { BLASTO_CONNECTOR_KEY: Buffer.alloc(32, 7).toString("base64") })
+  const url = new URL("https://core.test/api/connectors/mail/messages")
+  // An unknown connector is still refused with 400.
+  assert.equal((await hub.handle(new URL("https://core.test/api/connectors/nope/nope"), "GET", {})).status, 400)
+  const restore = faultBlastoOps(["connectorRoute"])
+  try {
+    await assert.rejects(hub.handle(url, "GET", {}), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+})

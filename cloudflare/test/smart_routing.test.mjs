@@ -5,7 +5,7 @@ import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const build = (entry, options = {}) =>
-  buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, ...options }).outputFiles[0].text
+  buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false, alias, ...options }).outputFiles[0].text
 const script = build("src/index.ts", { alias, external: ["cloudflare:workers"] })
 const { automatic, candidates, canonicalModel, inferProvider, migrateConfig, modelCatalog, resolveRoute, smartRouting, MODEL_ALIASES } =
   await import("data:text/javascript," + encodeURIComponent(build("src/routing.ts")))

@@ -1,14 +1,15 @@
+import { allows, ask, urlFacts, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
+
 export const contextPath = "/api/context/system"
 const api_version = "2026-12-22"
-const categories = ["background", "interest", "preference", "convention", "project_learning", "goal"] as const
-const services = ["core", "vibe", "bots", "vibe-mobile", "bots-mobile", "vibe-app", "bots-app"] as const
 const editable = ["category", "content", "pinned", "active", "confidence"]
 type Data = Record<string, any>
 export interface Entry {
   id: string
-  category: typeof categories[number]
+  category: string
   content: string
-  source_service: typeof services[number]
+  source_service: string
   source_ref: string
   confidence: number
   pinned: boolean
@@ -39,20 +40,14 @@ function normalize(s: string) {
   return s.trim().toLowerCase().replace(/\s+/g, " ")
 }
 function validate(e: Entry) {
-  e.category = e.category.trim().toLowerCase() as Entry["category"]
+  e.category = e.category.trim().toLowerCase()
   e.content = e.content.trim()
-  valid(e.id.trim() && e.content && categories.includes(e.category) && services.includes(e.source_service)
-    && typeof e.source_ref === "string" && typeof e.active === "boolean" && typeof e.pinned === "boolean"
-    && typeof e.confidence === "number" && e.confidence >= 0 && e.confidence <= 1
-    && Number.isSafeInteger(e.version) && e.version > 0 && typeof e.updated_at === "string"
-    && /T.*(Z|\+00:00)$/.test(e.updated_at) && Number.isFinite(Date.parse(e.updated_at)))
+  valid(allows("contextEntry", { ...e, parses: Number.isFinite(Date.parse(e.updated_at)) }))
   if (!e.active) e.pinned = false
   return e
 }
-function compare(a: Entry, b: Entry) {
-  return a.version - b.version || Date.parse(a.updated_at) - Date.parse(b.updated_at)
-    || Number(b.active) - Number(a.active)
-}
+const mergeFacts = ({ version, updated_at, active, pinned }: Entry) =>
+  ({ version, time: Date.parse(updated_at), active, pinned })
 
 export function systemContext(store: Storage, method: string, url: URL, body: Data = {}, current = "owner") {
   return applyContext(store, method, decodeURIComponent(url.pathname.slice(contextPath.length + 1)), body, url.searchParams, current)
@@ -60,7 +55,7 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
 
 export function autoLearnFromJob(store: Storage, job: Data) {
   const provider = job.result_provider || job.provider
-  if (!provider || !["review", "completed"].includes(job.status)) return
+  if (!allows("learnsFromJob", { provider: !!provider, status: job.status })) return
   return applyContext(store, "POST", "learn", { entry: {
     category: "preference", content: "Use " + provider + " for " + (job.kind || "code") + " tasks",
     source_ref: job.task_id, confidence: 0.8,
@@ -88,14 +83,15 @@ function applyContext(store: Storage, method: string, action: string, body: Data
   const missing = () => contextError(404, "not_found", "Context entry or endpoint not found")
   try {
     valid(body && typeof body === "object" && !Array.isArray(body))
-    if (method === "GET" && !action) {
+    const route = ask("contextRoute", method + " " + action)
+    if (route === "list") {
       const category = params.get("category")
       const q = normalize(params.get("q") ?? "")
       const list = params.get("include_forgotten") === "true" ? entries : active()
       return result({ service: "core", capabilities: ["system_context"], ...settings(),
         entries: list.filter(e => (!category || category === e.category) && normalize(e.content).includes(q)) })
     }
-    if (method === "PUT" && action === "settings") {
+    if (route === "settings") {
       if ("auto_learn" in body) {
         valid(typeof body.auto_learn === "boolean")
         state.auto_learn = body.auto_learn
@@ -106,26 +102,23 @@ function applyContext(store: Storage, method: string, action: string, body: Data
         if (!(name in src)) continue
         const value = src[name]
         valid(typeof value === "string")
-        if (value) {
-          const peer = new URL(value)
-          valid(["http:", "https:"].includes(peer.protocol) && !peer.username && !peer.password && !peer.search && !peer.hash)
-        }
+        if (value) valid(allows("peerUrl", urlFacts(value)))
         peers[name] = value.replace(/\/+$/, "")
       }
       state.revision++
       return result(settings())
     }
-    if (action && (method === "PATCH" || method === "DELETE")) {
+    if (route === "edit" || route === "forget") {
       const old = entries.find(e => e.id === action)
       if (!old) return missing()
-      const forget = method === "DELETE"
+      const forget = route === "forget"
       const edits = forget ? { active: false } : Object.fromEntries(Object.entries(body).filter(([k]) => editable.includes(k)))
       const entry = validate({ ...old, ...edits, version: old.version + 1, updated_at: new Date().toISOString() })
       save(old, entry)
       return result(forget ? { entry, forgotten: true } : { entry })
     }
-    if (method !== "POST" || !["learn", "sync"].includes(action)) return missing()
-    const sync = action === "sync"
+    if (route === "missing") return missing()
+    const sync = route === "sync"
     const automatic = !sync && body.explicit !== true
     if (automatic && !state.auto_learn) return result({ skipped: true, learned: [] })
     const batch = "entries" in body ? body.entries : []
@@ -146,10 +139,10 @@ function applyContext(store: Storage, method: string, action: string, body: Data
       if (old) {
         candidate.id = old.id
         if (sync) {
-          const order = compare(candidate, old)
-          if (order < 0) continue
-          candidate.pinned = candidate.active && (candidate.pinned || old.pinned)
-          if (!order && candidate.pinned === old.pinned) continue
+          const { save, pinned } = verdict<{ save: boolean, pinned: boolean }>("contextMerge",
+            { new: mergeFacts(candidate), old: mergeFacts(old) })
+          if (!save) continue
+          candidate.pinned = pinned
         } else {
           if (automatic && !old.active) continue
           candidate = validate({ ...old, active: true, ...input, id: old.id,
@@ -161,7 +154,9 @@ function applyContext(store: Storage, method: string, action: string, body: Data
     }
     return sync ? result({ service: "core", entries, merged_count: learned.length,
       delta: entries.filter(e => state.changes["/" + e.id] > cursor) }) : result({ learned, entries: active() })
-  } catch {
+  } catch (e) {
+    // A policy runtime failure is a service failure, not an invalid request.
+    if (isBlastoRuntimeError(e)) throw e
     return contextError(400, "invalid_request", "Invalid system context request")
   }
 }

@@ -1,0 +1,42 @@
+// Core secrets and the 1Password connector. Secret values never reach this module.
+import { parsed, text, yes, units, item, filled, choice, onlyTexts, alnum, factKind } from "./facts.blasto";
+
+export function secretItem(value: string): boolean {
+    const m = parsed(value);
+    return choice(m, "/kind", "login api_key note") && filled(m, "/label") && onlyTexts(m, "/domains", true) && onlyTexts(m, "/urls", true);
+}
+
+/// A login serves its own domains and their subdomains.
+export function secretHost(value: string): boolean {
+    const m = parsed(value);
+    const host = text(m, "/host");
+    for (let i: i64 = 0; i < units(m, "/domains"); i++) {
+        const domain = text(m, item("/domains", i));
+        if (domain !== "" && (domain === host || host.endsWith("." + domain))) { return true; }
+    }
+    return false;
+}
+
+export function onePasswordRoute(request: string): boolean {
+    return request === "GET status" || request === "GET items" || request === "GET vaults" || request === "POST configure" ||
+        request === "DELETE 1password";
+}
+
+export function onePasswordRead(value: string): boolean {
+    const m = parsed(value);
+    for (const key of ["/vault", "/item"]) {
+        // An identifier too long to inspect arrives as its length only, so it is refused.
+        if (factKind(m, key) === "l" || (text(m, key) !== "" && !alnum(text(m, key), "_-"))) { return false; }
+    }
+    const mode = text(m, "/mode");
+    return mode === "mock" || mode === "connect" || mode === "op" || (mode === "service_account" && yes(m, "/service_token"));
+}
+
+/// HTTPS, or HTTP to this machine, without credentials, query or fragment.
+export function onePasswordEndpoint(value: string): boolean {
+    const m = parsed(value);
+    const protocol = text(m, "/url/protocol");
+    const host = text(m, "/url/hostname");
+    return yes(m, "/token") && !yes(m, "/url/credentials") && !yes(m, "/url/search") && !yes(m, "/url/hash") &&
+        (protocol === "https:" || (protocol === "http:" && (host === "127.0.0.1" || host === "localhost")));
+}

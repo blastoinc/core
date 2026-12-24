@@ -1,3 +1,6 @@
+import { decide, verdict } from "./blasto-policy"
+
+/** The published limits. blasto/storage.blasto decides; tests keep the two equal. */
 export const WORKER_STORAGE_RULES = {
   ephemeral: ["git_checkout", "sdk_cache", "build_cache", "browser_runtime", "scratch_tmp"],
   durable: ["bot_attachment", "bot_icon", "conversation_snapshot", "context_checkpoint",
@@ -9,18 +12,14 @@ export const WORKER_STORAGE_RULES = {
 }
 
 export function classifyStorageTarget(kind: string, size = 0) {
-  const rules = WORKER_STORAGE_RULES
-  if (![...rules.ephemeral, ...rules.durable].includes(kind) || !Number.isSafeInteger(size) || size < 0)
-    throw Error("invalid storage request")
-  return rules.durable.includes(kind) || size > rules.max_bytes ? "durable" : "ephemeral"
+  const target = decide("storageTarget", { kind, size })
+  if (!target) throw Error("invalid storage request")
+  return target
 }
 
 export function checkWorkerStoragePolicy(kind: string, size = 0, diskFreePct = 100, ageSeconds = 0) {
-  const rules = WORKER_STORAGE_RULES
-  if (!(diskFreePct >= 0 && diskFreePct <= 100 && ageSeconds >= 0)) throw Error("invalid disk metrics")
-  const local = classifyStorageTarget(kind, size) === "ephemeral"
-  const cleanup = diskFreePct < rules.block_pct
-  const expired = ageSeconds >= rules.ttl_seconds
-  return { allowed: local && !cleanup && !expired, warn: diskFreePct < rules.warn_pct,
-    cleanup: cleanup || expired, evict: local && expired }
+  const { error, ...result } = verdict<{ error?: string, allowed: boolean, warn: boolean, cleanup: boolean, evict: boolean }>(
+    "storagePolicy", { kind, size, free: diskFreePct, age: ageSeconds })
+  if (error) throw Error(error)
+  return result
 }

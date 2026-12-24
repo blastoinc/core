@@ -1,0 +1,90 @@
+// The model context ceiling and attachment paths. src/context_limit.ts counts the characters
+// of a prompt and never sends the prompt itself.
+import { parsed, text, amount, isNumber } from "./facts.blasto";
+
+export function digitAt(value: string, at: i64): boolean {
+    const c = value.slice(at, at + 1);
+    return c >= "0" && c <= "9" && c !== "";
+}
+
+/// name starts at the beginning, or after a slash or hyphen, and a digit follows it.
+export function smallModel(value: string, name: string): boolean {
+    let rest = "/" + value;
+    while (rest.includes(name)) {
+        const at = i64(rest.indexOf(name) ?? 0);
+        const before = rest.slice(at - 1, at);
+        let next = at + name.chars();
+        if (rest.slice(next, next + 1) === "-") { next += 1; }
+        if (at > 0 && (before === "/" || before === "-") && digitAt(rest, next)) { return true; }
+        rest = rest.slice(at + 1, rest.chars());
+    }
+    return false;
+}
+
+/// o3 or o4 as a whole name.
+export function reasoning(value: string): boolean {
+    for (const part of value.split("/")) {
+        if (!part.startsWith("o3") && !part.startsWith("o4")) { continue; }
+        const next = part.slice(2, 3);
+        if (!((next >= "a" && next <= "z") || (next >= "0" && next <= "9")) || next === "") { return true; }
+    }
+    return false;
+}
+
+export function includesAny(value: string, names: string): boolean {
+    for (const name of names.split(" ")) { if (value.includes(name)) { return true; } }
+    return false;
+}
+
+export function knownWindow(subject: string): float {
+    const model = subject.toLowerCase();
+    if (includesAny(model, "claude anthropic")) { return 200000.0; }
+    if (includesAny(model, "llama mistral mixtral qwen gemma deepseek local model_server @cf/") || smallModel(model, "phi")) {
+        return 32000.0;
+    }
+    if (includesAny(model, "gpt-4.1 gpt-5 gpt-6 gemini-2.0 gemini-2.5 gemini-3.5 gemini-4") || reasoning(model)) { return 200000.0; }
+    return 128000.0;
+}
+
+/// A tiny configured window still needs room for the question.
+export function reply(window: float): float {
+    const share = Math.max(4096.0, Math.min(16384.0, Math.floor(window / 5.0)));
+    return Math.min(share, Math.floor(window / 2.0));
+}
+
+/// Four ASCII characters or one other UTF-16 unit count as one token, plus 10%.
+export function tokens(ascii: float, other: float): float {
+    return Math.ceil(11.0 * (ascii + 4.0 * other) / 40.0);
+}
+
+export function contextLimits(value: string): string {
+    const m = parsed(value);
+    const window = isNumber(m, "/stated") ? amount(m, "/stated", 0.0) : knownWindow(text(m, "/subject"));
+    const budget = reply(window);
+    const used = tokens(amount(m, "/ascii", 0.0), amount(m, "/other", 0.0));
+    const room = window - budget;
+    return `{"context_window":${window},"reply_budget":${budget},"estimated_tokens":${used},"max_input_tokens":${room},"allowed":${used <= room}}`;
+}
+
+export function relative(path: string): boolean {
+    const flat = path.replaceAll("\\", "/");
+    if (flat.startsWith("//") || ("/" + flat + "/").includes("/../")) { return false; }
+    const colon = path.indexOf(":") ?? 0;
+    if (colon === 0) { return true; }
+    const scheme = path.slice(0, i64(colon)).toLowerCase();
+    if (!(scheme.slice(0, 1) >= "a" && scheme.slice(0, 1) <= "z")) { return true; }
+    for (let i = 0; i < scheme.length; i++) {
+        const c = scheme.charAt(i);
+        if (!((c >= "a" && c <= "z") || (c >= "0" && c <= "9") || "+.-".includes(c))) { return true; }
+        if (i > 2000) { return false; }
+    }
+    return false;
+}
+
+/// One 1 or 0 for each attachment path: 1 for a path or service route without a scheme, other host or parent folder.
+export function safePaths(value: string): string {
+    const paths: string[] = JSON.parse(value);
+    let out = "";
+    for (const path of paths) { out += relative(path) ? "1" : "0"; }
+    return out;
+}

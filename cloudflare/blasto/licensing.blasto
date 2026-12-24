@@ -1,9 +1,27 @@
-// Only timestamps, response metadata and storage facts cross the WASI boundary.
-export interface LicenseCache {
-    started: i64; now: i64; checked: i64; until: i64;
-    candidate: boolean; signed: boolean; periodic: boolean;
+// Signed license rules. src/licensing.ts verifies the signature, parses the dates and stores the result.
+import { parsed, text, yes, isList, listHas, isNumber, amount, isNull, numeric, choice } from "./facts.blasto";
+
+export function licenseRoute(request: string): string {
+    if (request === "GET /api/license/status") { return "status"; }
+    if (request === "POST /api/license/activate") { return "activate"; }
+    if (request === "POST /api/license/redeem") { return "redeem"; }
+    return "missing";
 }
-export interface LicenseReset { status: string; checked: boolean; candidate: boolean; matches: boolean; }
+
+/// Why a key or code cannot be sent, or nothing.
+export function licenseInput(value: string): string {
+    const m = parsed(value);
+    const redeem = text(m, "/kind") === "redeem";
+    if (redeem && !text(m, "/url").startsWith("https://")) { return "admin_not_configured"; }
+    if (!yes(m, "/given")) { return redeem ? "missing_code" : "missing_key"; }
+    return "";
+}
+
+/// Whether a check-in is possible with these settings.
+export function licenseReady(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/key") && yes(m, "/public_key") && text(m, "/url").startsWith("https://") && numeric(text(m, "/hours"));
+}
 
 export function licenseUnavailable(value: string): boolean {
     if (value === "read_error") { return true; }
@@ -14,28 +32,31 @@ export function licenseUnavailable(value: string): boolean {
 }
 
 // Allow clock drift only at the start of a grant. Deadlines are exclusive.
-export function licenseWindow(start: i64, now: i64, end: i64): boolean {
-    return start <= now + 300000 && now < end;
+export function licenseWindow(start: float, now: float, end: float): boolean {
+    return start <= now + 300000.0 && now < end;
 }
 
 export function licenseTime(value: string): boolean {
     const parts = value.split(" ");
-    return licenseWindow(i64(parts[0]), i64(parts[1]), i64(parts[2]));
+    return licenseWindow(float(parts[0]) ?? 0.0, float(parts[1]) ?? 0.0, float(parts[2]) ?? 0.0);
 }
 
+// Decide whether to skip check-in and which saved grant can cover an outage.
 export function licenseCache(value: string): string {
-    const d: LicenseCache = JSON.parse(value);
-    const eligible = !d.candidate && d.signed && licenseWindow(d.checked, d.started, d.until);
-    const usable = eligible && licenseWindow(d.checked, d.now, d.until);
-    if (eligible && d.periodic && d.started - d.checked < 60000) {
-        return "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":" + JSON.stringify(usable) + "}";
+    const m = parsed(value);
+    const checked = amount(m, "/checked", 0.0);
+    const now = amount(m, "/now", 0.0);
+    const until = checked + (float(text(m, "/hours")) ?? 0.0) * 3600000.0;
+    const usable = !yes(m, "/candidate") && yes(m, "/signed") && licenseWindow(checked, now, until);
+    if (usable && yes(m, "/periodic") && now - checked < 60000.0) {
+        return "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":" + usable.toString() + "}";
     }
-    return "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":" + JSON.stringify(usable) + "}";
+    return "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":" + usable.toString() + "}";
 }
 
 export function licenseClear(value: string): boolean {
-    const d: LicenseReset = JSON.parse(value);
-    return d.status !== "unavailable" && d.checked && (!d.candidate || d.matches);
+    const m = parsed(value);
+    return text(m, "/status") !== "unavailable" && yes(m, "/checked") && (!yes(m, "/candidate") || yes(m, "/matches"));
 }
 
 export function licenseFailure(status: string): string {
@@ -43,4 +64,29 @@ export function licenseFailure(status: string): string {
         return "{\"http\":503,\"status\":\"unavailable\",\"code\":\"LICENSE_UNAVAILABLE\",\"renew\":false}";
     }
     return "{\"http\":402,\"status\":\"suspended_unpaid\",\"code\":\"LICENSE_SUSPENDED\",\"renew\":true}";
+}
+
+/// A manifest whose signature and dates are already checked. An empty answer means it is invalid.
+export function licenseManifest(value: string): string {
+    const m = parsed(value);
+    const tenant = text(m, "/tenant");
+    if (tenant !== "" && text(m, "/claims/tenant_id") !== tenant) { return ""; }
+    const products = "/claims/products";
+    if (!isList(m, products) || !(listHas(m, products, "core") || listHas(m, products, "*"))) { return ""; }
+    const grace = amount(m, "/claims/offlineGraceHours", 0.0 - 1.0);
+    if (!isNumber(m, "/claims/offlineGraceHours") || grace < 0.0) { return ""; }
+    if (!isNumber(m, "/issued") || !isNumber(m, "/due") || !(isNumber(m, "/expiry") || isNull(m, "/expiry"))) { return ""; }
+    const now = amount(m, "/now", 0.0);
+    const due = amount(m, "/due", 0.0);
+    let limit = due + grace * 3600000.0;
+    let days = "null";
+    if (isNumber(m, "/expiry")) {
+        const expiry = amount(m, "/expiry", 0.0);
+        limit = Math.min(limit, expiry);
+        days = `${Math.max(0.0, Math.ceil((expiry - now) / 86400000.0))}`;
+    }
+    const valid = !yes(m, "/denied") && text(m, "/claims/access") === "active" && choice(m, "/claims/state", "active grace") &&
+        licenseWindow(amount(m, "/issued", 0.0), now, limit);
+    const status = valid ? (now < due ? "active" : "grace") : "suspended_unpaid";
+    return "{\"valid\":" + valid.toString() + ",\"status\":\"" + status + "\",\"limit\":" + `${limit}` + ",\"trial_days\":" + days + "}";
 }

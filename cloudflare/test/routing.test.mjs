@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
+import "./fixtures/program.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const outputText = buildSync({ entryPoints: ["src/routing.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+const outputText = buildSync({ entryPoints: ["src/routing.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0].text
 const { classify, detectWork, isPaid, resolveRoute } = await import("data:text/javascript," + encodeURIComponent(outputText))
 
 const mixed = {

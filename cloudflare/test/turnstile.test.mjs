@@ -7,7 +7,7 @@ import { alias } from "./fixtures/sql.mjs"
 
 const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias,
   external: ["cloudflare:workers"], format: "esm", write: false }).outputFiles[0].text
-const helper = buildSync({ entryPoints: [import.meta.dirname + "/../src/turnstile.ts"], bundle: true,
+const helper = buildSync({ entryPoints: [import.meta.dirname + "/../src/turnstile.ts"], bundle: true, alias,
   format: "esm", write: false }).outputFiles[0].text
 const turnstile = await import("data:text/javascript;base64," + Buffer.from(helper).toString("base64"))
 

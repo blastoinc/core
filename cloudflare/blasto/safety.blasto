@@ -1,0 +1,139 @@
+// Core safety: request attestations and signed bundles. The host verifies every Ed25519 signature.
+import {
+    parsed, text, yes, given, isText, isFlag, isList, isRecord, isWhole, whole, within, units, choice, item, onlyFields,
+    plainId, alnum, numeric, madeOf, filled, onlyTexts
+} from "./facts.blasto";
+
+/// Only isolated development and tests may turn attestations off.
+export function safetyExempt(flag: string): boolean {
+    const value = flag.trim().toLowerCase();
+    return value === "false" || value === "0";
+}
+
+/// The signed claims match this request. The host has checked the signature and the body hash.
+export function attestation(value: string): boolean {
+    const m = parsed(value);
+    if (units(m, "/header") !== 3 || text(m, "/header/alg") !== "EdDSA" || text(m, "/header/typ") !== "JWT" ||
+        text(m, "/kid") === "" || text(m, "/header/kid") !== text(m, "/kid")) { return false; }
+    if (text(m, "/method") === "" || text(m, "/claims/method") !== text(m, "/method") ||
+        text(m, "/path") === "" || text(m, "/claims/path") !== text(m, "/path")) { return false; }
+    if (!isWhole(m, "/claims/iat") || !isWhole(m, "/claims/exp") ||
+        whole(m, "/claims/exp", 0) !== whole(m, "/claims/iat", 0) + 60 || !isFlag(m, "/claims/screened")) { return false; }
+    return text(m, "/claims/path_type") === (yes(m, "/claims/screened") ? "screened" : "fast") &&
+        choice(m, "/claims/decision", "allow shadow_log") && onlyTexts(m, "/claims/categories", true) &&
+        filled(m, "/claims/decision_id") && filled(m, "/claims/nonce");
+}
+
+/// Letters, digits, underscore, dot, colon and hyphen, at most 96 and starting with a letter or digit.
+export function bundleId(value: string): boolean {
+    return value.chars() <= 96 && alnum(value, "_.:-") && plainId(value.replaceAll(":", "-")) && !value.startsWith(":");
+}
+
+export function monthDays(year: i64, month: i64): i64 {
+    if (month === 2) { return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28; }
+    return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+export function digitsAt(value: string, start: i64, size: i64): i64 {
+    const digits = value.slice(start, start + size);
+    return numeric(digits) && digits.chars() === size ? i64(digits) : -1;
+}
+
+/// A real UTC time such as 2026-01-31T08:00:00Z, with optional milliseconds.
+export function bundleTime(value: string): boolean {
+    const size = value.chars();
+    if ((size !== 20 && size !== 24) || !value.endsWith("Z") || value.slice(4, 5) !== "-" || value.slice(7, 8) !== "-" ||
+        value.slice(10, 11) !== "T" || value.slice(13, 14) !== ":" || value.slice(16, 17) !== ":") { return false; }
+    if (size === 24 && (value.slice(19, 20) !== "." || digitsAt(value, 20, 3) < 0)) { return false; }
+    const year = digitsAt(value, 0, 4);
+    const month = digitsAt(value, 5, 2);
+    const day = digitsAt(value, 8, 2);
+    const hour = digitsAt(value, 11, 2);
+    const minute = digitsAt(value, 14, 2);
+    const second = digitsAt(value, 17, 2);
+    return year >= 0 && month >= 1 && month <= 12 && day >= 1 && day <= monthDays(year, month) &&
+        hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60;
+}
+
+/// The payload fields that every signed bundle has, and those of its own kind.
+export function bundleHeader(value: string): boolean {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    if (kind !== "hash-index" && kind !== "rulepack") { return false; }
+    if (given(m, "/expected") && text(m, "/expected") !== kind) { return false; }
+    if (!bundleId(text(m, "/version")) || !bundleTime(text(m, "/issued_at")) ||
+        (given(m, "/expires_at") && !bundleTime(text(m, "/expires_at")))) { return false; }
+    const own = kind === "hash-index" ? "provider entries" : "rules helplines";
+    for (let i: i64 = 0; i < units(m, "/fields"); i++) {
+        if (!choice(m, item("/fields", i), "kind version issued_at expires_at " + own)) { return false; }
+    }
+    return isList(m, "/fields") && (kind === "rulepack" || (choice(m, "/provider", "hma ncmec thorn photodna custom") && whole(m, "/entries", 0) > 0));
+}
+
+export function bundleEntry(m: Map<string,string>, key: string): boolean {
+    if (!onlyFields(m, key, "algorithm digest match_id threshold") || !bundleId(text(m, key + "/match_id")) ||
+        !choice(m, key + "/algorithm", "sha256 pdq photodna")) { return false; }
+    const algorithm = text(m, key + "/algorithm");
+    const digest = text(m, key + "/digest");
+    const size: i64 = algorithm === "photodna" ? 144 : 32;
+    const hex = digest.chars() === size * 2 && madeOf(digest, "0123456789abcdefABCDEF");
+    if (!hex && !(size === 144 && digest.chars() === 192 && alnum(digest, "+/"))) { return false; }
+    return !given(m, key + "/threshold") || (algorithm !== "sha256" && within(m, key + "/threshold", 0, size * 8 - 1));
+}
+
+/// One batch of hash entries.
+export function bundleEntries(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "")) { return false; }
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        if (!bundleEntry(m, item("", i))) { return false; }
+    }
+    return true;
+}
+
+/// Rule categories and sizes. The host checks the pattern letters, which need Unicode classes.
+export function bundleRules(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "")) { return false; }
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const key = item("", i);
+        const category = text(m, key + "/category");
+        if (!onlyFields(m, key, "category pattern") || category.chars() !== 2 || !category.startsWith("S") ||
+            !"1234567".includes(category.slice(1, 2)) || !isText(m, key + "/pattern") || units(m, key + "/pattern") > 192) { return false; }
+    }
+    return true;
+}
+
+export function capitals(value: string): boolean {
+    return madeOf(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") && (value.chars() === 2 || value.chars() === 3);
+}
+
+/// Help line messages by region, such as DEFAULT, US or CA-QC.
+export function bundleHelplines(value: string): boolean {
+    const m = parsed(value);
+    if (!isRecord(m, "")) { return false; }
+    for (const key of m.keys()) {
+        if (key === "") { continue; }
+        const region = key.stripPrefix("/");
+        const parts: string[] = region.split("-");
+        if (region !== "DEFAULT" && (parts.length > 2 || !capitals(parts.at(0) ?? "") ||
+            (parts.length === 2 && !capitals(parts.at(1) ?? "")))) { return false; }
+        if (!filled(m, key) || units(m, key) > 2048) { return false; }
+    }
+    return true;
+}
+
+/// Seconds between feed checks: at least a minute, and six hours by default.
+export function bundleInterval(value: string): i64 {
+    if (!numeric(value) || value.chars() > 10) { return 21600; }
+    const seconds = i64(value);
+    return seconds < 60 ? 60 : seconds;
+}
+
+/// A feed uses TLS, or plain HTTP on this machine. Credentials never belong in its URL.
+export function bundleFeed(value: string): boolean {
+    const m = parsed(value);
+    if (!isRecord(m, "") || yes(m, "/credentials") || yes(m, "/hash")) { return false; }
+    return text(m, "/protocol") === "https:" ||
+        (text(m, "/protocol") === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(text(m, "/hostname")));
+}

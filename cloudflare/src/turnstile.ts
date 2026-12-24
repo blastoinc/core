@@ -1,30 +1,13 @@
 /** Optional Cloudflare Turnstile checks and public-form rate limits. */
 
+import { allows, decide, verdict } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 
 export const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 export const TOKEN = "cf-turnstile-response"
 const WINDOW_MS = 900_000
-const LIMITS: Record<string, number> = {
-  "/auth/login": 20,
-  "/authorize": 20,
-  "/api/auth/forgot-password": 8,
-  "/api/auth/reset-password": 10,
-  "/api/auth/verify-email/request": 10,
-  "/api/auth/verify-email/confirm": 10,
-}
-const ACTIONS: Record<string, string> = {
-  "/auth/login": "login",
-  "/auth/setup": "setup",
-  "/api/auth/forgot-password": "recovery",
-  "/api/auth/verify-email/request": "recovery",
-  "/api/v1/waitlist": "waitlist",
-  "/api/waitlist": "waitlist",
-  "/authorize": "authorize",
-  "/token": "authorize",
-}
-
 export interface TurnstileEnv {
   TURNSTILE_SITE_KEY?: string
   TURNSTILE_SECRET_KEY?: string
@@ -48,10 +31,7 @@ export function required(env: TurnstileEnv = {}) {
 }
 
 export function mode(env: TurnstileEnv = {}) {
-  const site = siteKey(env), secret = secretKey(env)
-  if (site && secret) return "enabled"
-  if (!site && !secret && !required(env)) return "disabled"
-  return "misconfigured"
+  return decide("turnstileMode", { site: env.TURNSTILE_SITE_KEY, secret: secretKey(env) && "set", required: env.TURNSTILE_REQUIRED })
 }
 
 export function clientIp(request: Request) {
@@ -78,8 +58,10 @@ export function widget(env: TurnstileEnv, action: string) {
     `<div class="cf-turnstile" data-sitekey="${safe}" data-action="${action}"></div>`
 }
 
-export function allow(scope: string, ip: string, path: string) {
-  const limit = LIMITS[path]
+const policy = (path: string, password: boolean) =>
+  verdict<{ limit: number; counted: boolean; action: string }>("turnstilePath", { path, password })
+
+export function allow(scope: string, ip: string, path: string, limit = policy(path, true).limit) {
   if (!limit) return true
   const now = Date.now(), key = scope + " " + (ip || "local") + " " + path
   const window = (hits.get(key) ?? []).filter((stamp) => stamp > now - WINDOW_MS)
@@ -106,24 +88,22 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
     if (ip) body.set("remoteip", ip)
     const response = await fetch(SITEVERIFY, { method: "POST", body, redirect: "manual" })
     const result = await response.json<{ success?: boolean; hostname?: string; action?: string }>()
-    if (result.success !== true) return { status: 403, code: "TURNSTILE_FAILED" as const }
-    if (!hostname || (result.hostname || "").toLowerCase() !== hostname.toLowerCase())
-      return { status: 403, code: "TURNSTILE_FAILED" as const }
-    if (expectedAction && result.action !== expectedAction) return { status: 403, code: "TURNSTILE_FAILED" as const }
+    if (!allows("turnstileVerdict", { success: result.success, result_hostname: result.hostname, result_action: result.action,
+      hostname, expected_action: expectedAction })) return { status: 403, code: "TURNSTILE_FAILED" as const }
     return null
-  } catch {
+  } catch (error) {
+    // A policy runtime failure is a service failure, not a failed challenge.
+    if (isBlastoRuntimeError(error)) throw error
     return { status: 403, code: "TURNSTILE_FAILED" as const }
   }
 }
 
 export async function guard(path: string, data: Record<string, unknown> | null, env: TurnstileEnv, ip: string,
                             hostname: string, lang: Language, scope: string, passwordGrant = false) {
-  const passwordPath = path === "/authorize" || path === "/token"
-  if (LIMITS[path] && (!passwordPath || passwordGrant) && !allow(scope, ip, path))
+  const { limit, counted, action } = policy(path, passwordGrant)
+  if (counted && !allow(scope, ip, path, limit))
     return failure(429, "RATE_LIMITED", lang, "too_many_attempts")
-  const action = ACTIONS[path]
   if (!action) return null
-  if (passwordPath && !passwordGrant) return null
   const checked = await verifyTurnstile(data?.[TOKEN], env, ip, action, hostname)
   if (!checked) return null
   return failure(checked.status, checked.code, lang, checked.status === 503 ? "turnstile_misconfigured" : "turnstile_failed")

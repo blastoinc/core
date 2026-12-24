@@ -1,0 +1,46 @@
+// Which public forms Cloudflare Turnstile protects and how often they may be used.
+import { parsed, text, yes, trimmed } from "./facts.blasto";
+
+export function turnstileMode(value: string): string {
+    const m = parsed(value);
+    const site = trimmed(text(m, "/site")) !== "";
+    const secret = trimmed(text(m, "/secret")) !== "";
+    if (site && secret) { return "enabled"; }
+    if (!site && !secret && trimmed(text(m, "/required")).toLowerCase() !== "true") { return "disabled"; }
+    return "misconfigured";
+}
+
+export function limitFor(path: string): i64 {
+    if (path === "/auth/login" || path === "/authorize") { return 20; }
+    if (path === "/api/auth/forgot-password") { return 8; }
+    if (path === "/api/auth/reset-password" || path === "/api/auth/verify-email/request" ||
+        path === "/api/auth/verify-email/confirm") { return 10; }
+    return 0;
+}
+
+export function actionFor(path: string): string {
+    if (path === "/auth/login") { return "login"; }
+    if (path === "/auth/setup") { return "setup"; }
+    if (path === "/api/auth/forgot-password" || path === "/api/auth/verify-email/request") { return "recovery"; }
+    if (path === "/api/v1/waitlist" || path === "/api/waitlist") { return "waitlist"; }
+    if (path === "/authorize" || path === "/token") { return "authorize"; }
+    return "";
+}
+
+/// Attempts allowed in 15 minutes, 0 for no limit, and the action a challenge must name.
+/// The sign-in and token endpoints only count when they check a password.
+export function turnstilePath(value: string): string {
+    const m = parsed(value);
+    const path = text(m, "/path");
+    const skipped = (path === "/authorize" || path === "/token") && !yes(m, "/password");
+    const limit = limitFor(path);
+    return `{"limit":${limit},"counted":${limit > 0 && !skipped},"action":"${skipped ? "" : actionFor(path)}"}`;
+}
+
+export function turnstileVerdict(value: string): boolean {
+    const m = parsed(value);
+    const host = text(m, "/hostname");
+    const action = text(m, "/expected_action");
+    return yes(m, "/success") && host !== "" && text(m, "/result_hostname").toLowerCase() === host.toLowerCase() &&
+        (action === "" || text(m, "/result_action") === action);
+}

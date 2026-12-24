@@ -1,0 +1,293 @@
+// Typed evidence shared by every policy module. src/blasto-policy.ts flattens one
+// JSON value into this map: the key is a JSON Pointer, the first character of the
+// value is its kind and the rest is its content. One map type keeps the program
+// within the compiler's limit of 32 interfaces.
+//   s<units>:<text>  text with its UTF-16 length     S  text with lone surrogates
+//   l<units>:        text too long to inspect        i  safe integer   n  other number
+//   t f z            true, false, null               a<count> o<count> list, object
+//   A<count> O<count> list or object too large to inspect, so checks refuse it
+//   x                anything else, such as NaN
+
+export function factKind(m: Map<string,string>, key: string): string {
+    const value = m.get(key) ?? "";
+    if (value === "") { return ""; }
+    return value.slice(0, 1);
+}
+
+export function factBody(m: Map<string,string>, key: string): string {
+    const value = m.get(key) ?? "";
+    return value.slice(1, value.chars());
+}
+
+export function given(m: Map<string,string>, key: string): boolean {
+    return m.has(key);
+}
+
+export function isNull(m: Map<string,string>, key: string): boolean {
+    return factKind(m, key) === "z";
+}
+
+/// True when the field is missing or null.
+export function unset(m: Map<string,string>, key: string): boolean {
+    return !m.has(key) || isNull(m, key);
+}
+
+export function isText(m: Map<string,string>, key: string): boolean {
+    return "sSl".includes(factKind(m, key)) && m.has(key);
+}
+
+export function isFlag(m: Map<string,string>, key: string): boolean {
+    return "tf".includes(factKind(m, key)) && m.has(key);
+}
+
+export function isList(m: Map<string,string>, key: string): boolean {
+    return factKind(m, key) === "a";
+}
+
+export function isRecord(m: Map<string,string>, key: string): boolean {
+    return factKind(m, key) === "o";
+}
+
+export function yes(m: Map<string,string>, key: string): boolean {
+    return factKind(m, key) === "t";
+}
+
+/// The text of a field, or nothing when it is not text or too long to inspect.
+export function text(m: Map<string,string>, key: string): string {
+    if (!isText(m, key)) { return ""; }
+    const value = m.get(key) ?? "";
+    const at = value.indexOf(":") ?? 0;
+    return value.slice(i64(at) + 1, value.chars());
+}
+
+/// UTF-16 length of text, or the number of entries in a list or object.
+export function units(m: Map<string,string>, key: string): i64 {
+    const body = factBody(m, key);
+    if (isText(m, key)) { return i64(body.slice(0, i64(body.indexOf(":") ?? 0))); }
+    if (isList(m, key) || isRecord(m, key)) { return i64(body); }
+    return 0;
+}
+
+export function wellFormed(m: Map<string,string>, key: string): boolean {
+    return factKind(m, key) === "s";
+}
+
+export function isNumber(m: Map<string,string>, key: string): boolean {
+    return "in".includes(factKind(m, key)) && m.has(key);
+}
+
+export function isWhole(m: Map<string,string>, key: string): boolean {
+    return factKind(m, key) === "i";
+}
+
+/// A number, or the fallback when the field is not one.
+export function amount(m: Map<string,string>, key: string, fallback: float): float {
+    if (!isNumber(m, key)) { return fallback; }
+    return float(factBody(m, key)) ?? fallback;
+}
+
+export function whole(m: Map<string,string>, key: string, fallback: i64): i64 {
+    if (!isWhole(m, key)) { return fallback; }
+    return i64(factBody(m, key));
+}
+
+export function within(m: Map<string,string>, key: string, low: i64, high: i64): boolean {
+    if (!isWhole(m, key)) { return false; }
+    const value = i64(factBody(m, key));
+    return value >= low && value <= high;
+}
+
+/// Trim the same characters as JavaScript, not only the ASCII ones.
+export function trimmed(value: string): string {
+    let start: i64 = 0;
+    let end: i64 = value.chars();
+    while (start < end && spaces().includes(value.charAt(u32(start)))) { start += 1; }
+    while (end > start && spaces().includes(value.charAt(u32(end - 1)))) { end -= 1; }
+    return value.slice(start, end);
+}
+
+export function spaces(): string {
+    return " \t\n\r                 　﻿";
+}
+
+export function hasSpace(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        if (spaces().includes(value.charAt(i))) { return true; }
+    }
+    return false;
+}
+
+/// Unicode control characters, the category Cc.
+export function hasControl(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        const c = value.charAt(i);
+        if (c < " " || (c >= "" && c <= "")) { return true; }
+    }
+    return false;
+}
+
+/// Text that is more than white space. Text too long to inspect counts as filled.
+export function filled(m: Map<string,string>, key: string): boolean {
+    if (factKind(m, key) === "l") { return true; }
+    return isText(m, key) && trimmed(text(m, key)) !== "";
+}
+
+export function nonEmpty(m: Map<string,string>, key: string): boolean {
+    return isText(m, key) && units(m, key) > 0;
+}
+
+/// JavaScript truthiness of a field.
+export function truthy(m: Map<string,string>, key: string): boolean {
+    const kind = factKind(m, key);
+    if (kind === "" || kind === "f" || kind === "z") { return false; }
+    if (isText(m, key)) { return units(m, key) > 0; }
+    if (isNumber(m, key)) { return amount(m, key, 0.0) !== 0.0; }
+    return true;
+}
+
+export function isAlnum(c: string): boolean {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9");
+}
+
+/// Every character is an ASCII letter or digit, or listed in extra. Empty text fails.
+export function alnum(value: string, extra: string): boolean {
+    if (value === "") { return false; }
+    for (let i = 0; i < value.length; i++) {
+        const c = value.charAt(i);
+        if (!isAlnum(c) && !extra.includes(c)) { return false; }
+    }
+    return true;
+}
+
+export function madeOf(value: string, alphabet: string): boolean {
+    if (value === "") { return false; }
+    for (let i = 0; i < value.length; i++) {
+        if (!alphabet.includes(value.charAt(i))) { return false; }
+    }
+    return true;
+}
+
+export function numeric(value: string): boolean {
+    return madeOf(value, "0123456789");
+}
+
+export function lowerNumeric(): string {
+    return "abcdefghijklmnopqrstuvwxyz0123456789";
+}
+
+/// An ID that starts with a letter or digit and continues with those, underscore, dot or hyphen.
+export function plainId(value: string): boolean {
+    return alnum(value, "_.-") && isAlnum(value.slice(0, 1));
+}
+
+/// A plain ID that is not a property of every JavaScript object.
+export function safeId(value: string): boolean {
+    return plainId(value) && !["constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+        "toLocaleString", "toString", "valueOf"].includes(value);
+}
+
+/// Every direct field of an object is in the space-separated list.
+export function onlyFields(m: Map<string,string>, key: string, allowed: string): boolean {
+    if (!isRecord(m, key)) { return false; }
+    const names: string[] = allowed.split(" ");
+    const prefix = key + "/";
+    for (const path of m.keys()) {
+        if (!path.startsWith(prefix)) { continue; }
+        const name = path.stripPrefix(prefix);
+        if (!name.includes("/") && !names.includes(name)) { return false; }
+    }
+    return true;
+}
+
+export function item(key: string, index: i64): string {
+    return key + "/" + index.toString();
+}
+
+/// A list whose items are all text and not empty.
+export function textList(m: Map<string,string>, key: string): boolean {
+    if (!isList(m, key)) { return false; }
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (!nonEmpty(m, item(key, i))) { return false; }
+    }
+    return true;
+}
+
+export function listHas(m: Map<string,string>, key: string, wanted: string): boolean {
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (isText(m, item(key, i)) && text(m, item(key, i)) === wanted) { return true; }
+    }
+    return false;
+}
+
+/// A list whose items all appear in the space-separated choices.
+export function listOf(m: Map<string,string>, key: string, choices: string): boolean {
+    if (!isList(m, key)) { return false; }
+    const known: string[] = choices.split(" ");
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (!isText(m, item(key, i)) || !known.includes(text(m, item(key, i)))) { return false; }
+    }
+    return true;
+}
+
+export function listsAnyOf(m: Map<string,string>, key: string, other: string): boolean {
+    for (let i: i64 = 0; i < units(m, key); i++) {
+        if (listHas(m, other, text(m, item(key, i)))) { return true; }
+    }
+    return false;
+}
+
+export function choice(m: Map<string,string>, key: string, choices: string): boolean {
+    const known: string[] = choices.split(" ");
+    return isText(m, key) && known.includes(text(m, key));
+}
+
+export function parsed(value: string): Map<string,string> {
+    const m: Map<string,string> = JSON.parse(value);
+    return m;
+}
+
+export function quoted(value: string): string {
+    return JSON.stringify(value);
+}
+
+/// One line of a request such as "GET /path".
+export function part(value: string, separator: string, index: i64): string {
+    const parts: string[] = value.split(separator);
+    return parts.at(index) ?? "";
+}
+
+/// The host sums up a list of any length as the kinds of its items: "text", "empty" and "other".
+/// Only text is in the list, and no empty text unless it is allowed.
+export function onlyTexts(m: Map<string,string>, key: string, empty: boolean): boolean {
+    return isList(m, key) && !listHas(m, key, "other") && (empty || !listHas(m, key, "empty"));
+}
+
+/// Missing, null, or text.
+export function optionalText(m: Map<string,string>, key: string): boolean {
+    return unset(m, key) || isText(m, key);
+}
+
+/// Characters after trimming, with text too long to inspect counted as its UTF-16 length.
+export function trimmedSize(m: Map<string,string>, key: string): i64 {
+    if (factKind(m, key) === "l") { return units(m, key); }
+    return trimmed(text(m, key)).chars();
+}
+
+export function methodOf(request: string): string {
+    return request.slice(0, i64(request.indexOf(" ") ?? 0));
+}
+
+export function pathOf(request: string): string {
+    return request.slice(i64(request.indexOf(" ") ?? 0) + 1, request.chars());
+}
+
+/// Path segments after the leading slash. Only the first 1,000 characters matter to a route.
+export function segmentsOf(path: string): i64 {
+    const parts: string[] = path.slice(0, 1000).split("/");
+    return i64(parts.length) - 1;
+}
+
+export function segmentOf(path: string, index: i64): string {
+    const parts: string[] = path.slice(0, 1000).split("/");
+    return parts.at(index + 1) ?? "";
+}

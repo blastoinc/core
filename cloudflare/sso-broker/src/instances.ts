@@ -1,27 +1,27 @@
 import { random, digest } from "./keys"
-import { check, required, type Data, type Store } from "./store"
-import { validatePolicy } from "./policy"
+import { check, required, usable, type Data, type Store } from "./store"
+import { validatePolicy } from "./validate"
+import { allows, urlFacts } from "./blasto-policy"
+
+const loopback = "http://127.0.0.1:*/auth/callback"
 
 export function https(value: string) {
   const url = new URL(required(value))
-  check(url.protocol === "https:" && !url.username && !url.password && !url.hash &&
-    /^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname) && !url.hostname.endsWith(".local"))
+  check(allows("upstreamUrl",urlFacts(value)))
   return url
 }
 
 export function redirectAllowed(client: Data, uri: string) {
-  if (!client.verified) return false
-  const loop = uri.match(/^http:\/\/127\.0\.0\.1:(\d{1,5})\/auth\/callback$/)
-  if (loop) return +loop[1] > 0 && +loop[1] <= 65535 && client.redirect_uris.includes("http://127.0.0.1:*/auth/callback")
-  return uri.startsWith("https://") && client.redirect_uris.includes(uri)
+  return allows("redirectAllowed",{ uri, verified:!!client.verified, registered:client.redirect_uris.includes(uri),
+    loopback:client.redirect_uris.includes(loopback) })
 }
 
 export async function register(db: Store, data: Data) {
   const origin = https(data.origin).origin
   check(data.origin === origin && Array.isArray(data.redirect_uris) && data.redirect_uris.length)
   for (const uri of data.redirect_uris) {
-    if (uri === "http://127.0.0.1:*/auth/callback") continue
-    check(https(uri).href === uri && !uri.includes("*") && https(uri).origin === origin && !uri.includes("?") && !uri.includes("#"))
+    const url = urlFacts(uri)
+    check(allows("registerUri",{ uri, origin, url, exact:!!url && new URL(uri).href === uri }))
   }
   if (data.logout_uri) check(https(data.logout_uri).origin === origin)
   const client_id = random(), client_secret = random(), verification = random()
@@ -47,24 +47,20 @@ export async function verifyDomain(db: Store, client: Data) {
 
 export function configure(db: Store, client: Data, data: Data) {
   check(client.verified)
-  validatePolicy(data)
+  validatePolicy(data,allows)
   check((!data.instance_id || data.instance_id === client.instance_id) && (!data.org_id || data.org_id === client.org_id))
   const { providers, domains, provider_domains, require_mfa, members, refresh } = data
   const connections = data.connections ?? client.connections ?? {}
   check(typeof connections === "object" && !Array.isArray(connections))
   for (const name of providers) {
-    if (/^(oidc|saml)(-|$)/.test(name)) check(connections[name])
     const app = connections[name]
+    check(allows("connectionReady",{ name, configured:!!app, ...(app && { metadata:!!(app.metadata_xml || app.metadata_url),
+      entity:!!app.entity_id, sso:!!app.sso_url, certs:!!app.certs?.length, client_id:usable(app.client_id),
+      client_secret:usable(app.client_secret), private_key:usable(app.private_key) }) }))
     if (!app) continue
     if (name.startsWith("saml")) {
-      check(app.metadata_xml || app.metadata_url || app.entity_id && app.sso_url && app.certs?.length)
       for (const url of [app.metadata_url, app.sso_url, app.slo_url]) if (url) https(url)
-    } else {
-      required(app.client_id)
-      if (name.startsWith("oidc")) https(app.issuer)
-      if (name === "apple") required(app.private_key)
-      else required(app.client_secret)
-    }
+    } else if (name.startsWith("oidc")) https(app.issuer)
   }
   db.put("client:"+client.client_id, { ...client, providers, domains, provider_domains, require_mfa,
     members, refresh:refresh ?? client.refresh, connections, revision:random() })

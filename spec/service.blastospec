@@ -21,7 +21,8 @@
   },
   "architecture": {
     "boundaries": [
-      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes, local origin policy, app-switcher catalog, destination and menu decisions, per-node pause, resume, delete-after-revoke and claim decisions, and Core owner app-role fill and withdrawal. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
+      "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
+      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites and waitlist, updates and rollouts, VCS, workspaces, remote desktop, safety attestations and bundles, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",

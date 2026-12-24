@@ -27,9 +27,7 @@ const json = (data: Data, status=200) => Response.json(data,{ status, headers })
 const redirect = (Location: string, cookie?: string) => new Response(null,{ status:302,
   headers:{ ...headers, Location, ...(cookie && { "Set-Cookie":cookie }) } })
 const q_login = (input: Data) => typeof input.login_hint === "string" && !!input.login_hint
-const oauthErrors = new Set(["access_denied","consent_required","login_required","interaction_required",
-  "temporarily_unavailable","server_error","invalid_request"])
-const safeError = (value: unknown) => typeof value === "string" && oauthErrors.has(value) ? value : "access_denied"
+const safeError = (value: unknown) => invoke("oauthError",typeof value === "string" ? value.slice(0,64).replaceAll("\0","_") : "")
 function params(p: URLSearchParams): Data {
   const obj = Object.fromEntries(p)
   for (const key of Object.keys(obj)) check(p.getAll(key).length === 1)
@@ -161,7 +159,11 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
         try {
           await sessions.allow(db,c,session,await providers.connection(env,c,live.identity.idp))
           return redirect(target(q,{ code:await issue(db,c,q,session) }))
-        } catch { audit(db,"session_denied",c.client_id) }
+        } catch (error) {
+          // A policy runtime failure is a service failure, not a denied session.
+          if (isBlastoRuntimeError(error)) throw error
+          audit(db,"session_denied",c.client_id)
+        }
       }
       if (q.prompt === "none") return redirect(target(q,{ error:"login_required" }))
       const name = q.idp || (q.login_hint && realm(c,q.login_hint))
@@ -185,19 +187,19 @@ export async function handle(r: Request, env: Env, db: Store): Promise<Response>
       }
       return redirect(await providers.start(name,app,flow),cookie)
     }
-    const sp = path.match(/^\/saml\/([\w-]+)\.([\w-]+)\/(acs|metadata)$/)
-    if (sp && sp[3] === "metadata" && !post) {
-      const c = db.get("client:"+sp[1])
-      check(c && c.verified && c.providers.includes(sp[2]))
-      return new Response(saml.metadata(saml.sp(c,sp[2])),{ headers:{ "Content-Type":"application/samlmetadata+xml" } })
+    const [kind,client_id,provider] = JSON.parse(invoke("federationRoute",r.method+" "+path)) as string[]
+    if (kind === "metadata") {
+      const c = db.get("client:"+client_id)
+      check(c && c.verified && c.providers.includes(provider))
+      return new Response(saml.metadata(saml.sp(c,provider)),{ headers:{ "Content-Type":"application/samlmetadata+xml" } })
     }
-    const callback = path.match(/^\/callback\/([\w-]+)$/)
-    if (callback || sp && sp[3] === "acs" && post) {
+    if (kind) {
+      const sp = kind === "acs"
       const key = "flow:"+required(sp ? input.RelayState : input.state)
       const binding = await digest(sessions.read(r,"__Host-upstream"))
       const flow = db.get(key)
-      check(flow && flow.binding === binding && flow.name === (sp ? sp[2] : callback?.[1]) &&
-        !!sp === flow.name.startsWith("saml") && (!sp || sp[1] === flow.q.client_id))
+      check(flow && flow.binding === binding && flow.name === provider &&
+        sp === flow.name.startsWith("saml") && (!sp || client_id === flow.q.client_id))
       db.take(key)
       const { q,name } = flow, c = db.get("client:"+q.client_id)
       check(c && c.revision === flow.revision)

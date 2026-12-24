@@ -1,0 +1,141 @@
+// Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
+import {
+    parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted
+} from "./facts.blasto";
+
+/// The host of a clone URL, or nothing for a plain owner/name.
+export function cloneHost(rest: string): string {
+    const slash = i64(rest.indexOf("/") ?? u32(rest.chars()));
+    const colon = i64(rest.indexOf(":") ?? u32(rest.chars()));
+    const end = slash < colon ? slash : colon;
+    const host = rest.slice(0, end);
+    if (host.chars() < 3 || !host.slice(1, host.chars() - 1).includes(".")) { return ""; }
+    const path = rest.slice(end + 1, rest.chars());
+    if (path.chars() < 3 || !path.slice(1, path.chars() - 1).includes("/")) { return ""; }
+    return host;
+}
+
+export function hostProvider(host: string): string {
+    const name = host.toLowerCase();
+    if (name === "github.com") { return "github"; }
+    if (name === "bitbucket.org") { return "bitbucket"; }
+    return name === "origin.cursor.com" || name === "origin.grok.com" ? "origin" : "";
+}
+
+export function vcsFault(message: string): string {
+    return "{\"error\":" + quoted(message) + "}";
+}
+
+/// {"provider":"...","repo":"owner/name"} or {"error":"..."} for a name or clone URL.
+export function vcsRepository(value: string): string {
+    const m = parsed(value);
+    let repo = text(m, "/repo");
+    let detected = "";
+    if (repo.startsWith("origin://")) {
+        detected = "origin";
+        repo = repo.stripPrefix("origin://");
+    } else if (!repo.includes("\n") && !repo.includes("\r")) {
+        let rest = repo;
+        for (const scheme of ["https://", "http://", "ssh://"]) {
+            if (repo.startsWith(scheme)) { rest = repo.stripPrefix(scheme); }
+        }
+        let host = cloneHost(rest.stripPrefix("git@"));
+        if (host !== "") { rest = rest.stripPrefix("git@"); } else { host = cloneHost(rest); }
+        if (host !== "") {
+            detected = hostProvider(host);
+            if (detected === "") { return vcsFault("Invalid host"); }
+            repo = rest.slice(host.chars() + 1, rest.chars());
+        }
+    }
+    while (repo.endsWith("/")) { repo = repo.stripSuffix("/"); }
+    repo = repo.stripSuffix(".git");
+    const provider = truthy(m, "/provider") ? text(m, "/provider") : detected !== "" ? detected : "github";
+    const parts: string[] = repo.slice(0, 1000).split("/");
+    const owner = parts.at(0) ?? "";
+    const name = parts.at(1) ?? "";
+    if (!["github", "bitbucket", "origin"].includes(provider) || (detected !== "" && provider !== detected) ||
+        repo.chars() > 1000 || parts.length !== 2 || !alnum(owner, "_.-") || !alnum(name, "_.-") || repo.includes("..") ||
+        owner === "." || name === ".") { return vcsFault("Invalid repository"); }
+    return "{\"provider\":" + quoted(provider) + ",\"repo\":" + quoted(repo) + "}";
+}
+
+export function vcsAction(action: string, id: string, step: string): string {
+    return "{\"action\":" + quoted(action) + ",\"id\":" + quoted(id) + ",\"step\":" + quoted(step) + "}";
+}
+
+export function pullAction(method: string, name: string): string {
+    if (method === "GET") {
+        if (name === "") { return "read"; }
+        return name === "reviews" || name === "comments" || name === "merge-status" ? name : "";
+    }
+    if (method !== "POST") { return ""; }
+    if (name === "comments") { return "comment"; }
+    if (name === "reviews") { return "review"; }
+    return name === "merge" ? "merge" : "";
+}
+
+/// {"action":"...","id":"...","step":"..."} for a provider request. Unknown requests have no action.
+export function vcsRoute(value: string): string {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    const path = text(m, "/path").slice(0, 1000);
+    if (path === "prs") { return vcsAction(method === "GET" ? "list" : method === "POST" ? "create" : "", "", ""); }
+    if (path === "actions" && method === "GET") { return vcsAction("runs", "", ""); }
+    if (path === "actions/trigger" && method === "POST") { return vcsAction("trigger", "", ""); }
+    const pull: string[] = path.split("/");
+    if ((pull.at(0) ?? "") === "prs") {
+        const number = pull.at(1) ?? "";
+        const name = pull.at(2) ?? "";
+        if (pull.length > 3 || !numeric(number) || number.startsWith("0") || (pull.length === 3 && name === "")) { return vcsAction("", "", ""); }
+        return vcsAction(pullAction(method, name), number, "");
+    }
+    const parts: string[] = text(m, "/decoded").slice(0, 1000).split("/");
+    const id = parts.at(1) ?? "";
+    const verb = parts.at(2) ?? "";
+    const step = parts.at(3) ?? "";
+    if ((parts.at(0) ?? "") !== "actions" || !alnum(id, "_{}-")) { return vcsAction("", "", ""); }
+    if (text(m, "/provider") === "bitbucket" && verb === "steps" && alnum(step, "_{}-")) {
+        if (parts.length === 4 && method === "GET") { return vcsAction("step", id, step); }
+        if (parts.length === 5 && (parts.at(4) ?? "") === "trigger" && method === "POST") { return vcsAction("start", id, step); }
+    }
+    if (parts.length === 3 && method === "POST" && verb === "cancel") { return vcsAction("cancel", id, ""); }
+    if (parts.length === 3 && method === "GET" && verb === "steps") { return vcsAction("jobs", id, ""); }
+    return vcsAction("", "", "");
+}
+
+/// The review event in upper case, or nothing when it is not one.
+export function vcsReview(event: string): string {
+    const name = event.toUpperCase();
+    return ["APPROVE", "REQUEST_CHANGES", "COMMENT"].includes(name) ? name : "";
+}
+
+/// The Bitbucket name of a merge method, or nothing when Core does not support it.
+export function vcsMerge(method: string): string {
+    if (method === "merge") { return "merge_commit"; }
+    if (method === "squash") { return "squash"; }
+    return method === "rebase" ? "fast_forward" : "";
+}
+
+export function vcsWorkflow(name: string): boolean {
+    return alnum(name, "_.-") && name !== "." && name !== "..";
+}
+
+/// "true", "false" or "null" when the provider has not decided yet.
+export function vcsMergeable(value: string): string {
+    const m = parsed(value);
+    if (given(m, "/checks")) {
+        let clear = isList(m, "/checks") && units(m, "/checks") > 0 && !yes(m, "/more");
+        for (let i: i64 = 0; i < units(m, "/checks"); i++) {
+            if (truthy(m, item("/checks", i))) { return "false"; }
+            if ((m.get(item("/checks", i)) ?? "") !== "f") { clear = false; }
+        }
+        return clear ? "true" : "null";
+    }
+    return text(m, "/state").toLowerCase() !== "open" || yes(m, "/draft") ? "false" : "null";
+}
+
+/// A repository on an allowed host over TLS, with a token.
+export function vcsEndpoint(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/root").startsWith("https://") && yes(m, "/token");
+}

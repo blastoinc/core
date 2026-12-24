@@ -1,5 +1,6 @@
 // Predicts what a worker will choose. Keep in sync with auto.py, router.py and presets.py.
 import catalog from "../../blasto_node/ai_models.json"
+import { allows, decide, textKinds } from "./blasto-policy"
 
 type Data = Record<string, any>
 type Tiers = Record<string, string>
@@ -285,13 +286,12 @@ export function modelCatalog(c: Data, connected: (name: string, model?: string) 
  *  Blasto Bots turns without an explicit pick turn it on. The surface only affects routing, never access. */
 export function smartRouting(raw: Data, d: Data, surface: string): boolean | null {
   const own = [raw.auto_model_selection, raw.smart_routing, d.auto_model_selection, d.smart_routing].find((v) => v != null)
-  if (own !== undefined) {
-    valid(typeof own === "boolean")
-    return own
-  }
-  const bots = [surface, d.surface].some((v) => String(v ?? "").trim().toLowerCase() === "bots")
-  const rated = d.bot_id && (raw.difficulty ?? d.difficulty) != null
-  return (bots || rated) && ![raw, d].some((level) => level.provider || level.model) ? true : null
+  const choice = decide("smartRouting", { own: own === undefined || typeof own === "boolean" ? own : "invalid",
+    bots: [surface, d.surface].some((v) => String(v ?? "").trim().toLowerCase() === "bots"),
+    rated: !!d.bot_id && (raw.difficulty ?? d.difficulty) != null,
+    picked: [raw, d].some((level) => level.provider || level.model) })
+  valid(choice !== "invalid")
+  return choice === "null" ? null : choice === "true"
 }
 
 function voiceModel(voice: Voice, provider: string) {
@@ -406,7 +406,7 @@ export function resolveRoute(c: Data, j: Data, voice: Voice = null): Route | nul
 const valid = (condition: unknown) => {
   if (!condition) throw Error("invalid")
 }
-const name = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9][\w.-]*$/.test(v) && !(v in Object.prototype)
+const distinct = (items: unknown[]) => [...new Set(items)]
 const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string")
 const object = (v: unknown): v is Data => typeof v === "object" && v !== null && !Array.isArray(v)
 
@@ -422,15 +422,11 @@ export function requirements(...levels: Data[]) {
     workspace_affinity: pick("workspace_affinity", null),
     min_disk_free_bytes: pick("min_disk_free_bytes", null),
   }
-  const tools = needs.required_toolchains, floor = needs.min_disk_free_bytes
-  const toolNames = object(tools) ? Object.keys(tools) : tools
-  valid(texts(toolNames) && toolNames.every(name))
-  valid(!object(tools) || Object.values(tools).every((v) => typeof v === "string" && /^\d+(\.\d+)*$/.test(v)))
-  for (const list of [needs.required_capabilities, needs.required_features])
-    valid(texts(list) && list.every(Boolean))
-  valid(typeof needs.needs_browser === "boolean")
-  valid([needs.preferred_worker_id, needs.workspace_affinity].every((v) => v === null || name(v)))
-  valid(floor === null || (Number.isSafeInteger(floor) && floor >= 0))
+  const tools = needs.required_toolchains, { needs_browser, preferred_worker_id, workspace_affinity, min_disk_free_bytes } = needs
+  valid(allows("workerNeeds", { tools: Array.isArray(tools) ? distinct(tools) : object(tools) ? Object.keys(tools) : tools,
+    versions: object(tools) ? distinct(Object.values(tools)) : undefined,
+    capabilities: textKinds(needs.required_capabilities), features: textKinds(needs.required_features),
+    needs_browser, preferred_worker_id, workspace_affinity, min_disk_free_bytes }))
   return needs
 }
 
@@ -445,20 +441,19 @@ const METRICS = ["disk_total_bytes", "disk_used_bytes", "disk_free_bytes", "disk
 /** Return the capabilities and telemetry in a worker's request, keeping only valid known fields. */
 export function workerReport(d: Data) {
   const report: { capabilities?: Data; telemetry?: Data } = {}
-  const number = (v: unknown) => v == null || typeof v === "number"
-  if (d.capabilities != null) {
-    valid(object(d.capabilities))
-    const { os, arch, toolchains = {}, features = [] } = d.capabilities
+  const { capabilities, telemetry } = d
+  const { os, arch, toolchains = {}, features = [] } = capabilities ?? {}
+  valid(allows("workerReport", {
+    capabilities: object(capabilities) ? { os, arch, features: textKinds(features),
+      toolchains: textKinds(object(toolchains) ? Object.values(toolchains) : toolchains) } : capabilities,
+    telemetry: object(telemetry) ? Object.fromEntries(["load_avg", "hostname", "collected_at", ...METRICS].map((k) => [k, telemetry[k]])) : telemetry }))
+  if (capabilities != null) {
     const tools = texts(toolchains) ? Object.fromEntries(toolchains.map((t) => [t, ""])) : toolchains
-    valid(object(tools) && texts(Object.values(tools)) && texts(features) && texts([os || "", arch || ""]))
     report.capabilities = { os: os || "", arch: arch || "", toolchains: tools, features }
   }
-  if (d.telemetry != null) {
-    valid(object(d.telemetry))
-    const { load_avg = null, hostname, collected_at } = d.telemetry
-    valid(load_avg === null || (Array.isArray(load_avg) && load_avg.every(number)))
-    valid(METRICS.every((k) => number(d.telemetry[k])) && texts([hostname || "", collected_at || ""]))
-    report.telemetry = { ...Object.fromEntries(METRICS.map((k) => [k, d.telemetry[k] ?? null])),
+  if (telemetry != null) {
+    const { load_avg = null, hostname, collected_at } = telemetry
+    report.telemetry = { ...Object.fromEntries(METRICS.map((k) => [k, telemetry[k] ?? null])),
       load_avg, hostname: hostname || "", collected_at: collected_at || "" }
   }
   return report

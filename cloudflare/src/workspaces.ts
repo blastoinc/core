@@ -1,3 +1,5 @@
+import { allows, ask, holds, verdict, wellFormed } from "./blasto-policy"
+import { invoke } from "./blasto-runtime"
 import { registry } from "./toolchains"
 
 type Data = Record<string, any>
@@ -21,21 +23,25 @@ export interface Workspace {
   snapshot?: Data[]
 }
 
-const baseline = ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR", "SYSTEMROOT"]
 export function sanitizeEnv(env: Record<string, string>, allowlist: string[] = []) {
-  return Object.fromEntries(Object.entries(env).filter(([k, v]) =>
-    typeof v === "string" && (baseline.includes(k) || allowlist.includes(k))))
-}
-
-function name(v: unknown) {
-  return typeof v === "string" && /^[a-z0-9][\w.-]*$/i.test(v) && !(v in Object.prototype)
+  const names = Object.keys(env).filter(k => typeof env[k] === "string"), kept: string[] = []
+  for (let i = 0; i < names.length; i += 200)
+    kept.push(...verdict<string[]>("workspaceEnv", { names: names.slice(i, i + 200), allowed: allowlist }))
+  return Object.fromEntries(kept.map(k => [k, env[k]]))
 }
 
 // The executor must also resolve symlinks under its own mount before opening paths.
 function relative(path: string) {
-  if (typeof path !== "string" || /^(\/|[a-z]:)|[\\\0]/i.test(path) || path.split("/").includes(".."))
-    throw Error("Invalid workspace path")
+  if (typeof path !== "string" || !holds("workspacePath", path.replaceAll("\0", "\\"))) throw Error("Invalid workspace path")
   return path
+}
+
+/** Judge every argument. Text that is not a string climbs out of the workspace as far as the policy is concerned. */
+function judge(args: unknown[]) {
+  const list = JSON.stringify(args.map(arg => typeof arg === "string" ? wellFormed(arg).replaceAll("\0", "\\") : ".."))
+  if (args.length > 1000 || list.length > 900_000) throw Error("Invalid command")
+  const fault = invoke("workspaceArguments", list)
+  if (fault) throw Error(fault)
 }
 
 export class WorkspaceManager {
@@ -45,21 +51,15 @@ export class WorkspaceManager {
     const { workspace_id = crypto.randomUUID(), worker_id = "local", project_id = "default",
       repo_url = "", branch = "", path = workspace_id, toolchains = [], env_allowlist = [],
       backend = "local", ttl_seconds = 3600 } = data
-    if (![workspace_id, worker_id, project_id, path].every(name) || this.items[workspace_id] ||
-        Object.values(this.items).some(w => w.path === path) ||
-        typeof repo_url !== "string" || typeof branch !== "string" ||
-        !Array.isArray(toolchains) || !toolchains.every(name) ||
-        !Array.isArray(env_allowlist) || !env_allowlist.every(k => typeof k === "string" && /^[a-z_]\w*$/i.test(k)) ||
-        !["local", "container", "cloudflare_sandbox"].includes(backend) ||
-        !Number.isSafeInteger(ttl_seconds) || ttl_seconds < 0) throw Error("Invalid workspace")
+    const taken = Object.hasOwn(this.items, workspace_id) || Object.values(this.items).some(w => w.path === path)
+    if (!allows("workspaceCreate", { workspace_id, worker_id, project_id, path, repo_url, branch, toolchains, env_allowlist,
+      backend, ttl_seconds, taken })) throw Error("Invalid workspace")
     const fallback = registry.fallbackImage(toolchains)
     if (backend !== "local" && toolchains.length && !fallback && !data.sandbox?.image)
       throw Error("No image provides all required toolchains")
     const { image = fallback ?? "python:3.12", mount_workspace = true,
       network_mode = "none", cpu = 1, memory = "1g" } = data.sandbox ?? {}
-    if (typeof image !== "string" || !/^[\w][\w./:@-]*$/.test(image) || typeof mount_workspace !== "boolean" ||
-        !["none", "bridge"].includes(network_mode) || !Number.isFinite(cpu) || cpu <= 0 ||
-        typeof memory !== "string" || !/^[1-9]\d*[kmg]?$/i.test(memory)) throw Error("Invalid sandbox")
+    if (!allows("workspaceSandbox", { image, mount_workspace, network_mode, cpu, memory })) throw Error("Invalid sandbox")
     const now = Date.now() / 1000
     const workspace: Workspace = { owner_user_id: this.current, workspace_id, worker_id, project_id, repo_url, branch, path, toolchains,
       env_allowlist, backend, ttl_seconds, sandbox: { image, mount_workspace, network_mode, cpu, memory },
@@ -69,7 +69,7 @@ export class WorkspaceManager {
   }
 
   get(id: string) {
-    return name(id) && (this.items[id]?.owner_user_id ?? "owner") === this.current ? this.items[id] : undefined
+    return Object.hasOwn(this.items, id) && (this.items[id].owner_user_id ?? "owner") === this.current ? this.items[id] : undefined
   }
 
   list(filters = new URLSearchParams()) {
@@ -107,12 +107,8 @@ export class WorkspaceManager {
   exec(w: Workspace, data: Data) {
     const { command, cwd = ".", target, timeout = 60 } = data
     const args = typeof command === "string" ? command.trim().split(/\s+/) : command
-    if (w.status !== "active" || !Array.isArray(args) || !args[0] || !Number.isFinite(timeout) ||
-        timeout <= 0 || timeout > 3600) throw Error("Invalid command")
-    for (const arg of args) {
-      if (typeof arg !== "string" || /(?:^|[\s'"/=])\.\.(?:$|[\s'"/])/.test(arg)) throw Error("Invalid command path")
-      relative(arg.replace(/^-[^=]*=/, ""))
-    }
+    if (!Array.isArray(args) || !allows("workspaceRun", { status: w.status, program: !!args[0], timeout })) throw Error("Invalid command")
+    judge(args)
     if (target !== undefined) relative(target)
     const record = { id: crypto.randomUUID(), workspace_id: w.workspace_id, worker_id: w.worker_id,
       path: w.path, backend: w.backend, sandbox: w.sandbox, command: args, cwd: relative(cwd), target, timeout,
@@ -124,27 +120,20 @@ export class WorkspaceManager {
 
   handle(url: URL, method: string, data: Data) {
     this.sweep()
-    const parts = url.pathname.split("/").slice(3)
-    if (!parts.length) {
-      if (method === "GET") return Response.json({ workspaces: this.list(url.searchParams) })
-      if (method === "POST") return Response.json(this.create(data))
+    const { action, id } = JSON.parse(ask("workspaceRoute", method + " " + url.pathname))
+    if (action === "list") return Response.json({ workspaces: this.list(url.searchParams) })
+    if (action === "create") return Response.json(this.create(data))
+    const w = action && this.get(id)
+    if (w && action === "read") return Response.json(w)
+    if (w && action === "destroy") {
+      this.destroy(id)
+      return Response.json({ ok: true })
     }
-    const [id, action] = parts
-    const w = this.get(id)
-    if (w && parts.length === 1) {
-      if (method === "GET") return Response.json(w)
-      if (method === "DELETE") {
-        this.destroy(id)
-        return Response.json({ ok: true })
-      }
-    }
-    if (w && parts.length === 2 && method === "POST") {
-      if (action === "exec") return Response.json(this.exec(w, data))
-      if (action === "reset") {
-        if (data.snapshot) this.snapshot(w)
-        else this.reset(w)
-        return Response.json(w)
-      }
+    if (w && action === "exec") return Response.json(this.exec(w, data))
+    if (w && action === "reset") {
+      if (data.snapshot) this.snapshot(w)
+      else this.reset(w)
+      return Response.json(w)
     }
     return Response.json({}, { status: 404 })
   }

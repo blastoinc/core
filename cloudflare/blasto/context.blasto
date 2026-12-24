@@ -1,0 +1,52 @@
+// Shared system context rules. src/system_context.ts stores the entries and their revisions.
+import {
+    parsed, text, yes, isText, isFlag, isNumber, amount, whole, filled, choice, methodOf, pathOf, isNull, isRecord
+} from "./facts.blasto";
+
+/// The action comes from the path. An empty action is the collection itself.
+export function contextRoute(request: string): string {
+    const method = methodOf(request);
+    const action = pathOf(request);
+    if (method === "GET" && action === "") { return "list"; }
+    if (method === "PUT" && action === "settings") { return "settings"; }
+    if (action !== "" && method === "PATCH") { return "edit"; }
+    if (action !== "" && method === "DELETE") { return "forget"; }
+    if (method === "POST" && (action === "learn" || action === "sync")) { return action; }
+    return "missing";
+}
+
+export function contextEntry(value: string): boolean {
+    const m = parsed(value);
+    const at = text(m, "/updated_at");
+    const stem = at.endsWith("Z") ? at.stripSuffix("Z") : at.endsWith("+00:00") ? at.stripSuffix("+00:00") : "";
+    const confidence = amount(m, "/confidence", 0.0 - 1.0);
+    return filled(m, "/id") && filled(m, "/content") && isText(m, "/source_ref") &&
+        choice(m, "/category", "background interest preference convention project_learning goal") &&
+        choice(m, "/source_service", "core vibe bots vibe-mobile bots-mobile vibe-app bots-app") &&
+        isFlag(m, "/active") && isFlag(m, "/pinned") && confidence >= 0.0 && confidence <= 1.0 &&
+        whole(m, "/version", 0) > 0 && stem.includes("T") && yes(m, "/parses");
+}
+
+/// Merge a synced entry: the higher version wins, then the later time, then an active entry.
+/// An older entry is skipped, and so is an equal one that changes no pin.
+export function contextMerge(value: string): string {
+    const m = parsed(value);
+    let order = amount(m, "/new/version", 0.0) - amount(m, "/old/version", 0.0);
+    if (order === 0.0) { order = amount(m, "/new/time", 0.0) - amount(m, "/old/time", 0.0); }
+    if (order === 0.0 && yes(m, "/new/active") !== yes(m, "/old/active")) { order = yes(m, "/old/active") ? 1.0 : 0.0 - 1.0; }
+    const pinned = yes(m, "/new/active") && (yes(m, "/new/pinned") || yes(m, "/old/pinned"));
+    const keep = order > 0.0 || (order === 0.0 && pinned !== yes(m, "/old/pinned"));
+    return `{"save":${keep},"pinned":${pinned}}`;
+}
+
+/// A peer service address without credentials, query or fragment.
+export function peerUrl(value: string): boolean {
+    const m = parsed(value);
+    const protocol = text(m, "/protocol");
+    return (protocol === "http:" || protocol === "https:") && !yes(m, "/credentials") && !yes(m, "/search") && !yes(m, "/hash");
+}
+
+export function learnsFromJob(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/provider") && choice(m, "/status", "review completed");
+}

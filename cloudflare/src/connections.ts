@@ -1,4 +1,5 @@
 import catalog from "../../blasto_node/catalog.json"
+import { allows, holds } from "./blasto-policy"
 import type { Env } from "./index"
 import { refreshGrant, type Grant } from "./oauth"
 
@@ -98,11 +99,11 @@ function allowed(account: Account, project: string) {
 
 export function options(d: Data, old?: Account) {
   const projects = "projects" in d ? d.projects : "scopes" in d ? d.scopes : old?.projects ?? ["*"]
-  check(Array.isArray(projects) && projects.length && projects.every(p =>
-    typeof p === "string" && (/^[a-zA-Z0-9][\w.-]*$/.test(p) || (p === "*" && projects.length === 1))))
+  check(Array.isArray(projects) && projects.length)
+  for (let i = 0; i < projects.length; i += 200)
+    check(allows("connectionProjects", { projects: projects.slice(i, i + 200), single: projects.length === 1 }))
   const account_label = (d.account_label ?? d.label ?? old?.account_label ?? "").trim()
-  check(account_label.length <= 100 && !/\p{Cc}/u.test(account_label))
-  check(d.is_default === undefined || typeof d.is_default === "boolean")
+  check(allows("connectionLabel", { label: account_label, is_default: d.is_default }))
   return { projects: [...new Set<string>(projects)], account_label, is_default: d.is_default ?? old?.is_default ?? false }
 }
 
@@ -139,7 +140,7 @@ export class Connections {
     if (provider === "custom") {
       const [previous] = Object.keys(env)
       const name = d.name ?? previous ?? Object.keys(updates)[0]
-      check(typeof name === "string" && /^[A-Za-z_]\w*$/.test(name) && !(name in Object.prototype))
+      check(typeof name === "string" && holds("connectionName", name))
       check(Object.keys(updates).every(k => k === name))
       const value = "value" in d ? d.value : name in updates ? updates[name] : env[previous]
       delete env[previous]

@@ -1,3 +1,6 @@
+import { upstreamUrl, registerUri, redirectAllowed, signInRequest, exchangeRequest, clientPolicy, connectionReady, challengeMode, challengeVerdict, oauthError, federationRoute, pkceChallenge, pkceVerifier, openid, providerName } from "./clients.blasto";
+import { identityAuthority, admission, tokenHeader, tokenTimes, upstreamClaims } from "./identities.blasto";
+
 function route(request: string): string {
     if (request === "GET /.well-known/openid-configuration") { return "discovery"; }
     if (request === "GET /.well-known/jwks.json") { return "jwks"; }
@@ -9,21 +12,6 @@ function route(request: string): string {
     if (request === "GET /logout" || request === "POST /logout") { return "logout"; }
     if (request === "GET /authorize" || request === "POST /authorize") { return "authorize"; }
     return "federation";
-}
-
-function pkce(value: string, verifier: boolean): boolean {
-    const size = value.chars();
-    if (size < 43 || size > 128 || (!verifier && size !== 43)) { return false; }
-    for (let i = 0; i < size; i++) {
-        const letter = value.charAt(u32(i));
-        if (!"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(letter) &&
-            !(verifier && ".~".includes(letter))) { return false; }
-    }
-    return true;
-}
-
-function openid(scope: string): boolean {
-    return (" " + scope + " ").includes(" openid ");
 }
 
 interface Choice { tag: string, q: float }
@@ -100,17 +88,144 @@ test(negotiate("en ;q=0.1,es") === "es");
 test(negotiate("esp,en") === "en");
 test(negotiate("*,es;q=0.5") === "es");
 test(negotiate(",".repeat(4096)) === "");
-test(openid("email openid profile") === true);
-test(openid("openid_extra") === false);
-test(pkce("short", true) === false);
-test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE", false) === true);
-test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABC.~", false) === false);
-test(pkce("abcdefghijklmnopqrstuvwxyz0123456789_-ABC.~", true) === true);
+
+// Policy decisions. test/sso_broker.test.mjs asks the shipped program the same questions.
+test(clientPolicy("{\"\":\"o2\",\"/providers\":\"a1\",\"/providers/0\":\"s6:google\",\"/members\":\"a2\",\"/members/0\":\"s4:text\",\"/members/1\":\"s5:empty\"}") === false);
+test(clientPolicy("{\"\":\"o1\",\"/providers\":\"a0\"}") === false);
+test(clientPolicy("{\"\":\"o1\",\"/providers\":\"a1\",\"/providers/0\":\"s6:origin\"}") === false);
+test(clientPolicy("{\"\":\"o2\",\"/providers\":\"a1\",\"/providers/0\":\"s6:google\",\"/provider_domains\":\"o1\",\"/provider_domains/google\":\"a1\",\"/provider_domains/google/0\":\"s5:other\"}") === false);
+test(clientPolicy("{\"\":\"o4\",\"/providers\":\"a1\",\"/providers/0\":\"s6:google\"}") === true);
+test(clientPolicy("{\"\":\"o4\",\"/providers\":\"a1\",\"/providers/0\":\"s0:\"}") === false);
+test(clientPolicy("{\"\":\"o4\",\"/providers\":\"a1\",\"/providers/0\":\"s6:google\",\"/domains\":\"x\"}") === false);
+test(clientPolicy("{\"\":\"o4\",\"/providers\":\"a1\",\"/providers/0\":\"s6:google\",\"/members\":\"x\"}") === false);
+test(clientPolicy("{\"\":\"o4\",\"/providers\":\"a1\",\"/providers/0\":\"s6:google\",\"/provider_domains\":\"x\"}") === false);
+test(clientPolicy("{\"\":\"o4\",\"/providers\":\"a2\",\"/providers/0\":\"s6:google\",\"/providers/1\":\"s51:oidc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/provider_domains\":\"o1\",\"/provider_domains/oidc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":\"a1\",\"/provider_domains/oidc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/0\":\"s4:text\"}") === true);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s1:k\",\"/alg\":\"s4:none\",\"/upstream\":\"f\"}") === false);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s1:k\",\"/alg\":\"s5:ES256\",\"/upstream\":\"f\"}") === false);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s1:k\",\"/alg\":\"s5:ES256\",\"/upstream\":\"t\"}") === true);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"t\",\"/kid\":\"s1:k\",\"/alg\":\"s5:RS256\",\"/upstream\":\"f\"}") === false);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s0:\",\"/alg\":\"s5:RS256\",\"/upstream\":\"f\"}") === false);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s1:k\",\"/alg\":\"s5:RS256\",\"/upstream\":\"t\"}") === true);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s1:k\",\"/upstream\":\"t\"}") === false);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"t\",\"/kid\":\"s1:k\",\"/alg\":\"s5:RS256\",\"/upstream\":\"t\"}") === false);
+test(tokenHeader("{\"\":\"o4\",\"/crit\":\"f\",\"/kid\":\"s129:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"/alg\":\"s5:RS256\",\"/upstream\":\"f\"}") === true);
+test(tokenTimes("{\"\":\"o3\",\"/exp\":\"i100\",\"/iat\":\"i100\",\"/now\":\"i100\"}") === false);
+test(tokenTimes("{\"\":\"o3\",\"/exp\":\"i200\",\"/iat\":\"i130\",\"/now\":\"i100\"}") === true);
+test(tokenTimes("{\"\":\"o3\",\"/exp\":\"i200\",\"/iat\":\"i131\",\"/now\":\"i100\"}") === false);
+test(tokenTimes("{\"\":\"o4\",\"/exp\":\"i200\",\"/iat\":\"i100\",\"/now\":\"i100\",\"/nbf\":\"i131\"}") === false);
+test(tokenTimes("{\"\":\"o3\",\"/exp\":\"i200\",\"/iat\":\"i200\",\"/now\":\"i100\"}") === false);
+test(tokenTimes("{\"\":\"o4\",\"/exp\":\"i1782000100\",\"/iat\":\"i1782000000\",\"/now\":\"i1782000000\"}") === true);
+test(tokenTimes("{\"\":\"o4\",\"/iat\":\"i1782000000\",\"/now\":\"i1782000000\"}") === false);
+test(tokenTimes("{\"\":\"o4\",\"/exp\":\"i1782000100\",\"/now\":\"i1782000000\"}") === false);
+test(tokenTimes("{\"\":\"o4\",\"/exp\":\"i1782000100\",\"/iat\":\"i1782000000\",\"/nbf\":\"z\",\"/now\":\"i1782000000\"}") === false);
+test(tokenTimes("{\"\":\"o4\",\"/exp\":\"i1782000100\",\"/iat\":\"i1782000000\",\"/nbf\":\"i1781999999\",\"/now\":\"i1782000000\"}") === true);
+test(redirectAllowed("{\"\":\"o4\",\"/verified\":\"f\",\"/uri\":\"s15:https://a.co/cb\",\"/registered\":\"t\",\"/loopback\":\"f\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/verified\":\"t\",\"/uri\":\"s32:http://127.0.0.1:0/auth/callback\",\"/registered\":\"f\",\"/loopback\":\"t\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/verified\":\"t\",\"/uri\":\"s36:http://127.0.0.1:65536/auth/callback\",\"/registered\":\"f\",\"/loopback\":\"t\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/verified\":\"t\",\"/uri\":\"s36:http://127.0.0.1:65535/auth/callback\",\"/registered\":\"f\",\"/loopback\":\"t\"}") === true);
+test(redirectAllowed("{\"\":\"o4\",\"/verified\":\"t\",\"/uri\":\"s36:http://127.0.0.1:65535/auth/callback\",\"/registered\":\"f\",\"/loopback\":\"f\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/uri\":\"s14:https://a.co/*\",\"/verified\":\"t\",\"/registered\":\"t\",\"/loopback\":\"t\"}") === true);
+test(redirectAllowed("{\"\":\"o4\",\"/uri\":\"s0:\",\"/verified\":\"t\",\"/registered\":\"t\",\"/loopback\":\"t\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/uri\":\"s14:https://a.co/*\",\"/verified\":\"t\",\"/registered\":\"f\",\"/loopback\":\"t\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/uri\":\"s14:https://a.co/*\",\"/verified\":\"f\",\"/registered\":\"t\",\"/loopback\":\"t\"}") === false);
+test(redirectAllowed("{\"\":\"o4\",\"/uri\":\"s36:http://127.0.0.1:65535/auth/callback\",\"/verified\":\"t\",\"/registered\":\"t\",\"/loopback\":\"t\"}") === true);
+test(exchangeRequest("{\"\":\"o3\",\"/grant_type\":\"s18:authorization_code\",\"/verifier_length\":\"i43\",\"/verifier_charset\":\"t\"}") === true);
+test(exchangeRequest("{\"\":\"o3\",\"/grant_type\":\"s18:authorization_code\",\"/verifier_length\":\"i42\",\"/verifier_charset\":\"t\"}") === false);
+test(exchangeRequest("{\"\":\"o3\",\"/grant_type\":\"s8:password\",\"/verifier_length\":\"i43\",\"/verifier_charset\":\"t\"}") === false);
+test(exchangeRequest("{\"\":\"o1\",\"/grant_type\":\"s18:authorization_code\"}") === false);
+test(exchangeRequest("{\"\":\"o2\",\"/verifier_length\":\"i43\",\"/verifier_charset\":\"t\"}") === false);
+test(exchangeRequest("{\"\":\"o3\",\"/grant_type\":\"s18:authorization_code\",\"/verifier_length\":\"i128\",\"/verifier_charset\":\"t\"}") === true);
+test(identityAuthority("{\"\":\"o3\",\"/idp\":\"s6:google\",\"/email\":\"s11:a@gmail.com\",\"/email_verified\":\"t\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":true}");
+test(identityAuthority("{\"\":\"o4\",\"/idp\":\"s6:google\",\"/email\":\"s9:a@corp.co\",\"/email_verified\":\"t\",\"/hd\":\"s7:corp.co\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":true}");
+test(identityAuthority("{\"\":\"o3\",\"/idp\":\"s6:google\",\"/email\":\"s9:a@corp.co\",\"/email_verified\":\"t\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o2\",\"/idp\":\"s6:google\",\"/email\":\"s11:a@gmail.com\"}") === "{\"valid\":true,\"email\":true,\"verified\":false,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o3\",\"/idp\":\"s9:microsoft\",\"/email\":\"s9:a@corp.co\",\"/xms_edov\":\"t\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":true}");
+test(identityAuthority("{\"\":\"o3\",\"/idp\":\"s6:github\",\"/email\":\"s11:a@gmail.com\",\"/email_verified\":\"t\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o3\",\"/idp\":\"s1:x\",\"/email\":\"s11:a@gmail.com\",\"/email_verified\":\"t\"}") === "{\"valid\":true,\"email\":false,\"verified\":false,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o2\",\"/idp\":\"s6:google\",\"/email\":\"s5:a@b@c\"}") === "{\"valid\":false,\"email\":false,\"verified\":false,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o5\",\"/idp\":\"s1:x\",\"/email\":\"s0:\"}") === "{\"valid\":true,\"email\":false,\"verified\":false,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o5\",\"/idp\":\"s5:apple\",\"/email\":\"s2:@c\"}") === "{\"valid\":false,\"email\":false,\"verified\":false,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o5\",\"/idp\":\"s5:apple\",\"/email\":\"s8:a@me.com\"}") === "{\"valid\":true,\"email\":true,\"verified\":false,\"authoritative\":false}");
+test(identityAuthority("{\"\":\"o5\",\"/idp\":\"s9:microsoft\",\"/email\":\"s8:a@me.com\",\"/xms_edov\":\"t\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":true}");
+test(identityAuthority("{\"\":\"o5\",\"/idp\":\"s5:slack\",\"/email\":\"s8:a@me.com\",\"/email_verified\":\"t\"}") === "{\"valid\":true,\"email\":true,\"verified\":true,\"authoritative\":false}");
+test(federationRoute("GET /saml/c.saml-w/metadata") === "[\"metadata\",\"c\",\"saml-w\"]");
+test(federationRoute("POST /saml/c.saml-w/acs") === "[\"acs\",\"c\",\"saml-w\"]");
+test(federationRoute("GET /saml/c.saml-w/acs") === "[\"\"]");
+test(federationRoute("GET /callback/google") === "[\"callback\",\"\",\"google\"]");
+test(federationRoute("GET /callback/a/b") === "[\"\"]");
+test(federationRoute("GET /") === "[\"\"]");
+test(federationRoute("GET /callback/saml-w") === "[\"callback\",\"\",\"saml-w\"]");
+test(federationRoute("GET /saml/c.x/metadata") === "[\"metadata\",\"c\",\"x\"]");
+test(federationRoute("POST /saml/c.google/acs") === "[\"acs\",\"c\",\"google\"]");
+test(federationRoute("POST /saml/d.saml-w/acs") === "[\"acs\",\"d\",\"saml-w\"]");
+test(oauthError("server_error") === "server_error");
+test(oauthError("evil") === "access_denied");
+test(oauthError("") === "access_denied");
+test(oauthError("login_required") === "login_required");
+test(oauthError("invalid_request") === "invalid_request");
+test(oauthError("consent_required") === "consent_required");
+test(oauthError("interaction_required") === "interaction_required");
+test(oauthError("temporarily_unavailable") === "temporarily_unavailable");
+test(upstreamUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s4:a.co\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s12:https://a.co\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === true);
+test(upstreamUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s4:a.co\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s12:https://a.co\",\"/credentials\":\"t\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === false);
+test(upstreamUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s4:a.co\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s12:https://a.co\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"t\",\"/bare\":\"f\"}") === false);
+test(upstreamUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s25:login.microsoftonline.com\",\"/port\":\"s0:\",\"/pathname\":\"s45:/common/v2.0/.well-known/openid-configuration\",\"/origin\":\"s33:https://login.microsoftonline.com\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === true);
+test(registerUri("{\"\":\"o4\",\"/uri\":\"s32:http://127.0.0.1:*/auth/callback\",\"/origin\":\"s12:https://a.co\",\"/url\":\"z\",\"/exact\":\"f\"}") === true);
+test(registerUri("{\"\":\"o4\",\"/origin\":\"s12:https://a.co\",\"/url\":\"z\",\"/exact\":\"f\"}") === false);
+test(registerUri("{\"\":\"o4\",\"/uri\":\"s16:https://a.co/cb2\",\"/origin\":\"s12:https://a.co\",\"/url\":\"o9\",\"/url/protocol\":\"s6:https:\",\"/url/hostname\":\"s4:a.co\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s4:/cb2\",\"/url/origin\":\"s12:https://a.co\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"f\",\"/exact\":\"t\"}") === true);
+test(connectionReady("{\"\":\"o9\",\"/name\":\"s5:apple\",\"/configured\":\"t\",\"/metadata\":\"t\",\"/entity\":\"t\",\"/sso\":\"t\",\"/certs\":\"t\",\"/client_id\":\"t\",\"/client_secret\":\"f\",\"/private_key\":\"t\"}") === true);
+test(connectionReady("{\"\":\"o9\",\"/name\":\"s5:apple\",\"/configured\":\"t\",\"/metadata\":\"t\",\"/entity\":\"t\",\"/sso\":\"t\",\"/certs\":\"t\",\"/client_id\":\"t\",\"/client_secret\":\"f\",\"/private_key\":\"f\"}") === false);
+test(connectionReady("{\"\":\"o9\",\"/name\":\"s5:apple\",\"/configured\":\"t\",\"/metadata\":\"t\",\"/entity\":\"t\",\"/sso\":\"t\",\"/certs\":\"t\",\"/client_id\":\"f\",\"/client_secret\":\"f\",\"/private_key\":\"t\"}") === false);
+test(connectionReady("{\"\":\"o9\",\"/name\":\"s6:oidc-w\",\"/configured\":\"t\",\"/metadata\":\"t\",\"/entity\":\"t\",\"/sso\":\"t\",\"/certs\":\"t\",\"/client_id\":\"t\",\"/client_secret\":\"f\",\"/private_key\":\"t\"}") === false);
+test(connectionReady("{\"\":\"o9\",\"/name\":\"s6:oidc-w\",\"/configured\":\"t\",\"/metadata\":\"f\",\"/entity\":\"f\",\"/sso\":\"t\",\"/certs\":\"f\",\"/client_id\":\"t\",\"/client_secret\":\"t\",\"/private_key\":\"t\"}") === true);
+test(admission("{\"\":\"o10\",\"/provider\":\"t\",\"/require_mfa\":\"t\",\"/mfa\":\"t\",\"/email_verified\":\"t\",\"/domains\":\"f\",\"/domain_listed\":\"f\",\"/provider_domains\":\"f\",\"/provider_domain_listed\":\"f\",\"/members\":\"f\",\"/member\":\"f\"}") === true);
+test(admission("{\"\":\"o10\",\"/provider\":\"t\",\"/require_mfa\":\"t\",\"/mfa\":\"f\",\"/email_verified\":\"t\",\"/domains\":\"f\",\"/domain_listed\":\"f\",\"/provider_domains\":\"f\",\"/provider_domain_listed\":\"f\",\"/members\":\"f\",\"/member\":\"f\"}") === false);
+test(admission("{\"\":\"o10\",\"/provider\":\"t\",\"/require_mfa\":\"t\",\"/mfa\":\"t\",\"/email_verified\":\"t\",\"/domains\":\"f\",\"/domain_listed\":\"f\",\"/provider_domains\":\"f\",\"/provider_domain_listed\":\"f\",\"/members\":\"t\",\"/member\":\"f\"}") === false);
+test(admission("{\"\":\"o10\",\"/provider\":\"t\",\"/require_mfa\":\"t\",\"/mfa\":\"t\",\"/email_verified\":\"t\",\"/domains\":\"f\",\"/domain_listed\":\"f\",\"/provider_domains\":\"t\",\"/provider_domain_listed\":\"f\",\"/members\":\"f\",\"/member\":\"f\"}") === false);
+test(admission("{\"\":\"o10\",\"/provider\":\"t\",\"/require_mfa\":\"t\",\"/mfa\":\"t\",\"/email_verified\":\"t\",\"/domains\":\"t\",\"/domain_listed\":\"f\",\"/provider_domains\":\"f\",\"/provider_domain_listed\":\"f\",\"/members\":\"f\",\"/member\":\"f\"}") === false);
+test(admission("{\"\":\"o10\",\"/provider\":\"f\",\"/require_mfa\":\"t\",\"/mfa\":\"t\",\"/email_verified\":\"t\",\"/domains\":\"f\",\"/domain_listed\":\"f\",\"/provider_domains\":\"f\",\"/provider_domain_listed\":\"f\",\"/members\":\"f\",\"/member\":\"f\"}") === false);
+test(admission("{\"\":\"o10\",\"/provider\":\"t\",\"/require_mfa\":\"f\",\"/mfa\":\"t\",\"/email_verified\":\"t\",\"/domains\":\"t\",\"/domain_listed\":\"t\",\"/provider_domains\":\"t\",\"/provider_domain_listed\":\"t\",\"/members\":\"t\",\"/member\":\"t\"}") === true);
+test(signInRequest("{\"\":\"o9\",\"/response_type\":\"s4:code\",\"/scope\":\"s6:openid\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/code_challenge_method\":\"s4:S256\",\"/state\":\"s1:s\",\"/nonce\":\"s1:n\",\"/listed\":\"f\"}") === true);
+test(signInRequest("{\"\":\"o9\",\"/response_type\":\"s4:code\",\"/scope\":\"s6:openid\",\"/code_challenge_method\":\"s4:S256\",\"/state\":\"s1:s\",\"/nonce\":\"s1:n\",\"/listed\":\"f\"}") === false);
+test(signInRequest("{\"\":\"o9\",\"/response_type\":\"s4:code\",\"/scope\":\"s6:openid\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/state\":\"s1:s\",\"/nonce\":\"s1:n\",\"/listed\":\"f\"}") === false);
+test(signInRequest("{\"\":\"o9\",\"/scope\":\"s6:openid\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/code_challenge_method\":\"s4:S256\",\"/state\":\"s1:s\",\"/nonce\":\"s1:n\",\"/listed\":\"f\"}") === false);
+test(signInRequest("{\"\":\"o9\",\"/response_type\":\"s4:code\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/code_challenge_method\":\"s4:S256\",\"/state\":\"s1:s\",\"/nonce\":\"s1:n\",\"/listed\":\"f\"}") === false);
+test(signInRequest("{\"\":\"o9\",\"/response_type\":\"s4:code\",\"/scope\":\"s6:openid\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/code_challenge_method\":\"s4:S256\",\"/nonce\":\"s1:n\",\"/listed\":\"f\"}") === false);
+test(signInRequest("{\"\":\"o9\",\"/response_type\":\"s4:code\",\"/scope\":\"s6:openid\",\"/code_challenge\":\"s43:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/code_challenge_method\":\"s4:S256\",\"/state\":\"s1:s\",\"/listed\":\"f\"}") === false);
+test(challengeMode("{\"\":\"o3\",\"/secret\":\"f\"}") === "disabled");
+test(challengeMode("{\"\":\"o3\",\"/secret\":\"s3:set\"}") === "misconfigured");
+test(challengeMode("{\"\":\"o3\",\"/site\":\"s1:k\",\"/secret\":\"s3:set\"}") === "enabled");
+test(challengeVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/hostname\":\"s15:auth.blasto.dev\",\"/expected_action\":\"s3:sso\",\"/result_hostname\":\"s15:auth.blasto.dev\",\"/result_action\":\"s3:sso\"}") === true);
+test(challengeVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/hostname\":\"s15:auth.blasto.dev\",\"/expected_action\":\"s3:sso\",\"/result_action\":\"s3:sso\"}") === false);
+test(challengeVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/hostname\":\"s15:auth.blasto.dev\",\"/expected_action\":\"s3:sso\",\"/result_hostname\":\"s15:auth.blasto.dev\"}") === false);
+test(challengeVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/hostname\":\"s0:\",\"/expected_action\":\"s3:sso\",\"/result_hostname\":\"s15:auth.blasto.dev\",\"/result_action\":\"s3:sso\"}") === false);
+test(challengeVerdict("{\"\":\"o5\",\"/success\":\"f\",\"/hostname\":\"s15:auth.blasto.dev\",\"/expected_action\":\"s3:sso\",\"/result_hostname\":\"s15:auth.blasto.dev\",\"/result_action\":\"s3:sso\"}") === false);
+test(challengeVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/hostname\":\"s15:auth.blasto.dev\",\"/expected_action\":\"s3:sso\",\"/result_hostname\":\"s15:AUTH.blasto.dev\",\"/result_action\":\"s3:sso\"}") === true);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s6:google\",\"/issuer\":\"s12:https://i.co\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/iss\":\"s12:https://i.co\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/nonce\":\"s1:n\",\"/iat\":\"i1782000000\"}") === true);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s6:google\",\"/issuer\":\"s12:https://i.co\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/nonce\":\"s1:n\",\"/iat\":\"i1782000000\"}") === false);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s6:google\",\"/issuer\":\"s12:https://i.co\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/iss\":\"s12:https://i.co\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/iat\":\"i1782000000\"}") === false);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s6:google\",\"/issuer\":\"s12:https://i.co\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/iss\":\"s12:https://i.co\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/nonce\":\"s1:n\",\"/iat\":\"i0\"}") === false);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s6:google\",\"/issuer\":\"s12:https://i.co\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/iss\":\"s12:https://i.co\",\"/aud\":\"a1\",\"/aud/0\":\"z\",\"/nonce\":\"s1:n\",\"/iat\":\"i1782000000\"}") === false);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s6:google\",\"/issuer\":\"s12:https://i.co\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/iss\":\"s12:https://i.co\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/azp\":\"z\",\"/nonce\":\"s1:n\",\"/iat\":\"i1782000000\"}") === false);
+test(upstreamClaims("{\"\":\"o11\",\"/idp\":\"s9:microsoft\",\"/issuer\":\"s59:https://login.microsoftonline.com/{tenantid}/v2.0{tenantid}\",\"/client_id\":\"s3:app\",\"/expected_nonce\":\"s1:n\",\"/now\":\"i1782000000\",\"/iss\":\"s85:https://login.microsoftonline.com/12345678-abcd-ABCD-1234-123456789012/v2.0{tenantid}\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/nonce\":\"s1:n\",\"/iat\":\"i1782000000\",\"/tid\":\"s36:12345678-abcd-ABCD-1234-123456789012\"}") === true);
 
 function main(op: string, value: string): void {
     if (op === "route") { console.log(route(value)); }
     else if (op === "language") { console.log(negotiate(value)); }
-    else if (op === "scope") { console.log(openid(value)); }
-    else if (op === "challenge") { console.log(pkce(value, false)); }
-    else if (op === "verifier") { console.log(pkce(value, true)); }
+    else if (op === "upstreamUrl") { console.log(upstreamUrl(value)); }
+    else if (op === "registerUri") { console.log(registerUri(value)); }
+    else if (op === "redirectAllowed") { console.log(redirectAllowed(value)); }
+    else if (op === "signInRequest") { console.log(signInRequest(value)); }
+    else if (op === "exchangeRequest") { console.log(exchangeRequest(value)); }
+    else if (op === "clientPolicy") { console.log(clientPolicy(value)); }
+    else if (op === "connectionReady") { console.log(connectionReady(value)); }
+    else if (op === "challengeMode") { console.log(challengeMode(value)); }
+    else if (op === "challengeVerdict") { console.log(challengeVerdict(value)); }
+    else if (op === "oauthError") { console.log(oauthError(value)); }
+    else if (op === "federationRoute") { console.log(federationRoute(value)); }
+    else if (op === "identityAuthority") { console.log(identityAuthority(value)); }
+    else if (op === "admission") { console.log(admission(value)); }
+    else if (op === "tokenHeader") { console.log(tokenHeader(value)); }
+    else if (op === "tokenTimes") { console.log(tokenTimes(value)); }
+    else if (op === "upstreamClaims") { console.log(upstreamClaims(value)); }
 }
