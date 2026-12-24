@@ -1,0 +1,46 @@
+// Only timestamps, response metadata and storage facts cross the WASI boundary.
+export interface LicenseCache {
+    started: i64; now: i64; checked: i64; until: i64;
+    candidate: boolean; signed: boolean; periodic: boolean;
+}
+export interface LicenseReset { status: string; checked: boolean; candidate: boolean; matches: boolean; }
+
+export function licenseUnavailable(value: string): boolean {
+    if (value === "read_error") { return true; }
+    if (value === "malformed_json") { return false; }
+    const status = i64(value);
+    return status === 0 || (status >= 300 && status < 400) ||
+        status === 408 || status === 429 || status >= 500;
+}
+
+// Allow clock drift only at the start of a grant. Deadlines are exclusive.
+export function licenseWindow(start: i64, now: i64, end: i64): boolean {
+    return start <= now + 300000 && now < end;
+}
+
+export function licenseTime(value: string): boolean {
+    const parts = value.split(" ");
+    return licenseWindow(i64(parts[0]), i64(parts[1]), i64(parts[2]));
+}
+
+export function licenseCache(value: string): string {
+    const d: LicenseCache = JSON.parse(value);
+    const eligible = !d.candidate && d.signed && licenseWindow(d.checked, d.started, d.until);
+    const usable = eligible && licenseWindow(d.checked, d.now, d.until);
+    if (eligible && d.periodic && d.started - d.checked < 60000) {
+        return "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":" + JSON.stringify(usable) + "}";
+    }
+    return "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":" + JSON.stringify(usable) + "}";
+}
+
+export function licenseClear(value: string): boolean {
+    const d: LicenseReset = JSON.parse(value);
+    return d.status !== "unavailable" && d.checked && (!d.candidate || d.matches);
+}
+
+export function licenseFailure(status: string): string {
+    if (status === "unavailable") {
+        return "{\"http\":503,\"status\":\"unavailable\",\"code\":\"LICENSE_UNAVAILABLE\",\"renew\":false}";
+    }
+    return "{\"http\":402,\"status\":\"suspended_unpaid\",\"code\":\"LICENSE_SUSPENDED\",\"renew\":true}";
+}

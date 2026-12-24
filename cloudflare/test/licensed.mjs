@@ -59,6 +59,7 @@ if (process.argv[1] === import.meta.filename) {
   const { default: assert } = await import("node:assert/strict")
   const { buildSync } = await import("esbuild")
   const { alias } = await import("./fixtures/sql.mjs")
+  globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
   const bundle = buildSync({ entryPoints: ["src/licensing.ts"], alias, bundle: true, format: "esm", write: false })
   const { Licensing } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"))
 
@@ -85,6 +86,40 @@ if (process.argv[1] === import.meta.filename) {
     assert.equal((await status()).mode, "grace")
     now--
     assert.equal((await status()).code, "LICENSE_UNAVAILABLE")
+  })
+
+  test("an outage cannot extend the local window or activate another key", async t => {
+    let now = Date.UTC(2026, 0, 1)
+    t.mock.method(Date, "now", () => now)
+    const ADMIN = { fetch: async () => Response.json(active) }
+    const storage = licenseStorage()
+    const licensing = new Licensing({ ...licenseEnv, ADMIN, LICENSE_OFFLINE_GRACE_HOURS: "1" }, storage)
+    assert.equal(await licensing.gate(), undefined)
+    const saved = await storage.get("blasto-license")
+    ADMIN.fetch = async () => Response.error()
+    const activation = await licensing.handle("POST", "/api/license/activate", { key: "another" })
+    assert.equal((await activation.json()).status, "unavailable")
+    now += 3_599_999
+    assert.equal((await licensing.periodicStatus()).mode, "grace")
+    ADMIN.fetch = async () => {
+      now++
+      throw new Error("timeout")
+    }
+    assert.equal((await licensing.gate()).status, 503)
+    assert.deepEqual(await storage.get("blasto-license"), saved)
+  })
+
+  test("interrupted reads preserve the grant, malformed JSON clears it", async () => {
+    const ADMIN = { fetch: async () => Response.json(active) }
+    const storage = licenseStorage()
+    const licensing = new Licensing({ ...licenseEnv, ADMIN }, storage)
+    const status = async () => (await licensing.handle("GET", "/api/license/status", {})).json()
+    assert.equal((await status()).valid, true)
+    ADMIN.fetch = async () => ({ status: 200, ok: true, json: async () => { throw new TypeError("interrupted") } })
+    assert.equal((await status()).mode, "grace")
+    ADMIN.fetch = async () => new Response("{")
+    assert.equal((await status()).code, "LICENSE_SUSPENDED")
+    assert.equal((await storage.get("blasto-license")).signed, undefined)
   })
 
   test("Admin binding preserves signed approval during outages and clears it on 402", async t => {

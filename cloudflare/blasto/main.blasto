@@ -1,3 +1,4 @@
+import { licenseUnavailable, licenseTime, licenseCache, licenseClear, licenseFailure, licenseWindow } from "./licensing.blasto";
 import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
 import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
@@ -97,6 +98,17 @@ test(fillOwnerApps("ann\nviewer\n") === "[]");
 test(withdrawOwnerApps("viewer\ntrue\n\nadmin\tadmin\ttrue\ttrue\nbots\tviewer\tfalse\ttrue") === "[\"bots\"]");
 test(withdrawOwnerApps("viewer\ntrue\nadmin\nadmin\tadmin\ttrue\ttrue") === "[\"admin\"]");
 
+test(licenseUnavailable("read_error") === true);
+test(licenseUnavailable("malformed_json") === false);
+test(licenseUnavailable("0") === true);
+test(licenseUnavailable("399") === true);
+test(licenseUnavailable("400") === false);
+test(licenseUnavailable("402") === false);
+test(licenseUnavailable("500") === true);
+test(licenseWindow(300000, 0, 1) === true);
+test(licenseWindow(300001, 0, 1) === false);
+test(licenseWindow(0, 1, 1) === false);
+
 function main(op: string, value: string): void {
     if (op === "intakeRoute") { console.log(intakePermission(value)); }
     else if (op === "decodeIntake") { console.log(decodeIntake(value)); }
@@ -123,4 +135,9 @@ function main(op: string, value: string): void {
     else if (op === "fillOwnerApps") { console.log(fillOwnerApps(value)); }
     else if (op === "withdrawOwnerApps") { console.log(withdrawOwnerApps(value)); }
     else if (op === "ownerRole") { console.log(ownerRole(value)); }
+    else if (op === "licenseUnavailable") { console.log(licenseUnavailable(value)); }
+    else if (op === "licenseTime") { console.log(licenseTime(value)); }
+    else if (op === "licenseCache") { console.log(licenseCache(value)); }
+    else if (op === "licenseClear") { console.log(licenseClear(value)); }
+    else if (op === "licenseFailure") { console.log(licenseFailure(value)); }
 }
