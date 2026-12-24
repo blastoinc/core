@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { generateKeyPairSync, pbkdf2Sync, randomUUID, sign } from "node:crypto"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response, signed } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
+
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 
 const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias, external: ["cloudflare:workers"],
   format: "esm", write: false }).outputFiles[0].text
@@ -25,7 +28,7 @@ function server(t, bindings = {}, outboundService, license) {
 }
 
 test("setup chains six Worker-compatible PBKDF2 rounds", async () => {
-  const source = buildSync({ entryPoints: [import.meta.dirname + "/../src/auth.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const source = buildSync({ entryPoints: [import.meta.dirname + "/../src/auth.ts"], bundle: true, format: "esm", write: false, alias }).outputFiles[0].text
   const { account } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
   const store = new Map([["owner", null]])
   await account({ get: key => store.get(key), put: (key, value) => store.set(key, value) },
@@ -37,7 +40,7 @@ test("setup chains six Worker-compatible PBKDF2 rounds", async () => {
 })
 
 test("the owner signs in with the username, recovery email or user email", async () => {
-  const source = buildSync({ entryPoints: [import.meta.dirname + "/../src/auth.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const source = buildSync({ entryPoints: [import.meta.dirname + "/../src/auth.ts"], bundle: true, format: "esm", write: false, alias }).outputFiles[0].text
   const { authenticate, credentials: stored } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
   const owner = "owner-password", sam = "sam-password", off = "off-password"
   const state = {

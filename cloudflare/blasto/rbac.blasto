@@ -1,0 +1,41 @@
+// Owner app-role policy. The TypeScript host stores users and asks this module
+// which canonical grants to fill or withdraw. Client data never selects a role.
+// Inputs are line-oriented so this library adds no interfaces to the Worker program.
+
+export function ownerRole(app: string): string {
+    if (app === "core" || app === "command_center") { return "owner"; }
+    if (app === "vibe" || app === "pulse" || app === "bots" || app === "admin") { return "admin"; }
+    return "";
+}
+
+export function fillOwnerApps(value: string): string {
+    const lines: string[] = value.split("\n");
+    const id = lines[0] ?? "";
+    const core = lines[1] ?? "";
+    const have: string[] = (lines[2] ?? "").split(",");
+    if (core !== "owner" && id !== "owner") { return "[]"; }
+    let out: string[] = [];
+    for (const app of ["core", "vibe", "pulse", "bots", "command_center", "admin"]) {
+        if (!have.includes(app)) {
+            out.push("{\"app\":" + JSON.stringify(app) + ",\"role\":" + JSON.stringify(ownerRole(app)) + "}");
+        }
+    }
+    return "[" + out.join(",") + "]";
+}
+
+export function withdrawOwnerApps(value: string): string {
+    const lines: string[] = value.split("\n");
+    const core = lines[0] ?? "";
+    const explicit: string[] = (lines[2] ?? "").split(",");
+    let keep: string[] = [];
+    for (let i = 3; i < lines.length; i++) {
+        const row = lines[u32(i)];
+        if (row === "") { continue; }
+        const parts: string[] = row.split("\t");
+        const app = parts[0] ?? "";
+        const derived = (parts[2] ?? "") === "true";
+        if (core !== "owner" && derived && !explicit.includes(app)) { continue; }
+        keep.push(JSON.stringify(app));
+    }
+    return "[" + keep.join(",") + "]";
+}

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import { licenseEnv, licenseStorage } from "./licensed.mjs"
 import test from "node:test"
+import { readFileSync } from "node:fs"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const source = buildSync({ stdin: { contents: 'export * from "./src/email";export * from "./src/auth"', resolveDir: process.cwd() },
-  bundle: true, format: "esm", write: false }).outputFiles[0].text
+  bundle: true, format: "esm", write: false, alias }).outputFiles[0].text
 const { account, mailRoute, notifier, outbox, send, signedIn, transport } =
   await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 

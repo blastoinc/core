@@ -11,7 +11,8 @@ from . import mfa, tenants
 from .auth import cookie, credentials, end_sessions, password_hash, read_cookie, start_session
 from .human import now as timestamp
 from .rbac import (APP_ROLES, OWNER_APP_ROLES, OWNER_ID, PERMISSIONS, Refused, app_access, app_grants, delete_user,
-                   fill_owner_apps, has_permission, is_app, permissions, require_permission, roles, save_user)
+                   fill_owner_apps, has_permission, is_app, persist_apps, permissions, require_permission, roles,
+                   save_user)
 
 MFA_COOKIE = "blasto_core_mfa"
 CHALLENGE_S, SESSION_S = 300, 43200
@@ -51,7 +52,7 @@ def backfill_owner_apps(s):
             continue
         before = (stored.get(key) or {}).get("apps") or {}
         if key not in stored or any(app not in before for app in OWNER_APP_ROLES):
-            stored[key] = {**stored.get(key, {}), **user}
+            stored[key] = {**stored.get(key, {}), **user, "apps": persist_apps(user)}
 
 
 def user_theme(s, uid):

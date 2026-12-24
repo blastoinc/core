@@ -61,6 +61,8 @@ class AppAccessTests(unittest.TestCase):
         filled = rbac.fill_owner_apps(person(core_role="owner", apps={"core": {"role": "owner"}, "pulse": {"role": "none"}}))
         self.assertEqual({app: filled["apps"][app]["role"] for app in rbac.OWNER_APP_ROLES},
                          {**rbac.OWNER_APP_ROLES, "pulse": "none"})
+        self.assertTrue(filled["apps"]["admin"]["derived"])
+        self.assertNotIn("derived", filled["apps"]["pulse"])
         custom = person(apps={"kiosk": {"role": "none", "allow": ["kiosk:open"], "scopes": {"store": 1}}})
         self.assertEqual(rbac.app_access(custom, "kiosk"),
                          {"allowed": True, "role": "none", "permissions": ["kiosk:open"], "scopes": {"store": 1}})
@@ -268,6 +270,31 @@ class IdentityProviderTests(unittest.TestCase):
             "redirect_uris": [callback("command-center")],
         })
         self.assertEqual(self.authorize("command-center", cookie)[0], 302)
+
+    def test_demoting_a_secondary_owner_revokes_derived_apps(self):
+        pat = {"username": "pat", "password": secrets.token_hex()}
+        self.api("users", {"id": "pat", "core_role": "owner", **pat})
+        stored = self.fleet.peek()["users"]["pat"]["apps"]
+        self.assertEqual({app: stored[app]["role"] for app in rbac.OWNER_APP_ROLES}, rbac.OWNER_APP_ROLES)
+        self.assertTrue(all(stored[app].get("derived") for app in ("admin", "command_center", "bots", "pulse")))
+        cookie = self.login(pat)
+        self.assertIn("access_token", self.enter("admin", cookie))
+        self.api("users/pat", {"core_role": "viewer"}, "PATCH")
+        after = self.api("users/pat")
+        for app in ("admin", "command_center", "bots", "pulse"):
+            self.assertNotIn(app, after["apps"])
+            self.assertFalse(rbac.app_access(after, app)["allowed"])
+            self.assertFalse(self.api("rbac/check", {"user_id": "pat", "app": app,
+                                                    "permission": next(iter(rbac.APP_ROLES[app].values()))[0]})["allowed"])
+        self.assertEqual(self.authorize("admin", self.login(pat))[0], 403)
+        self.assertEqual(self.api("users/pat")["core_role"], "viewer")
+        self.api("users", {"id": "kim", "username": "kim", "core_role": "owner"})
+        self.api("users/kim", {"apps": {"admin": {"role": "admin"}}}, "PATCH")
+        self.assertNotIn("derived", self.api("users/kim")["apps"]["admin"])
+        self.api("users/kim", {"core_role": "viewer"}, "PATCH")
+        self.assertEqual(self.api("users/kim")["apps"]["admin"]["role"], "admin")
+        self.assertTrue(self.api("rbac/check", {"user_id": "kim", "app": "admin", "permission": "admin:admin"})["allowed"])
+        self.assertFalse(self.api("rbac/check", {"user_id": "kim", "app": "bots", "permission": "bots:read"})["allowed"])
 
     def test_global_sign_out(self):
         def enter():

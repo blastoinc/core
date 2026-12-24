@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const build = (entry, options = {}) => buildSync({ entryPoints: [import.meta.dirname + "/../src/" + entry], bundle: true,
-  format: "esm", write: false, ...options }).outputFiles[0].text
+  format: "esm", write: false, alias: { "#blasto-program": "./test/fixtures/blasto.mjs" }, ...options }).outputFiles[0].text
 const script = build("index.ts", { alias, external: ["cloudflare:workers"] })
 const rbac = await import("data:text/javascript;base64," + Buffer.from(build("rbac.ts")).toString("base64"))
 
@@ -240,6 +242,32 @@ test("Each app checks its own role, and Admin is for operators", async t => {
   const roles = await api("rbac/roles")
   assert.deepEqual(Object.keys(roles.apps), ["core", "vibe", "bots", "pulse", "command_center", "admin"])
   assert.deepEqual(roles.vibe, roles.apps.vibe)
+})
+
+test("Demoting a secondary owner revokes derived app grants", async t => {
+  const { api, login, open, authorize, request } = await start(t)
+  const pat = { username: "pat", password: randomUUID() }
+  await api("users", { id: "pat", core_role: "owner", ...pat })
+  const stored = (await api("users/pat")).apps
+  assert.deepEqual(Object.fromEntries(Object.entries(rbac.OWNER_APP_ROLES).map(([app, role]) => [app, stored[app].role])),
+    rbac.OWNER_APP_ROLES)
+  assert.ok(["admin", "command_center", "bots", "pulse"].every(app => stored[app].derived))
+  assert.ok((await open("admin", await login(pat))).access_token)
+  const demoted = await api("users/pat", { core_role: "viewer" }, "PATCH")
+  assert.equal(demoted.core_role, "viewer")
+  for (const app of ["admin", "command_center", "bots", "pulse"]) {
+    assert.equal(demoted.apps[app], undefined)
+    assert.equal((await api("rbac/check", { user_id: "pat", app, permission: rbac.APP_ROLES[app][rbac.OWNER_APP_ROLES[app]][0] })).allowed, false)
+  }
+  await authorize("admin", { cookie: await login(pat), status: 403 })
+  await api("users", { id: "kim", username: "kim", core_role: "owner" })
+  await api("users/kim", { apps: { admin: { role: "admin" } } }, "PATCH")
+  assert.equal((await api("users/kim")).apps.admin.derived, undefined)
+  const kept = await api("users/kim", { core_role: "viewer" }, "PATCH")
+  assert.equal(kept.apps.admin.role, "admin")
+  assert.equal((await api("rbac/check", { user_id: "kim", app: "admin", permission: "admin:admin" })).allowed, true)
+  assert.equal((await api("rbac/check", { user_id: "kim", app: "bots", permission: "bots:read" })).allowed, false)
+  assert.equal((await request("/api/auth/me", { headers: { Cookie: await login(pat) } })).body.user.apps.admin, undefined)
 })
 
 test("Command Center gets its own claims", async t => {

@@ -5,6 +5,7 @@ import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm",
   alias, external: ["cloudflare:workers"], write: false }).outputFiles[0].text
 
@@ -265,7 +266,7 @@ test("legacy consent is recorded and capped model execution requires bounded usa
 })
 
 test("windowed errors and UTC usage boundaries", async () => {
-  const source = buildSync({ entryPoints: ["src/trust.ts"], bundle: true, format: "esm", write: false }).outputFiles[0].text
+  const source = buildSync({ entryPoints: ["src/trust.ts"], bundle: true, format: "esm", write: false, alias }).outputFiles[0].text
   const { Trust, prepare } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
   const state = { queues: {} }
   const policy = now => new Trust(state, "alice", now)

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare, Response } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
+globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const unit = buildSync({
   stdin: { contents: 'export * from "./src/waitlist"; export { outbox } from "./src/email"', resolveDir: process.cwd() },
-  bundle: true, format: "esm", write: false,
+  bundle: true, format: "esm", write: false, alias,
 }).outputFiles[0].text
 const api = await import("data:text/javascript;base64," + Buffer.from(unit).toString("base64"))
 

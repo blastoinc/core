@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 35,
+  "revision": 36,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -21,7 +21,7 @@
   },
   "architecture": {
     "boundaries": [
-      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes, local origin policy, app-switcher catalog, destination and menu decisions, and per-node pause, resume, delete-after-revoke and claim decisions. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
+      "cloudflare/blasto/main.blasto runs after safety verification and selects public routes, local origin policy, app-switcher catalog, destination and menu decisions, per-node pause, resume, delete-after-revoke and claim decisions, and Core owner app-role fill and withdrawal. TypeScript hosts the WASI module and handles Cloudflare bindings, authentication and persistent state.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -276,7 +276,7 @@
     {
       "id": "app-access",
       "severity": "must",
-      "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. Fresh setup stores the sign-in owner with core owner, vibe admin, pulse admin, bots admin, command_center owner and admin admin. An existing Core owner missing any of those app entries is backfilled on access, without replacing an explicit grant. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
+      "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. Fresh setup stores the sign-in owner with core owner, vibe admin, pulse admin, bots admin, command_center owner and admin admin. An existing Core owner missing any of those app entries is backfilled on access, without replacing an explicit grant. Secondary Core owners receive the same defaults as derived grants. Demoting a Core owner withdraws those derived grants immediately, including admin, command_center and bots, unless that app was granted explicitly. The Cloudflare Worker decides owner-role fill and withdrawal in Blasto. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
     },
     {
       "id": "app-sign-out",
@@ -1269,7 +1269,7 @@
           "method": "PUT",
           "path": "/api/users/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions."
+          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions. Demoting a secondary Core owner withdraws derived owner app grants, including admin, command_center and bots, unless that app was granted explicitly."
         },
         {
           "method": "POST",

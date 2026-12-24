@@ -60,16 +60,42 @@ def fill_owner_apps(user):
     if not missing:
         return user
     for app in missing:
-        apps[app] = {"role": OWNER_APP_ROLES[app]}
+        apps[app] = {"role": OWNER_APP_ROLES[app], "derived": True}
     return {**user, "apps": apps}
+
+
+def _stored_grant(grant):
+    return {k: v for k, v in grant.items() if k != "derived"}
+
+
+def _synced_grants(user):
+    apps = dict(user.get("apps") or {})
+    return {**apps, "core": {**apps.get("core", {}), "role": user["core_role"]},
+            "vibe": {**apps.get("vibe", {}), "role": user["vibe_role"]}}
+
+
+def persist_apps(user, previous=None, explicit=()):
+    """Store explicit grants. Owner defaults stay derived and are withdrawn on demotion."""
+    apps = dict(user.get("apps") or {})
+    if user.get("id") == OWNER_ID or user.get("core_role") == "owner":
+        apps = fill_owner_apps({**user, "apps": apps})["apps"]
+    apps = _synced_grants({**user, "apps": apps})
+    if user.get("id") == OWNER_ID:
+        return {app: _stored_grant(grant) for app, grant in apps.items()}
+    if user.get("core_role") == "owner":
+        return apps
+    explicit, kept = set(explicit), {}
+    for app, grant in apps.items():
+        if grant.get("derived") is True and app not in explicit:
+            continue
+        kept[app] = _stored_grant(grant)
+    return _synced_grants({**user, "apps": kept})
 
 
 def app_grants(user):
     """Return a user's grants by app. core_role and vibe_role are the source of truth for those two apps."""
     filled = fill_owner_apps(user)
-    apps = filled.get("apps") or {}
-    return {**apps, "core": {**apps.get("core", {}), "role": filled["core_role"]},
-            "vibe": {**apps.get("vibe", {}), "role": filled["vibe_role"]}}
+    return _synced_grants(filled)
 
 
 def app_access(user, app):
@@ -129,7 +155,9 @@ def _name(value, limit=100):
 
 
 def _app_grant(app, value):
-    if not is_app(app) or not isinstance(value, dict) or value.keys() - {"role", "allow", "deny", "scopes"}:
+    if not is_app(app) or not isinstance(value, dict) or value.keys() - {"role", "allow", "deny", "scopes", "derived"}:
+        raise ValueError("invalid app grant")
+    if "derived" in value and value["derived"] is not True:
         raise ValueError("invalid app grant")
     grant = {"role": value.get("role", "none")}
     if not isinstance(grant["role"], str) or not (
@@ -145,7 +173,8 @@ def _app_grant(app, value):
     scopes = value.get("scopes", {})
     if not isinstance(scopes, dict) or len(json.dumps(scopes)) > 8192:
         raise ValueError("invalid app scopes")
-    return {**grant, "scopes": scopes} if scopes else grant
+    grant = {**grant, "scopes": scopes} if scopes else grant
+    return {**grant, "derived": True} if value.get("derived") is True else grant
 
 
 def save_user(users, key, data, projects, now):
@@ -176,7 +205,12 @@ def save_user(users, key, data, projects, now):
         raise ValueError("email or username is required")
     if user["core_role"] not in CORE_ROLES or user["vibe_role"] not in VIBE_ROLES or type(user["active"]) is not bool:
         raise ValueError("invalid role")
-    user["apps"] = app_grants(user)
+    if user["core_role"] == "owner" and "vibe_role" not in data and "vibe" not in data.get("apps", {}) and (
+            not old or old.get("core_role") != "owner"):
+        user["vibe_role"] = "admin"
+    user["apps"] = persist_apps(user, old, [app for app, grant in data["apps"].items()
+                                           if not (isinstance(grant, dict) and grant.get("derived") is True)]
+                                if "apps" in data else ())
     if not isinstance(user["projects"], dict) or any(
             p not in projects or r not in PROJECT_ROLES for p, r in user["projects"].items()):
         raise ValueError("invalid project role")
