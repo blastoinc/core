@@ -217,7 +217,7 @@ Use `?project=store` on state, events, submissions, job details and answers, or 
 ]
 ```
 
-The service task targets the primary repository. Checkout waits for service to succeed in this project. Use fleet submissions for automatic checkout selection. Standalone runs use the configured checkout and resolve dependencies in the local state directory. See [Running tasks in order](#running-tasks-in-order) for serial batches and dependency rules.
+The service task targets the primary repository. Bot, research, plan, chat and voice tasks do not, unless they set `repo`, so any worker can run them. A worker outside a GitHub checkout can run tasks for every repository. Checkout waits for service to succeed in this project. Use fleet submissions for automatic checkout selection. Standalone runs use the configured checkout and resolve dependencies in the local state directory. See [Running tasks in order](#running-tasks-in-order) for serial batches and dependency rules.
 
 #### Picking a model
 
@@ -354,7 +354,7 @@ Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cur
 
 ### GitHub and the dashboard
 
-Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches. Workers use their existing checkout and prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches, then machines without a GitHub checkout, which clone it. Workers prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
 
 ### Automatic pull requests for fleet workers
 
@@ -489,8 +489,10 @@ For autonomous growth, include a plan directly in the watched task list.
 ```
 
 A worker can also start in an empty or non-git directory. Chat, review, research, plan and bot
-tasks then run in a temporary copy of its files. Tasks that need a repository are blocked with
-an error that says how to fix it.
+tasks then run in a temporary copy of its files. Fleet tasks that select a GitHub repository run
+from a clone that the worker keeps in its state directory. It fetches with the GitHub account
+connected to the project before each run and removes clones unused for a day. Other tasks that
+need a repository are blocked with an error that says how to fix it.
 
 Each provider starts in its own detached worktree. A `code` job saves `change.patch` if
 anything changed. A `research` job asks for findings, evidence, risks and recommendations
@@ -721,7 +723,8 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   `POST /api/workers/:id/recover` releases leases manually. A healthy worker
   matching the task requirements picks up released work on its next claim.
   A degraded worker can still claim jobs. It leaves each job to a capable healthy
-  worker with a free slot for up to 30 seconds, then takes it.
+  worker with a free slot for up to 30 seconds, then takes it. A worker without a
+  repository does the same for workers already in a checkout of the job's repository.
 * `POST /api/state/checkpoints` accepts `scope_id` plus one or more of
   `task_state`, `context_summary`, `workspace`, `session` and `diff`. A worker
   must own the active `project:task` scope and supply its `lease_id` on writes.
@@ -924,7 +927,7 @@ Fleet workers report their OS, architecture, tools, features, disk, memory and l
   matches `browser`, `docker` and `gpu` only.
 - `required_toolchains` is a list of names, or names with minimum versions.
 - `preferred_worker_id` and `workspace_affinity` (the worker that last ran that workspace) choose among
-  capable workers with a free slot. Otherwise the least busy one is chosen. Healthy workers come before degraded ones.
+  capable workers with a free slot. Otherwise the least busy one is chosen. Healthy workers come before degraded ones, then workers in a checkout of the job's repository.
 - A task with any of these waits up to 30 seconds for the best worker, then goes to the next capable one that asks.
 
 `GET /api/capabilities` returns the `api_version` and supported features. Worker and browser session

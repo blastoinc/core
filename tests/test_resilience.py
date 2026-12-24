@@ -157,6 +157,84 @@ class ResilienceTests(unittest.TestCase):
         self.submit("next", preferred_worker_id="a")
         self.assertEqual(weak(), "next")
 
+    def submit_bot(self, name, **fields):
+        """Submit a job as a bot, which needs a lease for that job."""
+        bot = dict(bot_id="b", task_id=name, store_id="s", org_id="o")
+        lease = self.api("trust/leases", dict(bot, scopes=["jobs:submit"]))["lease_token"]
+        self.api("tasks/submit", dict(bot, lease_token=lease, id=name, prompt="work", **fields))
+
+    def stamped(self, body, project="default"):
+        self.api("tasks/submit?project=" + project, body)
+        return {job["id"]: job["repo"] for job in self.api("state?project=" + project)["jobs"]}
+
+    def test_only_jobs_that_need_the_code_get_the_primary_repo(self):
+        self.api("projects/default", dict(name="Default", repos=["org/api", "org/web"], primary_repo="org/api"), method="PUT")
+        code = {"code": {}, "asks": dict(prompt="Why does the parser crash? Fix it"), "ui": dict(work_type="ui_ux"),
+                "review": dict(work_type="review_analysis")}
+        other = {"research": dict(kind="research"), "plan": dict(kind="plan"), "chat": dict(work_type="chat"),
+                 "voice": dict(work_type="voice")}
+        tasks = [dict(dict(id=name, prompt="work"), **fields) for name, fields in (code | other).items()]
+        self.assertEqual(self.stamped({"tasks": tasks}), dict.fromkeys(code, "org/api") | dict.fromkeys(other))
+        # A repo beside the tasks is their default. A repo on a task is a choice.
+        tasks = [dict(id="b-code", prompt="work"), dict(id="b-chat", prompt="work", work_type="chat"),
+                 dict(id="b-own", prompt="work", work_type="chat", repo="org/web")]
+        repos = self.stamped({"tasks": tasks, "repo": "org/web"})
+        self.assertEqual([repos[task["id"]] for task in tasks], ["org/web", None, "org/web"])
+        # The single form has no batch, so its repo is a choice too.
+        self.assertEqual(self.stamped(dict(id="s-code", prompt="work"))["s-code"], "org/api")
+        self.assertEqual(self.stamped(dict(id="s-own", prompt="work", work_type="chat", repo="org/web"))["s-own"], "org/web")
+        with self.assertRaises(ValueError):
+            self.submit("outside", work_type="chat", repo="other/repo")
+        self.submit_bot("bot")
+        self.submit_bot("bot-own", repo="org/web")
+        repos = {job["id"]: job["repo"] for job in self.api("state")["jobs"]}
+        self.assertEqual((repos["bot"], repos["bot-own"]), (None, "org/web"))
+
+    def test_a_bot_job_runs_on_any_worker_in_a_project_with_a_repo(self):
+        self.api("projects/default", dict(name="Default", repos=["org/api"], primary_repo="org/api"), method="PUT")
+        self.submit_bot("one")
+        self.submit_bot("two")
+        self.assertEqual(self.worker("free", repo=None)(), "one")
+        self.assertEqual(self.worker("bound", repo="org/web")(), "two")
+
+    def test_a_worker_without_a_repo_claims_repo_jobs(self):
+        free, other = self.worker("free", repo=None), self.worker("other", repo="org/web")
+        self.submit("t", repo="org/api")
+        self.assertIsNone(other())
+        self.assertEqual(free(), "t")
+
+    def test_a_worker_in_the_repo_comes_before_one_without(self):
+        free, exact = self.worker("a", repo=None), self.worker("b", repo="org/api")
+        self.submit("one", "two", repo="org/api")
+        self.submit("any")
+        self.assertEqual(free(), "any")  # nothing to wait for
+        self.assertEqual(exact(), "one")
+        free = self.worker("c", repo=None)
+        self.assertEqual(free(), "two")  # the exact match is full
+
+    def test_a_worker_without_a_repo_takes_over_after_the_deferral_window(self):
+        free, _ = self.worker("a", repo=None), self.worker("b", repo="org/api")
+        self.submit("t", repo="org/api")
+        now = time.time()
+        for wait, expected in ((0, None), (29, None), (31, "t")):
+            with patch("blasto_node.fleet.time.time", return_value=now + wait):
+                self.assertEqual(free(), expected)
+
+    def test_health_comes_before_the_repo(self):
+        weak, free = self.worker("a", DEGRADED, repo="org/api"), self.worker("b", repo=None)
+        self.submit("one", "two", repo="org/api")
+        self.assertIsNone(weak())
+        self.assertEqual(free(), "one")
+        worst = self.worker("c", DEGRADED, repo=None)
+        self.assertIsNone(worst())  # among degraded workers the exact match is first
+        self.assertEqual(weak(), "two")
+
+    def test_the_repo_comes_before_a_preferred_worker(self):
+        free, exact = self.worker("a", repo=None), self.worker("b", repo="org/api")
+        self.submit("t", repo="org/api", preferred_worker_id="a")
+        self.assertIsNone(free())
+        self.assertEqual(exact(), "t")
+
     def test_other_workers_get_nothing(self):
         self.submit("t")
         for number, health in enumerate((dict(ram_pressure_pct=95), "unhealthy", "offline", "recovering",

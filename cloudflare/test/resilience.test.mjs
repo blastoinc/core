@@ -138,7 +138,7 @@ function fleetApi() {
       body: JSON.stringify(body), headers: { Authorization: "Bearer " + token, ...(user && { "X-Blasto-User-Id": user }) } }))
     assert.equal(res.status, status, path)
     const result = await res.json()
-    if (["config", "control"].includes(path) || /^(nodes|tasks|updates)\//.test(path)) return result
+    if (["config", "control"].includes(path) || /^(nodes|projects|tasks|trust|updates)\//.test(path)) return result
     assert.equal(result.ok, status === 200)
     assert.equal(result.api_version, metadata.api_version)
     assert.deepEqual(result.capabilities, metadata.capabilities)
@@ -207,13 +207,19 @@ function dispatcher() {
     return async () => (await post("nodes/" + node_id + "/claim", {})).task?.id
   }
   const submit = (id, fields) => api("tasks/submit", { id, prompt: "work", ...fields })
+  /** Submit a job as a bot, which needs a lease for that job. */
+  const submitBot = async (id, fields) => {
+    const bot = { bot_id: "b", task_id: id, store_id: "s", org_id: "o" }
+    const { lease_token } = await api("trust/leases", { ...bot, scopes: ["jobs:submit"] })
+    await submit(id, { ...bot, lease_token, ...fields })
+  }
   /** Start updating the workers that reported version 1. */
   const update = async () => {
     await api("updates/policy", { manifest: { stable: { node: "2" } } }, 200, "PUT")
     await api("updates/rollout", { worker_ids: ["updating"] })
     assert.deepEqual((await api("updates/status")).active_rollouts, ["updating"])
   }
-  return { api, state, worker, submit, update }
+  return { api, state, worker, submit, submitBot, update }
 }
 
 test("a lone degraded worker claims within its concurrency limit", async () => {
@@ -269,6 +275,92 @@ test("a degraded preferred worker does not hold up a healthy one", async () => {
   assert.equal(await strong(), "t")
   await submit("next", { preferred_worker_id: "a" })
   assert.equal(await weak(), "next")
+})
+
+const useRepos = (api) => api("projects/default",
+  { name: "Default", repos: ["org/api", "org/web"], primary_repo: "org/api" }, 200, "PUT")
+
+test("only jobs that need the code get the primary repo", async () => {
+  const { api, state, submit, submitBot } = dispatcher()
+  await useRepos(api)
+  const repo = id => state().queues.default[id].repo
+  const code = { code: {}, asks: { prompt: "Why does the parser crash? Fix it" }, ui: { work_type: "ui_ux" },
+    review: { work_type: "review_analysis" } }
+  const other = { research: { kind: "research" }, plan: { kind: "plan" }, chat: { work_type: "chat" }, voice: { work_type: "voice" } }
+  await api("tasks/submit", { tasks: Object.entries({ ...code, ...other }).map(([id, fields]) => ({ id, prompt: "work", ...fields })) })
+  for (const id in code) assert.equal(repo(id), "org/api", id)
+  for (const id in other) assert.equal(repo(id), null, id)
+  // A repo beside the tasks is their default. A repo on a task is a choice.
+  await api("tasks/submit", { repo: "org/web", tasks: [{ id: "b-code", prompt: "work" },
+    { id: "b-chat", prompt: "work", work_type: "chat" }, { id: "b-own", prompt: "work", work_type: "chat", repo: "org/web" }] })
+  assert.deepEqual(["b-code", "b-chat", "b-own"].map(repo), ["org/web", null, "org/web"])
+  // The single form has no batch, so its repo is a choice too.
+  await submit("s-code")
+  await submit("s-own", { work_type: "chat", repo: "org/web" })
+  await submitBot("bot")
+  await submitBot("bot-own", { repo: "org/web" })
+  assert.deepEqual(["s-code", "s-own", "bot", "bot-own"].map(repo), ["org/api", "org/web", null, "org/web"])
+  await api("tasks/submit", { id: "outside", prompt: "work", work_type: "chat", repo: "other/repo" }, 400)
+})
+
+test("a bot job runs on any worker in a project with a repo", async () => {
+  const { api, worker, submitBot } = dispatcher()
+  await useRepos(api)
+  await submitBot("one")
+  await submitBot("two")
+  assert.equal(await (await worker("free", {}, { repo: null }))(), "one")
+  assert.equal(await (await worker("bound", {}, { repo: "org/web" }))(), "two")
+})
+
+test("a worker without a repo claims repo jobs", async () => {
+  const { worker, submit } = dispatcher()
+  const free = await worker("free", {}, { repo: null }), other = await worker("other", {}, { repo: "org/web" })
+  await submit("t", { repo: "org/api" })
+  assert.equal(await other(), undefined)
+  assert.equal(await free(), "t")
+})
+
+test("a worker in the repo comes before one without", async () => {
+  const { worker, submit } = dispatcher()
+  const free = await worker("a", {}, { repo: null }), exact = await worker("b", {}, { repo: "org/api" })
+  await submit("one", { repo: "org/api" })
+  await submit("two", { repo: "org/api" })
+  await submit("any")
+  assert.equal(await free(), "any") // nothing to wait for
+  assert.equal(await exact(), "one")
+  assert.equal(await (await worker("c", {}, { repo: null }))(), "two") // the exact match is full
+})
+
+test("a worker without a repo takes over after the deferral window", async t => {
+  const { worker, submit } = dispatcher(), free = await worker("a", {}, { repo: null })
+  await worker("b", {}, { repo: "org/api" })
+  await submit("t", { repo: "org/api" })
+  const start = Date.now()
+  let wait = 0
+  t.mock.method(Date, "now", () => start + wait * 1000)
+  for (const [seconds, expected] of [[0], [29], [31, "t"]]) {
+    wait = seconds
+    assert.equal(await free(), expected, "after " + seconds + " seconds")
+  }
+})
+
+test("health comes before the repo", async () => {
+  const { worker, submit } = dispatcher()
+  const weak = await worker("a", degraded, { repo: "org/api" }), free = await worker("b", {}, { repo: null })
+  await submit("one", { repo: "org/api" })
+  await submit("two", { repo: "org/api" })
+  assert.equal(await weak(), undefined)
+  assert.equal(await free(), "one")
+  assert.equal(await (await worker("c", degraded, { repo: null }))(), undefined) // the exact match is first
+  assert.equal(await weak(), "two")
+})
+
+test("the repo comes before a preferred worker", async () => {
+  const { worker, submit } = dispatcher()
+  const free = await worker("a", {}, { repo: null }), exact = await worker("b", {}, { repo: "org/api" })
+  await submit("t", { repo: "org/api", preferred_worker_id: "a" })
+  assert.equal(await free(), undefined)
+  assert.equal(await exact(), "t")
 })
 
 test("unhealthy, offline, recovering, draining and paused workers get nothing", async () => {

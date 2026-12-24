@@ -1,8 +1,13 @@
 """Fleet workers whose workspace is empty or not a git repository."""
 
+import copy
 import json
 import os
+import subprocess
 import threading
+import time
+from pathlib import Path
+from concurrent.futures import Future
 from unittest.mock import patch
 
 from test_runner import EDIT, RepoTestCase, agent
@@ -13,6 +18,7 @@ from blasto_node.fleet import Worker, request_json
 from blasto_node.i18n import t
 from blasto_node.models import ProviderConfig
 from blasto_node.providers.codex import CodexProvider
+from blasto_node.runner import StateStore
 from blasto_node.ui import server
 
 LIST = "import os; print('cwd', os.getcwd(), sorted(os.listdir()))"
@@ -29,6 +35,7 @@ class WorkerWithoutGitTests(RepoTestCase):
         self.api("config", {"providers": {"grok": {}}}, method="PUT")
         self.workspace = self.tmp / "workspace"
         self.workspace.mkdir()
+        self.enterContext(patch("blasto_node.pulls.ORIGIN", self.tmp.as_uri()))  # stands in for GitHub
 
     def api(self, path, data=None, method=None):
         return request_json(self.base + path, "admin", data, method)
@@ -54,11 +61,28 @@ class WorkerWithoutGitTests(RepoTestCase):
         worker.tick()
         return self.api("jobs/job"), directory
 
-    def execute(self, worker, **job):
-        """Run a leased job that Core would not offer to this worker."""
+    def execute(self, worker, env=(), **job):
+        """Run a leased job without Core. Each one gets its own state, as in the worker loop."""
         worker.licensed_until = float("inf")
-        with patch("blasto_node.control_plane.fetch_node_secrets", return_value={"env": {}}):
-            return worker.execute({"id": "job", "prompt": "Fix the parser", **job}, worker.runner, threading.Event())
+        runner = copy.copy(worker.runner)
+        runner.state = StateStore(self.tmp / "leases" / str(time.monotonic_ns()))
+        with patch("blasto_node.control_plane.fetch_node_secrets", return_value={"env": dict(env)}):
+            return worker.execute({"id": "job", "prompt": "Fix the parser", **job}, runner, threading.Event())
+
+    def remote(self, name="team/demo"):
+        """Publish the test repository under this name and return its path."""
+        path = self.tmp / (name + ".git")
+        self.git("clone", "-q", "--bare", str(self.repo), str(path))
+        return path
+
+    def commit(self, remote, text):
+        (self.repo / "tracked.txt").write_text(text)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", text)
+        self.git("push", "-q", str(remote), "HEAD")
+
+    @staticmethod
+    def clones(worker):
+        return sorted((worker.runner.state.root / "repos").glob("*/*/*"))
 
     def test_chat_runs_in_empty_workspace(self):
         worker = self.worker(state_dir=str(self.tmp / "state"))
@@ -100,10 +124,123 @@ class WorkerWithoutGitTests(RepoTestCase):
         self.assertEqual(t("worker_git_required", path=self.workspace), job["error"])
         self.assertIn("not a git checkout", job["error"])
 
-    def test_repo_and_auto_pr_need_git(self):
+    def test_repo_job_runs_in_a_clone(self):
+        self.remote()
+        worker = self.worker(EDIT)
+        job, directory = self.run_job(worker, prompt="Fix tests", repo="team/demo")
+        self.assertEqual("review", job["status"], job)
+        self.assertIn("tracked.txt", job["patch"])
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), json.loads((directory / "job.json").read_text())["base_sha"])
+        [clone] = self.clones(worker)
+        self.assertEqual(("team", "demo"), clone.parts[-2:])
+        self.assertTrue(clone.is_relative_to(self.workspace / ".blasto-node"))
+        self.assertEqual([".blasto-node"], os.listdir(self.workspace))
+        # Later chat jobs copy the workspace, but never the clones in it.
+        self.api("jobs/job/delete", {})
+        worker = self.worker()
+        _, directory = self.run_job(worker, prompt="Hello", work_type="chat")
+        self.assertIn(" []", (directory / "1-grok.log").read_text())
+
+    def test_clone_is_reused_and_follows_the_default_branch(self):
+        remote = self.remote()
+        worker = self.worker("print(open('tracked.txt').read())")
+        read = lambda: self.execute(worker, repo="team/demo", kind="research")["report"].strip()
+        self.assertEqual("original", read())
+        [clone] = self.clones(worker)
+        inode = clone.stat().st_ino
+        self.commit(remote, "newer")
+        self.assertEqual("newer", read())
+        self.git("branch", "-m", "renamed")
+        self.commit(remote, "renamed")
+        self.git("symbolic-ref", "HEAD", "refs/heads/renamed", cwd=remote)
+        self.assertEqual("renamed", read())
+        self.assertEqual([(clone, inode)], [(path, path.stat().st_ino) for path in self.clones(worker)])
+        self.assertEqual(1, len(self.git("worktree", "list", cwd=clone).splitlines()))
+
+    def test_clones_are_separate_for_tenants_and_bots(self):
+        self.remote()
+        worker = self.worker()
+        for job in ({}, {"owner_user_id": "alice"}, {"owner_user_id": "bob"}, {"bot_id": "helper"}):
+            self.assertEqual("review", self.execute(worker, repo="team/demo", kind="research", **job)["status"])
+        self.assertEqual(4, len(self.clones(worker)))
+
+    def test_clone_token_stays_out_of_arguments_files_and_errors(self):
+        self.remote()
+        lease, host = "lease-token-value", "host-token-value"
+        used = []
+
+        def run(args, **kwargs):
+            if args[1] in ("fetch", "ls-remote"):
+                used.append(kwargs["env"]["CORE_GIT_TOKEN"])
+            self.assertNotIn("token-value", str(args))
+            return real(args, **kwargs)
+
+        real = subprocess.run
+        worker = self.worker()
+        with patch.dict(os.environ, GH_TOKEN=host), patch("blasto_node.pulls.subprocess.run", side_effect=run):
+            for env, job, expected in (({"GITHUB_TOKEN": lease}, {}, lease), ({}, {}, host),
+                                       ({}, {"owner_user_id": "alice"}, ""), ({}, {"bot_id": "helper"}, "")):
+                with self.subTest(env=env, job=job):
+                    used.clear()
+                    self.assertEqual("review", self.execute(worker, env, repo="team/demo", kind="research", **job)["status"])
+                    self.assertEqual({expected}, set(used))
+            missing = self.execute(worker, {"GITHUB_TOKEN": lease}, repo="team/private")
+        self.assertEqual({"status": "blocked", "error": t("worker_clone_failed", repo="team/private",
+                                                          error="git fetch failed (exit 128)")}, missing)
+        for path in Path(worker.runner.state.root).rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"token-value", path.read_bytes(), path)
+
+    def test_an_existing_clone_needs_access(self):
+        remote = self.remote()
+        worker = self.worker()
+        self.assertEqual("review", self.execute(worker, repo="team/demo", kind="research")["status"])
+        remote.rename(remote.with_name("gone.git"))
+        self.assertEqual("blocked", self.execute(worker, repo="team/demo", kind="research")["status"])
+
+    def test_unused_clones_are_removed(self):
+        self.remote()
+        self.remote("team/old")
+        worker = self.worker()
+        for repo in ("team/demo", "team/old"):
+            self.execute(worker, repo=repo, kind="research")
+        kept, old = self.clones(worker)
+        os.utime(old, (time.time() - 90000,) * 2)
+        worker.active["busy"] = (Future(), self.tmp / "job", threading.Event())
+        worker.sessions["busy"] = ({"id": "busy", "prompt": "x"}, worker.runner)
+        with patch.object(worker, "checkpoint"):
+            worker.tick()
+        self.assertEqual([kept, old], self.clones(worker))  # a running job may use it
+        worker.active.clear()
+        worker.tick()
+        self.assertEqual([kept], self.clones(worker))
+
+    def test_checkout_decides_which_repo_jobs_run_there(self):
+        self.remote()
+        worker = self.worker(workspace=self.repo, state_dir=str(self.tmp / "state"))
+        for origin, repo, status, cloned in (
+            (None, "team/demo", "review", 1),  # the container default, a repository without a remote
+            ("git@github.com:team/demo.git", "team/demo", "review", 1),
+            ("git@github.com:team/other.git", "team/demo", "blocked", 1),
+        ):
+            with self.subTest(origin=origin):
+                if origin:
+                    self.git("config", "remote.origin.url", origin)
+                result = self.execute(worker, repo=repo, kind="research")
+                self.assertEqual(status, result["status"], result)
+                self.assertEqual(cloned, len(self.clones(worker)))
+        self.assertIn("does not match", result["error"])
+
+    def test_chat_without_a_repo_never_opens_a_pull_request(self):
+        worker = self.worker(EDIT, workspace=self.repo, coordinator={"auto_pr": True})
+        with patch("blasto_node.fleet.open_pr", return_value={"pr_url": "opened"}) as publish:
+            self.execute(worker, {"GITHUB_TOKEN": "x" * 9}, work_type="chat")
+            publish.assert_not_called()
+            result = self.execute(worker, {"GITHUB_TOKEN": "x" * 9})
+        self.assertEqual("opened", result["pr_url"])
+
+    def test_auto_pr_needs_git(self):
         error = t("worker_git_required", path=self.workspace)
-        self.assertEqual({"status": "blocked", "error": error},
-                         self.execute(self.worker(), repo="team/demo", kind="research"))
         worker = self.worker(coordinator={"auto_pr": True})
         self.assertEqual(error, self.execute(worker, prompt="What is a monad?")["error"])
         self.assertEqual("review", self.execute(worker, prompt="Hi", work_type="chat")["status"])
@@ -129,8 +266,6 @@ class WorkerWithoutGitTests(RepoTestCase):
         result = self.execute(self.worker(workspace=self.repo, ref="missing"), work_type="chat")
         self.assertEqual("blocked", result["status"])
         self.assertIn("git rev-parse failed", result["error"])
-        result = self.execute(self.worker(workspace=self.repo), repo="team/demo")  # no origin
-        self.assertIn("git remote failed", result["error"])
 
     def test_codex_skips_its_repository_check_only_without_git(self):
         provider = CodexProvider(ProviderConfig("codex", "codex"))

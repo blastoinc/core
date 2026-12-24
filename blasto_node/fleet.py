@@ -21,9 +21,9 @@ import tempfile
 import threading
 import time
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -54,7 +54,7 @@ from .models import (
 )
 from .toolchains import advertisement, discover_toolchains, matches, registry
 from .providers import OpenAICompatibleProvider
-from .pulls import PublishError, check_pr_url, github_repo, open_pr
+from .pulls import PublishError, check_pr_url, github_repo, open_pr, sync_clone
 from .rbac import Refused, has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
@@ -1664,8 +1664,8 @@ class Fleet:
                 files = context_limit.job_attachments(raw, data)
                 for key in files:
                     fields.pop(key, None)
-                if fields.get("repo") is None:
-                    fields["repo"] = data.get("repo") or project["primary_repo"]
+                if fields.get("repo") is None:  # a repo beside "tasks" is a default for the batch, not a choice
+                    fields["repo"] = None if "tasks" in data else data.get("repo") or None
                 if data.get("difficulty") is not None:
                     fields.setdefault("difficulty", data["difficulty"])
                 fields.pop("smart_routing", None)
@@ -1677,12 +1677,14 @@ class Fleet:
                     provider = infer_provider(config, model)
                 fields["provider"], fields["model"] = provider, canonical_pick(configured, provider, model)
                 task = Task(**fields)
+                if task.repo is None and wants_repo(data, task):
+                    task = replace(task, repo=data.get("repo") or project["primary_repo"])
                 if task.provider and task.provider not in configured:
                     raise ValueError()
                 if task.model and config and config.providers[task.provider].type in ("workers_ai", "openrouter", "model_server"):
                     if not config.permits(task.provider, task):
                         raise ValueError()
-                if project["repos"] and task.repo not in project["repos"]:
+                if task.repo and project["repos"] and task.repo not in project["repos"]:
                     raise ValueError()
                 route = resolved_route(config, asdict(task)) or {}
                 spec = config.providers.get(route.get("provider") or task.provider) if config else None
@@ -1886,7 +1888,8 @@ class Fleet:
                         slots = worker_node.get("workspace_slots", worker_node.get("max_concurrency", 1))
                         if max(loads[worker_node["node_id"]], worker_node.get("active_workspaces", 0)) >= slots:
                             return False
-                    if j["repo"] and j["repo"] != worker_node.get("repo"):
+                    # A worker without a repo is not bound to one checkout and clones what a job selects.
+                    if j["repo"] and worker_node.get("repo") and j["repo"] != worker_node["repo"]:
                         return False
                     uid = j.get("owner_user_id", "owner")
                     if worker_node.get("node_id") == "local" and "local" in tokens and uid != "owner":
@@ -1926,17 +1929,23 @@ class Fleet:
                         continue
                     workspace = j.get("workspace_affinity")
                     routed = any(j.get(k) for k in REQUIREMENTS)
-                    if routed or node["health"] == "degraded":
+
+                    def tier(n):
+                        """Healthy workers first, then those already in a checkout of the job's repo."""
+                        return n["health"] != "healthy", bool(j["repo"]) and n.get("repo") != j["repo"]
+
+                    if routed or any(tier(node)):
                         # Leave the job to a better worker, but not for long in case it is not claiming.
                         ready = [n for n in nodes.values() if n is node or (
                             claimable(n) and not worker_updates.blocked(s, n["node_id"])
                             and node_status(n, now, self.ttl) == "online"
                             and issuers.get(n["node_id"], "owner") in ("owner", j.get("owner_user_id", "owner"))
                             and can_run(n, j))]
-                        # Any healthy worker with a free slot comes before every degraded one.
-                        best = select_worker([n for n in ready if n["health"] == "healthy"], j, loads, homes.get(workspace))
-                        if not best:
-                            best = select_worker(ready, j, loads, homes.get(workspace)) if routed else node
+                        picks = (select_worker([n for n in ready if tier(n) == level], j, loads, homes.get(workspace))
+                                 for level in sorted(set(map(tier, ready))))
+                        best = next(filter(None, picks), node)
+                        if not routed and tier(best) == tier(node):
+                            best = node  # only a routed job is particular about workers of the same tier
                         if best is not node and now - j.setdefault("deferred_at", now) < _DEFER_S:
                             continue
                     policy = trust.Trust(s, j.get("owner_user_id", "owner"), now, "worker",
@@ -2149,6 +2158,14 @@ def task_from(j):
     return Task(**fields)
 
 
+def wants_repo(job, task):
+    """Tell whether a job submitted without a repo gets the default one. Only stated facts count.
+
+    A detected work type is a guess for routing: "Why does this crash? Fix it" looks like chat, but needs the code.
+    """
+    return not job.get("bot_id") and task.kind == "code" and task.work_type not in ("chat", "voice")
+
+
 def needs_git(job, task, auto_pr):
     """Only code that must become a patch or pull request needs a git checkout."""
     if job.get("repo"):
@@ -2200,6 +2217,7 @@ class NodeClient:
         self.version = 0
         self.active = {}
         self.sessions = {}
+        self.clone_locks = defaultdict(threading.Lock)
         self.failures = 0
         self.pool = None
 
@@ -2400,6 +2418,19 @@ class Worker(NodeClient):
         except GitError as exc:
             return {"status": "blocked", "error": scrub(str(exc))}
 
+    def clone(self, job, token, isolated):
+        """Return an up to date clone of the job's repo, kept in the worker's state directory for later jobs."""
+        repo = job["repo"]
+        # Jobs share a clone's git directory, so keep tenants and isolated bot jobs apart.
+        scope = digest(json.dumps([job.get("owner_user_id", "owner"), isolated]))[:16]
+        path = self.runner.state.root / "repos" / scope / repo
+        with self.clone_locks[path]:
+            try:
+                sync_clone(path, repo, token)
+            except GitError as exc:
+                raise GitError(t("worker_clone_failed", repo=repo, error=exc)) from None
+        return path
+
     def _execute(self, job, runner, cancel):
         from .control_plane import fetch_node_secrets
         from .ui import artifacts
@@ -2407,15 +2438,23 @@ class Worker(NodeClient):
         task = task_from(job)
         has_git = runner.has_git()
         no_git = {"status": "blocked", "error": t("worker_git_required", path=runner.repo)}
+        clone = False
         if job.get("repo"):
-            if not has_git:
-                return no_git
-            origin = _git(runner.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git")
-            if not origin.replace(":", "/").endswith("/" + job["repo"]):
+            origin = ""
+            with contextlib.suppress(GitError):
+                origin = _git(runner.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git")
+            clone = not has_git or not origin.replace(":", "/").endswith("/" + job["repo"])
+            if clone and origin and github_repo(runner.repo):  # bound to another repository
                 return {"status": "blocked", "error": "Checkout does not match selected repository"}
         lease = fetch_node_secrets(self.api, job, with_providers=True)
         env = lease["env"]
         github_token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
+        isolated = bool(job.get("bot_id") or job.get("intake_id")) or job.get("owner_user_id", "owner") != "owner"
+        if clone:
+            # Only the owner's own jobs may use the credentials of this machine.
+            host_token = None if isolated else os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+            runner.repo = self.clone(job, github_token or host_token, isolated)
+            has_git = True
         if re.fullmatch(r"https://\S+", task.prompt.strip()):
             from .sources import read_text
 
@@ -2435,7 +2474,7 @@ class Worker(NodeClient):
         credentials.lease_id = job.get("lease_id")
         credentials.ai_providers = tuple(lease.get("ai_providers", ()))
         credentials.ai_api = self.api
-        credentials.isolated = bool(job.get("bot_id") or job.get("intake_id")) or job.get("owner_user_id", "owner") != "owner"
+        credentials.isolated = isolated
         if scope := job.get("checkpoint_scope"):
             previous = self.api("state/checkpoints/" + scope + "/latest")
             task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
@@ -2460,7 +2499,9 @@ class Worker(NodeClient):
 
         if (not job.get("bot_id") and (job.get("pr_only") or runner.config.coordinator.auto_pr)
                 and task.kind == "code" and record.status == "review"
-                and result.get("patch", "").strip() and not cancel.is_set()):
+                and result.get("patch", "").strip() and not cancel.is_set()
+                # Chat without a repo runs in whatever checkout the worker has, so never publish there.
+                and (job.get("repo") or wants_repo(job, task))):
             try:
                 token = github_token or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
                 if not token:
@@ -2491,6 +2532,11 @@ class Worker(NodeClient):
                     continue
                 age = max(0, time.time() - path.stat().st_mtime)
                 if check_worker_storage_policy("scratch_tmp", age_seconds=age)["evict"]:
+                    shutil.rmtree(path, ignore_errors=True)
+        if not self.active:
+            for path in (root / "repos").glob("*/*/*"):
+                age = max(0, time.time() - path.stat().st_mtime)
+                if check_worker_storage_policy("git_checkout", age_seconds=age)["evict"]:
                     shutil.rmtree(path, ignore_errors=True)
         payload = {
             **self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),

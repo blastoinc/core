@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from .models import check_repo
 from .providers.base import execution_env
-from .runner import _git
+from .runner import GitError, _git
 
 API = "https://api.github.com"
 ORIGIN = "https://github.com"
@@ -31,7 +31,8 @@ def github_repo(checkout):
     return match[1] if match else None
 
 
-def publish(checkout, repo, sha, patch, task_id, title, token, root):
+def git_env(root):
+    """Return an environment for git that reads the token from CORE_GIT_TOKEN, never from a URL or file."""
     askpass = root / "askpass"
     askpass.write_text("""#!/bin/sh
 case "$1" in
@@ -46,6 +47,42 @@ esac
            if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
                GIT_ASKPASS=str(askpass), LC_ALL="C")
+    return env
+
+
+def sync_clone(path, repo, token):
+    """Create or refresh a clone of a GitHub repository. Its HEAD follows the default branch.
+
+    This always contacts GitHub, so a job cannot use an earlier clone that its own token cannot read.
+    """
+    check_repo(repo)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = git_env(Path(tmp)) | {"CORE_GIT_TOKEN": token or ""}
+
+        def git(*args):
+            try:
+                result = subprocess.run(["git", *args], cwd=path, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise GitError(f"git {args[0]} failed: {type(exc).__name__}") from None
+            if result.returncode:
+                raise GitError(f"git {args[0]} failed (exit {result.returncode})")
+            return result.stdout.decode()
+
+        git("init", "--quiet")
+        git("config", "remote.origin.url", f"{ORIGIN}/{repo}.git")
+        # Local branches too, so that a ref such as main is as fresh as origin/main.
+        git("fetch", "--quiet", "--prune", "--update-head-ok", "origin",
+            "+refs/heads/*:refs/remotes/origin/*", "+refs/heads/*:refs/heads/*")
+        head = re.match(r"ref: (refs/heads/\S+)\tHEAD", git("ls-remote", "--symref", "origin", "HEAD"))
+        if head:
+            git("symbolic-ref", "HEAD", head[1])
+    os.utime(path)  # the worker removes clones that go unused
+
+
+def publish(checkout, repo, sha, patch, task_id, title, token, root):
+    env = git_env(root)
     tree = root / "tree"
 
     def git(*args, data=None):

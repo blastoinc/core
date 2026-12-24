@@ -191,6 +191,11 @@ export function detectWork(j: Data): string | null {
   return backend < 0 || (ui >= 0 && ui < backend) ? "ui_ux" : "backend_code"
 }
 
+/** Tell whether a job submitted without a repo gets the default one. Only stated facts count.
+ * A detected work type is a guess for routing: "Why does this crash? Fix it" looks like chat, but needs the code. */
+export const wantsRepo = (j: Data) =>
+  !j.bot_id && (j.kind ?? "code") === "code" && !["chat", "voice"].includes(j.work_type)
+
 /** Tell whether a job's model is selected automatically. The job's own setting wins where the worker honors it. */
 export function automatic(c: Data, j: Data, worker?: Data): boolean {
   const own = worker && !worker.task_routing ? null : j.auto_model_selection

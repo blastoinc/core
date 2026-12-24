@@ -25,7 +25,7 @@ import { Connections, definition, oauthClient, options, publicCatalog, secretVal
 import { AIKeys, keyId, keyProvider } from "./ai_keys"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
-import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, workerReport,
+import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, wantsRepo, workerReport,
   automatic, inferProvider, modelCatalog, offered, smartRouting, canonicalModel, migrateConfig,
   canonicalPick, speedMode, SPEED_MODES, MODEL_ALIASES } from "./routing"
 import { taskTitle } from "./titles"
@@ -1633,7 +1633,9 @@ export class Fleet {
             strings(tags) &&
             (role === null || typeof role === "string"),
         )
-        const repo = raw.repo ?? (d.repo || projects[pid].primary_repo)
+        // A repo beside "tasks" is a default for the batch, not a choice for each task.
+        const repo = raw.repo ?? ((!d.tasks && d.repo) ||
+          (wantsRepo({ bot_id: d.bot_id, kind, work_type }) ? d.repo || projects[pid].primary_repo : null))
         const pick = resolvePick(raw, d, projects[pid])
         const provider = pick.provider ?? (pick.model && inferProvider(c, pick.model))
         const model = canonicalPick(c, provider, pick.model)
@@ -1642,7 +1644,7 @@ export class Fleet {
         valid(validPick(provider, model) && known(provider))
         if (model && ["openrouter", "workers_ai", "model_server"].includes(c.providers[provider].type ?? provider))
           valid(permitted(c, provider, model))
-        valid((repo === null || repository(repo)) && (!projects[pid].repos.length || projects[pid].repos.includes(repo)))
+        valid(repo === null || (repository(repo) && (!projects[pid].repos.length || projects[pid].repos.includes(repo))))
         valid(Array.isArray(dependencies) && dependencies.every(safe))
         if (jobs[id]) return fail(409)
         const depends_on = new Set([...dependencies, ...common])
@@ -1823,7 +1825,8 @@ export class Fleet {
       const canRun = (n: Data, j: Data, issuer = issuers.get(n.node_id) ?? n.owner_user_id ?? "owner") => {
         if (issuer !== "owner" && issuer !== (j.owner_user_id ?? "owner")) return false
         if (!j.labels.every((l: string) => n.labels.includes(l)) || !meets(n, j)) return false
-        if (j.repo && j.repo !== n.repo) return false
+        // A worker without a repo is not bound to one checkout and clones what a job selects.
+        if (j.repo && n.repo && j.repo !== n.repo) return false
         if (Object.keys(j.required_toolchains ?? {}).length &&
             Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
           return false
@@ -1865,14 +1868,17 @@ export class Fleet {
           if (!canRun(n, j, current)) continue
           const homes = s.workspaceHomes ??= {} // workspace -> the worker that last ran it
           const routed = isRouted(j)
-          if (routed || n.health === "degraded") {
+          // Healthy workers first, then those already in a checkout of the job's repo.
+          const tier = (n: Data) => (n.health === "healthy" ? 0 : 2) + (j.repo && n.repo !== j.repo ? 1 : 0)
+          if (routed || tier(n)) {
             // Leave the job to a better worker, but not for long in case it is not claiming.
             const ready = Object.values<Data>(nodes).filter((other) => other === n || (claimable(other) &&
               !updates.blocked(s, other.node_id) && nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
-            const pick = (pool: Data[]) => selectWorker(pool, j, loads, homes[j.workspace_affinity])
-            // Any healthy worker with a free slot comes before every degraded one.
-            const best = pick(ready.filter((other) => other.health === "healthy")) ?? (routed ? pick(ready) : n)
-            if (best !== n && now - (j.deferred_at ??= now) < DEFER_S) continue
+            const pick = (level: number) =>
+              selectWorker(ready.filter((other) => tier(other) === level), j, loads, homes[j.workspace_affinity])
+            const best = pick(0) ?? pick(1) ?? pick(2) ?? pick(3) ?? n
+            // Only a routed job is particular about workers of the same tier.
+            if ((routed || tier(best) !== tier(n)) && best !== n && now - (j.deferred_at ??= now) < DEFER_S) continue
           }
           const policy = new Trust(s, j.owner_user_id ?? "owner", now, "worker", v => scrub(vault.redact(v, true)))
           try { policy.reserveRun(j, "jobs.run", { prompt: j.prompt }, this.env) }
