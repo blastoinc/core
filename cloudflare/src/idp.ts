@@ -1,3 +1,4 @@
+import { isBlastoRuntimeError } from "./blasto-runtime"
 // Core as the OpenID Connect provider of the Blasto stack. Keep in sync with blasto_node/idp.py.
 import { MFA_COOKIE, profile, type Access, type Caller } from "./access"
 import {
@@ -142,7 +143,9 @@ async function configured(env: Env) {
       const next = await client(item)
       found[next.client_id] = next
     }
-  } catch {
+  } catch (error) {
+    // A policy runtime failure must fail closed, not fall back to the built-in clients.
+    if (isBlastoRuntimeError(error)) throw error
     console.error("SSO_APP_CLIENTS has an invalid client")
   }
   return found

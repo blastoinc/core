@@ -1,3 +1,4 @@
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
 import { hash } from "./auth"
 import { allows, ask, decide, verdict } from "./blasto-policy"
@@ -171,7 +172,9 @@ export class Licensing {
       if (data) await this.storage.put("blasto-license", { scope, activated, checked: current, signed })
       else if (!recent) result.mode = "grace"
       return result
-    } catch {
+    } catch (error) {
+      // A policy runtime failure is not an invalid license, so keep the verified cache.
+      if (isBlastoRuntimeError(error)) throw error
       if (saved?.checked && (!candidate || candidate === (saved.activated || configured))) await this.storage.put("blasto-license", { scope, activated })
       return invalid
     }
