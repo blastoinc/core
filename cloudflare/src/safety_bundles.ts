@@ -1,11 +1,13 @@
 import { decode, publicKey } from "./core_safety"
+import { allows, ask, holds, urlFacts } from "./blasto-policy"
 import type { Env } from "./index"
 
 export const bundleBase = "/api/v1/core-safety/bundles/"
 const kinds = ["hash-index", "rulepack"] as const
 type Kind = typeof kinds[number]
 type Data = Record<string, any>
-const identifier = /^[a-z\d][a-z\d_.:-]{0,95}$/i
+// The evidence for one entry is at most five facts, and one question holds a thousand.
+const batch = 190
 const encoder = new TextEncoder()
 
 function check(valid: unknown): asserts valid {
@@ -18,38 +20,20 @@ function fields(value: Data, keys: string) {
 }
 
 function timestamp(value: string) {
-  check(typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
-  const ms = Date.parse(value)
-  check(new Date(ms).toISOString() === value.replace(/(:\d\d)Z$/, "$1.000Z"))
-  return ms
+  check(typeof value === "string" && holds("bundleTime", value))
+  return Date.parse(value)
 }
 
-function validateEntry(entry: Data) {
-  fields(entry, "algorithm digest match_id threshold")
-  const { algorithm, digest, match_id, threshold } = entry
-  check(typeof match_id === "string" && identifier.test(match_id))
-  check(["sha256", "pdq", "photodna"].includes(algorithm))
-  const size = algorithm === "photodna" ? 144 : 32
-  check(typeof digest === "string" && (digest.length === size * 2 && /^[a-f\d]+$/i.test(digest) ||
-    size === 144 && /^[a-zA-Z0-9+/]{192}$/.test(digest)))
-  if (threshold !== undefined)
-    check(algorithm !== "sha256" && Number.isInteger(threshold) && threshold >= 0 && threshold < size * 8)
+function validateEntries(entries: Data[]) {
+  for (let i = 0; i < entries.length; i += batch) check(allows("bundleEntries", entries.slice(i, i + batch)))
 }
 
 function validateRules({ rules, helplines }: Data) {
-  check(Array.isArray(rules) && rules.length <= 256)
-  check(helplines && typeof helplines === "object" && !Array.isArray(helplines))
-  for (const [region, message] of Object.entries(helplines))
-    check(/^(DEFAULT|[A-Z]{2,3}(?:-[A-Z]{2,3})?)$/.test(region) &&
-      typeof message === "string" && message.trim() && message.length <= 2048)
-  for (const rule of rules) {
-    fields(rule, "category pattern")
-    const { category, pattern } = rule
-    check(typeof category === "string" && /^S[1-7]$/.test(category))
-    check(typeof pattern === "string" && pattern.length <= 192)
+  check(allows("bundleRules", rules) && allows("bundleHelplines", helplines))
+  // Pattern letters need Unicode classes, which only the host has.
+  for (const { pattern } of rules)
     for (const branch of pattern.split("|"))
       check(/^(?:[\p{L}\p{N} ._^-]|\$|\\[bswd.])+$/u.test(branch) && /[\p{L}\p{N}]/u.test(branch.replace(/\\b/g, "")))
-  }
 }
 
 async function verify(bundle: Data, key: string, expected?: Kind): Promise<Kind> {
@@ -57,27 +41,18 @@ async function verify(bundle: Data, key: string, expected?: Kind): Promise<Kind>
   const { payload: p, signature } = bundle
   check(signature.length === 86 && await crypto.subtle.verify("Ed25519", await publicKey(key),
     decode(signature), encoder.encode(JSON.stringify(p))))
-  check(kinds.includes(p.kind) && (!expected || p.kind === expected))
-  check(typeof p.version === "string" && identifier.test(p.version))
+  check(p && allows("bundleHeader", { kind: p.kind, expected, version: p.version, issued_at: p.issued_at, expires_at: p.expires_at,
+    provider: p.provider, entries: Array.isArray(p.entries) ? p.entries.length : 0, fields: Object.keys(p) }))
   check(timestamp(p.issued_at) <= Date.now())
   if (p.expires_at !== undefined) check(timestamp(p.expires_at) > Date.now())
-  const common = "kind version issued_at expires_at "
-  if (p.kind === "hash-index") {
-    fields(p, common + "provider entries")
-    check(["hma", "ncmec", "thorn", "photodna", "custom"].includes(p.provider))
-    check(Array.isArray(p.entries) && p.entries.length)
-    p.entries.forEach(validateEntry)
-  } else {
-    fields(p, common + "rules helplines")
-    validateRules(p)
-  }
+  if (p.kind === "hash-index") validateEntries(p.entries)
+  else validateRules(p)
   return p.kind
 }
 
 async function download(url: string, token = "") {
   const target = new URL(url)
-  check(!target.username && !target.password && !target.hash && (target.protocol === "https:" ||
-    target.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname)))
+  check(allows("bundleFeed", urlFacts(url)))
   const response = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(10000),
     headers: token ? { Authorization: "Bearer " + token } : {} })
   check(response.ok && response.body)
@@ -119,8 +94,7 @@ export class SafetyBundles {
   private url(kind: Kind) { return this.setting(kind === "hash-index" ? "HASH_FEED_URL" : "RULEPACK_FEED_URL") }
   private get feeds() { return kinds.filter(kind => this.url(kind)) }
   private get interval() {
-    const value = this.setting("SYNC_INTERVAL_SECONDS")
-    return /^\d{1,10}$/.test(value) ? Math.max(60, Number(value)) : 21600
+    return Number(ask("bundleInterval", this.setting("SYNC_INTERVAL_SECONDS")))
   }
 
   constructor(private storage: DurableObjectStorage, private env: Env) {}

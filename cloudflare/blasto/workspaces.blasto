@@ -1,0 +1,105 @@
+// Worker workspaces. src/workspaces.ts stores the records and sends the commands.
+import {
+    parsed, text, yes, isText, isFlag, isList, isNumber, isWhole, whole, amount, units, given, choice, item, safeId, alnum,
+    numeric, isAlnum, spaces, methodOf, pathOf, quoted, listHas
+} from "./facts.blasto";
+
+export function variableName(value: string): boolean {
+    return alnum(value, "_") && !numeric(value.slice(0, 1));
+}
+
+export function workspaceCreate(value: string): boolean {
+    const m = parsed(value);
+    for (const k of ["/workspace_id", "/worker_id", "/project_id", "/path"]) {
+        if (!safeId(text(m, k))) { return false; }
+    }
+    if (yes(m, "/taken") || !isText(m, "/repo_url") || !isText(m, "/branch")) { return false; }
+    if (!isList(m, "/toolchains") || !isList(m, "/env_allowlist")) { return false; }
+    for (let i: i64 = 0; i < units(m, "/toolchains"); i++) {
+        if (!safeId(text(m, item("/toolchains", i)))) { return false; }
+    }
+    for (let i: i64 = 0; i < units(m, "/env_allowlist"); i++) {
+        if (!variableName(text(m, item("/env_allowlist", i)))) { return false; }
+    }
+    return choice(m, "/backend", "local container cloudflare_sandbox") && isWhole(m, "/ttl_seconds") && whole(m, "/ttl_seconds", -1) >= 0;
+}
+
+/// Memory such as 512m, 1g or a number of bytes.
+export function memorySize(value: string): boolean {
+    let digits = value;
+    if ("kmgKMG".includes(value.slice(value.chars() - 1, value.chars()))) { digits = value.slice(0, value.chars() - 1); }
+    return numeric(digits) && !digits.startsWith("0");
+}
+
+export function workspaceSandbox(value: string): boolean {
+    const m = parsed(value);
+    const image = text(m, "/image");
+    const first = image.slice(0, 1);
+    return alnum(image, "_./:@-") && (isAlnum(first) || first === "_") && isFlag(m, "/mount_workspace") &&
+        choice(m, "/network_mode", "none bridge") && isNumber(m, "/cpu") && amount(m, "/cpu", 0.0) > 0.0 &&
+        text(m, "/memory") !== "" && memorySize(text(m, "/memory"));
+}
+
+/// {"action":"...","id":"..."} for a path under /api/workspaces. The caller finds the workspace first.
+export function workspaceRoute(request: string): string {
+    const method = methodOf(request);
+    const parts: string[] = pathOf(request).slice(0, 1000).split("/");
+    const id = parts.at(3) ?? "";
+    const verb = parts.at(4) ?? "";
+    let action = "";
+    if (parts.length <= 3) { action = method === "GET" ? "list" : method === "POST" ? "create" : ""; }
+    if (parts.length === 4) { action = method === "GET" ? "read" : method === "DELETE" ? "destroy" : ""; }
+    if (parts.length === 5 && method === "POST" && (verb === "exec" || verb === "reset")) { action = verb; }
+    return "{\"action\":" + quoted(action) + ",\"id\":" + quoted(id) + "}";
+}
+
+/// A path inside the workspace. The host replaces NUL with a backslash, which is refused as well.
+export function workspacePath(path: string): boolean {
+    const drive = path.slice(0, 1).toLowerCase();
+    if (path.startsWith("/") || (drive >= "a" && drive <= "z" && path.slice(1, 2) === ":")) { return false; }
+    return !path.includes("\\") && !("/" + path + "/").includes("/../");
+}
+
+/// True when text has ".." between separators, such as "a=../b" or "x '..'".
+export function climbs(argument: string): boolean {
+    if (!argument.includes("..")) { return false; }
+    let plain = argument;
+    for (let i = 0; i < spaces().length; i++) { plain = plain.replaceAll(spaces().charAt(i), " "); }
+    plain = " " + plain.replaceAll("'", " ").replaceAll("\"", " ").replaceAll("/", " ") + " ";
+    return plain.includes(" .. ") || plain.includes("=.. ");
+}
+
+/// The reason to refuse a command's arguments, or nothing. An option such as --out=path is judged by its value.
+export function workspaceArguments(value: string): string {
+    const list: string[] = JSON.parse(value);
+    for (const argument of list) {
+        if (climbs(argument)) { return "Invalid command path"; }
+        let path = argument;
+        if (argument.startsWith("-")) {
+            const at = i64(argument.indexOf("=") ?? 0);
+            if (at > 0) { path = argument.slice(at + 1, argument.chars()); }
+        }
+        if (!workspacePath(path)) { return "Invalid workspace path"; }
+    }
+    return "";
+}
+
+export function workspaceRun(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/status") === "active" && yes(m, "/program") && isNumber(m, "/timeout") &&
+        amount(m, "/timeout", 0.0) > 0.0 && amount(m, "/timeout", 0.0) <= 3600.0;
+}
+
+/// The names from an environment that a command may see, as a JSON list.
+export function workspaceEnv(value: string): string {
+    const m = parsed(value);
+    const baseline = "PATH HOME LANG LC_ALL LC_CTYPE TERM TZ TMPDIR SYSTEMROOT";
+    let result = "";
+    for (let i: i64 = 0; i < units(m, "/names"); i++) {
+        const key = item("/names", i);
+        if (choice(m, key, baseline) || listHas(m, "/allowed", text(m, key))) {
+            result += (result === "" ? "" : ",") + quoted(text(m, key));
+        }
+    }
+    return "[" + result + "]";
+}

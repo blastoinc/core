@@ -1,4 +1,6 @@
 // Decisions use fleet state, live leases and UTC epoch seconds, as in worker_updates.py.
+import { allows, ask, decide, verdict } from "./blasto-policy"
+
 type Data = Record<string, any>
 const classes = ["regular", "ai"]
 const defaults: Data = {
@@ -17,14 +19,11 @@ const defaults: Data = {
 const fleetOnly = ["rollout_paused", "staged_rollout", "rollout_waves", "wave_interval_seconds", "max_update_starts",
   "update_start_window_seconds", "circuit_breaker", ...Object.keys(defaults).filter(k => k.startsWith("breaker_"))]
 const channels = ["stable", "beta"]
-const signalKeys = ["server_error_percent", "server_load_percent"]
 const maxSamples = 100
-const maxSeconds = 30 * 86400
 const capabilities = ["", ".ai", ".regular", ".rolling", ".rollback", ".dry_run", ".staged", ".rate_limit",
   ".circuit_breaker", ".check_in"].map(x => "worker_updates" + x)
 const object = (x: any) => !!x && typeof x === "object" && !Array.isArray(x)
 const string = (x: any) => typeof x === "string" && !!x.trim()
-const integer = (x: any, low: number, high = Number.MAX_SAFE_INTEGER) => Number.isInteger(x) && x >= low && x <= high
 // Objects compare by content, whatever their key order.
 const canonical = (x: any) => JSON.stringify(x, (_, v) => object(v) ? Object.fromEntries(Object.entries(v).sort()) : v)
 const only = (x: Data, keys: string[]) => object(x) && Object.keys(x).every(k => keys.includes(k))
@@ -33,77 +32,39 @@ function check(valid: unknown, field: string) {
   if (!valid) throw new Error("Invalid " + field)
 }
 
-function versions(values: Data, manifest = false) {
-  check(object(values), "versions")
-  for (const [name, value] of Object.entries(values)) {
-    check(string(name), "component")
-    if (manifest && object(value))
-      check(only(value, ["version", "checksum", "signature"]) && string(value.version) &&
-        Object.values(value).every(string), "release")
-    else check(string(value), "version")
-  }
+/** Refuse a value that the policy names as faulty. An empty name means valid. */
+function refuse(fault: string) {
+  check(!fault, fault)
 }
 
-function validateClasses(value: string[]) {
-  check(Array.isArray(value) && value.every(x => classes.includes(x)) &&
-    new Set(value).size === value.length, "worker_classes")
-}
+const versions = (values: Data, manifest = false) => refuse(decide("rolloutVersions", { values, manifest }))
 
 export function validatePolicy(fields: Data) {
-  check(only(fields, Object.keys(defaults)), "policy")
-  const p: Data = { ...defaults, ...fields }
-  check(["auto", "manual", "pinned"].includes(p.mode), "mode")
-  check(["stable", "beta", "pinned"].includes(p.channel), "channel")
-  validateClasses(p.worker_classes)
-  for (const k of ["max_concurrent_updates", "drain_timeout_seconds", "health_check_timeout_seconds"])
-    check(integer(p[k], 1), k)
-  for (const k of ["rollback_on_failure", "rollout_paused", "staged_rollout", "circuit_breaker"])
-    check(typeof p[k] === "boolean", k)
-  for (const k of ["wave_interval_seconds", "update_start_window_seconds"]) check(integer(p[k], 1, maxSeconds), k)
-  for (const k of Object.keys(p))
-    if (k === "breaker_min_samples" || k.startsWith("breaker_") && k.endsWith("_percent")) check(integer(p[k], 1, 100), k)
-  check(integer(p.start_jitter_seconds, 0, maxSeconds), "start_jitter_seconds")
-  check(integer(p.check_in_jitter_seconds, 0, 3600), "check_in_jitter_seconds")
-  for (const [k, high] of [["rollout_ring", 20], ["max_update_starts", 10000],
-    ["check_in_interval_seconds", 3600], ["breaker_check_in_seconds", 3600]] as const)
-    check(p[k] === null || integer(p[k], 1, high), k)
-  const waves = p.rollout_waves
-  check(Array.isArray(waves) && waves.length >= 1 && waves.length <= 20 &&
-    waves.every((x, i) => integer(x, 1, 100) && (!i || waves[i - 1] < x)) && waves.at(-1) === 100, "rollout_waves")
-  versions(p.pinned_versions)
-  const w = p.maintenance_window
-  if (w !== null)
-    check(only(w, ["days", "start_hour", "end_hour"]) && Array.isArray(w.days) && w.days.length &&
-      w.days.every((d: number) => Number.isInteger(d) && d >= 0 && d <= 6) &&
-      Number.isInteger(w.start_hour) && w.start_hour >= 0 && w.start_hour <= 23 &&
-      Number.isInteger(w.end_hour) && w.end_hour >= 1 && w.end_hour <= 24 &&
-      w.start_hour !== w.end_hour, "maintenance_window")
+  const p: Data = object(fields) ? { ...defaults, ...fields } : fields
+  refuse(decide("rolloutPolicy", p))
   return p
+}
+
+const answers = new Map<string, string>()
+/** Policy answers are cached, because every heartbeat and status call repeats the same few questions. */
+function remember(op: string, question: Data | string) {
+  const key = op + JSON.stringify(question)
+  let answer = answers.get(key)
+  if (answer === undefined) {
+    if (answers.size >= 4096) answers.clear()
+    answers.set(key, answer = typeof question === "string" ? ask(op, question) : decide(op, question))
+  }
+  return answer
 }
 
 export function inWindow(w: Data | null, now: number) {
   if (!w) return true
-  const dt = new Date(now * 1000), day = (dt.getUTCDay() + 6) % 7, hour = dt.getUTCHours()
-  const { start_hour: start, end_hour: end } = w
-  if (start > end && hour < end) return w.days.includes((day + 6) % 7)
-  return w.days.includes(day) && hour >= start && (start > end || hour < end)
+  const date = new Date(now * 1000)
+  return remember("updateWindow", { window: w, day: (date.getUTCDay() + 6) % 7, hour: date.getUTCHours() }) === "true"
 }
 
-export function componentClass(name: string) {
-  return name.startsWith("ai:") || ["claude_cli", "codex_cli", "grok_cli", "blasto_cli"].includes(name) ? "ai" : "regular"
-}
-
-const decisions = new Map<string, boolean>()
-/** Cached, because every heartbeat and status call repeats the same few comparisons. */
-function newer(current: string | null, target: string) {
-  const key = JSON.stringify([current, target])
-  let result = decisions.get(key)
-  if (result === undefined) {
-    if (decisions.size >= 4096) decisions.clear()
-    decisions.set(key, result = compare(current, target))
-  }
-  return result
-}
+export const componentClass = (name: string) => remember("workerKind", name)
+const newer = (current: string | null, target: string) => remember("versionNewer", { current, target }) === "true"
 
 const digests = new Map<string, number>()
 /** FNV-1a with a murmur3 finalizer. Must match worker_updates.py, so cohorts agree across runtimes. */
@@ -118,26 +79,6 @@ export function digest(text: string) {
   if (digests.size >= 65536) digests.clear()
   digests.set(text, h)
   return h
-}
-
-function compare(current: string | null, target: string) {
-  const pattern = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([\w.-]+))?(?:\+[\w.-]+)?$/
-  const a = current?.match(pattern), b = target.match(pattern)
-  if (!a || !b) return current !== target
-  for (let i = 1; i <= 3; i++) {
-    const x = BigInt(a[i] || 0), y = BigInt(b[i] || 0)
-    if (x !== y) return x < y
-  }
-  if (!a[4] || !b[4]) return !!a[4]
-  const left = a[4].split("."), right = b[4].split(".")
-  for (let i = 0; i < Math.min(left.length, right.length); i++) {
-    const x = left[i], y = right[i]
-    if (x === y) continue
-    const numeric = /^\d+$/
-    if (numeric.test(x) !== numeric.test(y)) return numeric.test(x)
-    return numeric.test(x) ? BigInt(x) < BigInt(y) : x < y
-  }
-  return left.length < right.length
 }
 
 export function diff(node: Data, p: Data, manifest: Data) {
@@ -224,12 +165,9 @@ function advance(u: Data, name: string, w: Data, p: Data, node: Data, busy: bool
 
 function record(s: Data, name: string, report: Data) {
   const node = s.nodes[name], result = report.update_result
-  if ("healthy" in report)
-    check([true, false, "healthy", "unhealthy"].includes(report.healthy), "healthy")
-  if ("worker_classes" in report) validateClasses(report.worker_classes)
+  refuse(decide("updateReport", { healthy: report.healthy, worker_classes: report.worker_classes,
+    update_result: "update_result" in report && object(result) ? { id: result.id, status: result.status, error: result.error } : result }))
   if ("update_result" in report) {
-    check(object(result) && string(result.id) && ["applied", "failed"].includes(result.status) &&
-      (!("error" in result) || typeof result.error === "string"), "update_result")
     if ("versions" in result) {
       versions(result.versions)
       const w = s.worker_updates.workers[name]
@@ -254,12 +192,8 @@ function metrics(u: Data) {
 function trip(u: Data, now: number) {
   const p = u.policy, m = metrics(u), signals = u.signals ?? {}
   if (!p.circuit_breaker || u.breaker) return
-  const over = (count: number, key: string) =>
-    m.samples >= p.breaker_min_samples && count * 100 >= p[`breaker_${key}_percent`] * m.samples
-  const reason = over(m.failures, "failure") ? "failure_rate"
-    : over(m.health_failures, "health") ? "health_failure_rate"
-    : over(m.rollbacks, "rollback") ? "rollback_rate"
-    : signalKeys.find(k => (signals[k] ?? -1) >= p["breaker_" + k])?.replace(/_percent$/, "")
+  const reason = decide("breakerReason", { ...m, signals,
+    policy: Object.fromEntries(Object.entries(p).filter(([k]) => k.startsWith("breaker_"))) })
   if (reason) u.breaker = { reason, opened_at: now }
 }
 
@@ -330,12 +264,10 @@ function control(u: Data, route: string, data: Data, now: number) {
   const p = u.policy
   if (route === "override") {
     const { channel = p.channel, wave } = data
-    check(only(data, ["channel", "wave"]) && p.staged_rollout && channels.includes(channel) &&
-      integer(wave, 1, p.rollout_waves.length), "override")
+    check(allows("rolloutOverride", { data, channel, wave, staged: p.staged_rollout, waves: p.rollout_waves.length }), "override")
     u.rollouts[channel] = { wave, after: Math.min(u.rollouts[channel]?.wave ?? 0, wave), opened_at: u.held_at ?? now }
   } else if (route === "signals") {
-    check(only(data, signalKeys) && Object.keys(data).length &&
-      Object.values(data).every(x => typeof x === "number" && x >= 0 && x <= 100), "signals")
+    check(allows("rolloutSignals", data), "signals")
     u.signals = { ...data, reported_at: now }
   } else {
     check(!Object.keys(data).length, route)
@@ -410,9 +342,8 @@ export function run(s: Data, running: Data[], now: number, route = "status", dat
   const { scope = "all", worker_ids: ids = Object.keys(nodes) } = data
   const dry = route === "rollout" && data.dry_run
   if (route === "rollout") {
-    check(["all", ...classes].includes(scope) && Array.isArray(ids) &&
-      ["force", "dry_run"].every(k => !(k in data) || typeof data[k] === "boolean") &&
-      only(data, ["scope", "worker_ids", "dry_run", "force"]), "rollout")
+    check(allows("rolloutRequest", { scope, workers: Array.isArray(ids), force: data.force, dry_run: data.dry_run,
+      fields: Object.keys(data) }), "rollout")
     if (data.worker_ids) ids.forEach(known)
   }
   const workers = u.workers
@@ -513,15 +444,10 @@ export function run(s: Data, running: Data[], now: number, route = "status", dat
 }
 
 export function api(s: Data, running: Data[], now: number, method: string, path: string, data: Data) {
-  let route = path.slice("/api/updates/".length)
   try {
-    const match = route.match(/^workers\/([\w.-]+)\/rollback$/)
-    if (match && method === "POST") {
-      route = "rollback"
-      data = { worker_id: match[1] }
-    } else if (!["GET status", "GET policy", "PUT policy", "POST check", "POST rollout",
-      "POST pause", "POST resume", "POST override", "POST signals"].includes(method + " " + route))
-      throw new RangeError("Unknown endpoint")
+    const { route, worker_id } = JSON.parse(ask("rolloutRoute", method + " " + path.slice("/api/updates/".length)))
+    if (!route) throw new RangeError("Unknown endpoint")
+    if (worker_id) data = { worker_id }
     check(object(data), "request")
     return Response.json(run(s, running, now, route, data), { headers: { "Cache-Control": "no-store" } })
   } catch (e) {

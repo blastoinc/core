@@ -1,5 +1,8 @@
 /** Optional Turnstile checks for the broker email form. */
 
+import { allows, decide } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
+
 export interface TurnstileEnv {
   TURNSTILE_SITE_KEY?: string
   TURNSTILE_SECRET_KEY?: string
@@ -9,13 +12,9 @@ export interface TurnstileEnv {
 const trim = (value?: string) => value?.trim() ?? ""
 export const siteKey = (env: TurnstileEnv) => trim(env.TURNSTILE_SITE_KEY)
 const secretKey = (env: TurnstileEnv) => trim(env.TURNSTILE_SECRET_KEY)
-const required = (env: TurnstileEnv) => trim(env.TURNSTILE_REQUIRED).toLowerCase() === "true"
 
 export function mode(env: TurnstileEnv) {
-  const site = siteKey(env), secret = secretKey(env)
-  if (site && secret) return "enabled"
-  if (!site && !secret && !required(env)) return "disabled"
-  return "misconfigured"
+  return decide("challengeMode", { site: env.TURNSTILE_SITE_KEY, secret: !!secretKey(env) && "set", required: env.TURNSTILE_REQUIRED })
 }
 
 export function csp(env: TurnstileEnv) {
@@ -43,11 +42,10 @@ export async function verifyTurnstile(token: unknown, env: TurnstileEnv, ip: str
     const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",
       { method: "POST", body, redirect: "manual" })
     const result = await response.json<{ success?: boolean; hostname?: string; action?: string }>()
-    if (result.success !== true) return 403
-    if (!hostname || (result.hostname || "").toLowerCase() !== hostname.toLowerCase()) return 403
-    if (expectedAction && result.action !== expectedAction) return 403
-    return null
-  } catch {
+    return allows("challengeVerdict", { success: result.success, hostname, expected_action: expectedAction,
+      result_hostname: result.hostname, result_action: result.action }) ? null : 403
+  } catch (error) {
+    if (isBlastoRuntimeError(error)) throw error
     return 403
   }
 }

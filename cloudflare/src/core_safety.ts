@@ -1,3 +1,5 @@
+import { allows, holds, textKinds } from "./blasto-policy"
+import { isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import { resolveLanguage } from "./languages"
 
@@ -57,29 +59,27 @@ async function verify(request: Request, key: string, token: string) {
   const data = new TextEncoder().encode(head + "." + payload)
   if (!await crypto.subtle.verify("Ed25519", pub, decode(signature), data)) return false
   const parse = (part: string) => JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(decode(part)))
-  const header = parse(head)
-  if (Object.keys(header).length !== 3 || header.alg !== "EdDSA" || header.typ !== "JWT" ||
-      header.kid !== encode(await crypto.subtle.exportKey("raw", pub) as ArrayBuffer)) return false
-  const c = parse(payload)
+  const kid = encode(await crypto.subtle.exportKey("raw", pub) as ArrayBuffer), c = parse(payload)
   const url = new URL(request.url)
-  return c.method === request.method && c.path === url.pathname + url.search &&
-    Number.isSafeInteger(c.iat) && c.exp === c.iat + 60 &&
-    typeof c.screened === "boolean" && c.path_type === (c.screened ? "screened" : "fast") &&
-    ["allow", "shadow_log"].includes(c.decision) &&
-    Array.isArray(c.categories) && c.categories.every((x: unknown) => typeof x === "string") &&
-    [c.decision_id, c.nonce].every(x => typeof x === "string" && x.trim()) &&
+  const { method, path, iat, exp, screened, path_type, decision, decision_id, nonce } = c
+  return allows("attestation", { header: parse(head), kid, method: request.method, path: url.pathname + url.search,
+    claims: { method, path, iat, exp, screened, path_type, decision, decision_id, nonce, categories: textKinds(c.categories) } }) &&
     c.body_hash === encode(await crypto.subtle.digest("SHA-256", await request.clone().arrayBuffer())) &&
     consume(c.nonce, c.iat, c.exp)
 }
 
 export async function safetyFailure(request: Request, env: SafetyEnv) {
   const key = (env.BLASTO_CORE_SAFETY_PUBLIC_KEY || env.CORE_SAFETY_PUBLIC_KEY || "").trim()
-  const flag = (env.BLASTO_CORE_SAFETY_REQUIRED || env.CORE_SAFETY_REQUIRED || "").trim().toLowerCase()
-  if (["false", "0"].includes(flag)) return
+  const flag = (env.BLASTO_CORE_SAFETY_REQUIRED || env.CORE_SAFETY_REQUIRED || "").trim()
   const token = request.headers.get("X-Core-Safety-Attestation")
   try {
+    if (flag && holds("safetyExempt", flag)) return
     if (key && token && await verify(request, key, token)) return
-  } catch {
+  } catch (error) {
+    if (isBlastoRuntimeError(error)) {
+      logBlastoRuntimeError(error)
+      return Response.json({ error: "Blasto runtime unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } })
+    }
     // Malformed keys and tokens share the same public failure.
   }
   const cookie = request.headers.get("Cookie")?.match(/(?:^|;\s*)blasto_language=([^;]+)/)?.[1]

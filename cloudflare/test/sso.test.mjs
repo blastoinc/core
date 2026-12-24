@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
+import "./fixtures/program.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
 const { outputFiles } = buildSync({

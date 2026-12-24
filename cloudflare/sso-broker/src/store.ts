@@ -3,8 +3,9 @@ export const now = () => Math.floor(Date.now() / 1000)
 export function check(condition: unknown): asserts condition {
   if (!condition) throw Error()
 }
+export const usable = (value: unknown) => typeof value === "string" && !!value.length && value.length <= 4096
 export function required(value: unknown): string {
-  check(typeof value === "string" && value.length && value.length <= 4096)
+  check(typeof value === "string" && usable(value))
   return value
 }
 

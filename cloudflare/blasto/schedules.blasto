@@ -1,0 +1,86 @@
+// Scheduled task rules. src/schedules.ts computes run times and stores the records.
+import {
+    parsed, text, yes, given, unset, isText, isRecord, isNumber, amount, filled, trimmed, alnum, numeric, choice, onlyTexts,
+    optionalText, listOf, isNull, methodOf, pathOf, quoted
+} from "./facts.blasto";
+
+/// {"action":"...","id":"..."} for a path under /api/v1/schedules. Unknown requests have no action.
+export function scheduleRoute(request: string): string {
+    const method = methodOf(request);
+    const path = pathOf(request);
+    const base = "/api/v1/schedules";
+    let action = "";
+    let id = "";
+    if (path === base) {
+        action = method === "GET" ? "list" : method === "POST" ? "create" : "";
+    } else {
+        const parts: string[] = path.stripPrefix(base + "/").slice(0, 1000).split("/");
+        id = parts[0] ?? "";
+        const verb = parts[1] ?? "";
+        if (parts.length <= 2) {
+            if (verb === "") {
+                action = method === "GET" ? "read" : method === "DELETE" ? "delete" : method === "PATCH" ? "update" : "";
+            } else if (method === "GET") { action = verb === "runs" ? "runs" : ""; }
+            else if (method === "POST" && (verb === "run" || verb === "pause" || verb === "resume")) { action = verb; }
+        }
+    }
+    return "{\"action\":" + quoted(action) + ",\"id\":" + quoted(id) + "}";
+}
+
+export function clock(value: string): boolean {
+    const parts: string[] = value.split(":");
+    if (value.chars() !== 5 || parts.length !== 2) { return false; }
+    const hour = parts[0] ?? "";
+    const minute = parts[1] ?? "";
+    return hour.chars() === 2 && numeric(hour) && hour < "24" && numeric(minute) && minute < "60";
+}
+
+/// An interval of at least a minute, a daily time in a time zone, or an event with an optional filter.
+export function scheduleTrigger(value: string): boolean {
+    const m = parsed(value);
+    const kind = text(m, "/kind");
+    if (kind === "interval") {
+        if (given(m, "/every_seconds")) { return isNumber(m, "/every_seconds") && amount(m, "/every_seconds", 0.0) >= 60.0; }
+        return isNumber(m, "/every_minutes") && amount(m, "/every_minutes", 0.0) * 60.0 >= 60.0;
+    }
+    if (kind === "daily") {
+        const zone = given(m, "/timezone") ? trimmed(text(m, "/timezone")) : "UTC";
+        const first = zone.slice(0, 1).toLowerCase();
+        return clock(trimmed(text(m, "/time"))) && alnum(zone, "_+./-") && first >= "a" && first <= "z";
+    }
+    return kind === "event" && filled(m, "/event_type") && (!given(m, "/filter") || isRecord(m, "/filter"));
+}
+
+export function scheduleSource(value: string): boolean {
+    const m = parsed(value);
+    if (!isRecord(m, "") || (given(m, "/metadata") && !isRecord(m, "/metadata"))) { return false; }
+    for (const field of ["kind", "bot_id", "conversation_id", "vibe_project_id", "workspace_id", "repo"]) {
+        if (given(m, "/" + field) && !filled(m, "/" + field)) { return false; }
+    }
+    return true;
+}
+
+/// A saved task. Worker requirements are checked by the workerNeeds operation.
+export function scheduleTask(value: string): boolean {
+    const m = parsed(value);
+    const allowed = "prompt title stream role tags kind repo depends_on difficulty provider model speed_mode work_type required_capabilities required_features required_toolchains needs_browser preferred_worker_id workspace_affinity min_disk_free_bytes labels risk_tier usage org_id store_id";
+    if (!filled(m, "/prompt") || !listOf(m, "/fields", allowed)) { return false; }
+    for (const field of ["tags", "labels", "depends_on"]) {
+        if (given(m, "/" + field) && !onlyTexts(m, "/" + field, true)) { return false; }
+    }
+    if (given(m, "/stream") && !filled(m, "/stream")) { return false; }
+    if (!optionalText(m, "/title") || !optionalText(m, "/role")) { return false; }
+    if (!unset(m, "/speed_mode") && !yes(m, "/speed_known")) { return false; }
+    return (unset(m, "/kind") || choice(m, "/kind", "code research plan")) &&
+        (unset(m, "/difficulty") || choice(m, "/difficulty", "auto low medium high")) &&
+        (unset(m, "/work_type") || choice(m, "/work_type", "auto ui_ux backend_code quick_edit review_analysis chat voice"));
+}
+
+/// Owners always see their schedules in a project they may use. Others need a share, and viewers only read.
+export function scheduleVisible(value: string): boolean {
+    const m = parsed(value);
+    if (!yes(m, "/permitted")) { return false; }
+    if (yes(m, "/owner")) { return true; }
+    const role = text(m, "/role");
+    return role !== "" && (!yes(m, "/write") || role !== "viewer");
+}

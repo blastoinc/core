@@ -1,0 +1,113 @@
+// Where data may be stored. src/storage.ts talks to the object stores.
+import {
+    parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
+    lowerNumeric, isAlnum, numeric, trimmed, onlyFields, nonEmpty
+} from "./facts.blasto";
+
+export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
+export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
+
+/// Bytes a node may keep on its own disk, the disk thresholds in percent and the age in seconds.
+export function maxBytes(): i64 { return 65536; }
+
+export function target(m: Map<string,string>): string {
+    const kind = text(m, "/kind");
+    const local: string[] = ephemeral().split(" ");
+    const kept: string[] = durable().split(" ");
+    if (kind === "" || !(local.includes(kind) || kept.includes(kind)) || whole(m, "/size", 0 - 1) < 0) { return ""; }
+    return kept.includes(kind) || whole(m, "/size", 0) > maxBytes() ? "durable" : "ephemeral";
+}
+
+export function storageTarget(value: string): string {
+    return target(parsed(value));
+}
+
+export function storagePolicy(value: string): string {
+    const m = parsed(value);
+    const free = amount(m, "/free", 0.0 - 1.0);
+    const age = amount(m, "/age", 0.0 - 1.0);
+    if (free < 0.0 || free > 100.0 || age < 0.0) { return "{\"error\":\"invalid disk metrics\"}"; }
+    const place = target(m);
+    if (place === "") { return "{\"error\":\"invalid storage request\"}"; }
+    const local = place === "ephemeral";
+    const cleanup = free < 8.0;
+    const expired = age >= 86400.0;
+    return `{"allowed":${local && !cleanup && !expired},"warn":${free < 15.0},"cleanup":${cleanup || expired},"evict":${local && expired}}`;
+}
+
+export function wordy(value: string, extra: string): boolean { return alnum(value, "_" + extra); }
+
+export function bucket(value: string): boolean {
+    return value.chars() >= 3 && value.chars() <= 63 && madeOf(value, lowerNumeric() + ".-") &&
+        isAlnum(value.slice(0, 1)) && isAlnum(value.slice(value.chars() - 1, value.chars()));
+}
+
+export function secretName(value: string): boolean {
+    return wordy(value, "") && !numeric(value.slice(0, 1));
+}
+
+/// Why a storage configuration is refused, or nothing. The host adds the default endpoint and parses it.
+export function storageConfig(value: string): string {
+    const m = parsed(value);
+    const c = "/config";
+    const names = "database objects dialect endpoint region bucket prefix directory allow_http_endpoint replication account container project_id sas_token_env shared_key_env credential_env hmac_access_key_env hmac_secret_env service_account_env";
+    if (!onlyFields(m, c, names)) { return "invalid storage configuration"; }
+    for (const name of names.split(" ")) {
+        if (given(m, c + "/" + name) && !isText(m, c + "/" + name)) { return "invalid storage configuration"; }
+    }
+    const objects = text(m, c + "/objects");
+    const dialect = given(m, c + "/dialect") ? text(m, c + "/dialect") : "postgres";
+    if (!listHas(m, "/databases", text(m, c + "/database")) || !listHas(m, "/stores", objects) ||
+        (dialect !== "postgres" && dialect !== "mysql")) { return "invalid storage configuration"; }
+    const prefix = text(m, c + "/prefix");
+    if (nonEmpty(m, c + "/prefix") && (!wordy(prefix, "/-") || prefix.startsWith("/") || prefix.includes("//"))) { return "invalid prefix"; }
+    const directory = text(m, c + "/directory");
+    if (given(m, c + "/directory") && (directory === "" || trimmed(directory) !== directory || yes(m, "/nul"))) { return "invalid directory"; }
+    const http = text(m, c + "/allow_http_endpoint");
+    if (given(m, c + "/allow_http_endpoint") && http !== "true" && http !== "false") { return "invalid HTTP endpoint setting"; }
+    const copies = text(m, c + "/replication");
+    if (given(m, c + "/replication") && (!numeric(copies) || copies.startsWith("0"))) { return "invalid replication"; }
+    for (const name of names.split(" ")) {
+        if (name.endsWith("_env") && given(m, c + "/" + name) && !secretName(text(m, c + "/" + name))) { return "invalid secret name"; }
+    }
+    if (objects === "azure_blob") {
+        const account = text(m, c + "/account");
+        const container = text(m, c + "/container");
+        if (account.chars() < 3 || account.chars() > 24 || !madeOf(account, lowerNumeric()) || !bucket(container) ||
+            container.includes(".") || container.includes("--")) { return "invalid Azure account or container"; }
+    }
+    if (objects === "gcs") {
+        const project = text(m, c + "/project_id");
+        if (!madeOf(project, lowerNumeric() + "-") || project.startsWith("-") || !bucket(text(m, c + "/bucket")) ||
+            nonEmpty(m, c + "/hmac_access_key_env") !== nonEmpty(m, c + "/hmac_secret_env")) { return "invalid GCS configuration"; }
+    }
+    if (given(m, "/url")) {
+        if (isNull(m, "/url")) { return "Invalid URL"; }
+        const protocol = text(m, "/url/protocol");
+        const plain = (objects === "s3" || objects === "r2") && http === "true" && protocol === "http:";
+        if ((protocol !== "https:" && !plain) || yes(m, "/url/credentials") || !yes(m, "/url/bare")) { return "invalid endpoint"; }
+    }
+    if (objects === "s3" && (!nonEmpty(m, c + "/endpoint") || !madeOf(text(m, c + "/region"), lowerNumeric() + "-") ||
+        !bucket(text(m, c + "/bucket")))) { return "invalid S3 configuration"; }
+    return "";
+}
+
+/// An object key of plain segments that cannot leave its folder.
+export function objectKey(key: string): boolean {
+    if (key.chars() > 1024 || !alnum(key, "._-/")) { return false; }
+    return !("/" + key + "/").includes("//") && !("/" + key + "/").includes("/./") && !("/" + key + "/").includes("/../");
+}
+
+/// A user ID that can name a folder as it is.
+export function plainScope(value: string): boolean {
+    return alnum(value, "._-") && value !== "." && value !== "..";
+}
+
+/// How many of the ranked file servers keep a copy.
+export function replicaCount(value: string): string {
+    const m = parsed(value);
+    const ranked = whole(m, "/ranked", 0);
+    if (ranked < 2) { return ranked.toString(); }
+    const wanted = text(m, "/replication") === "" ? 2.0 : float(text(m, "/replication")) ?? 2.0;
+    return `${Math.min(wanted, float(ranked))}`;
+}

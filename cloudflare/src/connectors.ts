@@ -1,3 +1,4 @@
+import { allows, ask, holds, textKinds, urlFacts } from "./blasto-policy"
 import { userKey } from "./tenants"
 import { t } from "./i18n"
 import type { Language } from "./languages"
@@ -33,17 +34,6 @@ export const meta = {
 }
 const types = ["mcp", "rest", "mail_dav", "webhook"]
 const collections = ["events", "contacts", "reminders", "notes"]
-const routes: Record<string, Method[]> = {
-  "mail/messages": ["GET"],
-  "mail/drafts": ["POST"],
-  "mail/send": ["POST"],
-  "calendar/calendars": ["GET"],
-  "calendar/events": ["GET", "POST", "PATCH"],
-  files: ["GET"],
-  contacts: ["GET"],
-  tasks: ["GET", "POST"],
-  "actions/invoke": ["POST"],
-}
 const bytes = new TextEncoder()
 const encode = (s: string) => bytes.encode(s)
 const json = (data: Data, status = 200) =>
@@ -79,29 +69,7 @@ function metadata(a: Account) {
   return clean(Object.fromEntries(keys.map((k) => [k, a[k]])), a.credentials)
 }
 export function validateUrl(value: string, local = false) {
-  check(typeof value === "string" && !/[\\\s\x00-\x1f]/.test(value))
-  const u = new URL(value)
-  check(["https:", "http:"].includes(u.protocol) && !u.username && !u.password && !u.hash && u.port !== "0")
-  if (local) return
-  const host = u.hostname.replace(/\.$/, "")
-  if (host.startsWith("[")) {
-    check(/^\[[23][0-9a-f]{3}:/.test(host))
-    return
-  }
-  check(host.includes(".") && !/\.(localhost|internal|local)$/.test(host))
-  if (/^\d+\./.test(host)) {
-    const [a, b] = host.split(".").map(Number)
-    check(
-      a !== 0 &&
-        a !== 10 &&
-        a !== 127 &&
-        a < 224 &&
-        !(a === 169 && b === 254) &&
-        !(a === 172 && b >= 16 && b <= 31) &&
-        !(a === 192 && b === 168) &&
-        !(a === 100 && b >= 64 && b <= 127),
-    )
-  }
+  check(allows("publicUrl", { address: value, url: urlFacts(value), local }))
 }
 async function http(url: string, method: string, headers: Record<string, string>, body?: string) {
   const r = await fetch(url, {
@@ -164,8 +132,7 @@ async function custom(a: Account, test: boolean, d: Data, local: boolean) {
   const c = a.credentials,
     mode = a.auth_mode
   const h: Record<string, string> = { "Content-Type": "application/json", ...c.headers }
-  for (const k of Object.keys(h))
-    check(/^[\w-]+$/.test(k) && !/^(host|content-length|transfer-encoding|connection)$/i.test(k))
+  check(allows("connectorHeaders", Object.keys(h)))
   if (mode === "basic") h.Authorization = "Basic " + btoa(c.username + ":" + c.password)
   else if (mode === "api_key") h["X-API-Key"] = c.api_key
   else if (mode === "oauth2_client_credentials") {
@@ -203,7 +170,7 @@ async function custom(a: Account, test: boolean, d: Data, local: boolean) {
         for (const [verb, entry] of Object.entries<Data>(ops))
           if (entry.operationId === d.action) action = { method: verb, path }
     method = action.method.toUpperCase()
-    check(["POST", "GET", "PATCH", "PUT", "DELETE"].includes(method))
+    check(holds("connectorVerb", method))
     url = url.replace(/\/+$/, "") + "/" + action.path.replace(/^\/+/, "")
   }
   if (a.type === "webhook") method = "POST"
@@ -238,12 +205,7 @@ async function operation(a: Account, route: string, method: string, d: Data) {
     url = ops[key] || ops[route] + "/{id}"
     if (["mail/send", "mail/drafts"].includes(route)) {
       const to = Array.isArray(d.to) ? d.to : [d.to]
-      check(
-        to.length &&
-          to.every((x: any) => typeof x === "string" && !/[\r\n]/.test(x)) &&
-          typeof d.subject === "string" &&
-          typeof d.body === "string",
-      )
+      check(allows("connectorMessage", { to, subject: d.subject, body: d.body }))
       if (p === "google") {
         const raw =
           "To: " +
@@ -596,13 +558,9 @@ export class Hub {
       check(m === "PATCH")
       return this.edit(kind, m, d, a)
     }
-    let route = path
-    if (/^(mail\/messages|files)\/[^/]+$/.test(path)) {
-      check(m === "GET")
-      route = path.slice(0, path.lastIndexOf("/"))
-      d.id = decodeURIComponent(parts.at(-1)!)
-    }
-    check(routes[route]?.includes(m) && Object.hasOwn(accounts, d.account_id))
+    const { route, id: item } = JSON.parse(ask("connectorRoute", m + " " + path))
+    if (item) d.id = decodeURIComponent(item)
+    check(route && Object.hasOwn(accounts, d.account_id))
     const a = accounts[d.account_id]
     if (
       a.provider === "apple" &&
@@ -645,7 +603,7 @@ export class Hub {
   private async edit(kind: string, m: Method, d: Data, old?: Account) {
     const p = old?.provider || (kind === "accounts" ? d.provider : d.type)
     const spec = catalog.find((x) => x.provider === p)
-    check(kind === "custom" ? types.includes(p) : spec)
+    check(kind === "custom" ? allows("connectorKind", p) : spec)
     const a: Account = old || {
       id: crypto.randomUUID(),
       provider: p,
@@ -666,28 +624,14 @@ export class Hub {
     ))
       if (k in d) a[k] = d[k]
     if ("label" in d) a.account_label = d.label
-    check(
-      [a.email, a.account_label, a.auth_mode].every((v) => typeof v === "string") &&
-        Array.isArray(a.scopes) &&
-        a.scopes.every((s: any) => typeof s === "string"),
-    )
+    check(allows("connectorFields", { email: a.email, account_label: a.account_label, auth_mode: a.auth_mode,
+      scopes: textKinds(a.scopes) }))
     a.credentials = { ...a.credentials, ...d.credentials }
     for (const k of "token api_key access_token password app_password headers hmac_secret".split(" "))
       if (k in d) a.credentials[k] = d[k]
     const local = this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1"
     if (kind === "custom") {
-      check(
-        [
-          "none",
-          "api_key",
-          "bearer",
-          "basic",
-          "oauth2_pkce",
-          "oauth2_client_credentials",
-          "hmac",
-          "app_password",
-        ].includes(a.auth_mode),
-      )
+      check(allows("connectorAuth", a.auth_mode))
       validateCustom(a, local)
     } else {
       check(spec!.auth_modes.includes(a.auth_mode))

@@ -1,5 +1,6 @@
 import type { Env } from "./index"
 import { hash } from "./auth"
+import { allows, ask, decide, verdict } from "./blasto-policy"
 
 interface State {
   ok: boolean
@@ -49,22 +50,16 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
   if (encoded.length !== bytes.length || bytes.some((byte, i) => byte !== encoded[i]))
     throw Error("invalid manifest encoding")
   const c = JSON.parse(json)
-  const products = c.entitlements?.products
-  if ((tenant && c.tenant_id !== tenant) || !Array.isArray(products) ||
-      !(products.includes("core") || products.includes("*")) ||
-      !Number.isFinite(c.offlineGraceHours) || c.offlineGraceHours < 0)
-    throw Error("invalid manifest")
-  const due = timestamp(c.nextCheckInAt)
-  const expiry = c.expires_at === null ? Infinity : timestamp(c.expires_at)
-  const limit = Math.min(expiry, due + c.offlineGraceHours * 3600000)
-  const valid = !denied && c.access === "active" && ["active", "grace"].includes(c.state) &&
-    timestamp(c.issuedAt) <= now && now < limit
-  const status = valid ? (now < due ? "active" : "grace") : "suspended_unpaid"
+  const { tenant_id, offlineGraceHours, access } = c
+  const judged = decide("licenseManifest", { tenant, now, denied,
+    claims: { tenant_id, offlineGraceHours, access, state: c.state, products: c.entitlements?.products },
+    due: timestamp(c.nextCheckInAt), issued: timestamp(c.issuedAt), expiry: c.expires_at === null ? null : timestamp(c.expires_at) })
+  if (!judged) throw Error("invalid manifest")
+  const { valid, status, limit, trial_days }: { valid: boolean, status: string, limit: number, trial_days: number | null } = JSON.parse(judged)
   const result: State = { ...state("online", status, valid), expires_at: c.expires_at,
     plan: c.plan ?? null, is_comped: c.is_comped ?? false, is_trial: c.is_trial ?? false,
     trial_days_remaining: c.trial_days_remaining ?? null, entitlements: c.entitlements, renewUrl: c.renewUrl }
-  if (result.is_trial && c.expires_at !== null)
-    result.trial_days_remaining = Math.max(0, Math.ceil((expiry - now) / 86400000))
+  if (result.is_trial && trial_days !== null) result.trial_days_remaining = trial_days
   return { result, limit }
 }
 
@@ -83,6 +78,8 @@ async function post(url: string, action: string, body: object): Promise<Result |
   if (!response.ok) return { valid: false }
   return await response.json<Result>() ?? { valid: false }
 }
+
+const filled = (value: unknown) => typeof value === "string" && !!value.trim()
 
 export class Licensing {
   private pending = Promise.resolve()
@@ -111,12 +108,11 @@ export class Licensing {
   handle(method: string, path: string, body: Record<string, unknown>) {
     // Serialize only license requests so a slow refresh cannot overwrite activation.
     const response = this.pending.then(async () => {
-      const url = this.url
+      const url = this.url, route = ask("licenseRoute", method + " " + path)
       let result: State
-      if (method === "GET" && path === "/api/license/status") result = await this.check(url)
-      else if (method === "POST" && path === "/api/license/activate")
-        result = await this.activate(url, body?.license_key || body?.key)
-      else if (method === "POST" && path === "/api/license/redeem")
+      if (route === "status") result = await this.check(url)
+      else if (route === "activate") result = await this.activate(url, body?.license_key || body?.key)
+      else if (route === "redeem")
         result = await this.redeem(url, body?.code)
       else return new Response(null, { status: 404 })
       return Response.json(method === "GET" && !result.valid ? this.suspended(result) : result, { headers: { "Cache-Control": "no-store" } })
@@ -126,14 +122,15 @@ export class Licensing {
   }
 
   private activate(url: string, key: unknown) {
-    if (typeof key !== "string" || !key.trim()) return state("online", "missing_key")
-    return this.check(url, key.trim())
+    const refused = decide("licenseInput", { kind: "activate", url, given: filled(key) })
+    if (refused) return state("online", refused)
+    return this.check(url, (key as string).trim())
   }
 
   private async redeem(url: string, code: unknown) {
-    if (!url.startsWith("https://")) return state("online", "admin_not_configured")
-    if (typeof code !== "string" || !code.trim()) return state("online", "missing_code")
-    const data = await post(url, "redeem", { code: code.trim() }).catch(() => ({ valid: false } as Result))
+    const refused = decide("licenseInput", { kind: "redeem", url, given: filled(code) })
+    if (refused) return state("online", refused)
+    const data = await post(url, "redeem", { code: (code as string).trim() }).catch(() => ({ valid: false } as Result))
     if (!data) return state("online", "unavailable")
     const key = data.license_key || data.key
     if (data.ok === false || data.valid === false || !key) return state("online", "invalid_code")
@@ -153,14 +150,15 @@ export class Licensing {
     const now = Date.now()
     let invalid = state("online", "invalid")
     try {
-      if (!key || !publicKey || !url.startsWith("https://") || !/^\d+$/.test(hours)) return invalid
+      if (!allows("licenseReady", { key: !!key, public_key: !!publicKey, url, hours })) return invalid
       const checked = saved?.checked ?? 0
       const window = Number(hours) * 3600000
-      const cached = !candidate && checked <= now && now < checked + window && saved?.signed
-      const recent = cached && periodic && now - checked < 60000
+      const reach = (at: number) => decide("licenseCache",
+        { candidate: !!candidate, signed: !!saved?.signed, checked, now: at, hours, periodic })
+      const cache = reach(now), recent = cache === "recent"
       const data = recent ? null : await post(url, "checkin", { license_key: key, tenant_id: tenant || undefined })
       const current = Date.now()
-      if (!data && (!cached || current < checked || current >= checked + window)) return invalid
+      if (!data && (cache === "none" || reach(current) === "none")) return invalid
       const signed = data ? data.signed : saved?.signed
       if (!signed) throw Error("missing manifest")
       const { result, limit } = await manifest(signed, publicKey, tenant, current, data?.ok === false)

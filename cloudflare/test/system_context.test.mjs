@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import test from "node:test"
-import ts from "typescript"
+import { buildSync } from "esbuild"
+import "./fixtures/program.mjs"
+import { alias } from "./fixtures/sql.mjs"
 
-const source = readFileSync(new URL("../src/system_context.ts", import.meta.url), "utf8")
-const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
-const { systemContext, autoLearnFromJob } = await import("data:text/javascript," + encodeURIComponent(outputText))
+const { text } = buildSync({ entryPoints: ["src/system_context.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0]
+const { systemContext, autoLearnFromJob } = await import("data:text/javascript;base64," + Buffer.from(text).toString("base64"))
 
 function context() {
   const storage = new Map()

@@ -1,7 +1,7 @@
 {
   "spec_version": 5,
   "name": "Blasto Core connectors",
-  "oauth_broker_worker": "cloudflare/oauth-broker/blasto/main.blasto handles dispatch, health metadata, default return origins, tenant syntax and S256 challenge validation through WASI.",
+  "oauth_broker_worker": "cloudflare/oauth-broker/blasto/main.blasto handles dispatch, health metadata, return URLs, start requests with S256 challenges and tenant syntax, state freshness and provider denials through WASI.",
   "api_version": "2026-12-22",
   "registry": "../blasto_node/catalog.json",
   "base": "/api/connectors",

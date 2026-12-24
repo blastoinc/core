@@ -1,4 +1,5 @@
 // Blasto Core identities and project grants live in the existing fleet transaction.
+import { allows, ask, holds } from "./blasto-policy"
 import { metadata } from "./contract"
 import { canonicalPick } from "./routing"
 
@@ -12,8 +13,7 @@ const field = (value: unknown) => {
 }
 
 export function validateUserId(value: unknown): string {
-  if (typeof value !== "string" || !value.trim() || Array.from(value).length > 128 ||
-      /[\p{Cc}\p{Cs}/\\]|\.\./u.test(value)) throw Error()
+  if (typeof value !== "string" || !allows("tenantUser", value)) throw Error()
   return value
 }
 
@@ -50,14 +50,16 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
   const profile = (id: string) => Object.hasOwn(users, id) ? users[id] : {
     id, email: "", display_name: id === "owner" ? ownerName : id, role: id === "owner" ? "owner" : "member",
   }
+  const route = ask("tenantRoute", method + " " + path)
+  if (!route) return
+  const parts = path.split("/")
   if (method === "GET") {
-    if (path === "/api/tenants/me") return json({ ...identity(profile(validateUserId(current))), capabilities })
-    const match = path.match(/^\/api\/users\/([^/]+)\/workspaces$/)
-    if (match) {
-      const user_id = validateUserId(decodeURIComponent(match[1]))
+    if (route === "me") return json({ ...identity(profile(validateUserId(current))), capabilities })
+    if (route === "workspaces") {
+      const user_id = validateUserId(decodeURIComponent(parts[3]))
       return json({ user_id, workspaces: workspaces(user_id) })
     }
-    if (path === "/api/projects/shared") {
+    if (route === "shared") {
       const uid = validateUserId(current)
       const projects = Object.entries<Data>(grants).flatMap(([pid, shares]) =>
         Object.hasOwn(shares, uid) && Object.hasOwn(s.projects, pid)
@@ -65,7 +67,7 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
       return json({ projects })
     }
   }
-  if (method === "POST" && path === "/api/tenants/provision") {
+  if (route === "provision") {
     const uid = validateUserId(data.user_id)
     const user = { ...profile(uid) }
     for (const key of ["display_name", "role", "email"]) if (key in data) user[key] = field(data[key])
@@ -87,9 +89,7 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
     return json({ ...identity(user), created })
   }
 
-  const match = path.match(/^\/api\/projects\/([\w.-]+)\/shares(?:\/([^/]+))?$/)
-  if (!match) return
-  const [, pid, target] = match
+  const [, , , pid, , target] = parts
   if (!Object.hasOwn(s.projects, pid)) return new Response(null, { status: 404 })
   const shares = Object.hasOwn(grants, pid) ? grants[pid] : {}
   if (target) {
@@ -103,7 +103,7 @@ export function tenantRoute(s: Data, method: string, path: string, data: Data, c
   if (method === "GET") return json({ shares: Object.values(shares) })
   if (method === "POST") {
     const role = data.role
-    if (!["viewer", "collaborator", "editor", "admin"].includes(role)) throw Error()
+    if (typeof role !== "string" || !holds("shareRole", role)) throw Error()
     const email = "email" in data ? field(data.email).toLowerCase() : ""
     const uid = "user_id" in data ? validateUserId(data.user_id) : Object.values<Data>(users).find(u => email && u.email === email)?.id
     // Pending emails and user IDs occupy separate key spaces.

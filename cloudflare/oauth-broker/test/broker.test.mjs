@@ -3,12 +3,13 @@ import assert from "node:assert/strict"
 import { buildSync } from "esbuild"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-const src = fileURLToPath(new URL("../src/index.ts", import.meta.url))
+import { replay } from "../../test/fixtures/blasto_tests.mjs"
+const src = fileURLToPath(new URL("../src/", import.meta.url))
 const script = buildSync({
   alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
-  external: ["file:*"], entryPoints: [src], bundle: true, format: "esm", write: false }).outputFiles[0]
+  external: ["file:*"], stdin: { contents: 'export { default } from "./index"; export { invoke } from "./blasto-runtime"', resolveDir: src }, bundle: true, format: "esm", write: false }).outputFiles[0]
   .contents
-const { default: broker } = await import(
+const { default: broker, invoke } = await import(
   "data:text/javascript;base64," + Buffer.from(script).toString("base64")
 )
 const catalog = JSON.parse(readFileSync(new URL("../../../blasto_node/catalog.json", import.meta.url)))
@@ -94,4 +95,20 @@ test("a Blasto runtime failure returns 503 instead of a client error", async (t)
   } finally { WebAssembly.Instance = Original }
   assert.equal((await run("health")).status, 200)
   assert.equal((await run("missing")).status, 400)
+})
+
+test("the shipped program answers every policy operation", () => {
+  const url = { protocol: "https:", origin: "https://core.blasto.dev", credentials: false, fragment: false, allowed: [""] }
+  const start = { configured: true, client_state: true, challenge: "a".repeat(43), method: "S256", tenanted: false, tenant: "" }
+  const claims = { expires: 101, now: 100, provider: "google", expected: "google" }
+  const { operations } = replay(new URL("../", import.meta.url), invoke, { cases: {
+    health: [["", '{"ok":true,"service":"blasto-oauth-broker"}']],
+    return: [[url, true], [{ ...url, credentials: true }, false], [{ ...url, fragment: true }, false], [{ ...url, protocol: "http:" }, true],
+      [{ ...url, origin: "https://core.test" }, false], [{ ...url, origin: "https://core.test", allowed: ["https://core.test"] }, true],
+      [{ ...url, protocol: "http:", origin: "http://core.test", allowed: ["http://core.test"] }, false]],
+    start: [[start, true], ...[{ configured: false }, { client_state: false }, { challenge: "a".repeat(42) }, { method: "plain" },
+      { tenanted: true }, { tenanted: true, tenant: "a/b" }].map((change) => [{ ...start, ...change }, false])],
+    claims: [[claims, true], [{ ...claims, expires: 100 }, false], [{ ...claims, provider: "github" }, false]],
+  } })
+  assert.equal(operations.length, 6)
 })

@@ -3,6 +3,7 @@ import test from "node:test"
 import { buildSync } from "esbuild"
 import { fileURLToPath } from "node:url"
 import { alias } from "./fixtures/sql.mjs"
+import "./fixtures/program.mjs"
 
 const bundle = buildSync({
   stdin: { resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),

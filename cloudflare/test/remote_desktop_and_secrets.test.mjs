@@ -15,6 +15,7 @@ const source = buildSync({
   },
   bundle: true,
   write: false,
+  alias,
   format: "cjs",
 }).outputFiles[0].text
 const module = {}

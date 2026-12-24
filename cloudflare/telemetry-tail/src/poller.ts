@@ -19,6 +19,8 @@ interface Policy {
   lookback_ms: number
 }
 
+const allows = (op: string, value: unknown) => invoke(op, JSON.stringify(value)) === "true"
+
 export function policy(env: Env): Policy {
   const { TELEMETRY_SCRIPTS, SLOW_WALL_MS, SLOW_CPU_MS, MAX_BATCH_SIZE, MAX_EVENTS_PER_FLUSH } = env
   return JSON.parse(invoke("policy", JSON.stringify({
@@ -57,7 +59,7 @@ export async function forward(env: Env, policy: Policy, source: string, samples:
   const plan: Plan = JSON.parse(invoke("plan", JSON.stringify({ policy, source, samples })))
   if (!plan.accepted) return { ok: true, accepted: 0 }
   const core = new URL(env.CORE_API_URL)
-  if (core.protocol !== "https:" || core.username || core.password || !env.CORE_INTAKE_TOKEN)
+  if (!allows("core", { protocol: core.protocol, credentials: !!(core.username || core.password), token: !!env.CORE_INTAKE_TOKEN }))
     throw new Error("CORE_CONFIGURATION")
 
   const post = async (path: string, payload: unknown) => {
@@ -71,11 +73,10 @@ export async function forward(env: Env, policy: Policy, source: string, samples:
   }
   for (const { events, signals } of plan.batches) {
     const status = await post("/api/intake/telemetry", { events })
-    if (status < 200 || status >= 300) throw new Error("INTAKE_FAILED")
+    if (!allows("delivery", { kind: "events", status })) throw new Error("INTAKE_FAILED")
     for (const signal of signals) {
       const code = await post("/api/trust/breakers/signals", signal)
-      // Core has no matching breaker rule until the operator registers one.
-      if (code !== 404 && (code < 200 || code >= 300)) throw new Error("SIGNAL_FAILED")
+      if (!allows("delivery", { kind: "signal", status: code })) throw new Error("SIGNAL_FAILED")
     }
   }
   return { ok: true, accepted: plan.accepted }
@@ -94,7 +95,8 @@ interface Analytics {
 
 export async function poll(env: Env, now = Date.now()) {
   const config = policy(env)
-  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_ANALYTICS_TOKEN || !config.scripts.length)
+  if (!allows("source", { account: !!env.CLOUDFLARE_ACCOUNT_ID, token: !!env.CLOUDFLARE_ANALYTICS_TOKEN,
+    scripts: config.scripts.length }))
     throw new Error("ANALYTICS_CONFIGURATION")
   const query = `query WorkerMetrics($accountTag: string!, $filter: AccountWorkersInvocationsAdaptiveFilter_InputObject!) {
     viewer {

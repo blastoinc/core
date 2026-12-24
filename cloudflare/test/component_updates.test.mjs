@@ -5,7 +5,7 @@ import test from "node:test"
 import { build, buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
 
-const script = buildSync({ entryPoints: ["src/component_updates.ts"], bundle: true,
+const script = buildSync({ entryPoints: ["src/component_updates.ts"], bundle: true, alias,
   format: "esm", write: false }).outputFiles[0].text
 const { ComponentUpdates, Busy, ORDER } = await import("data:text/javascript;base64," + Buffer.from(script).toString("base64"))
 

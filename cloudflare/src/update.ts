@@ -1,3 +1,4 @@
+import { allows, ask, decide } from "./blasto-policy"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 import type { Fleet } from "./fleet"
@@ -8,8 +9,6 @@ type Data = Record<string, any>
 // Keep in step with blasto_node.__version__ (checked by the Python tests).
 export const VERSION = "0.2.4"
 const UPSTREAM = "blastoinc/core"
-const DEPLOY_LIMIT = 20 * 60000 // give up on a deployment after this long
-const ROLLOUT_LIMIT = 2 * 60000 // time for a finished deployment to replace this code
 
 interface Release {
   current_version: string
@@ -32,22 +31,6 @@ interface Job {
   after: number | null // newest workflow run before ours, null until dispatched
   run_id?: number
   run_url?: string
-}
-
-/** Comparable parts of a plain release version like v1.2.3, else null. */
-function parse(version: string) {
-  const match = /^v?(\d+(?:\.\d+){0,3})$/.exec(version)
-  return match && match[1].split(".").map(Number)
-}
-
-function newer(a: string, b: string) {
-  const x = parse(a), y = parse(b)
-  if (!x || !y) return false
-  for (let i = 0; i < 4; i++) {
-    const diff = (x[i] ?? 0) - (y[i] ?? 0)
-    if (diff) return diff > 0
-  }
-  return false
 }
 
 function github(path: string, token?: string, body?: Data) {
@@ -77,10 +60,11 @@ export class Updater {
 
   async handle(url: URL, method: string, admin: boolean, lang: Language = "en") {
     if (!admin) return json({ error: t("rejected", lang) }, 401)
-    if (method === "GET" && url.pathname === "/api/update/check")
+    const route = ask("updateRoute", method + " " + url.pathname)
+    if (route === "check")
       return json(await this.check(url.searchParams.has("refresh"), lang))
-    if (method === "GET" && url.pathname === "/api/update/status") return json(await this.status(lang))
-    if (method === "POST" && url.pathname === "/api/update") return this.start(lang)
+    if (route === "status") return json(await this.status(lang))
+    if (route === "start") return this.start(lang)
     return json({ error: t("not_found", lang) }, 404)
   }
 
@@ -106,10 +90,6 @@ export class Updater {
     return dedicated || this.token
   }
 
-  private denied(status: number) {
-    return status === 401 || status === 403 || status === 404
-  }
-
   private async check(refresh: boolean, lang: Language = "en") {
     if (!refresh && this.cached && this.cached.expires > Date.now()) return this.localize(this.cached.release, lang)
     const release: Release = {
@@ -122,17 +102,18 @@ export class Updater {
       if (!token) release.error = t("release_token_missing")
       else {
         const res = await github(path, token)
-        if (res.status === 401 || res.status === 403) release.error = t("release_token_denied")
-        else if (res.status === 404) {
-          const repo = await github(UPSTREAM, token)
-          if (this.denied(repo.status)) release.error = t("release_token_denied")
-          else if (!repo.ok) release.error = t("release_error") + " (HTTP " + repo.status + ")"
-          else release.message = t("no_releases")
-        } else if (!res.ok) release.error = t("release_error") + " (HTTP " + res.status + ")"
+        let status = res.status, reply = decide("releaseReply", { status })
+        if (reply === "look") {
+          status = (await github(UPSTREAM, token)).status
+          reply = decide("releaseReply", { status: res.status, repo_status: status })
+        }
+        if (reply === "denied") release.error = t("release_token_denied")
+        else if (reply === "none") release.message = t("no_releases")
+        else if (reply !== "found") release.error = t("release_error") + " (HTTP " + status + ")"
         else {
           const tag = String((await res.json<Data>()).tag_name)
           release.latest_version = tag.replace(/^v/, "")
-          release.update_available = newer(tag, VERSION)
+          release.update_available = allows("releaseNewer", { latest: tag, current: VERSION })
           release.release_url = "https://github.com/" + UPSTREAM + "/releases/tag/" + encodeURIComponent(tag)
         }
       }
@@ -182,7 +163,7 @@ export class Updater {
   private workflow() {
     const repo = this.repo ?? ""
     const file = this.env.CORE_UPDATE_WORKFLOW || this.env.FOREMAN_UPDATE_WORKFLOW || "deploy-cloudflare.yml"
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.includes("..") || !/^[\w-][\w.-]*$/.test(file)) throw Error("invalid")
+    if (!allows("updateWorkflow", { repo, file })) throw Error("invalid")
     return { repo, path: repo + "/actions/workflows/" + file }
   }
 
@@ -220,10 +201,12 @@ export class Updater {
     const job: Job | null = this.fleet.get("update")
     if (!job) return { state: "idle", message: "", run_url: null, current_version: VERSION }
     if (job.state === "running") {
-      if (VERSION !== job.from) this.save(job, { state: "succeeded", ...notice("now_running", VERSION) })
-      else if (Date.now() - job.started > DEPLOY_LIMIT)
+      const state = decide("deployState", { version: VERSION, from: job.from, age: Date.now() - job.started,
+        method: job.method, dispatched: job.after !== null })
+      if (state === "succeeded") this.save(job, { state: "succeeded", ...notice("now_running", VERSION) })
+      else if (state === "timeout")
         this.save(job, { state: "failed", ...notice("deploy_timeout", VERSION) })
-      else if (job.method === "workflow" && job.after !== null) await this.poll(job)
+      else if (state === "poll") await this.poll(job)
     }
     return this.report(job, lang)
   }
@@ -242,10 +225,11 @@ export class Updater {
       this.save(job, {
         run_id: run.id, run_url: "https://github.com/" + this.workflow().repo + "/actions/runs/" + run.id,
       })
-    if (run.status !== "completed") Object.assign(job, notice("deploy_status", String(run.status).replaceAll("_", " ")))
-    else if (run.conclusion !== "success")
+    const state = decide("deployRun", { status: run.status, conclusion: run.conclusion, age: Date.now() - Date.parse(run.updated_at) })
+    if (state === "running") Object.assign(job, notice("deploy_status", String(run.status).replaceAll("_", " ")))
+    else if (state === "failed")
       this.save(job, { state: "failed", ...notice("deploy_end", String(run.conclusion).replaceAll("_", " ")) })
-    else if (Date.now() - Date.parse(run.updated_at) > ROLLOUT_LIMIT)
+    else if (state === "stale")
       this.save(job, { state: "failed", ...notice("deploy_old", VERSION) })
     else Object.assign(job, notice("deploy_rollout"))
   }

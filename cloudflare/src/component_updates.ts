@@ -1,11 +1,10 @@
+import { allows, holds, decide } from "./blasto-policy"
 import { VERSION } from "./update"
 
 export const ORDER = ["core", "admin", "bots", "vibe", "pulse", "worker_regular", "worker_ai"]
 export const API = { api_version: "2026-12-22", capabilities: [
   "component_auto_updates", "versioned_migrations", "crash_recovery_rollback",
 ] }
-const read = ["health", "status", "updates/components", "recovery/status", "recovery/snapshots"]
-const write = ["updates/rollout", "updates/rollback", "recovery/restore", "recovery/snapshots", "recovery/crash-report"]
 type Data = Record<string, any>
 type Store = { get(key: string): any, put(key: string, value: unknown): void }
 const key = "component-updates"
@@ -32,14 +31,11 @@ export async function plan(component: Data, migrations: Data[]) {
   for (const m of migrations) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(m.script))
     const checksum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("")
-    if (typeof m.script !== "string" || !Number.isSafeInteger(m.version) || m.version < 1 || checksum !== m.checksum)
-      throw Error("migration checksum")
-    if (m.version <= version) {
-      if (component.checksums[m.version] !== checksum) throw Error("migration drift")
-      continue
-    }
-    if (m.version !== version + 1 || !(m.phase === "expand" ||
-        (m.phase === "contract" && m.backward_compatible === true))) throw Error("unsafe migration")
+    const step = decide("migrationStep", { script: typeof m.script === "string", version: m.version,
+      checksum: checksum === m.checksum, current: version, applied: component.checksums[m.version] === checksum,
+      phase: m.phase, backward_compatible: m.backward_compatible })
+    if (step === "skip") continue
+    if (step !== "apply") throw Error(step)
     pending.push(m)
     version = m.version
   }
@@ -149,7 +145,7 @@ export class ComponentUpdates {
   }
 
   async handle(method: string, path: string, b: Data = {}): Promise<Data> {
-    if (!(method === "GET" ? read : method === "POST" ? write : []).includes(path)) throw Error()
+    if (!holds("componentRoute", method + " " + path)) throw Error()
     const s = this.load()
     if (method === "GET") return { ...API, ok: true,
       components: ORDER.map(component => ({component, ...s.components[component]})),
@@ -157,7 +153,7 @@ export class ComponentUpdates {
       migrations: s.migrations, incidents: s.incidents, active: s.active,
       watchdog: { threshold: 3, window_seconds: 300 } }
     const name = b.component ?? null
-    if (name !== null && !ORDER.includes(name)) throw Error()
+    if (name !== null && !allows("componentName", name)) throw Error()
     const crash = path === "recovery/crash-report"
     if (crash && !name) throw Error()
     if (s.active) {
@@ -174,7 +170,7 @@ export class ComponentUpdates {
       if (!c) throw Error()
       c.crashes.push(this.clock())
       Object.assign(c, { crash_count: c.crashes.length, health_status: "crashed" })
-      if (c.crash_count < 3 || c.safe_mode) {
+      if (!allows("crashLoop", { crash_count: c.crash_count, safe_mode: c.safe_mode })) {
         this.save(s)
         return { ok: true, ...c }
       }
@@ -206,7 +202,7 @@ export class ComponentUpdates {
     }
 
     const timeout = b.timeout_seconds ?? 60
-    if (!(typeof timeout === "number" && timeout > 0 && timeout <= 900)) throw Error()
+    if (!allows("rolloutTimeout", timeout)) throw Error()
     const names = ORDER.filter(n => s.components[n].update_adapter_configured && (!name || name === n))
     const snap: Data = { id: a.id, component: name, created_at: this.clock(), backups: {}, manifest: {} }
     for (const n of ORDER) {
@@ -222,8 +218,8 @@ export class ComponentUpdates {
         const backup = await this.invoke(a, n, "snapshot")
         const token = backup.snapshot_id, row = s.components[n]
         const version = backup.version ?? row.current_version
-        if (!version || typeof version !== "string" || version === "unknown" ||
-            (backup.schema_version ?? row.schema_version) !== row.schema_version) throw Error("snapshot manifest mismatch")
+        if (!allows("snapshotManifest", { version, schema_version: backup.schema_version ?? row.schema_version,
+          expected_schema: row.schema_version })) throw Error("snapshot manifest mismatch")
         row.current_version = snap.manifest[n].current_version = version
         if (!token || typeof token !== "string") throw Error()
         snap.backups[n] = token
@@ -245,7 +241,7 @@ export class ComponentUpdates {
           const row = s.components[n], cfg = this.configs[n]
           a.action = "target validation"
           const target = b.targets?.[n] ?? b.target_version ?? row.target_version
-          if (typeof target !== "string" || !target || target === "unknown") throw Error()
+          if (!allows("rolloutTarget", target)) throw Error()
           a.action = "migration validation"
           const pending = await plan(row, b.migrations?.[n] ?? cfg.migrations ?? [])
           await this.invoke(a, n, "preflight", { target_version: target })
@@ -261,9 +257,9 @@ export class ComponentUpdates {
           }
           await this.invoke(a, n, "deploy", { target_version: target })
           const h = await this.invoke(a, n, "health")
-          const age = this.clock() - h.heartbeat
-          if (h.version !== target || h.schema_version !== row.schema_version || h.db_read_write !== true ||
-              typeof h.heartbeat !== "number" || !(age >= 0 && age <= timeout)) throw Error()
+          if (!allows("componentHealthy", { version: h.version, target, schema_version: h.schema_version,
+            expected_schema: row.schema_version, db_read_write: h.db_read_write, timeout,
+            age: typeof h.heartbeat === "number" ? this.clock() - h.heartbeat : null })) throw Error()
           Object.assign(row, { current_version: target, health_status: "healthy", safe_mode: false, crashes: [], crash_count: 0 })
           steps.push({component: n, status: "updated"})
         }

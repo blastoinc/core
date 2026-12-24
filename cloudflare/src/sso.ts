@@ -1,14 +1,14 @@
 // Keep the local account and session rules in sync with blasto_node/sso.py.
 import type { Access, Caller } from "./access"
+import { allows, ask, textKinds, verdict } from "./blasto-policy"
 import { clearSession, cookie, equal, SESSION_COOKIE, sessionCookie, setCookie } from "./auth"
 import type { Fleet } from "./fleet"
 import { saveUser } from "./rbac"
 import { digest, issuer, random, verifyJWT } from "../sso-broker/src/keys"
 import { check, now, required, type Data } from "../sso-broker/src/store"
-import { validatePolicy } from "../sso-broker/src/policy"
+import { validatePolicy } from "../sso-broker/src/validate"
 
 export const prefix = "/api/auth/sso/", adminPath = "/api/admin/sso/config"
-const event = "http://schemas.openid.net/event/backchannel-logout"
 export const defaults: Data = {
   sso_broker_enabled:false, client_id:"", instance_id:"", org_id:"", providers:[], domains:[], members:[],
   provider_domains:{}, require_mfa:false, sso_only:false, matching:"strict_link_only", provisioning:"invited_only",
@@ -46,15 +46,12 @@ async function keys(kid: string) {
 }
 
 export async function verify(token: string, c: Data, nonce: string | null, getKeys = keys) {
-  const { header, claims:p } = await verifyJWT(token,getKeys)
-  check(p.iss === issuer && p.aud === c.client_id && p.azp === c.client_id && p.instance_id === c.instance_id &&
-    p.org_id === c.org_id && p.iat >= now()-330 && p.exp <= p.iat+300 && required(p.sid))
-  if (nonce === null) {
-    check(header.typ === "logout+jwt" && p.jti && !("nonce" in p) && JSON.stringify(p.events) === JSON.stringify({ [event]:{} }))
-  } else {
-    check((header.typ ?? "JWT") === "JWT" && nonce && p.nonce === nonce && !("events" in p))
-    for (const key of ["sub","idp","upstream_iss","upstream_sub"]) required(p[key])
-  }
+  const { header, claims:p } = await verifyJWT(token,getKeys,allows)
+  const { iss, aud, azp, instance_id, org_id, iat, exp, sid, sub, idp, upstream_iss, upstream_sub, events } = p
+  check(allows("ssoClaims", { now: now(), logout: nonce === null, nonce, typ: header.typ ?? "JWT",
+    expected: { iss: issuer, aud: c.client_id, azp: c.client_id, instance_id: c.instance_id, org_id: c.org_id },
+    claims: { iss, aud, azp, instance_id, org_id, iat, exp, sid, sub, idp, upstream_iss, upstream_sub, events,
+      jti: !!p.jti, nonce: p.nonce } }))
   return p
 }
 
@@ -66,17 +63,14 @@ export async function configure(old: Data, data: Data) {
     check(required(data.break_glass).length >= 24)
     c.recovery = await digest(data.break_glass)
   }
-  for (const k of ["sso_broker_enabled","require_mfa","sso_only"]) check(typeof c[k] === "boolean")
-  check(["strict_link_only","verified_email"].includes(c.matching) && ["invited_only","jit"].includes(c.provisioning))
-  check(c.group_role_mapping && !Array.isArray(c.group_role_mapping) && typeof c.group_role_mapping === "object")
-  for (const role of [c.default_role,...Object.values<string>(c.group_role_mapping)]) check(["admin","member","viewer"].includes(role))
-  check(c.provider_domains && !Array.isArray(c.provider_domains) && typeof c.provider_domains === "object")
-  for (const values of [c.native_redirects,c.providers,c.domains,c.members,...Object.values(c.provider_domains)])
-    check(Array.isArray(values) && values.every(v=>typeof v === "string" && v))
-  for (const uri of c.native_redirects)
-    check(uri === "http://127.0.0.1:*/auth/callback" || /^blasto-[a-z]+:\/\/auth\/callback$/.test(uri))
+  const object = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value)
+  check(allows("ssoConfig", { sso_broker_enabled:c.sso_broker_enabled, require_mfa:c.require_mfa, sso_only:c.sso_only,
+    matching:c.matching, provisioning:c.provisioning, role_mapping:object(c.group_role_mapping),
+    roles:[...new Set([c.default_role,...Object.values(c.group_role_mapping ?? {})])], domain_mapping:object(c.provider_domains),
+    lists:[c.providers,c.domains,c.members,[...new Set(Object.values(c.provider_domains ?? {}).flatMap(v=>Array.isArray(v) ? v : [0]))]].map(textKinds),
+    native_redirects:c.native_redirects }))
   if (c.sso_broker_enabled) {
-    validatePolicy(c)
+    validatePolicy(c,allows)
     const { client_id, client_secret, providers, domains, provider_domains, members, require_mfa } = c
     check(required(client_id) && required(client_secret) && required(c.org_id) && required(c.instance_id) &&
       (!c.sso_only || c.recovery))
@@ -92,14 +86,13 @@ export async function passwordAllowed(c: Data | null, data: Data) {
 
 export function match(fleet: Fleet, access: Access, c: Data, p: Data, explicit?: string) {
   const { idp, upstream_iss, upstream_sub } = p
-  check(c.providers.includes(idp) && (!c.require_mfa || (p.amr ?? []).includes("mfa")))
-  check(!c.members.length || c.members.includes(p.sub))
   const email = (p.email || "").toLowerCase().trim(), verified = !!email && p.email_verified === true
-  for (const domains of [c.domains,c.provider_domains[idp]])
-    if (domains?.length) check(verified && email.split("@").length === 2 && domains.includes(email.split("@")[1]))
+  check(allows("ssoAdmission", { provider:c.providers.includes(idp), member:!c.members.length || c.members.includes(p.sub),
+    require_mfa:c.require_mfa, mfa:(p.amr ?? []).includes("mfa"), email, verified,
+    domains:[c.domains,c.provider_domains[idp]].map(domains=>({ required:!!domains?.length,
+      listed:!!domains?.includes(email.split("@")[1]) })) }))
   const users = access.users(), links: Data = fleet.get("sso_links") ?? {}, tenants = fleet.ssoTenants()
   const key = issuer+"|"+p.sub, linked = links[key]?.user
-  check(!linked || !explicit || linked === explicit)
   let uid = linked || explicit
   const matches = new Set<string>()
   if (email) {
@@ -107,20 +100,19 @@ export function match(fleet: Fleet, access: Access, c: Data, p: Data, explicit?:
       for (const [id,user] of Object.entries<Data>(source)) if (user.email?.toLowerCase() === email) matches.add(id)
     if (fleet.get("owner")?.email?.toLowerCase() === email) matches.add("owner")
   }
-  check(matches.size <= 1 && (!uid || !matches.size || matches.has(uid)))
-  const authoritative = verified && p.email_authoritative === true && ["google","microsoft","apple"].includes(idp)
-  const auto = c.matching === "verified_email" && authoritative
-  if (!uid && matches.size) {
-    uid = [...matches][0]
-    check(auto && users[uid]?.core_role !== "owner" && !Object.values(links).some(v=>v.user === uid))
-  }
-  if (!uid) {
-    const invited = auto && Object.values<Data>(tenants.shares).some(shares=>Object.hasOwn(shares,"\0"+email))
-    check((invited || c.provisioning === "jit") && !["x","instagram","tiktok"].includes(idp))
+  const [only] = matches
+  const { action, authoritative, automatic } = verdict<{ action: string, authoritative: boolean, automatic: boolean }>("ssoLink", {
+    idp, verified, authoritative:p.email_authoritative === true, matching:c.matching, provisioning:c.provisioning,
+    conflict:!!linked && !!explicit && linked !== explicit, known:!!uid, matches:matches.size, same:matches.has(uid),
+    owner:users[only]?.core_role === "owner", linked:Object.values(links).some(v=>v.user === only),
+    invited:Object.values<Data>(tenants.shares).some(shares=>Object.hasOwn(shares,"\0"+email)) })
+  check(action !== "deny")
+  if (action === "link") uid = only
+  if (action === "create") {
     uid = "sso-"+crypto.randomUUID()
     const role = Object.entries<string>(c.group_role_mapping).find(([group])=>(p.groups ?? []).includes(group))?.[1] ?? c.default_role
     saveUser(users,uid,{ username:uid, email:authoritative ? email : null, core_role:role },{},new Date().toISOString())
-    tenants.provision({ user_id:uid, ...(auto && {email}) })
+    tenants.provision({ user_id:uid, ...(automatic && {email}) })
     fleet.put("users",users)
   }
   check(users[uid]?.active)
@@ -151,13 +143,8 @@ export async function clear(fleet: Fleet, request: Request) {
   fleet.put("sso_sessions",sessions)
 }
 
-function flag(error?: string) {
-  return error === "access_denied" || error === "consent_required" ? "denied" :
-    error === "login_required" ? "login_required" : "error"
-}
-
 function back(pending: Data | undefined, error?: string) {
-  const status = flag(error)
+  const status = ask("ssoStatus", error ?? "")
   if (pending?.native) return pending.native.uri+"?"+new URLSearchParams({ error:status === "denied" ? "access_denied" : status, state:pending.native.state })
   if (pending?.next) return pending.next+(pending.next.includes("?") ? "&" : "?")+"sso="+status
   return "/?sso="+status
@@ -166,10 +153,7 @@ function back(pending: Data | undefined, error?: string) {
 function handoff(c: Data, q: Data, origin: string) {
   const uri = q.native_redirect
   if (!uri) return
-  const loop = uri.match(/^http:\/\/127\.0\.0\.1:(\d{1,5})\/auth\/callback$/)
-  check(uri === origin+"/auth/callback" || c.native_redirects.includes(uri) && !uri.includes("*") ||
-    loop && +loop[1] > 0 && +loop[1] <= 65535 && c.native_redirects.includes("http://127.0.0.1:*/auth/callback"))
-  check(q.native_state && /^[\w-]{43}$/.test(q.native_challenge))
+  check(allows("ssoHandoff", { uri, origin, redirects:c.native_redirects, state:!!q.native_state, challenge:q.native_challenge }))
   return { uri, state:q.native_state, challenge:q.native_challenge }
 }
 

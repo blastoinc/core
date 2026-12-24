@@ -1,0 +1,91 @@
+// Remote desktop sessions and passkey prompts. src/remote_desktop.ts keeps the sealed session state.
+import {
+    parsed, text, yes, given, isText, isList, isNumber, isWhole, amount, whole, units, choice, item, nonEmpty, listOf,
+    methodOf, pathOf
+} from "./facts.blasto";
+
+export function measured(m: Map<string,string>, key: string, low: float, high: float, exact: boolean): boolean {
+    if (!given(m, key)) { return true; }
+    if (!isNumber(m, key) || (exact && !isWhole(m, key))) { return false; }
+    return amount(m, key, -1.0) >= low && amount(m, key, -1.0) <= high;
+}
+
+/// Changes to a session's display. The mode is the one the session would have afterwards.
+export function remoteSettings(value: string): boolean {
+    const m = parsed(value);
+    if (!measured(m, "/changes/fps", 1.0, 60.0, true) || !measured(m, "/changes/quality", 1.0, 100.0, true) ||
+        !measured(m, "/changes/scale", 0.1, 4.0, false) || !measured(m, "/changes/viewport_width", 1.0, 16384.0, true) ||
+        !measured(m, "/changes/viewport_height", 1.0, 16384.0, true)) { return false; }
+    for (const k of ["title", "url", "app_name", "mode", "window_id"]) {
+        if (given(m, "/changes/" + k) && !isText(m, "/changes/" + k)) { return false; }
+    }
+    return choice(m, "/mode", "browser app desktop");
+}
+
+/// A known kind of input whose coordinates are all fractions of the screen.
+export function remoteInput(value: string): boolean {
+    const m = parsed(value);
+    if (!choice(m, "/type", "mouse_move mouse_down mouse_up click double_click right_click drag scroll key_down key_up type_text shortcut")) { return false; }
+    for (let i: i64 = 0; i < units(m, "/fractions"); i++) {
+        const at = amount(m, item("/fractions", i), -1.0);
+        if (!isNumber(m, item("/fractions", i)) || at < 0.0 || at > 1.0) { return false; }
+    }
+    return true;
+}
+
+/// Who controls the session after an action, or nothing for an unknown one.
+export function remoteControl(action: string): string {
+    if (action === "takeover") { return "human"; }
+    if (action === "release_to_ai" || action === "resume_ai") { return "ai"; }
+    return action === "pause_ai" ? "paused" : "";
+}
+
+/// "conflict" when somebody else is in control, "full" when too much input is waiting.
+export function remoteAdmission(value: string): string {
+    const m = parsed(value);
+    if (!choice(m, "/source", "ai human") || text(m, "/source") !== text(m, "/controller")) { return "conflict"; }
+    return whole(m, "/queued", 512) < 512 ? "accepted" : "full";
+}
+
+/// What a request does to one session, given "METHOD route". Bad methods report 405 and unknown routes 404.
+export function remoteRoute(request: string): string {
+    const method = methodOf(request);
+    const path = pathOf(request);
+    if (path === "frame" || path === "windows") {
+        return method === "GET" || method === "POST" ? path : "405";
+    }
+    if (path === "webauthn/challenges" || path.startsWith("webauthn/challenges/")) { return "webauthn"; }
+    if (path === "") {
+        if (method === "GET") { return "read"; }
+        if (method === "DELETE") { return "delete"; }
+        if (method === "PATCH") { return "update"; }
+        return method === "POST" ? "404" : "405";
+    }
+    if (method !== "POST") { return "405"; }
+    if (path === "fill-credential") { return "fill"; }
+    return ["focus", "control", "input", "pending"].includes(path) ? path : "404";
+}
+
+/// Credentials come from 1Password or from a saved login, and only known fields are typed.
+export function remoteFill(value: string): boolean {
+    const m = parsed(value);
+    const saved = text(m, "/provider") === "core_secrets" && text(m, "/kind") === "login";
+    return (saved || text(m, "/provider") === "1password") && units(m, "/fields") > 0 &&
+        listOf(m, "/fields", "username password totp");
+}
+
+/// A passkey prompt for a secure origin that belongs to the relying party.
+export function passkeyChallenge(value: string): boolean {
+    const m = parsed(value);
+    const party = text(m, "/rp_id");
+    const host = text(m, "/url/hostname");
+    return party !== "" && text(m, "/url/protocol") === "https:" && (host === party || host.endsWith("." + party)) &&
+        choice(m, "/operation", "get create") && isNumber(m, "/timeout_ms") && amount(m, "/timeout_ms", -1.0) >= 0.0 &&
+        amount(m, "/timeout_ms", -1.0) <= 600000.0;
+}
+
+/// An answer to a prompt that is still waiting.
+export function passkeyAnswer(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/route") === "respond" && yes(m, "/pending") && choice(m, "/status", "approved cancelled fallback");
+}

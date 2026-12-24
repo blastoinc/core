@@ -13,7 +13,7 @@
     "cf_analytics": "Every five minutes query workersInvocationsAdaptive at https://api.cloudflare.com/client/v4/graphql with the CLOUDFLARE_ANALYTICS_TOKEN bearer. Filter CLOUDFLARE_ACCOUNT_ID by the configured script names and the five minutes preceding scheduledTime, inclusive start and exclusive end. Group by scriptName, status and httpResponseStatus. For up to 128 groups, retain request and error sums and floor P99 wall and CPU microseconds to milliseconds. Ignore unlisted scripts and this consumer. Reject partial results with GraphQL errors."
   },
   "policy": {
-    "runtime": "Blasto compiled to wasm32-wasip1 owns routing, thresholds, selection, redaction, fingerprinting, signals and batching. The bridge handles Cloudflare bindings, WASI, transport and wire conversions.",
+    "runtime": "Blasto compiled to wasm32-wasip1 owns routing, thresholds, selection, redaction, fingerprinting, signals, batching, configuration checks and delivery results. The bridge handles Cloudflare bindings, WASI, transport and wire conversions.",
     "selection": "Exceptions, resource exhaustion and positive error counts take precedence over HTTP 500 to 599, then slow_cpu, then slow_wall. Ignore remaining samples. Use critical for resource exhaustion and internal errors, high for other errors and medium for slow requests.",
     "SLOW_CPU_MS": { "default": 1000, "max": 3600000 },
     "SLOW_WALL_MS": { "default": 2000, "max": 3600000 },

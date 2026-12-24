@@ -1,3 +1,4 @@
+import { allows, ask, decide, holds } from "./blasto-policy"
 import { endSessions, hash, passwordHash, random, type Owner } from "./auth"
 import type { Fleet } from "./fleet"
 import { databaseChoice, metadata } from "./contract"
@@ -72,7 +73,7 @@ export const transport = {
   smtp: smtpDeliver as (config: Record<string, any>, payload: Payload) => Promise<boolean>,
 }
 export function address(value: unknown) {
-  if (typeof value === "string" && /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(value.trim()))
+  if (typeof value === "string" && value.length <= 20_000 && holds("mailAddress", value))
     return value.trim().toLowerCase()
 }
 
@@ -113,48 +114,42 @@ function fromEnv(env: MailEnv) {
 }
 
 function envConfig(env: MailEnv): Record<string, any> {
-  const provider = (env.EMAIL_PROVIDER || "").trim().toLowerCase()
-  if (provider === "gmail" && (env.GMAIL_TOKEN || env.GOOGLE_TOKEN || env.APP_PASSWORD))
-    return { provider, token: env.GMAIL_TOKEN || env.GOOGLE_TOKEN,
-      username: env.EMAIL_USERNAME || env.SMTP_USERNAME, password: env.APP_PASSWORD || env.SMTP_PASSWORD,
-      transport: env.APP_PASSWORD && !(env.GMAIL_TOKEN || env.GOOGLE_TOKEN) ? "smtp" : "api", ...fromEnv(env) }
-
-  if (provider === "microsoft" && (env.MICROSOFT_TOKEN || env.APP_PASSWORD || env.SMTP_PASSWORD))
-    return { provider, token: env.MICROSOFT_TOKEN, username: env.EMAIL_USERNAME || env.SMTP_USERNAME,
-      password: env.APP_PASSWORD || env.SMTP_PASSWORD, transport: env.MICROSOFT_TOKEN ? "graph" : "smtp", ...fromEnv(env) }
-  if (provider === "apple" && (env.EMAIL_USERNAME || env.EMAIL_FROM) && env.APP_PASSWORD)
-    return { provider, username: env.EMAIL_USERNAME || env.EMAIL_FROM, password: env.APP_PASSWORD, ...fromEnv(env) }
-  if (provider === "smtp" && env.SMTP_HOST && (env.SMTP_PASSWORD || env.APP_PASSWORD))
-    return { provider, smtp_host: env.SMTP_HOST, smtp_port: env.SMTP_PORT || "587",
-      username: env.SMTP_USERNAME || env.EMAIL_USERNAME, password: env.SMTP_PASSWORD || env.APP_PASSWORD, ...fromEnv(env) }
-  if ((env.EMAIL && typeof env.EMAIL === "object") ||
-      (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_EMAIL_API_TOKEN && env.EMAIL_FROM))
-    return { provider: "cloudflare", account_id: env.CLOUDFLARE_ACCOUNT_ID, api_token: env.CLOUDFLARE_EMAIL_API_TOKEN, ...fromEnv(env) }
+  const google = env.GMAIL_TOKEN || env.GOOGLE_TOKEN, from = fromEnv(env)
+  const provider = decide("mailSelect", { provider: env.EMAIL_PROVIDER, google_token: !!google, app_password: !!env.APP_PASSWORD,
+    microsoft_token: !!env.MICROSOFT_TOKEN, smtp_password: !!env.SMTP_PASSWORD, smtp_host: !!env.SMTP_HOST,
+    username: !!env.EMAIL_USERNAME, from: !!env.EMAIL_FROM, binding: bound(env), account_id: !!env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflare_token: !!env.CLOUDFLARE_EMAIL_API_TOKEN })
+  const username = env.EMAIL_USERNAME || env.SMTP_USERNAME, password = env.APP_PASSWORD || env.SMTP_PASSWORD
+  if (provider === "gmail") return { provider, token: google, username, password,
+    transport: transportFor(provider, env.APP_PASSWORD, google), ...from }
+  if (provider === "microsoft") return { provider, token: env.MICROSOFT_TOKEN, username, password,
+    transport: transportFor(provider, password, env.MICROSOFT_TOKEN), ...from }
+  if (provider === "apple") return { provider, username: env.EMAIL_USERNAME || env.EMAIL_FROM, password: env.APP_PASSWORD, ...from }
+  if (provider === "smtp") return { provider, smtp_host: env.SMTP_HOST, smtp_port: env.SMTP_PORT || "587",
+    username: env.SMTP_USERNAME || env.EMAIL_USERNAME, password: env.SMTP_PASSWORD || env.APP_PASSWORD, ...from }
+  if (provider) return { provider, account_id: env.CLOUDFLARE_ACCOUNT_ID, api_token: env.CLOUDFLARE_EMAIL_API_TOKEN, ...from }
   return {}
 }
 
+const bound = (env: MailEnv) => !!env.EMAIL && typeof env.EMAIL === "object"
+const transportFor = (provider: string, password: unknown, token: unknown) =>
+  decide("mailTransport", { provider, password: !!password, token: !!token })
+
+/** The policy learns which settings exist, never a credential. */
 function ready(config: Record<string, any>, env: MailEnv) {
-  const provider = config.provider
-  if (provider === "cloudflare")
-    return !!((env.EMAIL && typeof env.EMAIL === "object") ||
-      (config.account_id && (config.api_token || config.token) && (config.from || env.EMAIL_FROM)))
-  if (provider === "gmail" || provider === "microsoft")
-    return !!(config.token || config.password && (config.username || config.from || env.EMAIL_FROM))
-  if (provider === "apple")
-    return !!((config.username || config.from) && (config.password || config.app_password))
-  if (provider === "smtp")
-    return !!(config.smtp_host && (config.password || config.app_password))
-  return false
+  const has = Object.fromEntries(["account_id", "api_token", "token", "password", "app_password", "username", "from", "smtp_host"]
+    .map(key => [key, !!config[key]]))
+  return allows("mailReady", { ...has, provider: config.provider, binding: bound(env), default_from: !!env.EMAIL_FROM })
 }
 
 export async function resolve(env: MailEnv, fleet?: { get(id: string): any, put(id: string, value: unknown): void }) {
   const saved = fleet?.get("email_provider") ?? {}
-  if (PROVIDERS.includes(saved.provider)) {
+  if (typeof saved.provider === "string" && holds("mailProvider", saved.provider)) {
     const config = { ...saved, ...await savedSecrets(env, fleet), from: saved.from || env.EMAIL_FROM }
     if (ready(config, env)) return config
   }
   const fallback = envConfig(env)
-  return ready(fallback, env) || fallback.provider === "cloudflare" && env.EMAIL && typeof env.EMAIL === "object" ? fallback : {}
+  return ready(fallback, env) || fallback.provider === "cloudflare" && bound(env) ? fallback : {}
 }
 
 export async function configured(env: MailEnv, fleet?: { get(id: string): any, put(id: string, value: unknown): void }) {
@@ -166,18 +161,10 @@ export async function mode(env: MailEnv, fleet?: { get(id: string): any, put(id:
   return (await resolve(env, fleet)).provider || "outbox"
 }
 
-function hostAllowed(host: string, env: MailEnv) {
-  const name = host.trim().toLowerCase().replace(/\.$/, "")
-  if (!name || /[\s\\/]/.test(name) || name === "localhost" || name.endsWith(".localhost") || name.endsWith(".local") ||
-      name.endsWith(".internal") || name === "metadata.google.internal")
-    return env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1"
-  return true
-}
-
 export async function saveConfig(env: MailEnv, fleet: { get(id: string): any, put(id: string, value: unknown): void },
                                  data: Record<string, any>) {
   const provider = String(data.provider || "").trim().toLowerCase()
-  if (!PROVIDERS.includes(provider as typeof PROVIDERS[number])) throw Error("Invalid request")
+  if (!holds("mailProvider", provider)) throw Error("Invalid request")
   const previous = await savedSecrets(env, fleet)
   const creds: Record<string, string> = {}
   for (const key of SECRETS) if (previous[key]) creds[key] = previous[key]
@@ -193,15 +180,13 @@ export async function saveConfig(env: MailEnv, fleet: { get(id: string): any, pu
   else if (saved.smtp_port) next.smtp_port = saved.smtp_port
   if (next.from && !address(next.from) || next.reply_to && !address(next.reply_to)) throw Error("Invalid request")
   if (provider === "smtp") {
-    if (!hostAllowed(String(next.smtp_host || ""), env)) throw Error("Invalid request")
+    if (!holds("mailHost", String(next.smtp_host || "")) && env.BLASTO_ALLOW_LOCAL_CONNECTORS !== "1") throw Error("Invalid request")
     const port = Number(next.smtp_port || 587)
-    if (!(port >= 1 && port <= 65535)) throw Error("Invalid request")
+    if (!allows("mailPort", port)) throw Error("Invalid request")
     next.smtp_port = port
   }
-  if (provider === "gmail" && !next.transport) next.transport = creds.password && !creds.token ? "smtp" : "api"
-  if (provider === "microsoft" && !next.transport) next.transport = creds.password && !creds.token ? "smtp" : "graph"
-  if (!ready({ ...next, ...creds, api_token: creds.api_token || creds.token }, env) &&
-      !(provider === "cloudflare" && env.EMAIL && typeof env.EMAIL === "object"))
+  if (["gmail", "microsoft"].includes(provider)) next.transport ||= transportFor(provider, creds.password, creds.token)
+  if (!ready({ ...next, ...creds, api_token: creds.api_token || creds.token }, env))
     throw Error("Invalid request")
   fleet.put("email_provider", { ...next, sealed: await seal(mailKey(env, fleet), creds, CONTEXT) })
   return publicConfig(env, fleet)
@@ -377,10 +362,11 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     fleet.put("owner", owner)
     return true
   }
-  if (method === "POST" && publicMail.includes(path)) {
-    const reset = path.endsWith("-password")
+  const route = ask("mailRoute", method + " " + path)
+  if (["forgot", "reset", "verify-request", "verify-confirm"].includes(route)) {
+    const reset = route === "forgot" || route === "reset"
     const kind = reset ? "password_reset" : "email_verification"
-    if (path.endsWith("forgot-password") || path.endsWith("/request")) {
+    if (route === "forgot" || route === "verify-request") {
       // The owner signs in with the email on the owner user record, which can differ
       // from the recovery email saved on the owner account. Accept either one.
       const accountEmail = address(usersOf(fleet)[OWNER_ID]?.email)
@@ -391,7 +377,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
         const message = await issue(owner, kind)
         if (message && save()) notify({ ...owner, email: target }, kind, message)
       }
-      if (path.endsWith("forgot-password"))
+      if (route === "forgot")
         return Response.json({ ok: true, mail_configured: await configured(env, fleet),
           recovery_email_set: !!(owner?.email || accountEmail) })
       return ok()
@@ -414,16 +400,16 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
   }
   const currentMode = await mode(env, fleet)
   const readyMail = await configured(env, fleet)
-  if (method === "GET" && path === "/api/capabilities") return Response.json(features)
-  if (method === "GET" && path === "/api/email/status")
+  if (route === "capabilities") return Response.json(features)
+  if (route === "status")
     return Response.json({ ...features, configured: readyMail, mode: currentMode,
       provider: currentMode === "outbox" ? null : currentMode, providers: PROVIDERS,
       config: await publicConfig(env, fleet), email: owner?.email ?? null,
       verified: !!owner?.verified, tested: owner?.tested ?? null })
-  if (method === "GET" && path === "/api/email/config")
+  if (route === "config")
     return Response.json({ providers: PROVIDERS, config: await publicConfig(env, fleet),
       configured: readyMail, mode: currentMode })
-  if (method === "PUT" && path === "/api/email/config") {
+  if (route === "save") {
     try {
       const config = await saveConfig(env, fleet, data)
       return Response.json({ ok: true, config, mode: await mode(env, fleet), configured: await configured(env, fleet) })
@@ -431,7 +417,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
       return fail()
     }
   }
-  if (method === "POST" && path === "/api/email/event") {
+  if (route === "event") {
     let target = recipient(fleet, owner, current)
     const event = events.get(data.event)
     if (!event) return fail()
@@ -445,7 +431,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     else notify(target, category === "invite" ? "invite" : "notification", message, category)
     return ok()
   }
-  if (method === "POST" && path === "/api/email/test") {
+  if (route === "test") {
     const to = address(data.to || owner?.email)
     if (!to) return fail()
     const sent = await send(env, to, "notification", "Your Blasto Core test email arrived.", fleet)
@@ -453,7 +439,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     owner.tested = readyMail && sent
     return save() ? Response.json({ ok: sent, mode: await mode(env, fleet) }) : fail(409)
   }
-  if (path === "/api/notifications/email/preferences" && ["GET", "PUT"].includes(method)) {
+  if (route === "preferences" || route === "save-preferences") {
     const { preferences } = recipient(fleet, owner, current)
     const prefs = Object.fromEntries(categories.map(k => [k,
       method === "PUT" && typeof data[k] === "boolean" ? data[k] : preferences?.[k] ?? true]))
@@ -466,8 +452,7 @@ export async function mailRoute(fleet: Fleet, env: MailEnv, owner: Owner | null,
     }
     return Response.json(prefs)
   }
-  if ((method === "GET" && path === "/api/setup/walkthrough") ||
-      (method === "POST" && path === "/api/setup/walkthrough/progress" && owner)) {
+  if (route === "walkthrough" || route === "progress" && owner) {
     const progress: Progress = owner?.progress ?? { dismissed: false, completed: [], clients: [] }
     const { clients } = progress
     const mobileClients = ["bots-mobile", "vibe-mobile", "bots-app", "vibe-app"]

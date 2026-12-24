@@ -1,3 +1,4 @@
+import { allows, holds, urlFacts } from "./blasto-policy"
 import { check, matches, type Data } from "./secrets_vault"
 function normalize(i: Data, v: string) {
   const fields = Object.fromEntries(
@@ -24,7 +25,7 @@ export class Connector {
   }
   async read(v = "", id = ""): Promise<any> {
     const c = this.c
-    check([v, id].every((x) => /^[\w-]*$/.test(x)))
+    check(allows("onePasswordRead", { vault: v, item: id, mode: this.mode, service_token: !!c.service_account_token }))
     if (this.mode === "mock") {
       const vaults = c.mock_vaults || c.vaults || [{ id: "default", name: "Default" }]
       if (!v) return vaults
@@ -33,19 +34,9 @@ export class Connector {
       )
       return id ? items.find((i: Data) => (i.id || i.item_id) === id) : items
     }
-    check(["connect", "op", "service_account"].includes(this.mode!))
-    if (this.mode === "service_account") check(c.service_account_token)
     const base = new URL(c.connect_url || this.adapter)
     const token = c.connect_token || c.service_account_token
-    check(
-      token &&
-        !base.username &&
-        !base.password &&
-        !base.search &&
-        !base.hash &&
-        (base.protocol === "https:" ||
-          (base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname))),
-    )
+    check(allows("onePasswordEndpoint", { token: !!token, url: urlFacts(base) }))
     const res = await fetch(
       base.href.replace(/\/$/, "") + "/v1/vaults" + (v ? "/" + v + "/items" : "") + (id ? "/" + id : ""),
       { headers: { Authorization: "Bearer " + token }, redirect: "error" },
@@ -61,11 +52,7 @@ export class Connector {
     return normalize(await this.read(v, id), v)
   }
   async handle(state: Data, method: string, path: string, b: Data, q: Data, now: number) {
-    check(
-      ["GET status", "GET items", "GET vaults", "POST configure", "DELETE 1password"].includes(
-        method + " " + path,
-      ),
-    )
+    check(holds("onePasswordRoute", method + " " + path))
     if (method === "DELETE") {
       state.config = {}
       return {}

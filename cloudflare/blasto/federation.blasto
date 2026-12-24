@@ -1,0 +1,153 @@
+// Sign-in through auth.blasto.dev. src/sso.ts verifies the signatures and keeps the sessions.
+import {
+    parsed, text, yes, given, isText, isFlag, isList, isRecord, isNumber, amount, units, choice, item, nonEmpty, onlyTexts, listHas,
+    listOf, alnum, numeric, madeOf, unset, truthy, isWhole, whole, lowerNumeric
+} from "./facts.blasto";
+
+/// A field the protocol requires: text of 1 to 4,096 characters.
+export function claimed(m: Map<string,string>, key: string): boolean {
+    return nonEmpty(m, key) && units(m, key) <= 4096;
+}
+
+/// Claims of a verified broker token. A logout token carries only the logout event, and a sign-in needs its nonce.
+export function ssoClaims(value: string): boolean {
+    const m = parsed(value);
+    for (const field of ["iss", "aud", "azp", "instance_id", "org_id"]) {
+        if (text(m, "/expected/" + field) === "" || text(m, "/claims/" + field) !== text(m, "/expected/" + field)) { return false; }
+    }
+    const now = amount(m, "/now", 0.0);
+    if (!isNumber(m, "/claims/iat") || !isNumber(m, "/claims/exp") || amount(m, "/claims/iat", 0.0) < now - 330.0 ||
+        amount(m, "/claims/exp", 0.0) > amount(m, "/claims/iat", 0.0) + 300.0 || !claimed(m, "/claims/sid")) { return false; }
+    if (yes(m, "/logout")) {
+        return text(m, "/typ") === "logout+jwt" && yes(m, "/claims/jti") && !given(m, "/claims/nonce") && units(m, "/claims/events") === 1 &&
+            isRecord(m, "/claims/events") && isRecord(m, "/claims/events/http:~1~1schemas.openid.net~1event~1backchannel-logout") &&
+            units(m, "/claims/events/http:~1~1schemas.openid.net~1event~1backchannel-logout") === 0;
+    }
+    if (text(m, "/typ") !== "JWT" || text(m, "/nonce") === "" || text(m, "/claims/nonce") !== text(m, "/nonce") || given(m, "/claims/events")) { return false; }
+    return claimed(m, "/claims/sub") && claimed(m, "/claims/idp") && claimed(m, "/claims/upstream_iss") && claimed(m, "/claims/upstream_sub");
+}
+
+/// Saved settings for the broker. Lists of any length arrive as the kinds of their items.
+export function ssoConfig(value: string): boolean {
+    const m = parsed(value);
+    for (const field of ["/sso_broker_enabled", "/require_mfa", "/sso_only"]) {
+        if (!isFlag(m, field)) { return false; }
+    }
+    if (!choice(m, "/matching", "strict_link_only verified_email") || !choice(m, "/provisioning", "invited_only jit") ||
+        !yes(m, "/role_mapping") || !listOf(m, "/roles", "admin member viewer") || !yes(m, "/domain_mapping")) { return false; }
+    for (let i: i64 = 0; i < units(m, "/lists"); i++) {
+        if (!onlyTexts(m, item("/lists", i), false)) { return false; }
+    }
+    if (!isList(m, "/native_redirects")) { return false; }
+    for (let i: i64 = 0; i < units(m, "/native_redirects"); i++) {
+        if (!nativeRedirect(text(m, item("/native_redirects", i)))) { return false; }
+    }
+    return true;
+}
+
+export function nativeRedirect(uri: string): boolean {
+    if (uri === "http://127.0.0.1:*/auth/callback") { return true; }
+    return uri.startsWith("blasto-") && uri.endsWith("://auth/callback") &&
+        madeOf(uri.stripPrefix("blasto-").stripSuffix("://auth/callback"), "abcdefghijklmnopqrstuvwxyz");
+}
+
+/// Whether an identity may use this Core at all, before it is linked to a user.
+export function ssoAdmission(value: string): boolean {
+    const m = parsed(value);
+    if (!yes(m, "/provider") || !yes(m, "/member") || (yes(m, "/require_mfa") && !yes(m, "/mfa"))) { return false; }
+    const parts: string[] = text(m, "/email").slice(0, 1000).split("@");
+    for (let i: i64 = 0; i < units(m, "/domains"); i++) {
+        const key = item("/domains", i);
+        if (yes(m, key + "/required") && !(yes(m, "/verified") && parts.length === 2 && yes(m, key + "/listed"))) { return false; }
+    }
+    return true;
+}
+
+export function linkResult(action: string, authoritative: boolean, automatic: boolean): string {
+    return "{\"action\":\"" + action + "\",\"authoritative\":" + (authoritative ? "true" : "false") + ",\"automatic\":" +
+        (automatic ? "true" : "false") + "}";
+}
+
+/// How an identity becomes a user: "use" the linked one, "link" the only match, "create" a new one, or "deny".
+export function ssoLink(value: string): string {
+    const m = parsed(value);
+    const idp = text(m, "/idp");
+    const authoritative = yes(m, "/verified") && yes(m, "/authoritative") && ["google", "microsoft", "apple"].includes(idp);
+    const automatic = authoritative && text(m, "/matching") === "verified_email";
+    const known = yes(m, "/known");
+    const matches = amount(m, "/matches", 2.0);
+    let action = "deny";
+    if (!yes(m, "/conflict") && matches <= 1.0 && (!known || matches < 1.0 || yes(m, "/same"))) {
+        if (known) { action = "use"; }
+        else if (matches > 0.0) { if (automatic && !yes(m, "/owner") && !yes(m, "/linked")) { action = "link"; } }
+        else if (((automatic && yes(m, "/invited")) || text(m, "/provisioning") === "jit") && !["x", "instagram", "tiktok"].includes(idp)) {
+            action = "create";
+        }
+    }
+    return linkResult(action, authoritative, automatic);
+}
+
+/// The status shown after a sign-in that did not finish.
+export function ssoStatus(error: string): string {
+    if (error === "access_denied" || error === "consent_required") { return "denied"; }
+    return error === "login_required" ? "login_required" : "error";
+}
+
+/// A desktop or mobile app that may receive a one-time code.
+export function ssoHandoff(value: string): boolean {
+    const m = parsed(value);
+    const uri = text(m, "/uri");
+    const port = uri.stripPrefix("http://127.0.0.1:").stripSuffix("/auth/callback");
+    const loopback = uri === "http://127.0.0.1:" + port + "/auth/callback" && numeric(port) && port.chars() <= 5 && i64(port) > 0 &&
+        i64(port) <= 65535 && listHas(m, "/redirects", "http://127.0.0.1:*/auth/callback");
+    const known = uri !== "" && (uri === text(m, "/origin") + "/auth/callback" || (listHas(m, "/redirects", uri) && !uri.includes("*")) || loopback);
+    const challenge = text(m, "/challenge");
+    return known && yes(m, "/state") && challenge.chars() === 43 && alnum(challenge, "_-");
+}
+
+// The broker checks tokens and client policies by the same rules in sso-broker/blasto.
+
+export function enterprise(name: string): boolean {
+    return name === "oidc" || name === "saml" || name.startsWith("oidc-") || name.startsWith("saml-");
+}
+
+export function providerName(name: string): boolean {
+    const known = ["google", "microsoft", "apple", "facebook", "linkedin", "github", "gitlab", "bitbucket", "slack",
+        "discord", "x", "instagram", "tiktok"];
+    if (known.includes(name)) { return true; }
+    return name.chars() <= 51 && madeOf(name, lowerNumeric() + "_-") && enterprise(name);
+}
+
+/// Lists arrive as the kinds of their items, so a long list of members still fits.
+export function clientPolicy(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "/providers") || units(m, "/providers") === 0) { return false; }
+    for (let i: i64 = 0; i < units(m, "/providers"); i++) {
+        if (!providerName(text(m, item("/providers", i)))) { return false; }
+    }
+    for (const field of ["/domains", "/members"]) {
+        if (!unset(m, field) && !onlyTexts(m, field, false)) { return false; }
+    }
+    if (!truthy(m, "/provider_domains")) { return true; }
+    if (!isRecord(m, "/provider_domains")) { return false; }
+    for (const key of m.keys()) {
+        const name = key.stripPrefix("/provider_domains/");
+        if (name !== key && !name.includes("/") && !onlyTexts(m, key, false)) { return false; }
+    }
+    return true;
+}
+
+/// Only signature algorithms the broker supports, and no critical extensions. ES256 is for upstream providers.
+export function tokenHeader(value: string): boolean {
+    const m = parsed(value);
+    const alg = text(m, "/alg");
+    return !yes(m, "/crit") && claimed(m, "/kid") && (alg === "RS256" || alg === "EdDSA" || (yes(m, "/upstream") && alg === "ES256"));
+}
+
+/// An unexpired token issued at most 30 seconds ahead of this clock.
+export function tokenTimes(value: string): boolean {
+    const m = parsed(value);
+    const now = whole(m, "/now", 0);
+    return isWhole(m, "/exp") && isWhole(m, "/iat") && whole(m, "/exp", 0) > now && whole(m, "/iat", 0) <= now + 30 &&
+        whole(m, "/iat", 0) < whole(m, "/exp", 0) && (!given(m, "/nbf") || (isWhole(m, "/nbf") && whole(m, "/nbf", 0) <= now + 30));
+}

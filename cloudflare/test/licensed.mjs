@@ -1,3 +1,4 @@
+import "./fixtures/program.mjs"
 import { readFileSync } from "node:fs"
 import { generateKeyPairSync, sign } from "node:crypto"
 import { Miniflare as Runtime, Response } from "miniflare"

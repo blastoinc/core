@@ -9,12 +9,14 @@ const base = "https://oauth.blasto.dev/callback/"
 const bytes = new TextEncoder()
 type Env = Record<string, string>
 
+/** Refuse the request unless the Blasto policy accepts it. */
+function require(op: string, value: unknown) {
+  if (invoke(op, JSON.stringify(value)) !== "true") throw Error()
+}
 function target(value: string, env: Env) {
   const u = new URL(value)
-  if (u.username || u.password || u.hash || !["https:", "http:"].includes(u.protocol)) throw Error()
-  const allowed =
-    u.protocol === "https:" && env.ALLOWED_RETURN_ORIGINS?.split(",").some((s) => s.trim() === u.origin)
-  if (!allowed && invoke("target", u.origin) !== "true") throw Error()
+  require("return", { protocol: u.protocol, origin: u.origin, credentials: !!(u.username || u.password), fragment: !!u.hash,
+    allowed: (env.ALLOWED_RETURN_ORIGINS || "").split(",").map((s) => s.trim()) })
   return u
 }
 function encode(data: Uint8Array) {
@@ -66,13 +68,9 @@ export default {
         const code_challenge = q.get("code_challenge") || ""
         const prefix = "BLASTO_OAUTH_" + provider.toUpperCase()
         const client_id = env[prefix + "_CLIENT_ID"] || env[provider.toUpperCase() + "_CLIENT_ID"]
-        if (
-          !client_id ||
-          !client_state ||
-          invoke("challenge", code_challenge) !== "true" ||
-          q.get("code_challenge_method") !== "S256"
-        )
-          throw Error()
+        const tenant = env[prefix + "_TENANT"] || ""
+        require("start", { configured: !!client_id, client_state: !!client_state, challenge: code_challenge,
+          method: q.get("code_challenge_method") || "", tenanted: oauth.authorize.includes("{tenant}"), tenant })
         const body = encode(
           bytes.encode(
             JSON.stringify({
@@ -87,8 +85,6 @@ export default {
         )
         const state =
           body + "." + encode(new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(body))))
-        const tenant = env[prefix + "_TENANT"]
-        if (oauth.authorize.includes("{tenant}") && invoke("tenant", tenant || "") !== "true") throw Error()
         const u = new URL(oauth.authorize.replace("{tenant}", tenant))
         u.search = new URLSearchParams({
           response_type: "code",
@@ -111,12 +107,14 @@ export default {
       )
         throw Error()
       const s = JSON.parse(new TextDecoder().decode(decode(body)))
-      if (s.exp <= now || s.provider !== provider) throw Error()
+      require("claims", { expires: s.exp, now, provider: s.provider, expected: provider })
       const u = target(s.return_url, env)
       u.searchParams.set("state", s.client_state)
       u.searchParams.set("provider", provider)
-      if (q.get("error") || !q.get("code")) {
-        u.searchParams.set("error", q.get("error") || "access_denied")
+      const failed = q.get("error")
+      const denial = invoke("denial", failed ? "error" : q.get("code") ? "code" : "none")
+      if (denial) {
+        u.searchParams.set("error", denial === "provider" ? failed! : denial)
         return redirect(u)
       }
       u.searchParams.set("code", q.get("code")!)

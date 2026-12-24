@@ -1,4 +1,5 @@
 // Users, roles and permissions. Keep in sync with blasto_node/rbac.py.
+import { allows, decide, verdict } from "./blasto-policy"
 import { invoke } from "./blasto-runtime"
 import type { Owner } from "./auth"
 import type { Fleet } from "./fleet"
@@ -53,7 +54,7 @@ export const VIBE_ROLES: Roles = { admin: vibe, developer: vibe.slice(0, 3), vie
 export const PROJECT_ROLES: Roles = {
   owner: project, maintainer: project.slice(0, 3), contributor: project.slice(0, 2), viewer: project.slice(0, 1),
 }
-/** The roles of every canonical app, highest first. Only owners get the operator app, admin, without a grant. */
+/** The published role catalog, highest role first. blasto/rbac.blasto decides; tests keep the two equal. Only owners get the operator app, admin, without a grant. */
 export const APP_ROLES: Record<string, Roles> = {
   core: CORE_ROLES, vibe: VIBE_ROLES,
   bots: { admin: bots, member: bots.slice(0, 3), viewer: bots.slice(0, 1), none: [] },
@@ -64,7 +65,6 @@ export const APP_ROLES: Record<string, Roles> = {
   },
   admin: { admin: operate, operator: operate.slice(0, 2), none: [] },
 }
-export const APP_ID = /^[a-z][a-z0-9_-]{0,31}$/
 /** Full roles stored for the sign-in owner and any other Core owner. */
 export const OWNER_APP_ROLES: Record<string, string> = {
   core: "owner", vibe: "admin", pulse: "admin", bots: "admin", command_center: "owner", admin: "admin",
@@ -82,11 +82,6 @@ export class Refused extends Error {
 export function check(ok: unknown, message = "Invalid request"): asserts ok {
   if (!ok) throw Error(message)
 }
-
-/** Workspace owners and admins own every project. Everyone else needs a role on it. */
-export const projectRole = (user: User, id: string): string | undefined =>
-  ["owner", "admin"].includes(user.core_role) ? "owner"
-    : Object.hasOwn(user.projects, id) ? user.projects[id] : undefined
 
 const storedGrant = ({ derived, ...grant }: AppGrant): AppGrant => grant
 
@@ -159,28 +154,24 @@ export function appGrants(user: User): Record<string, AppGrant> {
   }
 }
 
+const roleFacts = ({ id, active, core_role, vibe_role }: User) => ({ id, active, core_role, vibe_role })
+const limits = (grant?: AppGrant) => grant && { role: grant.role, allow: grant.allow, deny: grant.deny }
+
 /** What a user may do in an app: the permissions of their role, plus allow, minus deny. */
 export function appAccess(user: User | undefined, appId: string) {
   const none = { allowed: false, role: "none", permissions: [] as string[], scopes: {} as Data }
   if (!user?.active) return none
-  const grants = appGrants(user), grant = Object.hasOwn(grants, appId) ? grants[appId] : undefined
-  const roles = Object.hasOwn(APP_ROLES, appId) ? APP_ROLES[appId] : {}
-  // Owners hold the top role of every canonical app. An explicit "none" or a deny list can only narrow the others.
-  const owner = user.core_role === "owner" && Object.hasOwn(APP_ROLES, appId)
-  const always = owner && ["core", "admin"].includes(appId)
-  const role = owner && (always || appId === "vibe" || grant?.role !== "none") ? Object.keys(roles)[0] : grant?.role ?? "none"
-  const base = Object.hasOwn(roles, role) ? roles[role] : [], deny = always ? [] : grant?.deny ?? []
-  const permissions = [...new Set([...base, ...(grant?.allow ?? [])])].filter((p) => !deny.includes(p))
-  return { allowed: role !== "none" || permissions.length > 0, role, permissions, scopes: grant?.scopes ?? {} }
+  const grants = user.apps ?? {}, grant = Object.hasOwn(grants, appId) ? grants[appId] : undefined
+  const access = verdict<{ allowed: boolean; role: string; permissions: string[] }>("appAccess",
+    { ...roleFacts(user), app: appId, grant: limits(grant) })
+  return { ...access, scopes: grant?.scopes ?? {} }
 }
 
 /** Everything an active user may do, with project permissions if a project is given. */
 export function permissions(user: User | undefined, id?: string | null): string[] {
   if (!user?.active) return []
-  const role = id ? projectRole(user, id) : undefined
-  // Custom grants never reach project permissions, which need a role on that project.
-  const held = (app: string, known: string[]) => appAccess(user, app).permissions.filter((p) => known.includes(p))
-  return [...held("core", core), ...held("vibe", vibe), ...(role ? PROJECT_ROLES[role] : [])]
+  return verdict("permissions", { ...roleFacts(user), core: limits(user.apps?.core), vibe: limits(user.apps?.vibe),
+    project: !!id, project_role: id && Object.hasOwn(user.projects, id) ? user.projects[id] : "" })
 }
 
 export function hasPermission(user: User | undefined, permission: string, id?: string | null) {
@@ -194,26 +185,21 @@ export function requirePermission(user: User | undefined, permission: string, id
 
 export const isOwner = (user?: User) => !!user?.active && user.core_role === "owner"
 
-function name(value: unknown, limit = 100): string | null {
+// userRecord has already checked the text.
+function name(value: unknown): string | null {
   if (value === null || value === undefined || value === "") return null
-  check(typeof value === "string" && value.trim() && value.trim().length <= limit && !/\p{Cc}/u.test(value),
-    "Invalid name or email")
-  return value.trim()
+  return (value as string).trim()
 }
 
 const isMap = (value: unknown): value is Data => !!value && typeof value === "object" && !Array.isArray(value)
 
 function appGrant(app: string, value: unknown): AppGrant {
-  check(APP_ID.test(app) && isMap(value), "Invalid app grant")
-  const { role = "none", allow = [], deny = [], scopes = {}, derived, ...rest } = value
-  check(!Object.keys(rest).length && typeof role === "string" && (derived === undefined || derived === true) &&
-    (Object.hasOwn(APP_ROLES, app) ? Object.hasOwn(APP_ROLES[app], role) : APP_ID.test(role)), "Invalid app role")
-  const list = (items: unknown): string[] => {
-    check(Array.isArray(items) && items.length <= 100 &&
-      items.every((p) => typeof p === "string" && /^[\x21-\x7e]{1,100}$/.test(p)), "Invalid app permission")
-    return [...new Set<string>(items)]
-  }
-  check(isMap(scopes) && JSON.stringify(scopes).length <= 8192, "Invalid app scopes")
+  const { role = "none", allow = [], deny = [], scopes = {}, derived } = isMap(value) ? value : {}
+  // The host only measures scopes, which are app-specific data.
+  const refused = decide("appGrant", { app, scopes: isMap(scopes) && JSON.stringify(scopes).length <= 8192,
+    grant: isMap(value) ? { ...value, ...(value.scopes !== undefined && { scopes: true }) } : value })
+  check(!refused, refused)
+  const list = (items: string[]) => [...new Set(items)]
   return {
     role, ...(list(allow).length ? { allow: list(allow) } : {}), ...(list(deny).length ? { deny: list(deny) } : {}),
     ...(Object.keys(scopes).length ? { scopes } : {}), ...(derived === true ? { derived: true } : {}),
@@ -222,11 +208,10 @@ function appGrant(app: string, value: unknown): AppGrant {
 
 /** Create users[id], or change the given fields of an existing user, and return it. */
 export function saveUser(users: Users, id: unknown, data: Data, projects: Data, now: string): User {
-  check(typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) && !(id in Object.prototype),
-    "Invalid user ID")
   const { id: given = id, mfa_methods, created_at, updated_at, has_token, has_password, ...fields } = data
-  const editable = ["email", "username", "display_name", "core_role", "vibe_role", "projects", "apps", "active"]
-  check(given === id && Object.keys(fields).every((k) => editable.includes(k)), "Invalid user field")
+  const refused = decide("userId", { id, same: given === id,
+    fields: Object.fromEntries(Object.keys(fields).map((k) => [k, true])) })
+  check(!refused && typeof id === "string", refused)
   const old: User | undefined = users[id]
   const user: User = {
     id, email: null, username: null, display_name: null, core_role: "member", vibe_role: "none", projects: {},
@@ -241,21 +226,19 @@ export function saveUser(users: Users, id: unknown, data: Data, projects: Data, 
       if (role !== undefined && (fields[field] === undefined || fields[field] === old?.[field])) user[field] = role
     }
   }
-  user.email = name(user.email, 254)
+  const { email, username, display_name, core_role, vibe_role, active } = user
+  const invalid = decide("userRecord", { email, username, display_name, core_role, vibe_role, active })
+  check(!invalid, invalid)
+  user.email = name(user.email)
   user.username = name(user.username)
   user.display_name = name(user.display_name)
-  check(!user.email || /^[^\s@]+@[^\s@]+$/.test(user.email), "Invalid email")
-  check(user.email || user.username, "Email or username is required")
-  check(Object.hasOwn(CORE_ROLES, user.core_role) && Object.hasOwn(VIBE_ROLES, user.vibe_role) &&
-    typeof user.active === "boolean", "Invalid role")
   if (user.core_role === "owner" && fields.vibe_role === undefined &&
       !(fields.apps && Object.hasOwn(fields.apps, "vibe")) && (!old || old.core_role !== "owner"))
     user.vibe_role = "admin"
   user.apps = persistApps(user, old, fields.apps === undefined ? [] :
     Object.entries(fields.apps).filter(([, value]) => !isMap(value) || value.derived !== true).map(([app]) => app))
-  check(user.projects && typeof user.projects === "object" && !Array.isArray(user.projects) &&
-    Object.entries(user.projects).every(([p, role]) => Object.hasOwn(projects, p) && Object.hasOwn(PROJECT_ROLES, role)),
-    "Invalid project role")
+  check(isMap(user.projects) && allows("projectRoles", { roles: [...new Set(Object.values(user.projects))],
+    projects: Object.keys(user.projects).every((p) => Object.hasOwn(projects, p)) }), "Invalid project role")
   for (const field of ["email", "username"] as const) {
     const value = user[field]?.toLowerCase()
     if (value && Object.values(users).some((u) => u.id !== id && u[field]?.toLowerCase() === value))
@@ -273,6 +256,6 @@ export function deleteUser(users: Users, id: string) {
 // Refuse a change that takes owner access from the sign-in account or the last active owner.
 function keepOwner(users: Users, id: string, after?: User) {
   const others = Object.values(users).some((u) => u.id !== id && isOwner(u))
-  if (isOwner(users[id]) && !isOwner(after) && (id === OWNER_ID || !others))
+  if (!allows("keepsOwner", { before: isOwner(users[id]), after: isOwner(after), sign_in: id === OWNER_ID, others }))
     throw new Refused("The last owner and the sign-in owner cannot be demoted, deactivated or removed", 409)
 }

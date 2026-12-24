@@ -1,12 +1,12 @@
 // Policy mutations run synchronously with the durable fleet state. Hash before entering the transaction.
 import registry from "../../blasto_node/trust.json"
 import { equal, hash } from "./auth"
+import { allows, ask, decide, holds, verdict } from "./blasto-policy"
 import { t } from "./i18n"
 import type { Language } from "./languages"
 import { scrub } from "./redaction"
 
 type Data = Record<string, any>
-const tiers = Object.keys(registry.actions)
 const scopes = new Set(Object.values(registry.actions).flat().map(a => a.replace(".", ":")))
 const columns = "id at tenant actor surface bot_id task_id action risk_tier decision inputs outputs undo".split(" ")
 const status = { invalid_request: 400, forbidden: 403, carplay_forbidden: 403, invalid_lease: 403, not_found: 404,
@@ -24,34 +24,25 @@ function check(ok: unknown, code: Code = "invalid_request"): asserts ok {
   if (!ok) throw new Reject(code)
 }
 function identifier(value: unknown) {
-  check(typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/.test(value))
+  check(typeof value === "string" && holds("trustName", value))
   return value
 }
 export function context(data: Data): Data {
-  return Object.fromEntries(registry.context.filter(k => k in data).map(k => {
-    if (k !== "task_id") return [k, identifier(data[k])]
-    check(typeof data[k] === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.:@-]*$/.test(data[k]))
-    return [k, data[k]]
-  }))
+  const found = Object.fromEntries(registry.context.filter(k => k in data).map(k => [k, data[k] ?? null]))
+  check(!Object.keys(found).length || allows("trustContext", found))
+  return found
 }
-export function surface(...values: unknown[]) {
-  const selected = values.filter((v): v is string => typeof v === "string").map(v => v.trim().toLowerCase())
-  return selected.includes("carplay") ? "carplay" : selected.find(v => registry.surfaces.includes(v)) ?? "api"
-}
+export const surface = (...values: unknown[]) => decide("trustSurface", values)
 export function tier(action: string, requested?: string) {
-  const floor = Object.entries(registry.actions).find(([, actions]) => actions.includes(action))?.[0] ?? "high_risk"
-  check(requested == null || tiers.includes(requested))
-  return tiers[Math.max(tiers.indexOf(floor), tiers.indexOf(requested ?? floor))]
+  const risk = decide("trustTier", { requested, floor: Object.entries(registry.actions).find(([, actions]) => actions.includes(action))?.[0] })
+  check(risk)
+  return risk
 }
 const uid = () => crypto.randomUUID()
 const find = (rows: Data[], id: string) => rows.find(r => r.id === id)
 const scale = (key: string) => key === "spend_usd" ? 1000000 : 1
 function metrics(data: Data): Data {
-  check(data && typeof data === "object" && !Array.isArray(data))
-  for (const [k, v] of Object.entries(data)) {
-    const units = Math.round(v * scale(k))
-    check(registry.metrics.includes(k) && v >= 0 && Number.isSafeInteger(units) && units / scale(k) === v)
-  }
+  check(data && typeof data === "object" && (!Object.keys(data).length && !Array.isArray(data) || allows("trustMetrics", data)))
   return data
 }
 function matches(stop: Data, item: Data) {
@@ -116,6 +107,7 @@ export class Trust {
   }
   usage(ctx: Data, delta?: Data, record = false, observed = false): { headroom: Data[], alerts: Data[], frozen: boolean } {
     const change = metrics(delta ?? {}), headroom: Data[] = [], alerts: Data[] = [], updates: Data = {}
+    const caps: { row: Data, factor: number, used: number, next: number, ceiling: number }[] = []
     let frozen = false, exceeded = false
     for (const scope of ["tenant", "user", "bot"]) {
       if (scope === "bot" && !ctx.bot_id) continue
@@ -133,19 +125,22 @@ export class Trust {
           const limit = policy?.[period]?.[metric] ?? null
           const row: Data = { scope, period, date, metric, used: used / factor, limit, remaining: null }
           if (scope === "bot") row.bot_id = ctx.bot_id
-          if (limit !== null) {
-            const ceiling = Math.round(limit * factor)
-            row.remaining = Math.max(0, ceiling - used) / factor
-            frozen ||= used >= ceiling
-            exceeded ||= amount > ceiling
-            for (const threshold of [75, 90])
-              if (used * 100 >= ceiling * threshold) alerts.push({ ...row, threshold })
-          }
+          if (limit !== null) caps.push({ row, factor, used, next: amount, ceiling: Math.round(limit * factor) })
           headroom.push(row)
         }
         updates[bucket] = { date, counts: next }
       }
     }
+    const judged = caps.length ? verdict<[number, boolean, boolean, boolean, boolean][]>("trustCaps",
+      caps.map(({ used, next, ceiling }) => ({ used, next, ceiling }))) : []
+    judged.forEach(([left, spent, over, most, nearly], i) => {
+      const { row, factor } = caps[i]
+      row.remaining = left / factor
+      frozen ||= spent
+      exceeded ||= over
+      if (most) alerts.push({ ...row, threshold: 75 })
+      if (nearly) alerts.push({ ...row, threshold: 90 })
+    })
     if (delta && (frozen || exceeded) && !observed) throw new Reject("cap_exceeded", { headroom, alerts, frozen })
     if (record) {
       this.save()
@@ -364,7 +359,7 @@ export class Trust {
 
   private query(data: Data) {
     const limit = data.limit ?? "100", q = (data.q ?? "").toLowerCase()
-    check(/^[0-9]{1,4}$/.test(limit) && +limit >= 1 && +limit <= 1000)
+    check(holds("auditLimit", String(limit)))
     const filters = { actor: "actor", bot: "bot_id", tenant: "tenant", action: "action",
       surface: "surface", risk_tier: "risk_tier" }
     const start = "from" in data ? Date.parse(data.from) : -Infinity
@@ -380,12 +375,10 @@ export class Trust {
   route(method: string, path: string, d: Data, prepared: Prepared): Data | string {
     const ctx = context(d)
     if (this.origin === "carplay" && method !== "GET")
-      check(["/api/trust/evaluate", "/api/trust/dry-run", "/api/trust/actions/commit",
-        "/api/trust/kill-switch/pause", "/api/trust/redact", "/api/trust/usage/check"].includes(path) ||
-        /^\/api\/trust\/approvals\/[^/]+\/(approve|deny)$/.test(path), "carplay_forbidden")
+      check(holds("carplayAllows", path), "carplay_forbidden")
     check(d.reason === undefined || typeof d.reason === "string" && d.reason.length <= 1000)
     const reason = this.clean((d.reason ?? "").trim())
-    const route = method + " " + path.slice("/api/trust/".length)
+    const { route, id: target } = JSON.parse(ask("trustRoute", method + " " + path.slice("/api/trust/".length)))
     if (["POST evaluate", "POST dry-run", "POST actions/commit"].includes(route))
       return this.action(d, route.split(/[ /]/).at(-1)!, prepared)
     if (route === "POST redact") {
@@ -397,21 +390,20 @@ export class Trust {
       return { approvals: this.rows("approvals").slice().reverse().filter(a =>
         Object.entries(filters).every(([k, v]) => !d[k] || a[v] === d[k])).map(project) }
     }
-    const decision = route.match(/^POST approvals\/([^/]+)\/(approve|deny)$/)
-    if (decision) {
-      const row = find(this.rows("approvals"), decision[1])
+    if (route === "POST approvals/:/approve" || route === "POST approvals/:/deny") {
+      const approve = route.endsWith("approve"), row = find(this.rows("approvals"), target)
       check(row, "not_found")
       check(row.status === "pending", "approval_invalid")
       const spoken = d.spoken_confirmation === undefined ? false : d.spoken_confirmation
       check(typeof spoken === "boolean")
-      if (decision[2] === "approve") {
+      if (approve) {
         check(!this.paused(row), "paused")
         if (surface(row.surface, this.origin) === "carplay" && !(spoken && registry.spoken_carplay.includes(row.action))) {
           this.audit(row.action, "carplay_forbidden", row, { approval_id: row.id }, null, row.risk_tier)
           throw new Reject("carplay_forbidden")
         }
       }
-      Object.assign(row, { status: decision[2] === "approve" ? "approved" : "denied", actor: this.user,
+      Object.assign(row, { status: approve ? "approved" : "denied", actor: this.user,
         decision_surface: this.origin, reason, spoken_confirmation: spoken, decided_at: this.at })
       this.audit(row.action, row.status, row, { approval_id: row.id }, project(row), row.risk_tier)
       return { approval: project(row) }
@@ -443,24 +435,22 @@ export class Trust {
         return [columns.join(","), ...rows.map(r => columns.map(k => csvCell(r[k] ?? "")).join(","))].join("\r\n") + "\r\n"
       return { entries: rows }
     }
-    const undo = route.match(/^POST audit\/([^/]+)\/undo$/)
-    if (undo) return this.undo(undo[1], reason)
+    if (route === "POST audit/:/undo") return this.undo(target, reason)
     if (route === "POST leases" || route === "POST leases/verify") {
       check(Array.isArray(d.scopes) && d.scopes.length && d.scopes.every((k: string) => scopes.has(k)))
       check(ctx.bot_id && ctx.task_id)
       if (route.endsWith("verify")) return { valid: true, lease: project(this.lease(prepared.digest, ctx, d.scopes)) }
       check(!this.paused(ctx), "paused")
       const ttl = d.ttl_seconds === undefined ? 300 : d.ttl_seconds
-      check(Number.isInteger(ttl) && ttl >= 1 && ttl <= 900)
+      check(allows("leaseTerm", ttl))
       const lease = this.append("leases", { id: uid(), user: this.user, digest: prepared.digest, scopes: d.scopes,
         surface: this.origin, expires_at: this.now + ttl, revoked: false, ...ctx })
       const hook = { kind: "revoke_lease", id: lease.id }
       const audit_id = this.audit("leases.issue", "allow", ctx, project(lease), null, "write_reversible", hook)
       return { lease: project(lease), lease_token: prepared.token, audit_id }
     }
-    const revoke = route.match(/^POST leases\/([^/]+)\/revoke$/)
-    if (revoke) {
-      const lease = find(this.rows("leases"), revoke[1])
+    if (route === "POST leases/:/revoke") {
+      const lease = find(this.rows("leases"), target)
       check(lease, "not_found")
       lease.revoked = true
       this.audit("leases.revoke", "revoked", lease, { id: lease.id, reason })
@@ -473,12 +463,9 @@ export class Trust {
     }
     if (route === "POST kill-switch/pause" || route === "POST kill-switch/resume") {
       const scope = d.scope
-      check(["bot", "user", "store", "org", "global", "tenant"].includes(scope))
-      check(scope !== "global" || this.user === "owner", "forbidden")
-      const local = ["user", "tenant", "global"].includes(scope)
-      const target = local ? (scope === "global" ? "global" : this.user) : identifier(d.scope_id ?? ctx[scope + "_id"])
-      if (local) check(!("scope_id" in d) || d.scope_id === target, "forbidden")
-      const id = local ? scope : scope + ":" + target
+      const { code, target, id } = verdict<{ code: Code | "", target: string, id: string }>("trustStop",
+        { scope, user: this.user, scope_id: d.scope_id, context: ctx })
+      if (code) throw new Reject(code)
       if (route.endsWith("pause")) return this.pause({ id, scope, scope_id: target, actor: this.user, reason, at: this.at })
       check(reason)
       if (scope === "bot") check(!this.rows("rules").some(r => r.bot_id === target && r.open), "breaker_open")
@@ -494,8 +481,7 @@ export class Trust {
       let rule = this.rows("rules").find(r => r.bot_id === bot_id && r.service === service && r.signal === signal)
       if (route === "PUT breakers") {
         const { threshold, window_seconds = 60 } = d
-        check(Number.isInteger(threshold) && threshold >= 1 && threshold <= 10000 &&
-          Number.isInteger(window_seconds) && window_seconds >= 1 && window_seconds <= 86400)
+        check(allows("breakerRule", { threshold, window_seconds }))
         rule ??= this.append("rules", { id: uid(), bot_id, service, signal, open: false })
         check(!rule.open, "breaker_open")
         Object.assign(rule, { threshold, window_seconds, hits: [] })
@@ -518,9 +504,8 @@ export class Trust {
       this.audit("breaker.signal", rule.open ? "open" : "closed", ctx, project(rule))
       return { rule: project(rule), tripped }
     }
-    const reset = route.match(/^POST breakers\/([^/]+)\/reset$/)
-    if (reset) {
-      const rule = find(this.rows("rules"), reset[1])
+    if (route === "POST breakers/:/reset") {
+      const rule = find(this.rows("rules"), target)
       check(rule, "not_found")
       check(reason)
       Object.assign(rule, { open: false, hits: [] })

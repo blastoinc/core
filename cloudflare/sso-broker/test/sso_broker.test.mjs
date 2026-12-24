@@ -2,11 +2,13 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { buildSync } from "esbuild"
+import { readFileSync } from "node:fs"
+import { replay } from "../../test/fixtures/blasto_tests.mjs"
 
 const { outputFiles } = buildSync({
   alias: { "#blasto-program": new URL("../src/blasto-node.mjs", import.meta.url).href },
   external: ["file:*"],
-  stdin: { contents: ["index","keys","policy","sessions","instances","codes","i18n","providers/index"]
+  stdin: { contents: ["index","keys","policy","sessions","instances","codes","validate","blasto-policy","blasto-runtime","i18n","providers/index"]
     .map(name=>'export * from "./'+name+'"').join("\n"), resolveDir:fileURLToPath(new URL("../src/",import.meta.url)) },
   bundle:true, format:"esm", write:false,
 })
@@ -42,8 +44,8 @@ test("broker messages, locale negotiation and provider policies",()=>{
     assert.deepEqual(api.en[k].match(/\{\w+\}/g),api.es[k].match(/\{\w+\}/g))
   }
   assert.equal(api.language(new Request(api.issuer,{headers:{"Accept-Language":"en;q=.1,es-MX"}})),"es")
-  api.validatePolicy({providers:[...api.social,"oidc-work","saml-work"]})
-  assert.throws(()=>api.validatePolicy({providers:["origin"]}))
+  api.validatePolicy({providers:[...api.social,"oidc-work","saml-work"]},api.allows)
+  assert.throws(()=>api.validatePolicy({providers:["origin"]},api.allows))
   const c = {...client, provider_domains:{github:["example.org"]},require_mfa:true,members:["id"]}
   assert.equal(api.realm(c,"me@example.org"),"github")
   const user = {idp:"github",domain:"example.org",email_verified:true,amr:["mfa"],sub:"id"}
@@ -141,7 +143,7 @@ test("interactive OAuth, browser binding, silent SSO, token lifecycle and signed
   const auth={ client_id:"alpha",client_secret }
   const tokens=await (await post(db,"/token",{...auth,...grant,code})).json()
   const keys=async ()=>(await api.jwks(db)).keys
-  const {claims,header}=await api.verifyJWT(tokens.id_token,keys)
+  const {claims,header}=await api.verifyJWT(tokens.id_token,keys,api.allows)
   assert.equal(header.alg,"RS256")
   assert.equal(claims.nonce,"nonce")
   assert.equal(claims.instance_id,"one")
@@ -157,7 +159,7 @@ test("interactive OAuth, browser binding, silent SSO, token lifecycle and signed
   assert.equal((await post(db,"/token",refresh)).status,200)
   assert.equal((await post(db,"/token",refresh)).status,400)
   await post(db,"/logout",{},{Origin:api.issuer,Cookie:browser})
-  const signed=await api.verifyJWT(logout,keys)
+  const signed=await api.verifyJWT(logout,keys,api.allows)
   assert.equal(signed.header.typ,"logout+jwt")
   assert.equal(signed.claims.sid,claims.sid)
   assert.equal(location(await get(db,"/authorize",silent,browser)).searchParams.get("error"),"login_required")
@@ -179,8 +181,8 @@ test("pairwise subjects and overlapping key rotation",async()=>{
   await api.keyring(db,true)
   const rotated=await api.jwks(db)
   assert.equal(rotated.keys[0].kid,initial.keys[1].kid)
-  await api.verifyJWT(jwt,async()=>rotated.keys)
-  await api.verifyJWT(await api.sign(db,{}),async()=>initial.keys)
+  await api.verifyJWT(jwt,async()=>rotated.keys,api.allows)
+  await api.verifyJWT(await api.sign(db,{}),async()=>initial.keys,api.allows)
 })
 
 test("Apple form_post, enterprise discovery, SP metadata and fail-closed ACS",async t=>{
@@ -434,4 +436,13 @@ test("a Blasto runtime failure returns 503 instead of a client error", async t =
   // Real client errors still return 400.
   const bad = await api.handle(new Request(api.issuer + "/token", { method: "POST", body: new URLSearchParams({ ...grant, code: "missing" }) }), env, db)
   assert.equal(bad.status, 400)
+})
+
+test("the shipped program answers every Blasto test and every operation has one",()=>{
+  const { operations,count }=replay(new URL("../",import.meta.url),api.invoke,{
+    cases:{ language:[["es-mx","es"],["en;q=.1,es-MX","es"],["fr",""]] } })
+  assert.equal(operations.length,18)
+  assert.ok(count>100,String(count))
+  const read=name=>readFileSync(new URL(name,import.meta.url),"utf8")
+  assert.equal(read("../blasto/facts.blasto"),read("../../blasto/facts.blasto"),"Both programs read the same evidence format")
 })

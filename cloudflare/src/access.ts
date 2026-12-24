@@ -1,18 +1,18 @@
 // Who is calling, what they may do, and their second factor. Keep in sync with blasto_node/access.py.
 import { credentials, endSessions, equal, hash, passwordHash, setCookie, startSession } from "./auth"
+import { allows, decide, holds, verdict } from "./blasto-policy"
 import type { Fleet } from "./fleet"
 import { tenantRoute } from "./tenants"
 import * as mfa from "./mfa"
 import {
-  APP_ID, APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, backfillOwnerApps, check,
+  APP_ROLES, OWNER_ID, PERMISSIONS, PROJECT_ROLES, Refused, appAccess, appGrants, backfillOwnerApps, check,
   deleteUser, hasPermission, permissions, requirePermission, saveUser, usersOf, type User, type Users,
 } from "./rbac"
 
 type Data = Record<string, any>
 
-const THEMES = ["system", "light", "dark"]
 export const THEME_PATH = "/api/profile/theme"
-export const isTheme = (value: unknown): value is string => typeof value === "string" && THEMES.includes(value)
+export const isTheme = (value: unknown): value is string => typeof value === "string" && holds("theme", value)
 export const userPreferences = (fleet: Fleet, id: string): Data => {
   const saved = fleet.get("user_preferences") ?? {}
   return Object.hasOwn(saved, id) ? saved[id] : {}
@@ -23,13 +23,11 @@ export function savePreference(fleet: Fleet, id: string, values: Data) {
 }
 /** Share the choice with every Blasto app on this domain. The page script reads it, so it is not HttpOnly. */
 export function themeCookie(theme: string, { hostname, protocol }: URL) {
-  const shared = hostname === "blasto.dev" || hostname.endsWith(".blasto.dev")
-  return "blasto_theme_preference=" + theme + "; Path=/; Max-Age=31536000; SameSite=Lax" +
-    (shared ? "; Domain=.blasto.dev" : "") + (protocol === "https:" ? "; Secure" : "")
+  return decide("themeCookie", { theme, hostname, protocol })
 }
 
 export const MFA_COOKIE = "blasto_core_mfa"
-const CHALLENGE_S = 300, SESSION_S = 43200, MAX_FAILURES = 5, LOCK_S = 300
+const CHALLENGE_S = 300, SESSION_S = 43200
 
 export interface Caller {
   user: User
@@ -75,50 +73,23 @@ export function profile(fleet: Fleet, user: User) {
 
 // Managers who are not owners may not hand out or take over access they do not have themselves.
 function guard(caller: User, before: User | undefined, after: User) {
-  if (caller.core_role === "owner") return
-  const held = permissions(caller)
   const operator = (user?: User) => JSON.stringify(appAccess(user && { ...user, active: true }, "admin"))
   const core = (user?: User) => appAccess(user && { ...user, active: true }, "core").permissions
-  if (after.core_role === "owner" || operator(before) !== operator(after))
-    throw new Refused("Only an owner can change this access")
-  if (core(after).some((p) => PERMISSIONS.includes(p) && !held.includes(p) && !core(before).includes(p)))
-    throw new Refused("You cannot grant a permission you do not have")
+  const refused = decide("accessChange", { owner: caller.core_role === "owner", held: permissions(caller),
+    role: after.core_role, operator_before: operator(before), operator_after: operator(after),
+    before: core(before), after: core(after) })
+  if (refused) throw new Refused(refused)
 }
 function protect(caller: User, target: User) {
-  if (caller.core_role === "owner" || caller.id === target.id) return
-  const held = permissions(caller), core = appAccess({ ...target, active: true }, "core").permissions
-  if (appAccess({ ...target, active: true }, "admin").allowed || core.some((p) => PERMISSIONS.includes(p) && !held.includes(p)))
+  const active = { ...target, active: true }
+  if (!allows("credentialChange", { owner: caller.core_role === "owner", own: caller.id === target.id,
+    held: permissions(caller), operator: appAccess(active, "admin").allowed, after: appAccess(active, "core").permissions }))
     throw new Refused("Only an owner can change this user's credentials")
 }
 
 function label(value: unknown) {
   check(typeof value === "string" && value.trim() && value.trim().length <= 100 && !/\p{Cc}/u.test(value), "Invalid label")
   return value.trim()
-}
-
-// The project and permissions a request needs. Permissions are null for owner-only requests.
-function needs(method: string, path: string, pid: string): [string, string[] | null] {
-  const read = method === "GET", [area, key, action] = path.split("/").slice(2), route = path.slice(5)
-  const tasks = read ? ["tasks:read", "project:read"] : ["tasks:write", "project:write"]
-  if (area === "v1" && key === "schedules") return [pid, tasks.slice(0, 1)] // Project checked per schedule.
-  if (area === "trust" || path.startsWith("/api/v1/core-safety/bundles/")) return [pid, ["fleet:manage"]]
-  if (area === "admin" && key === "sso" && ["clients", "sessions"].includes(action)) return [pid, ["settings:write"]]
-  if (["rbac/roles", "rbac/check", "auth/me"].includes(route)) return [pid, []]
-  if (route === "mfa/policy") return [pid, read ? [] : ["mfa:policy"]]
-  if (area === "ai" && key === "keys" && action === "user") return [pid, ["settings:read"]]
-  if (route === "ai/models" && read) return [pid, ["settings:read"]]
-  if (route === "connections/context" && read) return [pid, tasks]
-  if (["connections", "secrets"].includes(area)) return [pid, ["settings:write"]]
-  if (["config", "voice-models", "update"].includes(area)) return [pid, [read ? "settings:read" : "settings:write"]]
-  if (read && (route === "tenants/me" || route === "projects/shared")) return [pid, []]
-  if (area === "projects" && key && action === "shares") return [key, ["project:manage"]]
-  if (route === "projects") return [pid, [read ? "tasks:read" : "settings:write"]]
-  if (area === "projects" && key && action === undefined) return [key, ["project:manage"]]
-  if (route === "nodes" && read) return [pid, ["tasks:read"]]
-  if (["nodes", "control", "sync"].includes(area)) return [pid, ["fleet:manage"]]
-  if (route === "review" || route === "github/pulls/merge" || route === "github/pulls/link") return [pid, ["tasks:write", "project:approve"]]
-  if (["state", "events", "jobs", "tasks", "github"].includes(area)) return [pid, tasks]
-  return [pid, null]
 }
 
 export class Access {
@@ -158,21 +129,18 @@ export class Access {
    * MFA is optional by default. Trust, Vibe and owner or admin calls proceed when the saved policy
    * does not require a second factor, including when the user has not enrolled. */
   authorize({ user, kind }: Caller, method: string, path: string, pid: string, verified: string) {
-    const status = this.status(user, verified), own = "/api/users/" + user.id + "/mfa"
+    const status = this.status(user, verified)
     // How a caller completes MFA must work before it. Only the first method needs no proof of an earlier one.
-    const open = method === "GET" ? ["/api/mfa/policy", "/api/auth/me", own].includes(path)
-      : method === "POST" && ([own + "/challenge", own + "/verify"].includes(path) ||
-          (path === own && (status.verified || !user.mfa.length)))
-    if (kind !== "service" && !status.permitted && !open) throw new Refused("MFA required", 403, { mfa: status })
-    if (path === "/api/users" || path.startsWith("/api/users/")) return // handle() decides per user
-    if (path === THEME_PATH || (method === "GET" && (path === "/api/help/docs" || path === "/api/app-switcher")) ||
-        (method === "POST" && (path === "/api/help/ask" || path === "/api/auth/sso/link/confirm"))) return
-    const [project, needed] = needs(method, path, pid)
-    if (!needed && user.core_role !== "owner") throw new Refused("Only an owner can do this")
-    for (const permission of needed ?? []) requirePermission(user, permission, project)
+    const { decision, project, permissions } = verdict<{ decision: string; project?: string; permissions: string[] }>(
+      "authorize", { method, path, project: pid, user: user.id, service: kind === "service", permitted: status.permitted,
+        verified: status.verified, enrolled: user.mfa.length > 0, owner: user.core_role === "owner" })
+    if (decision === "mfa") throw new Refused("MFA required", 403, { mfa: status })
+    if (decision === "exempt") return // handle() decides per user
+    if (decision !== "check") throw new Refused("Only an owner can do this")
+    for (const permission of permissions) requirePermission(user, permission, project)
   }
 
-  static handles = (path: string) => /^\/api\/(?:users(?:\/.*)?|rbac\/(?:roles|check)|mfa\/policy|auth\/me)$/.test(path)
+  static handles = (path: string) => holds("accessHandles", path)
 
   /** Serve the users, RBAC and MFA endpoints. */
   async handle(caller: Caller, method: string, path: string, d: Data, origin: string, verified: string) {
@@ -187,7 +155,7 @@ export class Access {
       if (user_id !== user.id) requirePermission(user, "users:manage")
       const users = this.users(), target = Object.hasOwn(users, user_id) ? users[user_id] : undefined
       if (app !== undefined) {
-        check(typeof app === "string" && APP_ID.test(app) && ["string", "undefined"].includes(typeof permission), "Invalid app")
+        check(typeof app === "string" && holds("appId", app) && ["string", "undefined"].includes(typeof permission), "Invalid app")
         const { allowed, role, permissions, scopes } = appAccess(target, app)
         return json({ allowed: permission === undefined ? allowed : permissions.includes(permission), user_id, app,
           permission: permission ?? null, project, role, permissions, scopes })
@@ -293,11 +261,12 @@ export class Access {
       return json({ methods: user.mfa.map(publicMethod), status: this.status(user, verified) })
     if (method === "POST" && action === "challenge") return this.challenge(user, policy, d, origin)
     if (method === "POST" && (!action || action === "verify")) {
-      const failures = user.failures ?? { count: 0, until: 0 }
-      if (failures.until > seconds()) return json({ error: "Too many failed codes. Try again in a few minutes." }, 429)
+      const { count = 0, until = 0 } = user.failures ?? {}, now = seconds()
+      const attempt = verdict<{ blocked: boolean; count: number; lock_seconds: number }>("mfaAttempt", { count, until, now })
+      if (attempt.blocked) return json({ error: "Too many failed codes. Try again in a few minutes." }, 429)
       // Count the attempt before any await, so that parallel guesses cannot outrun the limit.
-      const users = this.users(), locked = failures.count + 1 >= MAX_FAILURES
-      users[user.id].failures = { count: locked ? 0 : failures.count + 1, until: locked ? seconds() + LOCK_S : 0 }
+      const users = this.users()
+      users[user.id].failures = { count: attempt.count, until: attempt.lock_seconds && now + attempt.lock_seconds }
       this.save(users)
       let found: mfa.Method
       try {
@@ -322,10 +291,10 @@ export class Access {
       return json(publicMethod(found))
     }
     if (method === "DELETE") {
-      const before = mfa.qualifyingMethods(latest, policy).length
+      const before = mfa.enforceMfaPolicy(latest, policy).enrolled
       latest.mfa = latest.mfa.filter((m) => m !== found)
       const override = d.override === true && hasPermission(caller.user, "users:manage")
-      if (before && !mfa.userSatisfiesMfaPolicy(latest, policy) && !override)
+      if (before && mfa.enforceMfaPolicy(latest, policy).enrollment_required && !override)
         throw new Refused("MFA is required, so the last accepted method cannot be removed", 409)
       this.save(users)
       return json({ ok: true })

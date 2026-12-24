@@ -1,3 +1,4 @@
+import { allows, urlFacts } from "./blasto-policy"
 import { scrub } from "./redaction"
 import { canonicalModel } from "./routing"
 import { metadata } from "./contract"
@@ -51,24 +52,21 @@ function clean(value: unknown, limit: number) {
 
 function sources(items: unknown): Article[] {
   if (!Array.isArray(items) || !items.length || items.length > 256) throw new TypeError()
-  const articles = items.map(({ id, title, body, category = "", summary = "" }) => ({
-    id: clean(id, 128), title: clean(title, 256), body: clean(body, 50000),
-    category: category === "" ? "" : clean(category, 128), summary: summary === "" ? "" : clean(summary, 2000),
-  }))
+  for (let i = 0; i < items.length; i += 100)
+    if (!allows("helpSources", items.slice(i, i + 100).map(({ id, title, body, category, summary }) =>
+      ({ id, title, category, summary, body: typeof body === "string" && [...body.trim()].length })))) throw new TypeError()
+  const articles = items.map(({ id, title, body, category = "", summary = "" }) =>
+    ({ id: id.trim(), title: title.trim(), body: body.trim(), category: category.trim(), summary: summary.trim() }))
   if (new Set(articles.map(a => a.id)).size !== articles.length) throw new TypeError()
   return articles
 }
 
 export async function ask(env: Env, identity: string, language: Language, data: Record<string, unknown>) {
   const { product = "core", messages } = data
-  if (typeof product !== "string" || !["core", "vibe", "pulse", "bots"].includes(product) ||
-      !Array.isArray(messages) || !messages.length || messages.length > 24) throw new TypeError()
-  const conversation = messages.map(({ role, content }) => {
-    if (role !== "user" && role !== "assistant") throw new TypeError()
-    return { role, content: clean(content, 4000) }
-  })
+  const asked = Array.isArray(messages) && messages.length <= 24 ? messages.map(({ role, content }) => ({ role, content })) : []
+  if (!allows("helpRequest", { product, messages: asked })) throw new TypeError()
+  const conversation = asked.map(({ role, content }) => ({ role, content: content.trim() }))
   const last = conversation[conversation.length - 1]
-  if (last.role !== "user") throw new TypeError()
   const articles = product !== "core" && "docs" in data ? sources(data.docs) : docs(language, identity).articles
   const hits = retrieve(articles, last.content)
   const result = { ...base, product, language, citations: hits.map(({ id, title, category }) => ({ id, title, category })) }
@@ -93,11 +91,12 @@ export async function ask(env: Env, identity: string, language: Language, data: 
 
 async function complete(config: Record<string, string>, system: string, content: string) {
   const { provider, api_key: key, account_id: account } = config
-  const model = clean(config.model, 200)
+  const address = provider === "local" ? config.endpoint : config.endpoint ?? "https://api.openai.com/v1/chat/completions"
+  const model = typeof config.model === "string" ? config.model.trim() : ""
+  if (!allows("helpProvider", { provider, key: typeof key === "string" ? key.trim().length : null, account, model, protocol: urlFacts(address)?.protocol })) throw new TypeError()
   const headers: Record<string, string> = { "Content-Type": "application/json" }
   const messages = [{ role: "user", content }]
   const payload: Record<string, unknown> = { model, messages, max_tokens: 900 }
-  if (provider !== "local") clean(key, 8192)
   let url: string
   if (provider === "anthropic") {
     url = "https://api.anthropic.com/v1/messages"
@@ -108,15 +107,9 @@ async function complete(config: Record<string, string>, system: string, content:
     messages.unshift({ role: "system", content: system })
     if (key) headers.Authorization = "Bearer " + key
     if (provider === "workers_ai") {
-      if (!account || !/^[a-zA-Z0-9_-]+$/.test(account) || !/^[@a-zA-Z0-9_./:-]+$/.test(model) || model.includes(".."))
-        throw new TypeError()
       url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${model}`
       delete payload.model
-    } else if (provider === "local" || provider === "openai") {
-      url = provider === "local" ? config.endpoint : config.endpoint ?? "https://api.openai.com/v1/chat/completions"
-      const protocol = new URL(url).protocol
-      if (protocol !== "https:" && !(provider === "local" && protocol === "http:")) throw new TypeError()
-    } else throw new TypeError()
+    } else url = address
   }
   // Older Workers reject redirect: "error". Return redirects to the status check without following them.
   const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload),

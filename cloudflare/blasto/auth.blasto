@@ -1,0 +1,60 @@
+// Sign-in, first setup and Cloudflare Access rules. src/auth.ts compares secrets in constant time,
+// hashes passwords and verifies signatures.
+import {
+    parsed, text, yes, given, isText, isNumber, amount, isList, listHas, nonEmpty, madeOf, lowerNumeric, isAlnum,
+    methodOf, pathOf, isRecord, within
+} from "./facts.blasto";
+
+/// What an account request does, or the status that refuses it.
+export function accountGate(value: string): string {
+    const m = parsed(value);
+    const path = text(m, "/path");
+    const known = yes(m, "/signed") && yes(m, "/owner");
+    if (text(m, "/method") === "GET" && path === "/api/auth/settings" && known) { return "settings"; }
+    if (text(m, "/method") !== "POST") { return "401"; }
+    if (path === "/auth/logout") { return "logout"; }
+    if (path === "/auth/setup") {
+        if (yes(m, "/owner")) { return "409"; }
+        // An older deployment protected by GitHub sign-in needs a setup token before anyone may claim it.
+        if (!yes(m, "/setup_token")) { return yes(m, "/legacy") ? "401" : "setup"; }
+        return yes(m, "/token_matches") ? "setup" : "401";
+    }
+    if (path === "/auth/login") { return "login"; }
+    if (!known) { return "401"; }
+    if (path === "/api/auth/providers") { return "providers"; }
+    if (path === "/api/auth/token") { return "token"; }
+    return path === "/api/auth/password" ? "password" : "403";
+}
+
+/// The host sends the length of a password, never the password.
+export function passwordOk(value: string): boolean {
+    const m = parsed(value);
+    return within(m, "", 8, 1024);
+}
+
+export function accessTeam(domain: string): boolean {
+    const suffix = ".cloudflareaccess.com";
+    if (!domain.endsWith(suffix)) { return false; }
+    const team = domain.stripSuffix(suffix);
+    return team.chars() <= 63 && madeOf(team, lowerNumeric() + "-") && isAlnum(team.slice(0, 1)) &&
+        isAlnum(team.slice(team.chars() - 1, team.chars()));
+}
+
+export function signInProviders(value: string): boolean {
+    const m = parsed(value);
+    if (isRecord(m, "/github") &&
+        !(nonEmpty(m, "/github/id") && nonEmpty(m, "/github/user") && nonEmpty(m, "/github/secret"))) { return false; }
+    return !isRecord(m, "/access") ||
+        (nonEmpty(m, "/access/aud") && nonEmpty(m, "/access/email") && accessTeam(text(m, "/access/domain")));
+}
+
+/// Claims of a Cloudflare Access assertion. The host verifies its signature afterwards.
+export function accessClaims(value: string): boolean {
+    const m = parsed(value);
+    const now = amount(m, "/now", 0.0);
+    if (text(m, "/alg") !== "RS256" || !yes(m, "/kid") || !isText(m, "/iss") || text(m, "/iss") !== text(m, "/issuer")) { return false; }
+    if (!isList(m, "/aud") || !listHas(m, "/aud", text(m, "/expected_aud"))) { return false; }
+    if (!isNumber(m, "/exp") || amount(m, "/exp", 0.0) <= now) { return false; }
+    if (given(m, "/nbf") && (!isNumber(m, "/nbf") || amount(m, "/nbf", 0.0) > now)) { return false; }
+    return isText(m, "/email") && text(m, "/email") === text(m, "/expected_email");
+}

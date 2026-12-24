@@ -9,7 +9,8 @@ import type { Fleet } from "./fleet"
 import { t } from "./i18n"
 import type { Env } from "./index"
 import type { Language } from "./languages"
-import { APP_ID, OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
+import { allows, ask, decide, holds, urlFacts } from "./blasto-policy"
+import { OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
 import { passwordAllowed } from "./sso"
 import { clientIp, guard, idpCsp, mode, widget, type TurnstileEnv } from "./turnstile"
 import { decode, digest, jwt, random } from "../sso-broker/src/keys"
@@ -49,14 +50,9 @@ interface Grant {
 const CODE_S = 60, TOKEN_S = 300, REFRESH_S = 7 * 86400
 const RSA = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
 const LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
-const SURFACES = ["web", "mobile", "desktop", "carplay"]
-const CONFIGURATION = "/.well-known/openid-configuration", JWKS = "/.well-known/jwks.json"
-const routes: Record<string, string[]> = {
-  [CONFIGURATION]: ["GET"], [JWKS]: ["GET"], "/authorize": ["GET", "POST"], "/token": ["POST"], "/userinfo": ["GET"],
-  "/introspect": ["POST"], "/revoke": ["POST"], "/logout": ["GET", "POST"],
-}
-export const handles = (path: string) => Object.hasOwn(routes, path)
-export const manages = (path: string) => /^\/api\/admin\/sso\/(?:clients|sessions)(?:\/[^/]+)?$/.test(path)
+const JWKS = "/.well-known/jwks.json"
+export const handles = (path: string) => ask("idpRoute", "GET " + path) !== ""
+export const manages = (path: string) => holds("idpManages", path)
 
 /** The public origin that names this Core in its tokens. */
 export const issuer = (env: Env, origin: string) =>
@@ -109,44 +105,28 @@ async function verify(fleet: Fleet, token: unknown, use: string, stale = false):
 function parseUrl(value: string) { try { return new URL(value) } catch { return null } }
 const LOOPBACK = ["http://127.0.0.1:*/auth/callback", "http://localhost:*/auth/callback"]
 
-function webUri(value: unknown) {
-  check(typeof value === "string" && value.length <= 2000 && /^[\x21-\x7e]+$/.test(value) && !/[*#\\]/.test(value) &&
-    !!parseUrl(value), "Invalid client URL")
-  const { protocol, hostname, username, password } = new URL(value)
-  check(!username && !password && (protocol === "https:" ||
-    (protocol === "http:" && /^(?:127\.0\.0\.1|(?:[a-z0-9-]+\.)*localhost)$/.test(hostname))), "Invalid client URL")
-  return value
-}
-function appUris(values: unknown): string[] {
-  check(Array.isArray(values) && values.length <= 50, "Invalid client URL")
-  return [...new Set(values.map((value) =>
-    LOOPBACK.includes(value) || /^blasto-[a-z-]{1,40}:\/\/auth\/callback$/.test(value) ? value as string : webUri(value)))]
+/** Client addresses, all checked at once. Redirects may also be a loopback pattern or open a Blasto app. */
+function uris(values: unknown, redirects = true): string[] {
+  check(Array.isArray(values) && allows("clientUris", { redirects,
+    uris: values.slice(0, 51).map((uri) => ({ uri, url: urlFacts(uri) })) }), "Invalid client URL")
+  return [...new Set(values)]
 }
 
 /** True for an exactly registered URI, or any port of a registered loopback pattern. */
-export function registered(uris: string[], uri: unknown): uri is string {
-  if (typeof uri !== "string" || uri.includes("*")) return false
-  const [, host, port] = uri.match(/^http:\/\/(127\.0\.0\.1|localhost):([1-9]\d{0,4})\/auth\/callback$/) ?? []
-  return uris.includes(uri) || (!!host && Number(port) <= 65535 && uris.includes("http://" + host + ":*/auth/callback"))
-}
+export const registered = (uris: string[], uri: unknown): uri is string =>
+  typeof uri === "string" && allows("redirectRegistered", { uris, uri })
 
 async function client(data: Data): Promise<Client> {
   const { client_id, app, name = null, redirect_uris = [], post_logout_redirect_uris = [], backchannel_logout_uri = null,
     public: open = false, client_secret, secret_hash } = data
-  check(typeof client_id === "string" && /^[A-Za-z0-9][\w.-]{0,99}$/.test(client_id) && !(client_id in Object.prototype),
-    "Invalid client ID")
-  check(typeof app === "string" && APP_ID.test(app) && typeof open === "boolean", "Invalid client app")
-  check(name === null || (typeof name === "string" && name.trim() && name.length <= 100 && !/\p{Cc}/u.test(name)),
-    "Invalid client name")
-  check(client_secret === undefined || (!open && typeof client_secret === "string" && client_secret.length >= 16 &&
-    client_secret.length <= 200), "Use a client secret of 16 to 200 characters")
-  check(secret_hash === undefined || (typeof secret_hash === "string" && /^[0-9a-f]{64}$/.test(secret_hash)),
-    "Invalid client secret hash")
+  const secret = client_secret === undefined ? undefined : typeof client_secret === "string" ? client_secret.length : null
+  const fault = decide("clientRecord", { client_id, app, name, public: open, secret, secret_hash })
+  check(!fault, fault)
   const digested = client_secret === undefined ? secret_hash : await hash(client_secret)
   return {
-    client_id, app, name, redirect_uris: appUris(redirect_uris),
-    post_logout_redirect_uris: appUris(post_logout_redirect_uris),
-    backchannel_logout_uri: backchannel_logout_uri === null ? null : webUri(backchannel_logout_uri),
+    client_id, app, name, redirect_uris: uris(redirect_uris),
+    post_logout_redirect_uris: uris(post_logout_redirect_uris),
+    backchannel_logout_uri: backchannel_logout_uri === null ? null : uris([backchannel_logout_uri], false)[0],
     public: open, ...(!open && digested && { secret_hash: digested }),
   }
 }
@@ -337,10 +317,9 @@ async function authorize(c: Context, request: Request, data: Data) {
     return page(lang, "idp_invalid", banner(text("idp_invalid_body")), 400, [], c.env)
   const answer = (params: Record<string, string>) => redirect(uri, { ...params, state: data.state }, cookies)
   const prompts = (data.prompt ?? "").split(" "), silent = prompts.includes("none")
-  if (data.response_type !== "code") return answer({ error: "unsupported_response_type" })
-  if (data.code_challenge_method !== "S256" || !/^[\w-]{43}$/.test(data.code_challenge ?? "") || (silent && prompts.length > 1) ||
-      (data.surface && !SURFACES.includes(data.surface))) return answer({ error: "invalid_request" })
-  if (data.scope && !data.scope.split(" ").includes("openid")) return answer({ error: "invalid_scope" })
+  const { response_type, code_challenge_method, code_challenge, prompt, surface, scope } = data
+  const error = decide("authorizeRequest", { response_type, code_challenge_method, code_challenge, prompt, surface, scope })
+  if (error) return answer({ error })
   const params = Object.fromEntries(PARAMETERS.filter((key) => data[key]).map((key) => [key, data[key]]))
   const form = (body: string, button: Text) => `<form method="post" action="/authorize">${hidden(params)}${body}
 <button>${text(button)}</button></form>`
@@ -426,7 +405,7 @@ async function token(c: Context, request: Request, data: Data) {
     delete codes[key]
     fleet.put("idp_codes", codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
-        !/^[\w.~-]{43,128}$/.test(data.code_verifier ?? "") || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
+        !holds("codeVerifier", String(data.code_verifier ?? "")) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
     const issued = await issue(c, client, grant as Grant & Data)
     return issued ? json(issued) : fail("invalid_grant")
   }
@@ -444,7 +423,7 @@ async function token(c: Context, request: Request, data: Data) {
     if (blocked) return blocked
   }
   if (client.public || !calling.proven) return fail("unauthorized_client")
-  if (data.surface && !SURFACES.includes(data.surface)) return fail("invalid_request")
+  if (data.surface && !(typeof data.surface === "string" && holds("appSurface", data.surface))) return fail("invalid_request")
   const user = await passwordAllowed(fleet.get("sso"), {})
     ? await authenticate(fleet, data.username || data.email, data.password) : null
   if (!user) return fail("invalid_grant")
@@ -541,21 +520,22 @@ async function parameters(request: Request): Promise<Data> {
 
 export async function route(c: Context, request: Request): Promise<Response> {
   const { pathname } = new URL(request.url), post = request.method === "POST"
-  if (!routes[pathname].includes(request.method)) return fail("invalid_request", 405)
+  const endpoint = ask("idpRoute", request.method + " " + pathname)
+  if (endpoint === "method") return fail("invalid_request", 405)
   try {
-    if (pathname === CONFIGURATION) return configuration(c)
-    if (pathname === JWKS) {
+    if (endpoint === "configuration") return configuration(c)
+    if (endpoint === "keys") {
       const { kid, publicJwk } = await signingKey(c.fleet)
       return Response.json({ keys: [{ ...publicJwk, kid, use: "sig", alg: "RS256" }] },
         { headers: { "Cache-Control": "public, max-age=300" } })
     }
-    if (pathname === "/userinfo") return await userinfo(c, request)
-    if (pathname === "/authorize" && post && request.headers.get("Origin") !== c.origin) return fail("invalid_request", 403)
+    if (endpoint === "userinfo") return await userinfo(c, request)
+    if (endpoint === "authorize" && post && request.headers.get("Origin") !== c.origin) return fail("invalid_request", 403)
     const data = await parameters(request)
-    if (pathname === "/authorize") return await authorize(c, request, data)
-    if (pathname === "/token") return await token(c, request, data)
-    if (pathname === "/introspect") return await introspect(c, request, data)
-    return await (pathname === "/revoke" ? revoke(c, data) : logout(c, request, data))
+    if (endpoint === "authorize") return await authorize(c, request, data)
+    if (endpoint === "token") return await token(c, request, data)
+    if (endpoint === "introspect") return await introspect(c, request, data)
+    return await (endpoint === "revoke" ? revoke(c, data) : logout(c, request, data))
   } catch {
     return fail("invalid_request")
   }

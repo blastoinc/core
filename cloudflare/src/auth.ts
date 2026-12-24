@@ -1,5 +1,6 @@
 import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
 import type { Language } from "./languages"
+import { allows, decide } from "./blasto-policy"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
 import { OWNER_ID, backfillOwnerApps, check, usersOf, type User } from "./rbac"
@@ -81,11 +82,10 @@ async function accessLogin(config: Access, assertion: string) {
     const [header, claims] = parts.slice(0, 2).map(p => JSON.parse(new TextDecoder().decode(decode(p))))
     const issuer = "https://" + config.domain
     const now = Date.now() / 1000
-    if (header.alg !== "RS256" || !header.kid || claims.iss !== issuer ||
-        !(Array.isArray(claims.aud) ? claims.aud : [claims.aud]).includes(config.aud) ||
-        !Number.isFinite(claims.exp) || claims.exp <= now ||
-        ("nbf" in claims && (!Number.isFinite(claims.nbf) || claims.nbf > now)) ||
-        claims.email.toLowerCase() !== config.email.toLowerCase()) return false
+    const { iss, aud, exp, nbf, email } = claims
+    if (!allows("accessClaims", { alg: header.alg, kid: !!header.kid, iss, issuer, now, exp, nbf,
+      aud: Array.isArray(aud) ? aud : [aud], expected_aud: config.aud,
+      email: email.toLowerCase(), expected_email: config.email.toLowerCase() })) return false
     if (!cached || cached.issuer !== issuer || cached.expires <= now) {
       const res = await fetch(issuer + "/cdn-cgi/access/certs", { redirect: "manual" })
       if (!res.ok) return false
@@ -160,7 +160,7 @@ export function endSessions(fleet: Fleet, match: (session: Session) => boolean) 
 /** Stored fields for a new user password. null removes it. */
 export async function credentials(password: unknown) {
   if (password === null) return { password, salt: null }
-  check(typeof password === "string" && password.length >= 8 && password.length <= 1024, "Use 8 to 1024 characters")
+  check(typeof password === "string" && allows("passwordOk", password.length), "Use 8 to 1024 characters")
   const salt = random(16)
   return { password: await passwordHash(password, salt), salt }
 }
@@ -197,9 +197,7 @@ function providers(data: Data, owner: Owner | null) {
   const gh = data.github, cf = data.access
   const github = gh ? { id: gh.id.trim(), user: gh.user.trim(), secret: (gh.secret || owner?.github?.secret).trim() } : null
   const access = cf ? { domain: cf.domain.trim().toLowerCase(), aud: cf.aud.trim(), email: cf.email.trim() } : null
-  if (github && !(github.id && github.user && github.secret)) throw Error()
-  if (access && (!access.aud || !access.email ||
-      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(access.domain))) throw Error()
+  if (!allows("signInProviders", { github, access })) throw Error()
   return { github, access }
 }
 
@@ -209,44 +207,42 @@ const success = (cookie: string) => Response.json({}, { headers: { "Set-Cookie":
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
                               signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify,
                               env: SignupEnv = {}, lang: Language = "en", current?: Session | null) {
-  if (method === "GET" && path === "/api/auth/settings" && signed && owner) {
+  const gate = decide("accountGate", { method, path, signed, owner: !!owner, setup_token: !!setupToken, legacy,
+    token_matches: path === "/auth/setup" && !!setupToken && typeof data.setup_token === "string" && equal(data.setup_token, setupToken) })
+  if (gate === "settings" && owner) {
     const { username, github, access, token } = owner
     return Response.json({ username, github: github && { id: github.id, user: github.user }, access, token: !!token },
       { headers: { "Cache-Control": "no-store" } })
   }
-  if (method !== "POST") return fail(401)
+  if (/^\d+$/.test(gate)) return fail(Number(gate))
   // Recheck after asynchronous crypto. No await between comparison and SQLite write.
   const save = (next: Owner) => {
     if (JSON.stringify(fleet.get("owner")) !== JSON.stringify(owner)) return false
     fleet.put("owner", next)
     return true
   }
-  if (path === "/auth/logout" && current) endSessions(fleet, (s) => s.sid === current.sid)
-  if (path === "/auth/logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
+  if (gate === "logout" && current) endSessions(fleet, (s) => s.sid === current.sid)
+  if (gate === "logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
   let inviteCode = ""
-  if (path === "/auth/setup") {
-    if (owner) return fail(409)
-    if (!setupToken && legacy) return fail(401)  // previously GitHub-protected: set CORE_API_TOKEN to claim it
-    if (setupToken && (typeof data.setup_token !== "string" || !equal(data.setup_token, setupToken))) return fail(401)
+  if (gate === "setup") {
     const raw = data.invite_code || data.inviteCode
     inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
     if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
-  } else if (path === "/auth/login") {
+  } else if (gate === "login") {
     const user = await authenticate(fleet, data.username || data.email, data.password)
     if (!user || !owner) return fail(401)
     if (user.id === OWNER_ID) notify?.(owner, "security_alert", "New password login to Blasto Core.")
     return success((await startSession(fleet, user.id, ["pwd"], current)).cookie)
-  } else if (!signed || !owner) return fail(401)
-  else if (path === "/api/auth/providers") {
+  } else if (!owner) return fail(401)
+  else if (gate === "providers") {
     if (!save({ ...owner, ...providers(data, owner) })) return fail(409)
     fleet.put("gh_flow", null)
     return Response.json({})
-  } else if (path === "/api/auth/token") {
+  } else if (gate === "token") {
     const token = data.revoke ? null : random(32)
     if (!save({ ...owner, token: token ? await hash(token) : undefined })) return fail(409)
     return Response.json({ token }, { headers: { "Cache-Control": "no-store" } })
-  } else if (path !== "/api/auth/password" ||
-      !equal(await passwordHash(data.current, owner.salt), owner.password)) return fail(403)
+  } else if (!equal(await passwordHash(data.current, owner.salt), owner.password)) return fail(403)
   const username = data.username.trim(), salt = random(16)
   if (!username) return fail(400)
   const next: Owner = { ...(owner || providers(data, null)), username, salt, key: random(32),

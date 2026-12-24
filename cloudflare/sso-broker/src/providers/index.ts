@@ -2,6 +2,7 @@ import { appleSecret, digest, issuer, verifyJWT } from "../keys"
 import { check, now, required, type Data } from "../store"
 import { https } from "../instances"
 import { identity, social } from "../policy"
+import { allows } from "../blasto-policy"
 
 export type Env = { APPS?: string; ADMIN_TOKEN?: string; SAML?: Fetcher }
 const oidc: Record<string,string> = {
@@ -121,15 +122,9 @@ export async function finish(name: string, app: Data, flow: Data, code: string) 
   if (body !== form) for (const [field,value] of form) body.set(field,value)
   const tokens = await json(meta.token_endpoint,{ method:"POST", headers, body })
   if (oauth[name]) return identity(name,meta.issuer,await profile(name,meta,tokens.access_token))
-  const { claims:p } = await verifyJWT(tokens.id_token,async ()=>(await json(meta.jwks_uri)).keys,true)
-  let expected = required(meta.issuer)
-  if (name === "microsoft") {
-    check(/^[a-f0-9-]{36}$/i.test(p.tid))
-    expected = expected.replace("{tenantid}",p.tid)
-  }
-  const aud = Array.isArray(p.aud) ? p.aud : [p.aud]
-  check(p.iss === expected && aud.includes(app.client_id) && p.nonce === flow.nonce && p.iat >= now()-660 &&
-    (p.azp === app.client_id || p.azp === undefined && aud.length === 1))
+  const { claims:p } = await verifyJWT(tokens.id_token,async ()=>(await json(meta.jwks_uri)).keys,allows,true)
+  check(allows("upstreamClaims",{ idp:name, issuer:meta.issuer, client_id:app.client_id, expected_nonce:flow.nonce, now:now(),
+    iss:p.iss, aud:Array.isArray(p.aud) ? p.aud : [p.aud], azp:p.azp, nonce:p.nonce, iat:p.iat, tid:p.tid }))
   if (name.startsWith("oidc") && app.group_claim) p.groups = p[required(app.group_claim)]
   return identity(name,p.iss,p)
 }
