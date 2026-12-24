@@ -828,7 +828,7 @@ class Fleet:
                     storage.save("health", "fleet", dict(nodes=state["nodes"], events=state.get("recoveries", [])))
                 self._write_state(path, after)
         from .email_service import deliver
-        deliver(messages)
+        deliver(messages, state)
         if ended:
             threading.Thread(target=idp.notify_logout, args=(state, base, ended), daemon=True).start()
         return result() if callable(result) else result

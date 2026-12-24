@@ -25,7 +25,8 @@ export const metadata = {
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
     invite_only_signup: true, invite_codes: true, waitlist: true, waitlist_enabled: true,
-    sso_broker: true, guided_setup: true, cloudflare_email: true, password_reset: true, email_verification: true,
+    sso_broker: true, guided_setup: true, cloudflare_email: true, multi_provider_email: true,
+    password_reset: true, email_verification: true,
   },
 } as const
 

@@ -375,7 +375,8 @@ class SecretStore:
         values += [i["oauth"]["refresh_token"] for i in items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(v for k, v in os.environ.items() if k in environment.CREDENTIAL_NAMES or k in (
             "BLASTO_CONNECTOR_KEY",
-            "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET"
+            "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET",
+            "GOOGLE_TOKEN", "GMAIL_TOKEN", "MICROSOFT_TOKEN", "APP_PASSWORD", "SMTP_PASSWORD"
         ) or k.startswith(("FOREMAN_OAUTH_", "BLASTO_OAUTH_")) and k.endswith("_CLIENT_SECRET"))
         values.extend(c["token"] for c in credentials if c)
         if self.app:

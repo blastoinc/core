@@ -24,7 +24,7 @@ vibe-mobile (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-mobile (Flutter)
                     core-safety gateway
                          ↕
                     Blasto Core API and dashboard
-                         ↕              ↘ Cloudflare Email Sending
+                         ↕              ↘ Email delivery
                 queue and leases
                          ↕
                 execution machines → provider CLI → Git worktree
@@ -109,11 +109,10 @@ The default backend needs no external database or bucket.
 
 ## 3. Deliver email
 
-For real signup mail, complete this section before creating the owner. Otherwise request a fresh verification code after configuration.
+For real signup mail, complete this section before creating the owner. Otherwise request a fresh verification code after configuration. Self-hosted and on-premise deployments can use Gmail, Microsoft 365, Apple iCloud SMTP, or custom SMTP. Cloudflare Email Sending remains available.
 
-1. In the account managing your sender domain run `npx wrangler email sending enable blasto.dev` from the Cloudflare directory. Use your own zone if different. Complete the requested DNS records and wait for verification.
-2. For the hosted Worker, uncomment `"send_email": [{ "name": "EMAIL" }],` in `wrangler.jsonc`. Set Worker variables `EMAIL_FROM`, `EMAIL_FROM_NAME` and `EMAIL_REPLY_TO` to a sender on the verified domain, a display name and a monitored reply address. Run `npm run deploy`. The binding needs no REST token.
-3. For Python, create a token authorized for Email Sending on that account. Inject these values into the server process and restart it. For a local Bash session use
+1. Open **Settings → Email delivery**, choose a provider, enter the sender details, and save. Core stores provider credentials encrypted and never returns them in API responses.
+2. Cloudflare Email Sending: in the account managing your sender domain run `npx wrangler email sending enable blasto.dev` from the Cloudflare directory. Use your own zone if different. Complete the requested DNS records and wait for verification. For the hosted Worker, uncomment `"send_email": [{ "name": "EMAIL" }],` in `wrangler.jsonc`. Set Worker variables `EMAIL_FROM`, `EMAIL_FROM_NAME` and `EMAIL_REPLY_TO` to a sender on the verified domain, a display name and a monitored reply address. Run `npm run deploy`. The binding needs no REST token. For Python, create a token authorized for Email Sending on that account. Inject these values into the server process and restart it. For a local Bash session use
 
    ```sh
    export CLOUDFLARE_ACCOUNT_ID="your-account-id"
@@ -125,7 +124,8 @@ For real signup mail, complete this section before creating the owner. Otherwise
    ```
 
    Python sends a bearer-authenticated POST to `https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send`. Keep credentials out of Git, mobile builds and task prompts.
-4. In Settings check the delivery mode and send a test to your mailbox. A successful binding or REST call means accepted for delivery. Confirm receipt separately. Without configuration the last 100 messages stay in process memory in `blasto_node.email_service.outbox` or the Worker module's exported `outbox`. Inspect them in a debugger or test. They include private codes, disappear on restart or eviction and are never listed by the HTTP API.
+3. Gmail: save a Gmail API access token, or an app password with SMTP to `smtp.gmail.com:587`. Microsoft 365: save a Graph token, or SMTP credentials for `smtp.office365.com:587`. Apple iCloud: use the mailbox and an app-specific password with STARTTLS SMTP at `smtp.mail.me.com:587`. Custom SMTP: supply host, port, username and password. You can also set `EMAIL_PROVIDER` and the matching environment variables on the server.
+4. In Settings check the delivery mode and send a test to your mailbox. A successful provider call means accepted for delivery. Confirm receipt separately. Without configuration the last 100 messages stay in process memory in `blasto_node.email_service.outbox` or the Worker module's exported `outbox`. Inspect them in a debugger or test. They include private codes, disappear on restart or eviction and are never listed by the HTTP API.
 5. At `/security` or on the sign-in page expand **Forgot password or verify email**. Enter the verification code. To reset, request a reset code, enter it with a new password and sign in again. Codes expire after 30 minutes and work once. Wait a minute before requesting another. Reset invalidates browser cookies. Rotate independent API tokens and revoke external identity sessions separately if compromised.
 6. In Settings choose which invitations, requests for input, activity and worker alerts to receive. Password and security alerts always remain enabled. Successful fleet completion reports generate input or activity notices. Other services can POST JSON to `/api/email/event` with an `event` of `worksheet`, `milestone`, `rollout`, `2fa_enabled`, `2fa_disabled`, `project_invite` or `space_invite`. Invites accept an optional recipient `to`. The calling service manages membership and permissions. This endpoint only sends mail.
 
@@ -138,7 +138,7 @@ For real signup mail, complete this section before creating the owner. Otherwise
 ## 5. Link services and pair mobile clients
 
 1. In each trusted service backend configure the workspace's Core HTTPS origin. Generate a programmatic token at `/security` and store it server-side. Only give it to services trusted to administer the workspace. For narrower access put a restricted server-side adapter in front of Core.
-2. With the bearer token, GET `/api/capabilities`. Check `api_version` and the `guided_setup`, `cloudflare_email`, `password_reset` and `email_verification` flags. Older deployments may lack discovery. Keep existing sign-in and task flows available when a feature is missing.
+2. With the bearer token, GET `/api/capabilities`. Check `api_version` and the `guided_setup`, `cloudflare_email`, `multi_provider_email`, `password_reset` and `email_verification` flags. Older deployments may lack discovery. Keep existing sign-in and task flows available when a feature is missing.
 3. Have each backend verify its workspace with GET `/api/state?project=default`. After a successful link, POST `{"client":"bots"}` or `{"client":"vibe"}` to `/api/setup/walkthrough/progress`. Both acknowledgments complete the services step.
 4. Configure the Flutter builds of `bots-mobile` and `vibe-mobile` with their respective service URLs. Sign in through that service, select the matching workspace and verify that a known task is visible. After a successful pairing, the backend posts the same acknowledgment with `bots-mobile` or `vibe-mobile`. Never embed a Core admin or node token in Flutter.
 5. GET `/api/setup/walkthrough` to inspect the saved clients. These optional checks record authenticated acknowledgments, not ongoing connectivity. Clients without the adapter continue to work and leave these steps optional.

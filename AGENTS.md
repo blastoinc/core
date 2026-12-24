@@ -25,7 +25,7 @@ Contracts: `core.tenants.v1`, `core.email.v1`, `core.onboarding.v1` in `spec/ser
 - **Job ownership** comes from the submitting identity. Apply RBAC and explicit project grants to job reads and actions. Never share credentials through a grant. Resolve worker secrets from the live lease owner. Browser view tokens permit streaming one session only.
 - **Bot scope:** `system_wide` is an explicit, revocable opt-in, never a default.
 - **Shared spaces:** humans and bots are clearly identified, each with scoped permissions.
-- **Email:** Cloudflare Email Sending (`send_email` binding) with a standalone fallback. Honor per-user preferences; verification and security/2FA email is always sent.
+- **Email:** Configurable delivery through Cloudflare Email Sending (`send_email` binding), Gmail, Microsoft 365, Apple iCloud SMTP, or custom SMTP, with a standalone fallback. Store provider credentials encrypted. Honor per-user preferences; verification and security/2FA email is always sent.
 - **Guided setup:** keep the checklist and architecture walkthrough current when components change.
 
 ## Validate the spec

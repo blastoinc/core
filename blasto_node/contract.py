@@ -79,6 +79,7 @@ class Capabilities(TypedDict):
     sso_broker: bool
     guided_setup: bool
     cloudflare_email: bool
+    multi_provider_email: bool
     password_reset: bool
     email_verification: bool
     invite_only_signup: bool
@@ -118,4 +119,5 @@ def metadata() -> Metadata:
         remote_desktop_control=True, onepassword_connector=True, core_secrets_vault=True,
         remote_credential_fill=True, remote_webauthn_bridge=True,
         invite_only_signup=True, invite_codes=True, waitlist=True, waitlist_enabled=True,
-        sso_broker=True, guided_setup=True, cloudflare_email=True, password_reset=True, email_verification=True))
+        sso_broker=True, guided_setup=True, cloudflare_email=True, multi_provider_email=True,
+        password_reset=True, email_verification=True))

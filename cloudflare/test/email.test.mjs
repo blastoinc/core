@@ -6,7 +6,7 @@ import { alias } from "./fixtures/sql.mjs"
 
 const source = buildSync({ stdin: { contents: 'export * from "./src/email";export * from "./src/auth"', resolveDir: process.cwd() },
   bundle: true, format: "esm", write: false }).outputFiles[0].text
-const { account, mailRoute, notifier, outbox, send, signedIn } =
+const { account, mailRoute, notifier, outbox, send, signedIn, transport } =
   await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 
 function workspace() {
@@ -15,7 +15,7 @@ function workspace() {
     put: (key, value) => store.set(key, structuredClone(value)), trust: (_u, _o, fn) => fn({ gate: () => ({}), paused: () => false }), storageReady: true, connected: () => true }
   const notify = notifier({}, () => {})
   const call = (path, data, method = data ? "POST" : "GET") =>
-    mailRoute(fleet, {}, fleet.get("owner"), method, "/api/" + path, data ?? {}, notify)
+    mailRoute(fleet, { BLASTO_CONNECTOR_KEY: "test-encryption" }, fleet.get("owner"), method, "/api/" + path, data ?? {}, notify)
   return { fleet, notify, call }
 }
 
@@ -107,4 +107,64 @@ test("Worker router protects administrative mail operations and permits public r
   delete state.env.CORE_API_TOKEN
   assert.equal((await call("email/test", "POST", "legacy-admin")).status, 200)
   assert.deepEqual(await (await call("auth/forgot-password", "POST")).json(), { ok: true })
+})
+
+test("provider config is encrypted, redacted and selectable", async () => {
+  const { fleet, call } = workspace()
+  fleet.put("owner", { email: "owner@example.org" })
+  const secret = "gmail-secret-token"
+  const saved = await (await call("email/config", { provider: "gmail", token: secret, transport: "api",
+    from: "owner@example.org" }, "PUT")).json()
+  assert.equal(saved.ok, true)
+  assert.equal(saved.mode, "gmail")
+  assert.equal(saved.config.has_token, true)
+  assert.equal(JSON.stringify(saved).includes(secret), false)
+  const stored = fleet.get("email_provider")
+  assert.ok(stored.sealed)
+  assert.equal(JSON.stringify(stored).includes(secret), false)
+  const status = await (await call("email/status")).json()
+  assert.equal(status.mode, "gmail")
+  assert.equal(status.provider, "gmail")
+  assert.equal(status.configured, true)
+  assert.equal(JSON.stringify(status).includes(secret), false)
+  assert.equal("token" in status.config, false)
+  const config = await (await call("email/config")).json()
+  assert.deepEqual(config.providers, ["cloudflare", "gmail", "microsoft", "apple", "smtp"])
+  const guide = await (await call("setup/walkthrough")).json()
+  assert.equal(guide.steps[2].title, "Email delivery")
+})
+
+test("gmail, graph, apple and smtp sending paths", async () => {
+  const { fleet, call } = workspace()
+  fleet.put("owner", { email: "owner@example.org" })
+  const posts = []
+  const original = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    posts.push({ url: String(url), auth: init.headers.Authorization, body: JSON.parse(init.body) })
+    return new Response("{}", { status: 200 })
+  }
+  try {
+    await call("email/config", { provider: "gmail", token: "gmail-token", transport: "api", from: "owner@example.org" }, "PUT")
+    assert.deepEqual(await (await call("email/test", {})).json(), { ok: true, mode: "gmail" })
+    assert.equal(posts.at(-1).url, "https://www.googleapis.com/gmail/v1/users/me/messages/send")
+    assert.equal(posts.at(-1).auth, "Bearer gmail-token")
+    assert.ok(posts.at(-1).body.raw)
+    await call("email/config", { provider: "microsoft", token: "graph-token", transport: "graph", from: "owner@example.org" }, "PUT")
+    assert.equal((await (await call("email/test", {})).json()).mode, "microsoft")
+    assert.equal(posts.at(-1).url, "https://graph.microsoft.com/v1.0/me/sendMail")
+    assert.equal(posts.at(-1).body.message.toRecipients[0].emailAddress.address, "owner@example.org")
+  } finally {
+    globalThis.fetch = original
+  }
+  const delivered = []
+  transport.smtp = async (config, payload) => delivered.push({ provider: config.provider, host: config.smtp_host, to: payload.to }) || true
+  await call("email/config", { provider: "apple", username: "owner@icloud.com", password: "icloud-secret",
+    from: "owner@icloud.com" }, "PUT")
+  assert.equal((await (await call("email/test", {})).json()).mode, "apple")
+  assert.equal(delivered.at(-1).provider, "apple")
+  await call("email/config", { provider: "smtp", smtp_host: "smtp.example.org", smtp_port: 587,
+    username: "owner@example.org", password: "smtp-secret", from: "owner@example.org" }, "PUT")
+  assert.equal((await (await call("email/test", {})).json()).mode, "smtp")
+  assert.equal(delivered.at(-1).host, "smtp.example.org")
+  assert.equal(JSON.stringify(fleet.get("email_provider")).includes("smtp-secret"), false)
 })
