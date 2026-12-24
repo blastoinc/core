@@ -23,6 +23,10 @@ export class Miniflare extends Runtime {
     super({ ...config, modules: [
       { type: "ESModule", path: "index.js", contents: 'import program from "./program.wasm"; globalThis.BLASTO_PROGRAM = program;\n' + script },
       { type: "CompiledWasm", path: "program.wasm", contents: readFileSync("generated/blasto/program.wasm") },
+      // Wrangler's --outdir bundle (database.test.mjs) imports the program under its content-hashed name.
+      ...[...new Set([...String(script).matchAll(/["']\.\/([^"'\/]+\.wasm)["']/g)].map(match => match[1]))]
+        .filter(name => name !== "program.wasm")
+        .map(name => ({ type: "CompiledWasm", path: name, contents: readFileSync("generated/blasto/program.wasm") })),
     ], bindings: {
       ...(verifySafety ? {} : { BLASTO_CORE_SAFETY_REQUIRED: "false" }),
       LICENSE_ED25519_PUBLIC_KEY: spki,
