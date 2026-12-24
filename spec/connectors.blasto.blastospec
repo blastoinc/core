@@ -62,7 +62,7 @@
     "POST /custom/{id}/test": "ok, health",
     "POST /custom/{id}/invoke": "action, payload -> result",
     "GET|POST /oauth/{provider}/start": "302 or authorize_url, state, oauth_mode",
-    "GET|POST /oauth/{provider}/callback": "code, state -> account or connector",
+    "GET|POST /oauth/{provider}/callback": "code, state -> account or connector. A browser GET cancel or provider error redirects to /?oauth=connect#settings.",
     "POST /oauth/{provider}/refresh": "account_id -> account or connector",
     "POST /oauth/{provider}/revoke": "account_id -> local disconnect and optional remote revocation"
   },
@@ -72,7 +72,8 @@
     "state":["return_url","nonce","provider","client_state","code_challenge_method","exp"],
     "signature":"HMAC-SHA256",
     "lifetime_seconds":600,
-    "exchange":"Core only, S256 verifier"
+    "exchange":"Core only, S256 verifier",
+    "callback_error":"A provider error or missing code redirects to the signed return_url with error and the original client state"
   },
   "security":["Encrypt credentials and pending hub grants", "Never log or return credentials", "Reject local or non-HTTP URLs and redirects by default", "Check explicit boolean send consent before dispatch", "Consume OAuth state before exchange"]
 }

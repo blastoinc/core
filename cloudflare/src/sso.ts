@@ -92,7 +92,7 @@ export async function passwordAllowed(c: Data | null, data: Data) {
 
 export function match(fleet: Fleet, access: Access, c: Data, p: Data, explicit?: string) {
   const { idp, upstream_iss, upstream_sub } = p
-  check(c.providers.includes(idp) && (!c.require_mfa || p.amr.includes("mfa")))
+  check(c.providers.includes(idp) && (!c.require_mfa || (p.amr ?? []).includes("mfa")))
   check(!c.members.length || c.members.includes(p.sub))
   const email = (p.email || "").toLowerCase().trim(), verified = !!email && p.email_verified === true
   for (const domains of [c.domains,c.provider_domains[idp]])
@@ -118,7 +118,7 @@ export function match(fleet: Fleet, access: Access, c: Data, p: Data, explicit?:
     const invited = auto && Object.values<Data>(tenants.shares).some(shares=>Object.hasOwn(shares,"\0"+email))
     check((invited || c.provisioning === "jit") && !["x","instagram","tiktok"].includes(idp))
     uid = "sso-"+crypto.randomUUID()
-    const role = Object.entries<string>(c.group_role_mapping).find(([group])=>p.groups.includes(group))?.[1] ?? c.default_role
+    const role = Object.entries<string>(c.group_role_mapping).find(([group])=>(p.groups ?? []).includes(group))?.[1] ?? c.default_role
     saveUser(users,uid,{ username:uid, email:authoritative ? email : null, core_role:role },{},new Date().toISOString())
     tenants.provision({ user_id:uid, ...(auto && {email}) })
     fleet.put("users",users)
@@ -151,6 +151,18 @@ export async function clear(fleet: Fleet, request: Request) {
   fleet.put("sso_sessions",sessions)
 }
 
+function flag(error?: string) {
+  return error === "access_denied" || error === "consent_required" ? "denied" :
+    error === "login_required" ? "login_required" : "error"
+}
+
+function back(pending: Data | undefined, error?: string) {
+  const status = flag(error)
+  if (pending?.native) return pending.native.uri+"?"+new URLSearchParams({ error:status === "denied" ? "access_denied" : status, state:pending.native.state })
+  if (pending?.next) return pending.next+(pending.next.includes("?") ? "&" : "?")+"sso="+status
+  return "/?sso="+status
+}
+
 function handoff(c: Data, q: Data, origin: string) {
   const uri = q.native_redirect
   if (!uri) return
@@ -166,6 +178,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
   const post = request.method === "POST", get = request.method === "GET"
   let c: Data = { ...defaults, ...fleet.get("sso") }
   const enabled = c.sso_broker_enabled
+  let pending: Data | undefined
   try {
     if (path === adminPath) {
       check(caller?.user.core_role === "owner" && fleet.get("owner"))
@@ -232,11 +245,12 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     }
     check(get && action === "callback")
     const binding = await digest(required(cookie(request,"__Host-flow")))
-    const flows = live(fleet,"sso_flows"), pending = flows[q.state]
+    const flows = live(fleet,"sso_flows")
+    pending = flows[q.state]
     check(pending && pending.binding === binding && pending.revision === c.revision)
     delete flows[q.state]
     fleet.put("sso_flows",flows)
-    if (q.error === "login_required") return redirect("/?sso=login_required")
+    if (q.error) return redirect(back(pending,q.error))
     const result = await broker("/token",new URLSearchParams({ grant_type:"authorization_code", code:required(q.code),
       client_id:c.client_id, client_secret:c.client_secret, redirect_uri:callback, code_verifier:pending.verifier }))
     const p = await verify(result.id_token,c,pending.nonce)
@@ -248,7 +262,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
       user = match(fleet,access,c,p,pending.explicit)
     } catch {
       fleet.put("sso_audit",[...(fleet.get("sso_audit") ?? []),{ event:"match_denied", idp:p.idp, time:now() }].slice(-500))
-      return redirect("/?sso=error")
+      return redirect(back(pending,"error"))
     }
     const item = { user, sid:p.sid, key }
     if (pending.native) {
@@ -262,7 +276,7 @@ export async function route(fleet: Fleet, access: Access, request: Request, call
     if (action === "start") return redirect("/?sso=error")
     if (action === "callback") {
       fleet.put("sso_audit",[...(fleet.get("sso_audit") ?? []),{ event:"denied", time:now() }].slice(-500))
-      return redirect("/?sso=error")
+      return redirect(back(pending,"error"))
     }
     return Response.json({ code:"sso_error", error },{ status:400, headers })
   }

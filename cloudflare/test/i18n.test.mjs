@@ -24,6 +24,8 @@ test("catalog and template parity", () => {
   assert.match(api.loginPage, /role="alert"/)
   assert.match(api.loginPage, /aria-live="assertive"/)
   assert.match(api.loginPage, /showLoginError/)
+  assert.match(api.loginPage, /sso_denied/)
+  assert.match(api.html, /connectError/)
   assert.match(api.html, /id="mfaError"/)
   assert.match(api.html, /aria-live="assertive"/)
   for (const template of [api.html, api.loginPage]) {

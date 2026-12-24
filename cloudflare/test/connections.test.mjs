@@ -145,6 +145,11 @@ test("GitHub OAuth callback is read-only until POST and repository selection use
   assert.equal(calls.length, 0)
   await request(callback, {}, { cookie, status: 302, token: "" })
   await request(callback, {}, { cookie, status: 403 })
+  const cancelStart = await request("/api/connections/oauth/github/start", { account_label: "Cancel" })
+  const cancelState = new URL((await cancelStart.json()).url).searchParams.get("state")
+  const cancelCookie = cancelStart.headers.get("set-cookie").split(";")[0]
+  const cancelled = await request("/api/connections/oauth/github/callback?error=access_denied&state=" + cancelState, undefined, { cookie: cancelCookie, status: 302, token: "" })
+  assert.match(cancelled.headers.get("location"), /oauth=connect/)
   const added = await (await request("/api/connections", { provider: "github",
     account_label: "Personal", env: { GH_TOKEN: "personal-token" } })).json()
   await request("/api/github/repos")

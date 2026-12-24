@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 21,
+  "revision": 22,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -172,6 +172,11 @@
       "severity": "must"
     },
     {
+      "id": "control-plane-release-check",
+      "rule": "Cloudflare Control Plane release checks read blastoinc/core with CORE_RELEASES_TOKEN when set, otherwise a Connections and Secrets GitHub token for project default. They never retry GitHub anonymously after 401 or 403. Missing or unauthorized tokens return a clear error that names the required access. CORE_RELEASES_TOKEN is redacted and never logged.",
+      "severity": "must"
+    },
+    {
       "id": "rbac-mfa",
       "rule": "Access control enforces RBAC scopes and the configured MFA policy.",
       "severity": "must"
@@ -193,7 +198,7 @@
     },
     {
       "id": "login-error-banner",
-      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner.",
+      "rule": "Failed sign-in on Core login, setup, security, authorize, MFA and SSO broker screens shows a high-contrast red alert banner with role alert and aria-live assertive on the login card. Cover invalid credentials, disabled accounts, SSO or GitHub OAuth failure, MFA errors, Turnstile or bot-check failure, rate limits, and network or server errors. Keep the copy helpful and free of secrets or internal details. GitHub browser callback failures redirect to /?oauth=error so the login card can show the banner. SSO cancel or provider error redirects to the originating login page with sso=denied, sso=login_required or sso=error so the same banner can show.",
       "severity": "must"
     },
     {
@@ -1841,7 +1846,7 @@
           "method": "GET",
           "path": "/api/update/check",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Checks for an available update."
+          "notes": "Implemented. Checks GitHub releases for blastoinc/core. The Cloudflare Worker prefers the CORE_RELEASES_TOKEN secret with read-only Contents access, then a Connections and Secrets GitHub token for project default. It does not retry the GitHub API anonymously. A missing or unauthorized token returns an actionable error instead of an unauthenticated GitHub 403 or 404."
         },
         {
           "method": "POST",
@@ -2340,7 +2345,7 @@
           "method": "GET",
           "path": "/api/auth/sso/callback",
           "auth": "none",
-          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff."
+          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff. A provider error or cancel redirects to the originating login or native return URL with a user-facing sso flag. Missing or expired state falls back to /?sso=error."
         },
         {
           "method": "POST",

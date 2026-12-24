@@ -128,7 +128,7 @@ def password_allowed(s, data):
 def match(s, c, p, explicit=None):
     """Resolve one local ID. An authenticated link may add another subject, never move one."""
     idp = p["idp"]
-    check(idp in c["providers"] and (not c["require_mfa"] or "mfa" in p["amr"]))
+    check(idp in c["providers"] and (not c["require_mfa"] or "mfa" in (p.get("amr") or [])))
     check(not c["members"] or p["sub"] in c["members"])
     email = (p.get("email") or "").lower().strip()
     verified = bool(email) and p.get("email_verified") is True
@@ -154,7 +154,7 @@ def match(s, c, p, explicit=None):
         invited = auto and any("\0" + email in shares for shares in s.get("project_shares", {}).values())
         check((c["provisioning"] == "jit" or invited) and idp not in ("x", "instagram", "tiktok"))
         uid = "sso-" + secrets.token_hex(16)
-        role = next((role for group, role in c["group_role_mapping"].items() if group in p["groups"]), c["default_role"])
+        role = next((role for group, role in c["group_role_mapping"].items() if group in (p.get("groups") or [])), c["default_role"])
         # Only an authoritative address may bind existing project invitations.
         save_user(users, uid, dict(username=uid, email=email if authoritative else None, core_role=role), {}, timestamp())
         tenants.route(s, "POST", "/api/tenants/provision", dict(user_id=uid, **({"email": email} if auto else {})), uid)
@@ -184,6 +184,25 @@ def session(s, item):
     return token
 
 
+def flag(error):
+    if error in ("access_denied", "consent_required"):
+        return "denied"
+    return "login_required" if error == "login_required" else "error"
+
+
+def back(pending, error="error"):
+    status = flag(error)
+    pending = pending or {}
+    if pending.get("native"):
+        native = pending["native"]
+        return native["uri"] + "?" + urlencode(dict(
+            error="access_denied" if status == "denied" else status, state=native["state"]))
+    if pending.get("next"):
+        join = "&" if "?" in pending["next"] else "?"
+        return pending["next"] + join + "sso=" + status
+    return "/?sso=" + status
+
+
 def handoff(c, q, base):
     uri = q.get("native_redirect")
     if not uri:
@@ -201,6 +220,7 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
     enabled = c["sso_broker_enabled"]
     action = path.removeprefix(PREFIX)
     failure = {"event": "denied"}
+    pending = None
     try:
         if path == ADMIN:
             check(caller and caller.user["core_role"] == "owner" and s.get("owner"))
@@ -266,9 +286,9 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
         pending = flows[q["state"]]
         check(pending["binding"] == digest(auth.read_cookie(cookies, "__Host-flow")))
         del flows[q["state"]]
-        if q.get("error") == "login_required":
-            return 302, "/?sso=login_required", ""
-        tokens = auth.exchange(ISSUER + "/token", dict(grant_type="authorization_code", code=q["code"],
+        if q.get("error"):
+            return 302, back(pending, q["error"]), ""
+        tokens = auth.exchange(ISSUER + "/token", dict(grant_type="authorization_code", code=q.get("code"),
                                client_id=c["client_id"], client_secret=c["client_secret"], redirect_uri=callback,
                                code_verifier=pending["verifier"]), form=True)
         p = verify(tokens["id_token"], c, pending["nonce"])
@@ -288,5 +308,5 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
             return 302, "/?sso=error", ""
         if action == "callback":
             s["sso_audit"] = (s.get("sso_audit", []) + [dict(failure, time=time.time())])[-500:]
-            return 302, "/?sso=error", ""
+            return 302, back(pending, "error"), ""
         return 400, {"code": "sso_error"}, ""
