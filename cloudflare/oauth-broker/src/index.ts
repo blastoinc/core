@@ -111,14 +111,24 @@ export default {
       )
         throw Error()
       const s = JSON.parse(new TextDecoder().decode(decode(body)))
-      if (s.exp <= now || s.provider !== provider || !q.get("code")) throw Error()
+      if (s.exp <= now || s.provider !== provider) throw Error()
       const u = target(s.return_url, env)
       u.searchParams.set("state", s.client_state)
       u.searchParams.set("provider", provider)
+      if (q.get("error") || !q.get("code")) {
+        u.searchParams.set("error", q.get("error") || "access_denied")
+        return redirect(u)
+      }
       u.searchParams.set("code", q.get("code")!)
       return redirect(u)
     } catch {
       const lang = resolveLanguage(null, req.headers.get("Accept-Language"))
+      const path = new URL(req.url).pathname
+      if (path.startsWith("/callback/"))
+        return new Response(t("hub_authorization", lang), {
+          status: 400,
+          headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+        })
       return Response.json({ ...meta, error: t("hub_authorization", lang) }, { status: 400 })
     }
   },

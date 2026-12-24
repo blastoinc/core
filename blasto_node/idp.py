@@ -375,7 +375,11 @@ def _authorize(c, method, data):
     def form(body, button):
         return f'<form method="post" action="/authorize">{_hidden(params)}{body}\n<button>{text(button)}</button></form>'
 
+    sso_alert = {"denied": "sso_denied", "login_required": "sso_login_required", "error": "sso_error"}.get(data.get("sso"), "")
+    sso_alert = text(sso_alert) if sso_alert else ""
+
     def sign_in(error=False, alert="", status=None):
+        alert = alert or sso_alert
         config = s.get("sso", {})
         broker = config.get("sso_broker_enabled")
         body = f"<p>{text('idp_continue', app=label)}</p>"

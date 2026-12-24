@@ -284,6 +284,11 @@ class ConnectionsTests(RepoTestCase):
             self.assertNotIn(b"oauth-private-token", body)
             self.oauth(callback, 403, cookie=cookie)
             exchange.assert_called_once()
+        headers, body = self.oauth("github/start", 200, {})
+        cookie = headers["Set-Cookie"].split(";")[0]
+        cancel = "github/callback?error=access_denied&state=" + parse_qs(urlsplit(json.loads(body)["url"]).query)["state"][0]
+        headers, _ = self.oauth(cancel, 302, cookie=cookie)
+        self.assertIn("oauth=connect", headers["Location"])
         account, = self.api("connections")["connections"]
         self.assertEqual((account["account_label"], account["auth_mode"]), ("Team GitHub", "oauth"))
         self.assertEqual(SecretStore(self.root).resolve("demo"), {"GITHUB_TOKEN": "oauth-private-token"})

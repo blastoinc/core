@@ -857,6 +857,16 @@ class Hub:
                 )
             )
         if action == "callback":
+            flow = pending[d["state"]]
+            if m == "GET" and (d.get("error") or not d.get("code")):
+                check(
+                    flow["exp"] > time.time()
+                    and flow["provider"] == p
+                    and flow["redirect"] == redirect
+                )
+                del pending[d["state"]]
+                self.save()
+                return 302, "/?oauth=connect#settings", ""
             flow = pending.pop(d["state"])
             check(
                 flow["exp"] > time.time()

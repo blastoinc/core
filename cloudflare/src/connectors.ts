@@ -489,6 +489,15 @@ export class Hub {
       }
       if (action === "callback") {
         const flow = pending[d.state]
+        if (m === "GET" && flow && (d.error || !d.code) && (flow.owner_user_id ?? "owner") === this.current &&
+            flow.provider === id && flow.exp > Date.now() && flow.redirect === c.redirect_uri) {
+          delete pending[d.state]
+          await this.save()
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "/?oauth=connect#settings", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+          })
+        }
         check((flow?.owner_user_id ?? "owner") === this.current && flow?.provider === id && flow.exp > Date.now() && d.code && flow.redirect === c.redirect_uri)
         delete pending[d.state]
         await this.save()

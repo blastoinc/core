@@ -320,7 +320,8 @@ def finish(s, flow, query, cookies):
             or read_cookie(cookies, flow) != pending["state"]):
         return None
     del s[flow]
-    return pending, params["code"][0]
+    code = (params.get("code") or [None])[0]
+    return pending, None if params.get("error") or not code else code
 
 
 def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en", current=None):
@@ -367,6 +368,8 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data, lan
     if not done:
         return (302, "/?oauth=error", "") if github else (403, {}, "")
     pending, code = done
+    if not code:
+        return (302, "/?oauth=error", cookie(flow, "", 0)) if github else (302, "/?oauth=connect#settings", cookie(flow, "", 0))
     if github:
         client_id, client_secret = client["id"], client["secret"]
         token = exchange("https://github.com/login/oauth/access_token", dict(
@@ -439,6 +442,10 @@ def connection_oauth(s, store, provider, action, method, data, query, cookies, p
     if not done:
         return 403, {}, ""
     pending, code = done
+    if not code:
+        project = pending.get("project", "default")
+        target = "/?oauth=connect" if project == "default" else "/?" + urlencode({"project": project, "oauth": "connect"})
+        return 302, target + "#settings", cookie(flow, "", 0)
     if os.getenv("BLASTO_OAUTH_MODE") == "broker":
         callback = broker_url() + "/callback/" + provider
     payload = dict(code=code, redirect_uri=callback, grant_type="authorization_code")

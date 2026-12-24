@@ -55,6 +55,8 @@ class DashboardTests(RepoTestCase):
         self.assertIn('aria-live="assertive"', LOGIN)
         self.assertIn("login-error", LOGIN)
         self.assertIn("showLoginError", LOGIN)
+        self.assertIn("sso_denied", LOGIN)
+        self.assertIn("ssoStatus==='denied'", LOGIN)
         self.assertIn('id="mfaError"', HTML)
         self.assertIn('aria-live="assertive"', HTML)
         self.assertEqual(HTML.count('id="connectionForm"'), 1)

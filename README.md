@@ -773,10 +773,16 @@ that deployments keep them:
 
 | Name | Value |
 | --- | --- |
+| `CORE_RELEASES_TOKEN` | Read-only GitHub token with Contents access to `blastoinc/core`, used to check releases |
 | `CORE_UPDATE_REPO` | `owner/repo` containing your deploy workflow |
 | `CORE_UPDATE_WORKFLOW` | Workflow file (default `deploy-cloudflare.yml`) |
 | `CORE_UPDATE_REF` | Branch to deploy (default `main`) |
 | `CORE_DEPLOY_HOOK_URL` | Cloudflare Deploy Hook URL, used if `CORE_UPDATE_REPO` is not set |
+
+Release checks prefer `CORE_RELEASES_TOKEN`. If that secret is unset, Core uses the GitHub token
+connected in Connections & Secrets for project `default`. Core does not retry the GitHub releases
+API anonymously. Without a usable token, or when the token cannot read `blastoinc/core`,
+`GET /api/update/check` returns an error that names the missing access.
 
 The workflow method uses the GitHub token connected in Settings, which needs write access to
 Actions in that repository. A deploy hook reports success once the new version is running, and
