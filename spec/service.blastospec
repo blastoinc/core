@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 28,
+  "revision": 29,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -141,7 +141,7 @@
     {
       "id": "optional-turnstile",
       "severity": "must",
-      "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, recovery, waitlist, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh or authenticated API calls."
+      "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, forgot-password, verify-email request, waitlist, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh, authenticated API calls, reset-password or verify-email confirm. The Core sign-in page mounts at most one Turnstile widget at a time."
     },
     {
       "id": "invite-only-signup",
@@ -2339,25 +2339,25 @@
           "method": "POST",
           "path": "/api/auth/forgot-password",
           "auth": "none",
-          "notes": "Implemented. Requests a password reset code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. The Core sign-in page shows a visible Forgot password control that opens Reset password. Responses keep ok true and may add mail_configured and recovery_email_set so the page can explain missing email delivery or a missing recovery address without revealing whether the submitted email matches."
+          "notes": "Implemented. Requests a password reset code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. The Core sign-in page shows Forgot password, which opens a Reset password step with email, one Turnstile widget when enabled, and Send reset code. Responses keep ok true and may add mail_configured and recovery_email_set so the page can explain missing email delivery or a missing recovery address without revealing whether the submitted email matches."
         },
         {
           "method": "POST",
           "path": "/api/auth/reset-password",
           "auth": "none",
-          "notes": "Implemented. Consumes a reset code and invalidates browser sessions. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. Invalid or expired codes return 400 with an error. The sign-in page shows success or error feedback for the reset."
+          "notes": "Implemented. Consumes a reset code and invalidates browser sessions. Rate limited. Turnstile is not required; the emailed one-time code is the proof. Invalid or expired codes return 400 with an error. After a reset code is sent, the sign-in page shows only the code, new password, Reset password, Resend code and Back to sign in."
         },
         {
           "method": "POST",
           "path": "/api/auth/verify-email/request",
           "auth": "none",
-          "notes": "Implemented. Requests an email verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Implemented. Requests an email verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled. The Core sign-in page opens Verify email as its own view."
         },
         {
           "method": "POST",
           "path": "/api/auth/verify-email/confirm",
           "auth": "none",
-          "notes": "Implemented. Consumes a verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+          "notes": "Implemented. Consumes a verification code. Rate limited. Turnstile is not required; the emailed one-time code is the proof. Password reset does not require a separate Verify email step."
         },
         {
           "method": "GET",

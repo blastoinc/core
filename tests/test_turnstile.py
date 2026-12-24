@@ -99,6 +99,12 @@ class TurnstileFleetTests(unittest.TestCase):
             with patch("urllib.request.urlopen", siteverify(action="recovery")):
                 self.assertTrue(self.call("/api/auth/forgot-password",
                                           {"email": "nobody@example.org", "cf-turnstile-response": TOKEN})["ok"])
+            reset = self.call("/api/auth/reset-password", {"token": "x", "password": "changed-password"})
+            self.assertEqual(reset[0], 400)
+            self.assertNotEqual(reset[1].get("code"), "TURNSTILE_FAILED")
+            confirm = self.call("/api/auth/verify-email/confirm", {"token": "x"})
+            self.assertEqual(confirm[0], 400)
+            self.assertNotEqual(confirm[1].get("code"), "TURNSTILE_FAILED")
             self.assertIn("site-key", turnstile.widget("login"))
             self.assertIn("challenges.cloudflare.com", turnstile.login_csp())
         with patch.dict(os.environ, KEYS), patch("urllib.request.urlopen", siteverify(action="waitlist")):

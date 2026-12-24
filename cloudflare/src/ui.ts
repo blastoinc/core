@@ -2555,7 +2555,8 @@ input:not([type=checkbox]),textarea,#account select,#security select{display:blo
 input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:16px}
 input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}fieldset{min-width:0;border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 main .btn{width:100%;margin:8px 0}
-#forgotToggle,#recoveryBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
+#forgotToggle,#verifyToggle,#haveResetCode,#resendReset,#resetRequestBack,#resetConfirmBack,#verifyBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
+#authLinks{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
 section{margin:1.5em 0;border-top:1px solid var(--line)}
 #message:not(:empty){position:sticky;top:8px;z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
@@ -2601,20 +2602,34 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <button class="btn btn-secondary">[[signup_send]]</button></form>
 <p role="status" id="waitStatus"></p>
 <a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
-<p id="forgotRow"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button></p>
-<section id="recovery">
+<p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
+<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
+<section id="resetRequest" hidden>
 <h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
 <button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
+<p><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button></p>
+<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button>
+<p role="status" id="resetRequestStatus"></p></section>
+<section id="resetConfirm" hidden>
+<h2>[[reset_password]]</h2>
+<p id="resetSentNote"></p>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
 <button type="button" class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
-<p>[[verify_email]]</p>
+<p><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button></p>
+<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button>
+<p role="status" id="resetConfirmStatus"></p></section>
+<section id="verifyEmail" hidden>
+<h2>[[verify_email]]</h2>
+<label>[[email]]<input id="verifyEmailAddress" type="email" autocomplete="email"></label>
+<div class="cf-turnstile" data-action="recovery"></div>
 <button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
+<label>[[one_time_code]]<input id="verifyCode" autocomplete="one-time-code"></label>
 <button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
-<p role="status" id="recoveryStatus"></p>
-<button type="button" class="btn btn-ghost" id="recoveryBack">[[back_to_sign_in]]</button></section>
+<button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button>
+<p role="status" id="verifyStatus"></p></section>
 <a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
@@ -2709,6 +2724,14 @@ function options(){
     access:$('cf').checked?{domain:$('domain').value,aud:$('aud').value,email:$('email').value}:null}
 }
 const turnstileSite=document.documentElement.dataset.turnstile
+const turnstileWidgets=new Map()
+function turnstileShown(node){
+  for(let el=node;el;el=el.parentElement){
+    if(el.hidden)return false
+    if(el.tagName==='DETAILS'&&!el.open)return false
+  }
+  return true
+}
 function turnstileToken(root){
   return turnstileSite?(root.querySelector('[name="cf-turnstile-response"]')||{}).value||'':''
 }
@@ -2720,15 +2743,25 @@ function resetTurnstile(root){
 function withTurnstile(root,data){
   return turnstileSite?{...data,'cf-turnstile-response':turnstileToken(root)}:data
 }
+function syncTurnstile(){
+  if(!turnstileSite||!window.turnstile)return
+  for(const node of document.querySelectorAll('.cf-turnstile')){
+    const shown=turnstileShown(node), id=turnstileWidgets.get(node)
+    if(shown&&id==null){
+      try{turnstileWidgets.set(node,turnstile.render(node,{sitekey:turnstileSite,action:node.dataset.action}))}catch{}
+    }else if(!shown&&id!=null){
+      try{turnstile.remove(id)}catch{}
+      turnstileWidgets.delete(node)
+      node.replaceChildren()
+    }
+  }
+}
 if(turnstileSite){
   if(setup)$('account').querySelector('.cf-turnstile').dataset.action='setup'
   const script=document.createElement('script')
   script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
   script.async=true
-  script.onload=()=>{
-    for(const node of document.querySelectorAll('.cf-turnstile'))
-      turnstile.render(node,{sitekey:turnstileSite,action:node.dataset.action})
-  }
+  script.onload=syncTurnstile
   document.head.append(script)
 }
 async function request(path,data){
@@ -2763,7 +2796,7 @@ function action(element,fn,pendingLabel=t('working_label')){
       {pendingLabel,errorBox:document.createElement('div')})
     if(error){
       showLoginError(loginFailure(error))
-      resetTurnstile(form?element:element.closest('#recovery')||element.closest('details')||document)
+      resetTurnstile(form?element:element.closest('section')||element.closest('details')||document)
     }
     return ok
   }
@@ -2777,13 +2810,15 @@ else if(ssoStatus==='error')showLoginError(t('sso_error'))
 if(new URLSearchParams(location.search).get('oauth')==='error')showLoginError(t('oauth_login_failed'))
 if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
   if(!c.sso_broker_enabled)return
-  $('ssoSign').hidden=false
+  ssoReady=true
+  $('ssoSign').hidden=authView!=='signin'
   $('ssoSign').href=ssoPath+'start?'+langParam
   if(ssoStatus==='silent')location.replace($('ssoSign').href+'&prompt=none')
   if(c.sso_only){
+    ssoOnly=true
     $('account').hidden=true
-    $('emergency').hidden=false
-    $('emergency').onclick=()=>{$('account').hidden=$('emergencyKey').hidden=false}
+    $('emergency').hidden=authView!=='signin'
+    $('emergency').onclick=()=>{ssoOnly=false;$('account').hidden=authView!=='signin';$('emergencyKey').hidden=false}
   }
 }).catch(()=>{})
 if(settings){
@@ -2847,38 +2882,76 @@ action($('waitForm'),async()=>{
   }catch(err){throw err instanceof TypeError?Error(t('signup_unavailable')):err}
 },t('sending'))
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
-$('forgotRow').hidden=$('recovery').hidden=setup
-function recoveryNote(text){
-  $('recoveryStatus').textContent=text
+let authView='signin', ssoReady=false, ssoOnly=false
+function recoveryNote(id,text){
+  $(id).textContent=text
   $('message').textContent=text
 }
-$('forgotToggle').onclick=()=>{
-  $('recovery').hidden=false
-  $('forgotRow').hidden=true
-  $('recoveryEmail').focus()
+function showAuthView(view,quiet){
+  if(settings||setup)return
+  authView=view
+  const signin=view==='signin'
+  $('account').hidden=!signin||ssoOnly
+  $('authLinks').hidden=!signin
+  $('resetRequest').hidden=view!=='reset-request'
+  $('resetConfirm').hidden=view!=='reset-confirm'
+  $('verifyEmail').hidden=view!=='verify'
+  $('ssoSign').hidden=!ssoReady||!signin
+  $('emergency').hidden=!ssoOnly||!signin
+  $('signin').hidden=mode!=='github'||!signin
+  $('title').textContent=signin?t('sign_in'):view==='verify'?t('verify_email'):t('reset_password')
+  if(!quiet){
+    clearLoginError()
+    $('message').textContent=''
+  }
+  syncTurnstile()
+  if(view==='reset-request')$('recoveryEmail').focus()
+  if(view==='reset-confirm')$('code').focus()
+  if(view==='verify')$('verifyEmailAddress').focus()
 }
-$('recoveryBack').onclick=()=>{
-  $('recovery').hidden=true
-  $('forgotRow').hidden=setup
-  clearLoginError()
-  recoveryNote('')
+if(settings||setup){
+  $('authLinks').hidden=$('resetRequest').hidden=$('resetConfirm').hidden=$('verifyEmail').hidden=true
+}else showAuthView('signin',true)
+$('waitlist').ontoggle=syncTurnstile
+$('forgotToggle').onclick=()=>showAuthView('reset-request')
+$('verifyToggle').onclick=()=>showAuthView('verify')
+$('haveResetCode').onclick=()=>{
+  $('resetSentNote').textContent=t('enter_reset_code')
+  showAuthView('reset-confirm')
 }
-for(const [id,path] of [['forgot','forgot-password'],['verifyRequest','verify-email/request']]){
-  action($(id),async()=>{
-    const result=await request('/api/auth/'+path,withTurnstile($('recovery'),{email:$('recoveryEmail').value}))
-    if(path==='forgot-password'&&result.recovery_email_set===false)recoveryNote(t('recovery_email_missing'))
-    else if(path==='forgot-password'&&result.mail_configured===false)recoveryNote(t('recovery_mail_unconfigured'))
-    else recoveryNote(t('if_eligible_check_your_email_for'))
-  })
-}
+for(const id of ['resetRequestBack','resetConfirmBack','verifyBack'])$(id).onclick=()=>showAuthView('signin')
+action($('forgot'),async()=>{
+  const result=await request('/api/auth/forgot-password',withTurnstile($('resetRequest'),{email:$('recoveryEmail').value}))
+  if(result.recovery_email_set===false)recoveryNote('resetRequestStatus',t('recovery_email_missing'))
+  else if(result.mail_configured===false)recoveryNote('resetRequestStatus',t('recovery_mail_unconfigured'))
+  else{
+    $('resetSentNote').textContent=t('reset_code_sent')
+    showAuthView('reset-confirm')
+    recoveryNote('resetConfirmStatus',t('if_eligible_check_your_email_for'))
+  }
+})
+action($('resendReset'),async()=>{
+  if(turnstileSite){
+    showAuthView('reset-request')
+    return
+  }
+  const result=await request('/api/auth/forgot-password',{email:$('recoveryEmail').value})
+  if(result.recovery_email_set===false)recoveryNote('resetConfirmStatus',t('recovery_email_missing'))
+  else if(result.mail_configured===false)recoveryNote('resetConfirmStatus',t('recovery_mail_unconfigured'))
+  else recoveryNote('resetConfirmStatus',t('if_eligible_check_your_email_for'))
+})
+action($('verifyRequest'),async()=>{
+  await request('/api/auth/verify-email/request',withTurnstile($('verifyEmail'),{email:$('verifyEmailAddress').value}))
+  recoveryNote('verifyStatus',t('if_eligible_check_your_email_for'))
+})
 action($('confirmEmail'),async()=>{
-  await request('/api/auth/verify-email/confirm',withTurnstile($('recovery'),{token:$('code').value.trim()}))
-  recoveryNote(t('email_verified'))
-  $('code').value=''
+  await request('/api/auth/verify-email/confirm',{token:$('verifyCode').value.trim()})
+  recoveryNote('verifyStatus',t('email_verified'))
+  $('verifyCode').value=''
 })
 action($('resetPassword'),async()=>{
-  await request('/api/auth/reset-password',withTurnstile($('recovery'),{token:$('code').value.trim(),password:$('replacement').value}))
-  recoveryNote(t('password_reset_complete'))
+  await request('/api/auth/reset-password',{token:$('code').value.trim(),password:$('replacement').value})
+  recoveryNote('resetConfirmStatus',t('password_reset_complete'))
   location.replace('/')
 })
 action($('account'),async()=>{
