@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 18,
+  "revision": 19,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -80,7 +80,8 @@
         "Secrets are redacted from responses and never logged.",
         "Broker codes require S256 and exact verified redirects. Core checks asymmetric signatures, client, instance, organization, time and nonce before sign-in.",
         "Core is the OpenID Connect provider for the stack. Apps never read Core cookies. Only confidential server apps may pass a password, through the password grant. Others use codes with S256, exact registered redirects, RS256 tokens that last five minutes and introspection.",
-        "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection."
+        "Each app request resolves the live session, the active user, the MFA policy and the app role. Ending a session or removing a role takes effect at the next refresh or introspection.",
+        "Turnstile is optional. With neither TURNSTILE_SITE_KEY nor TURNSTILE_SECRET_KEY, and TURNSTILE_REQUIRED unset, browser forms work without a token. Both keys enforce fail-closed verification of cf-turnstile-response, hostname and action. Partial config or TURNSTILE_REQUIRED=true with missing keys returns a server error. PKCE authorization_code and refresh_token grants stay unchanged. Password grants need a valid Turnstile token when Turnstile is enabled."
       ]
     },
     "vcs_providers": [
@@ -127,6 +128,11 @@
       "id": "trust-guardrails",
       "severity": "must",
       "rule": "Both runtimes enforce spec/trust-guardrails.blasto.blastospec v1. Require server-bound risk and CarPlay approvals, atomic hard caps, append-only redacted audit with idempotent undo, task-scoped leases, emergency stops and circuit breakers. Dry runs have no side effects. Keep trust state durable and tenant-private."
+    },
+    {
+      "id": "optional-turnstile",
+      "severity": "must",
+      "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, recovery, waitlist, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh or authenticated API calls."
     },
     {
       "id": "invite-only-signup",
@@ -991,7 +997,7 @@
           "method": "POST",
           "path": "/api/auth/login",
           "auth": "none",
-          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays."
+          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays. Login is rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
@@ -1966,25 +1972,25 @@
           "method": "POST",
           "path": "/api/auth/forgot-password",
           "auth": "none",
-          "notes": "Implemented. Requests a password reset code."
+          "notes": "Implemented. Requests a password reset code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
           "path": "/api/auth/reset-password",
           "auth": "none",
-          "notes": "Implemented. Consumes a reset code and invalidates browser sessions."
+          "notes": "Implemented. Consumes a reset code and invalidates browser sessions. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
           "path": "/api/auth/verify-email/request",
           "auth": "none",
-          "notes": "Implemented. Requests an email verification code."
+          "notes": "Implemented. Requests an email verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
           "path": "/api/auth/verify-email/confirm",
           "auth": "none",
-          "notes": "Implemented. Consumes a verification code."
+          "notes": "Implemented. Consumes a verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "GET",
@@ -2062,7 +2068,7 @@
             "invite_code": { "type": "string", "required": false, "description": "Either invite_code or inviteCode is required." },
             "inviteCode": { "type": "string", "required": false }
           },
-          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED."
+          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
@@ -2082,7 +2088,7 @@
             "language": { "type": "string", "required": false },
             "source": { "type": "string", "required": false }
           },
-          "notes": "Public POST and OPTIONS with wildcard CORS and no credentials. Admin v1 returns ok, api_version 1 and data.request with id and pending status, or error, message and locale. OPTIONS returns 204."
+          "notes": "Public POST and OPTIONS with wildcard CORS and no credentials. Admin v1 returns ok, api_version 1 and data.request with id and pending status, or error, message and locale. OPTIONS returns 204. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
@@ -2218,13 +2224,13 @@
           "method": "POST",
           "path": "/authorize",
           "auth": "none",
-          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code."
+          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code. Password posts are rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
         },
         {
           "method": "POST",
           "path": "/token",
           "auth": "none",
-          "notes": "Implemented. Client credentials in the body or Basic header. Grants: authorization_code, refresh_token with rotation, and password for confidential clients only."
+          "notes": "Implemented. Client credentials in the body or Basic header. Grants: authorization_code, refresh_token with rotation, and password for confidential clients only. PKCE and refresh grants ignore Turnstile. When Turnstile is enabled, password grants need a valid cf-turnstile-response."
         },
         {
           "method": "GET",

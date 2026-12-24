@@ -28,8 +28,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, reviews, sso, tenants, voice,
-               worker_updates)
+from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, reviews, sso, tenants, turnstile,
+               voice, worker_updates)
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, infer_provider, model_catalog, offered, tier_models
@@ -766,14 +766,14 @@ class Fleet:
             raise trust.Reject("forbidden") from None
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None):
+               lang=None, surface="", *, _tick=None, ip=""):
         path = self.root / "fleet.json"
         # Help reads an atomic snapshot and never loads the fleet credential store.
         if url.partition("?")[0] in ("/api/help/docs", "/api/help/ask"):
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
             try:
                 return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion,
-                                     origin, mfa, user_id, lang, surface)
+                                     origin, mfa, user_id, lang, surface, ip=ip)
             except trust.Reject as error:
                 return error.response(lang)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
@@ -802,7 +802,7 @@ class Fleet:
                               if (run := schedules.fire(state, record, now, False, submit))]
                 else:
                     result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
-                                           origin, mfa, user_id, lang, surface)
+                                           origin, mfa, user_id, lang, surface, ip=ip)
             except trust.Reject as error:
                 result = error.response(user_language(state, store.request_user_id) or lang)
 
@@ -834,7 +834,7 @@ class Fleet:
         return result() if callable(result) else result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
-                 user_id="", lang=None, surface="", *, scheduled=None):
+                 user_id="", lang=None, surface="", *, scheduled=None, ip=""):
         path, _, query = url.partition("?")
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -856,7 +856,7 @@ class Fleet:
         if idp.handles(path):
             return idp.route(s, method, path, query, base, cookies, auth, origin, data, service=bearer, session=login,
                              caller=access.identify(s, auth, bearer, signed) or local,
-                             mfa=access.session_token(mfa, cookies), lang=lang)
+                             mfa=access.session_token(mfa, cookies), lang=lang, ip=ip, scope=str(self.root))
         if path == "/" and local:
             return "dashboard"
         if path in ("/", "/security"):
@@ -881,6 +881,10 @@ class Fleet:
         if store is not None:
             store.request_user_id = current
             lang = user_language(s, current) or lang
+        if method == "POST" and path in turnstile.ACTIONS:
+            blocked = turnstile.guard(path, data, ip, turnstile.hostname_of(base), lang or "en", str(self.root))
+            if blocked:
+                return blocked
         if path == "/auth/login" and not sso.password_allowed(s, data):
             raise Denied()
 

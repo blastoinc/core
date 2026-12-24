@@ -27,8 +27,13 @@ ROUTES = {CONFIGURATION: ("GET",), JWKS: ("GET",), "/authorize": ("GET", "POST")
 PAGE_HEADERS = {
     "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff",
     # No form-action: browsers apply it to the redirect back to the app as well.
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
 }
+
+
+def page_headers():
+    from .turnstile import idp_csp
+
+    return {**PAGE_HEADERS, "Content-Security-Policy": idp_csp()}
 
 
 class Page(str):
@@ -52,6 +57,8 @@ class Context:
     caller: access.Caller | None
     cookies: str
     mfa: str  # the MFA session token
+    ip: str = ""
+    scope: str = "core"
 
 
 def handles(path):
@@ -369,12 +376,19 @@ def _authorize(c, method, data):
         if broker:
             body += f'<p><a href="/api/auth/sso/start?{escape(urlencode({"next": again}))}">{text("sso_sign")}</a></p>'
         if not (broker and config.get("sso_only")):
+            from .turnstile import widget
+
             body += form(f"""<label>{text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
-<label>{text("password")}<input name="password" type="password" autocomplete="current-password" required></label>""", "sign_in")
+<label>{text("password")}<input name="password" type="password" autocomplete="current-password" required></label>{widget("authorize")}""", "sign_in")
         return 401 if error else 200, _page(lang, "sign_in", body), ""
 
     session = c.session
     if post and "username" in data:
+        from .turnstile import guard, hostname_of
+
+        blocked = guard("/authorize", data, c.ip, hostname_of(c.base), lang, c.scope, password_grant=True)
+        if blocked:
+            return blocked[0], _page(lang, "sign_in", f'<p role="alert">{escape(blocked[1]["error"])}</p>'), ""
         user = auth.authenticate(s, data["username"], data.get("password")) if sso.password_allowed(s, data) else None
         if not user:
             return sign_in(True)
@@ -463,6 +477,12 @@ def _token(c, authorization, data):
         return _issue(c, client, grant["sid"], grant["surface"]) or _fail("invalid_grant")
     if grant_type != "password":
         return _fail("unsupported_grant_type")
+    from .turnstile import guard, hostname_of, mode
+
+    if mode() != "disabled":
+        blocked = guard("/token", data, c.ip, hostname_of(c.base), c.lang, c.scope, password_grant=True)
+        if blocked:
+            return blocked
     if client["public"] or not proven:
         return _fail("unauthorized_client")
     surface = data.get("surface") or "web"
@@ -568,10 +588,11 @@ def parse_form(text):
     return fields
 
 
-def route(s, method, path, query, base, cookies, authorization, origin, data, *, service, session, caller, mfa, lang):
+def route(s, method, path, query, base, cookies, authorization, origin, data, *, service, session, caller, mfa, lang,
+          ip="", scope="core"):
     if method not in ROUTES[path]:
         return _fail("invalid_request", 405)
-    c = Context(s, base.rstrip("/"), resolve_language(lang), service, session, caller, cookies, mfa)
+    c = Context(s, base.rstrip("/"), resolve_language(lang), service, session, caller, cookies, mfa, ip, scope)
     try:
         if path == CONFIGURATION:
             return _configuration(c)

@@ -22,6 +22,7 @@ import {
 } from "./auth"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
+import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
 import { DurableObject } from "cloudflare:workers"
 
 import type { Env } from "./index"
@@ -461,9 +462,11 @@ export class ForemanState extends DurableObject<Env> {
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : apiToken || legacyGithub(this.env) ? "protected" : "setup"
-        return new Response(render((signed || local) && path === "/" ? html : loginPage.replace("__MODE__", mode),
-          signed || local ? lang : browser ?? lang),
-          { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
+        const login = !((signed || local) && path === "/")
+        const page = render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)
+          .replace("__TURNSTILE__", siteKey(this.env))
+        return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+          ...(login ? { "Content-Security-Policy": loginCsp(this.env) } : {}) } })
       }
       const connector = path === "/api/connections/providers" ||
         (path.startsWith("/api/connectors/") && !/^\/api\/connectors\/1password(\/|$)/.test(path))
@@ -507,6 +510,10 @@ export class ForemanState extends DurableObject<Env> {
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get ? {} : form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
+      if (post) {
+        const blocked = await guard(path, body, this.env, clientIp(request), url.hostname, lang, "core")
+        if (blocked) return blocked
+      }
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
         throw new TypeError()
       const readOnly = get && path !== "/api/updates/status"
