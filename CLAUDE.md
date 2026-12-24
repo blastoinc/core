@@ -2,7 +2,7 @@
 
 @AGENTS.md
 
-Read [`spec/service.blastospec`](spec/service.blastospec) before making any change; it is the service and cross-repo contract.
+Read [`spec/service.blastospec`](spec/service.blastospec) before making any change; it is the service and cross-repo contract. Module contracts are listed in [`spec/README.md`](spec/README.md).
 
 Tenancy, bot scope, email and guided setup changes must keep the [product invariants](AGENTS.md#product-invariants).
 

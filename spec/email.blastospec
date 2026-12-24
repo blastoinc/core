@@ -1,0 +1,153 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-email",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Blasto Core email delivery, password reset, verification and per-user notification preferences.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "email-delivery-preferences",
+      "rule": "Email goes through Cloudflare Email Sending with a standalone fallback and honors per-user preferences.",
+      "severity": "must"
+    },
+    {
+      "id": "security-mail-required",
+      "rule": "Verification and security or 2FA email cannot be opted out.",
+      "severity": "must"
+    },
+    {
+      "id": "not-open-relay",
+      "rule": "System sending is restricted to authorized callers and is not an open relay.",
+      "severity": "must"
+    },
+    {
+      "id": "email-rate-limit",
+      "rule": "Forgot-password, reset-password and verify-email are rate limited. Turnstile applies when enabled.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.email.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "cloudflare_send_email",
+        "standalone_email_fallback",
+        "email_preferences",
+        "transactional_alerts",
+        "cloudflare_email",
+        "password_reset",
+        "email_verification"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/email/send",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. System-wide sending through Cloudflare Email Sending (send_email Worker binding), with a standalone fallback where the binding is unavailable. Covers sign-up/welcome, verification, project and space invites, security/2FA alerts, bot and Blasto Vibe notifications, and worker health/update alerts. Restricted to authorized callers; not an open relay."
+        },
+        {
+          "method": "GET",
+          "path": "/api/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's email notification preferences."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Updates the caller's own preferences. Optional notifications honor them; verification and security/2FA email is always sent."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/forgot-password",
+          "auth": "none",
+          "notes": "Implemented. Requests a password reset code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/reset-password",
+          "auth": "none",
+          "notes": "Implemented. Consumes a reset code and invalidates browser sessions. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify-email/request",
+          "auth": "none",
+          "notes": "Implemented. Requests an email verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify-email/confirm",
+          "auth": "none",
+          "notes": "Implemented. Consumes a verification code. Rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+        },
+        {
+          "method": "GET",
+          "path": "/api/email/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns delivery mode, verification and test status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/email/test",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Sends a test message."
+        },
+        {
+          "method": "POST",
+          "path": "/api/email/event",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Sends a supported event using notification preferences."
+        },
+        {
+          "method": "GET",
+          "path": "/api/notifications/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads the selected user’s optional notification preferences. Verification and security messages are mandatory."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/notifications/email/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates the selected user’s optional notification preferences. Verification and security messages are mandatory."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

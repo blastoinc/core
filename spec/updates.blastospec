@@ -1,0 +1,152 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-updates",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Rolling worker and component updates, snapshots, crash recovery and Core self-update with health checks and rollback.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "rolling-update-safety",
+      "rule": "Rolling updates drain work gracefully, verify health and roll back on failure.",
+      "severity": "must"
+    },
+    {
+      "id": "manual-default",
+      "rule": "Worker auto-updates default to manual, one machine at a time. Dry-run previews a rollout.",
+      "severity": "must"
+    },
+    {
+      "id": "compiled-only-distribution",
+      "rule": "Customer packages and images contain only compiled or minified production output.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.updates.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "rolling_worker_updates",
+        "rolling_ai_cli_updates",
+        "component_auto_updates",
+        "versioned_migrations",
+        "crash_recovery_rollback"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/updates/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns worker update status and advances eligible batches."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/rollout",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Requests with scope, worker_ids, force or dry_run use rolling worker updates. Otherwise starts a coordinated component rollout with snapshots, versioned migrations, health checks and automatic rollback. Unconfigured adapters are skipped."
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/rollback",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Restores a snapshot by snapshot_id, optionally limited to a component."
+        },
+        {
+          "method": "GET",
+          "path": "/api/updates/components",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists component versions, schema versions and health."
+        },
+        {
+          "method": "GET",
+          "path": "/api/recovery/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns watchdog state, migration history, incidents and snapshots."
+        },
+        {
+          "method": "GET",
+          "path": "/api/recovery/snapshots",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists snapshots without private backup handles."
+        },
+        {
+          "method": "POST",
+          "path": "/api/recovery/snapshots",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Creates a durable snapshot and returns snapshot_id."
+        },
+        {
+          "method": "POST",
+          "path": "/api/recovery/restore",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Restores a snapshot by snapshot_id, optionally limited to a component."
+        },
+        {
+          "method": "POST",
+          "path": "/api/recovery/crash-report",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Records a component crash and triggers safe mode and recovery on a crash loop."
+        },
+        {
+          "method": "GET",
+          "path": "/api/updates/policy",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. A worker reads its update policy by worker_id."
+        },
+        {
+          "method": "POST",
+          "path": "/api/update",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Starts an update from the Core UI."
+        },
+        {
+          "method": "GET",
+          "path": "/api/update/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns update status."
+        },
+        {
+          "method": "GET",
+          "path": "/api/update/check",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Checks for an available update."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

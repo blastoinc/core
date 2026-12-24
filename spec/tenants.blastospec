@@ -1,0 +1,142 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-tenants",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Per-user tenant isolation, project sharing, shared human and bot spaces, and tenant provisioning.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "tenant-isolation",
+      "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC.",
+      "severity": "must"
+    },
+    {
+      "id": "legacy-owner",
+      "rule": "Legacy records belong only to owner. Personal tokens and sessions always use their authenticated identity.",
+      "severity": "must"
+    },
+    {
+      "id": "bot-system-wide-opt-in",
+      "rule": "Bots see only their tenant and granted scopes. system_wide is an explicit, revocable opt-in and never a default.",
+      "severity": "must"
+    },
+    {
+      "id": "human-bot-identity",
+      "rule": "Shared spaces identify every member as human or bot and limit each to its scoped permissions.",
+      "severity": "must"
+    },
+    {
+      "id": "share-no-credentials",
+      "rule": "Explicit project shares can expose jobs but never credentials.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.tenants.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "per_user_tenant_isolation",
+        "project_sharing_rbac",
+        "opt_in_system_wide_bot_scope",
+        "shared_human_bot_spaces",
+        "multi_tenant_workspaces",
+        "project_sharing",
+        "system_wide_bots",
+        "shared_spaces",
+        "vibe_bot_activity"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/tenants/me",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns user, isolated Blasto Bots and Blasto Vibe workspaces, claims and capabilities. Before authentication is configured, returns the default owner identity. Service tokens may select a user via X-Blasto-User-Id."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects/{id}/shares",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists project shares and roles. Requires project:manage."
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{id}/shares",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Grants or updates a project role by user ID or email. Requires project:manage. Bot system_wide access remains opt-in."
+        },
+        {
+          "method": "GET",
+          "path": "/api/spaces",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Lists shared spaces (rooms) the caller belongs to. Members may be humans or bots, each clearly identified as one or the other."
+        },
+        {
+          "method": "POST",
+          "path": "/api/spaces",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Creates a shared space for humans and bots; every member has scoped permissions and membership grants no access beyond them."
+        },
+        {
+          "method": "POST",
+          "path": "/api/tenants/provision",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owners can provision or update a tenant user and bind pending email invitations."
+        },
+        {
+          "method": "GET",
+          "path": "/api/users/{id}/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns workspace IDs for the caller or a user they can manage."
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects/shared",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists projects explicitly shared with the current user and their roles."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/projects/{id}/shares/{target}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes a project share or pending email invitation. Requires project:manage."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

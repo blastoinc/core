@@ -1,0 +1,129 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-schedules",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Scheduled tasks owned by the authenticated schedule owner, with atomic deadlines, run history and ordinary job submission.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "scheduled-task-admission",
+      "rule": "Require authenticated ownership or explicit project access. Advance a due deadline atomically with ordinary task submission.",
+      "severity": "must"
+    },
+    {
+      "id": "schedule-owner",
+      "rule": "Ignore body ownership fields. Viewer grants are read-only.",
+      "severity": "must"
+    },
+    {
+      "id": "schedule-submit",
+      "rule": "Submit through POST /api/tasks/submit as the saved owner. Source context never grants bot authority.",
+      "severity": "must"
+    },
+    {
+      "id": "daily-dst",
+      "rule": "Daily triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.schedules.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "schedules",
+        "schedules_api_version"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules",
+          "auth": "bearer_or_session",
+          "notes": "Filter schedules by project, source_kind, bot_id, conversation_id, vibe_project_id and status. Returns schedules."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules",
+          "auth": "bearer_or_session",
+          "notes": "Input -> 201 schedule. Core derives ownership."
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Returns schedule."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Replace supplied name, task, source or trigger. Project and owner are fixed. Returns schedule."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/schedules/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Remove schedule and its history. Returns deleted true and id."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/pause",
+          "auth": "bearer_or_session",
+          "notes": "Clear the next deadline. Returns schedule."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/resume",
+          "auth": "bearer_or_session",
+          "notes": "Compute the next deadline from resume time. Returns schedule."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/schedules/{id}/run",
+          "auth": "bearer_or_session",
+          "notes": "Submit once, including while paused, without changing the next deadline. Returns schedule and run."
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/schedules/{id}/runs",
+          "auth": "bearer_or_session",
+          "notes": "Returns runs, newest first, up to the latest 100 attempts."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

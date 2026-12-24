@@ -1,0 +1,68 @@
+{
+  "version": 2,
+  "operation": "core.signup.invite_status.v1",
+  "revision": 1,
+  "purpose": "Map first-owner invite redemption outcomes to HTTP status codes without retrying a successful redemption.",
+  "inputs": {
+    "case": {
+      "min": 1,
+      "max": 8,
+      "unit": "case_id"
+    }
+  },
+  "output": {
+    "min": 200,
+    "max": 503,
+    "unit": "http_status"
+  },
+  "examples": [
+    {
+      "id": "ok",
+      "rule": "A valid invite that Admin redeems lets setup continue.",
+      "inputs": {
+        "case": 1
+      },
+      "expected": 200
+    },
+    {
+      "id": "missing",
+      "rule": "A missing invite_code or inviteCode returns INVITE_REQUIRED.",
+      "inputs": {
+        "case": 2
+      },
+      "expected": 400
+    },
+    {
+      "id": "unknown",
+      "rule": "An unknown invite returns INVITE_INVALID.",
+      "inputs": {
+        "case": 3
+      },
+      "expected": 404
+    },
+    {
+      "id": "unusable",
+      "rule": "A revoked, expired or exhausted invite returns 410.",
+      "inputs": {
+        "case": 4
+      },
+      "expected": 410
+    },
+    {
+      "id": "limited",
+      "rule": "Admin RATE_LIMITED is preserved as 429.",
+      "inputs": {
+        "case": 5
+      },
+      "expected": 429
+    },
+    {
+      "id": "unavailable",
+      "rule": "Missing service secret or Admin 401 or 503 returns INVITE_SERVICE_UNAVAILABLE.",
+      "inputs": {
+        "case": 6
+      },
+      "expected": 503
+    }
+  ]
+}

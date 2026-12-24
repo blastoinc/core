@@ -1,0 +1,78 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-voice",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Per-user voice model presets and overrides for Blasto Core.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "voice-private",
+      "rule": "Voice defaults are private per user. Never fall back to another user's selection.",
+      "severity": "must"
+    },
+    {
+      "id": "voice-additive",
+      "rule": "Voice APIs stay additive and authenticated.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.voice.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "voice_presets",
+        "voice_overrides"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/voice-models",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns the selected user’s voice model settings."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/voice-models",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Updates the selected user’s voice model settings."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

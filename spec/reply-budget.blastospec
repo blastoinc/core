@@ -1,0 +1,60 @@
+{
+  "version": 2,
+  "operation": "core.context.reply_budget.v1",
+  "revision": 1,
+  "purpose": "Reserve a reply budget of 20 percent of the model window, clamped to 4096 through 16384 tokens, and never more than half the window.",
+  "inputs": {
+    "window": {
+      "min": 1,
+      "max": 1000000,
+      "unit": "tokens"
+    }
+  },
+  "output": {
+    "min": 0,
+    "max": 500000,
+    "unit": "tokens"
+  },
+  "examples": [
+    {
+      "id": "claude",
+      "rule": "A 200000 token window reserves 16384 tokens.",
+      "inputs": {
+        "window": 200000
+      },
+      "expected": 16384
+    },
+    {
+      "id": "default",
+      "rule": "A 128000 token window reserves 16384 tokens.",
+      "inputs": {
+        "window": 128000
+      },
+      "expected": 16384
+    },
+    {
+      "id": "local",
+      "rule": "A 32000 token window reserves 6400 tokens.",
+      "inputs": {
+        "window": 32000
+      },
+      "expected": 6400
+    },
+    {
+      "id": "small",
+      "rule": "A 10000 token window reserves the 4096 token floor.",
+      "inputs": {
+        "window": 10000
+      },
+      "expected": 4096
+    },
+    {
+      "id": "tiny",
+      "rule": "A 4000 token window reserves half the window.",
+      "inputs": {
+        "window": 4000
+      },
+      "expected": 2000
+    }
+  ]
+}

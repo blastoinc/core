@@ -1,0 +1,109 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-licensing",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Commercial license check-in, signed entitlements, offline grace and suspension for every Blasto Core deployment, including local installs.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "commercial-license",
+      "rule": "POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the Ed25519 signed manifest, require core or *, and enforce LICENSE_TENANT_ID when set.",
+      "severity": "must"
+    },
+    {
+      "id": "offline-grace",
+      "rule": "Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any expires_at. Signed HTTP 402 cancels grace.",
+      "severity": "must"
+    },
+    {
+      "id": "license-suspended",
+      "rule": "Denial or expiry suspends writes and worker leases with HTTP 402 LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal.",
+      "severity": "must"
+    },
+    {
+      "id": "no-mode-bypass",
+      "rule": "Never grant access based on deployment mode. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.licensing.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "license_status",
+        "license_activate",
+        "license_redeem"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/license/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/license/activate",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Activates a license_key (alias key) after successful verification. Returns unwrapped license state including mode, valid and status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/license/redeem",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
+        }
+      ]
+    }
+  ],
+  "consumes": [
+    {
+      "service": "admin",
+      "interface": "admin.licenses.v1",
+      "api_version": "v1",
+      "required_capabilities": [],
+      "required_endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/v1/licenses/checkin"
+        }
+      ],
+      "fallback_behavior": "Use the last verified signed manifest during the offline grace window. After grace, suspend writes and worker leases."
+    }
+  ]
+}

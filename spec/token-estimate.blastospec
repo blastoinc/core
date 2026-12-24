@@ -1,0 +1,70 @@
+{
+  "version": 2,
+  "operation": "core.context.estimate_tokens.v1",
+  "revision": 1,
+  "purpose": "Estimate prompt tokens as four ASCII characters or one other UTF-16 unit per token, plus 10 percent.",
+  "inputs": {
+    "ascii": {
+      "min": 0,
+      "max": 100000,
+      "unit": "chars"
+    },
+    "other": {
+      "min": 0,
+      "max": 100000,
+      "unit": "utf16_units"
+    }
+  },
+  "output": {
+    "min": 0,
+    "max": 200000,
+    "unit": "tokens"
+  },
+  "examples": [
+    {
+      "id": "empty",
+      "rule": "An empty prompt estimates 0 tokens.",
+      "inputs": {
+        "ascii": 0,
+        "other": 0
+      },
+      "expected": 0
+    },
+    {
+      "id": "one",
+      "rule": "One ASCII character estimates 1 token.",
+      "inputs": {
+        "ascii": 1,
+        "other": 0
+      },
+      "expected": 1
+    },
+    {
+      "id": "forty",
+      "rule": "Forty ASCII characters estimate 11 tokens.",
+      "inputs": {
+        "ascii": 40,
+        "other": 0
+      },
+      "expected": 11
+    },
+    {
+      "id": "accent",
+      "rule": "Ten non-ASCII BMP characters estimate 11 tokens.",
+      "inputs": {
+        "ascii": 0,
+        "other": 10
+      },
+      "expected": 11
+    },
+    {
+      "id": "emoji",
+      "rule": "One emoji of two UTF-16 units estimates 3 tokens.",
+      "inputs": {
+        "ascii": 0,
+        "other": 2
+      },
+      "expected": 3
+    }
+  ]
+}

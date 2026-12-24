@@ -1,0 +1,282 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-connectors",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Mail, calendar, files, contacts, tasks, Apple snapshots, custom connectors and OAuth for Blasto Core, isolated per user.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec.",
+      "Keep spec/connectors.blasto.blastospec as the detailed route contract."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "connector-safety",
+      "rule": "Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send true for mail delivery.",
+      "severity": "must"
+    },
+    {
+      "id": "oauth-in-core",
+      "rule": "Core retains OAuth verifiers and exchanges codes in direct and broker modes. Consume OAuth state before exchange.",
+      "severity": "must"
+    },
+    {
+      "id": "connector-tenant",
+      "rule": "Partition accounts, custom connectors, Apple snapshots, OAuth state, PKCE verifiers and tokens by owner_user_id.",
+      "severity": "must"
+    },
+    {
+      "id": "platform-oauth-shared",
+      "rule": "Only platform OAuth app configuration, including oauth.blasto.dev, is shared.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.connectors.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "connectors",
+        "connector_oauth",
+        "custom_connectors",
+        "apple_device_bridge"
+      ],
+      "envelope": {
+        "success_fields": [
+          "api_version",
+          "capabilities"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/connectors/providers",
+          "auth": "bearer_or_session",
+          "notes": "providers: Provider[], categories, custom_types"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/accounts",
+          "auth": "bearer_or_session",
+          "notes": "accounts: Account[]"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/accounts",
+          "auth": "bearer_or_session",
+          "notes": "provider and credentials -> account: Account"
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/connectors/accounts/{id}",
+          "auth": "bearer_or_session",
+          "notes": "partial metadata or credentials -> account: Account"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/connectors/accounts/{id}",
+          "auth": "bearer_or_session",
+          "notes": "ok"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/accounts/{id}/test",
+          "auth": "bearer_or_session",
+          "notes": "health, account"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/mail/messages",
+          "auth": "bearer_or_session",
+          "notes": "account_id, q? -> items: Item[]"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/mail/messages/{id}",
+          "auth": "bearer_or_session",
+          "notes": "account_id -> item: Item"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/mail/drafts",
+          "auth": "bearer_or_session",
+          "notes": "Message -> item"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/mail/send",
+          "auth": "bearer_or_session",
+          "notes": "Message with confirm_send strictly true -> item"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/calendar/calendars",
+          "auth": "bearer_or_session",
+          "notes": "account_id -> items"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/calendar/events",
+          "auth": "bearer_or_session",
+          "notes": "account_id, calendar_id? -> items"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/calendar/events",
+          "auth": "bearer_or_session",
+          "notes": "Event -> item"
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/connectors/calendar/events",
+          "auth": "bearer_or_session",
+          "notes": "Event with id -> item"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/files",
+          "auth": "bearer_or_session",
+          "notes": "account_id, q? -> items"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/files/{id}",
+          "auth": "bearer_or_session",
+          "notes": "account_id -> item"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/contacts",
+          "auth": "bearer_or_session",
+          "notes": "account_id, q? -> items"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/tasks",
+          "auth": "bearer_or_session",
+          "notes": "account_id and provider identifiers -> items"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/tasks",
+          "auth": "bearer_or_session",
+          "notes": "Task -> item"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/apple/device-bridge",
+          "auth": "bearer_or_session",
+          "notes": "collections, mode"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/apple/device-bridge",
+          "auth": "bearer_or_session",
+          "notes": "snapshot: Snapshot -> synced"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/actions/invoke",
+          "auth": "bearer_or_session",
+          "notes": "account_id, action -> result"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/custom",
+          "auth": "bearer_or_session",
+          "notes": "custom: Account[]"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/custom",
+          "auth": "bearer_or_session",
+          "notes": "Custom -> connector"
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/connectors/custom/{id}",
+          "auth": "bearer_or_session",
+          "notes": "partial Custom -> connector"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/connectors/custom/{id}",
+          "auth": "bearer_or_session",
+          "notes": "ok"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/custom/{id}/test",
+          "auth": "bearer_or_session",
+          "notes": "ok, health"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/custom/{id}/invoke",
+          "auth": "bearer_or_session",
+          "notes": "action, payload -> result"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/oauth/{provider}/start",
+          "auth": "bearer_or_session",
+          "notes": "302 or authorize_url, state, oauth_mode"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/oauth/{provider}/start",
+          "auth": "bearer_or_session",
+          "notes": "302 or authorize_url, state, oauth_mode"
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/oauth/{provider}/callback",
+          "auth": "bearer_or_session",
+          "notes": "code, state -> account or connector"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/oauth/{provider}/callback",
+          "auth": "bearer_or_session",
+          "notes": "code, state -> account or connector"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/oauth/{provider}/refresh",
+          "auth": "bearer_or_session",
+          "notes": "account_id -> account or connector"
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/oauth/{provider}/revoke",
+          "auth": "bearer_or_session",
+          "notes": "account_id -> local disconnect and optional remote revocation"
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

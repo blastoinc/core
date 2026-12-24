@@ -1,0 +1,104 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-safety",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Core safety gateway attestations and signed hash-index and rulepack bundles for every Blasto Core deployment.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec.",
+      "Keep spec/core-safety.blasto.json as the detailed attestation and bundle contract."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "attest-default",
+      "rule": "Enforce Ed25519 attestations by default before dispatch, including fast paths. Reject missing keys and unsigned requests.",
+      "severity": "must"
+    },
+    {
+      "id": "no-client-headers",
+      "rule": "Never trust client-sent X-Core-Safety-* headers. The gateway strips them.",
+      "severity": "must"
+    },
+    {
+      "id": "local-disable-only",
+      "rule": "Only isolated local development and tests may set BLASTO_CORE_SAFETY_REQUIRED=false or 0.",
+      "severity": "must"
+    },
+    {
+      "id": "bundle-verify",
+      "rule": "Require fleet:manage, verify each envelope before atomic replacement and retain the last verified copy on failure.",
+      "severity": "must"
+    },
+    {
+      "id": "bundle-secrets",
+      "rule": "Keep feed credentials and bundle contents out of status and logs.",
+      "severity": "must"
+    },
+    {
+      "id": "safety-blocked-final",
+      "rule": "Preserve Core authorization and never override safety_blocked with an approval.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.safety.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "core_safety_bundles"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/v1/core-safety/bundles/status",
+          "auth": "bearer_or_session",
+          "notes": "Requires fleet:manage. Returns ok, api_version v1, hash_index, rulepack, offline_ready, schedule with next_sync_at, last_sync_error and optional gateway status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/core-safety/bundles/sync",
+          "auth": "bearer_or_session",
+          "notes": "Requires fleet:manage. Refresh configured feeds immediately and return bundle status, including per-feed failures."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/core-safety/bundles/import",
+          "auth": "bearer_or_session",
+          "notes": "Requires fleet:manage. Import a signed hash-index or rulepack envelope per spec/core-safety.blasto.json and return bundle status. Invalid signatures or schema return 400."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

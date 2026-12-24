@@ -1,0 +1,679 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-jobs",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Blasto Core job engine: submit work, track jobs, stream events, review results and route models for Blasto Vibe, Bots, workers and the CLI.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "work-type-routing-metadata",
+      "rule": "Job metadata records the work type and the resolved provider and model.",
+      "severity": "must"
+    },
+    {
+      "id": "workspace-confinement",
+      "rule": "A job reads and writes only inside its assigned workspace.",
+      "severity": "must"
+    },
+    {
+      "id": "context-window-ceiling",
+      "rule": "At job submission both runtimes estimate prompt tokens and reject HTTP 413 CONTEXT_LIMIT_EXCEEDED above the model window minus the reply budget. Core never shortens a prompt.",
+      "severity": "must"
+    },
+    {
+      "id": "review-no-auto-merge",
+      "rule": "Review approval records a dashboard decision. It does not merge patches or pull requests unless a later explicit action does so.",
+      "severity": "must"
+    },
+    {
+      "id": "job-rbac",
+      "rule": "Job reads and actions apply RBAC and explicit project grants. A grant never shares credentials.",
+      "severity": "must"
+    },
+    {
+      "id": "additive-compatibility",
+      "rule": "Job APIs stay additive so un-updated Flutter clients keep working.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.jobs.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "work_type_routing",
+        "resolved_model_metadata",
+        "job_submission",
+        "job_status",
+        "state_snapshot",
+        "event_stream",
+        "review_inbox",
+        "model_servers",
+        "workers_ai",
+        "in_app_docs",
+        "help_assistant"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/health",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status. Includes trust_guardrails as a sibling of the legacy capabilities array."
+        },
+        {
+          "method": "GET",
+          "path": "/api/capabilities",
+          "auth": "none",
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
+        },
+        {
+          "method": "GET",
+          "path": "/api/state",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response (no ok/api_version/data envelope). Jobs, counts and active leases include only owned or explicitly granted jobs.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "response_fields": {
+            "project": {
+              "type": "string"
+            },
+            "preferred_language": {
+              "type": "string",
+              "description": "Resolved dashboard language (en or es)."
+            },
+            "counts": {
+              "type": "object"
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "max_jobs": {
+              "type": "number"
+            },
+            "nodes": {
+              "type": "array"
+            },
+            "provider_metrics": {
+              "type": "object"
+            },
+            "jobs": {
+              "type": "array"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns the selected user’s saved language, falling back to the browser preference, Accept-Language and then English.",
+          "response_fields": {
+            "preferred_language": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/preferences",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Supply either field. Saves and returns the selected user’s normalized language (en or es). Unsupported languages return 400.",
+          "request_fields": {
+            "preferred_language": {
+              "type": "string",
+              "required": false
+            },
+            "locale": {
+              "type": "string",
+              "required": false,
+              "description": "Alias for preferred_language."
+            }
+          },
+          "response_fields": {
+            "preferred_language": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/tasks/submit",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "tasks": {
+              "type": "array",
+              "required": false,
+              "description": "Task objects; otherwise the top-level fields describe one task. Tasks accept the same routing fields, which override the top-level ones."
+            },
+            "id": {
+              "type": "string",
+              "required": false
+            },
+            "prompt": {
+              "type": "string",
+              "required": false,
+              "description": "A prompt is needed per task via prompt, spec or spec_url."
+            },
+            "spec": {
+              "type": "string",
+              "required": false
+            },
+            "spec_url": {
+              "type": "string",
+              "required": false
+            },
+            "title": {
+              "type": "string",
+              "required": false
+            },
+            "kind": {
+              "type": "string",
+              "required": false,
+              "description": "code (default), research or plan."
+            },
+            "difficulty": {
+              "type": "string",
+              "required": false,
+              "description": "auto (default), low, medium or high. The default for every task."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "A configured provider of the selected user."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Without provider, uses the project provider, else the only configured provider that offers the model and may run it. Unknown or ambiguous models return 400."
+            },
+            "repo": {
+              "type": "string",
+              "required": false
+            },
+            "labels": {
+              "type": "array",
+              "required": false
+            },
+            "serial": {
+              "type": "boolean",
+              "required": false
+            },
+            "depends_on": {
+              "type": "array",
+              "required": false
+            },
+            "attachments": {
+              "type": "array",
+              "required": false,
+              "description": "Metadata objects for files in the user's own workspace, at the top level or per task. The most specific level wins. Core keeps up to 64 items and 128,000 JSON characters per list, drops image_data_url and leaves out items with an unsafe download_path."
+            },
+            "auto_model_selection": {
+              "type": "boolean",
+              "required": false,
+              "description": "Overrides the saved router.auto_model_selection for these tasks. Defaults to true for Blasto Bots turns without a provider or model, otherwise to the saved setting."
+            },
+            "smart_routing": {
+              "type": "boolean",
+              "required": false,
+              "description": "Alias for auto_model_selection."
+            },
+            "surface": {
+              "type": "string",
+              "required": false,
+              "description": "bots marks a Blasto Bots turn, like the X-Blasto-Surface header. Affects routing, never access."
+            }
+          },
+          "response_fields": {
+            "task_ids": {
+              "type": "array"
+            },
+            "routes": {
+              "type": "array",
+              "description": "Predicted provider, model, family, speed and work_type per task_id."
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Requires settings:read, or a worker token. Unwrapped response. Settings and catalog belong to the authenticated user, or to the user a service bearer selects with X-Blasto-User-Id. Never includes credentials.",
+          "response_fields": {
+            "config": {
+              "type": "object"
+            },
+            "config_version": {
+              "type": "number"
+            },
+            "workers_ai_connected": {
+              "type": "boolean"
+            },
+            "model_catalog": {
+              "type": "object",
+              "description": "auto_model_selection and providers. Each provider has provider, type, connected, default_model and models with model, tiers, family, speed and allowed. Omitted for workers."
+            },
+            "voice_models": {
+              "type": "object",
+              "description": "Workers only, when config omits it."
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/jobs/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped job object. Requires ownership or an explicit project grant in addition to route permissions. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          },
+          "response_fields": {
+            "task_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "events": {
+              "type": "array"
+            },
+            "attachments": {
+              "type": "array",
+              "description": "Present when submitted. Also part of the worker lease and omitted from /api/state."
+            },
+            "attachments_omitted": {
+              "type": "number",
+              "description": "How many submitted attachments did not fit the limits. Present only when some were left out."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/control",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response.",
+          "request_fields": {
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "pause or resume; Cloudflare also accepts max_jobs for synced workers."
+            },
+            "max_jobs": {
+              "type": "number",
+              "required": false
+            }
+          },
+          "response_fields": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/events",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Server-sent events (text/event-stream), not JSON.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/github/pulls/link",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Link or refresh a finished fleet code task by task_id, repo and PR number. Optional project and account_id select the scope. A null number unlinks the task and suppresses automatic linking from pr_url. Returns ok."
+        },
+        {
+          "method": "POST",
+          "path": "/api/github/pulls/merge",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Merge by repo, number and head sha. A confirmed merge updates linked tasks in the selected project without changing review metadata or scheduling."
+        },
+        {
+          "method": "POST",
+          "path": "/api/review",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. 409 on stale version.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "approve, reopen, trash, restore, move, add_label or remove_label."
+            },
+            "items": {
+              "type": "array",
+              "required": true,
+              "description": "Objects of {task_id, version}."
+            },
+            "value": {
+              "type": "string",
+              "required": false,
+              "description": "Only for move and label actions."
+            }
+          },
+          "response_fields": {
+            "ok": {
+              "type": "boolean"
+            },
+            "count": {
+              "type": "number"
+            },
+            "items": {
+              "type": "array"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response with projects, active_project and providers. Lists only projects the caller can read. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Creates and returns an unwrapped project. 409 when the id exists. Used by Blasto Vibe.",
+          "request_fields": {
+            "id": {
+              "type": "string",
+              "required": true,
+              "description": "Stable project id."
+            },
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "Display name."
+            },
+            "repos": {
+              "type": "array",
+              "required": true,
+              "description": "Repositories as owner/name."
+            },
+            "primary_repo": {
+              "type": "string",
+              "required": false,
+              "description": "One of repos; defaults to the first."
+            },
+            "tasks_url": {
+              "type": "string",
+              "required": false,
+              "description": "Optional tasks URL."
+            },
+            "max_active_tasks": {
+              "type": "integer",
+              "required": false,
+              "description": "Cap on running fleet tasks; null for no cap."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "Default provider; null for automatic routing."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Default model; needs a provider."
+            }
+          }
+        },
+        {
+          "method": "PUT",
+          "path": "/api/projects/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Updates the supplied fields and returns the unwrapped project. Requires project:manage. Used by Blasto Vibe.",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": false,
+              "description": "Display name."
+            },
+            "repos": {
+              "type": "array",
+              "required": false,
+              "description": "Repositories as owner/name."
+            },
+            "primary_repo": {
+              "type": "string",
+              "required": false,
+              "description": "One of repos; defaults to the first."
+            },
+            "tasks_url": {
+              "type": "string",
+              "required": false,
+              "description": "Optional tasks URL."
+            },
+            "max_active_tasks": {
+              "type": "integer",
+              "required": false,
+              "description": "Cap on running fleet tasks; null for no cap."
+            },
+            "provider": {
+              "type": "string",
+              "required": false,
+              "description": "Default provider; null for automatic routing."
+            },
+            "model": {
+              "type": "string",
+              "required": false,
+              "description": "Default model; needs a provider."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/pause",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. Holds a waiting or running job. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/resume",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/stop",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. Cancels a job and keeps its record. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/delete",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. Cancels a job and removes its record and artifacts. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/answer",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "answer": {
+              "type": "string",
+              "required": true,
+              "description": "Reply for the agent."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/jobs/{id}/append",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. 409 once the job has started. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "text": {
+              "type": "string",
+              "required": true,
+              "description": "Added instructions."
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/connections",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/repos",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/pulls",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists open pull requests for a repository. Used by Blasto Vibe.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "repo": {
+              "type": "string",
+              "required": false,
+              "description": "Repository as owner/name."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

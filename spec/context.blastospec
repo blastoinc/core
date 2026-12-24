@@ -1,0 +1,121 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-context",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "System learned context for Blasto Core: list, learn, pin, forget and synchronize entries across peers.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "context-owner",
+      "rule": "System context routes are owner-only.",
+      "severity": "must"
+    },
+    {
+      "id": "forget-sync",
+      "rule": "Deleting an entry marks it forgotten for synchronization rather than silently dropping peer history.",
+      "severity": "must"
+    },
+    {
+      "id": "source-service",
+      "rule": "Walkthrough clients and system context source_service accept bots-mobile and vibe-mobile alongside bots-app and vibe-app.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.context.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "system_learned_context",
+        "bidirectional_sync",
+        "context_pin",
+        "context_forget"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/context/system",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists system context entries, revision and settings."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/context/system",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/sync",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Merges entries and returns changes for peer synchronization."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/{id}/pin",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/context/system/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Marks an entry as forgotten for synchronization."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/learn",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Learns one or more entries."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/context/system/settings",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates automatic learning or peer URLs."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/context/system/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Edits an entry, including its pinned status."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

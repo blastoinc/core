@@ -4,7 +4,7 @@ Python runtime (`agent_foreman/`) plus Cloudflare Worker (`cloudflare/`). Applie
 
 ## Rules
 
-1. **Read `spec/service.blastospec` before any change.**
+1. **Read `spec/service.blastospec` before any change.** Module contracts live beside it under `spec/`; see `spec/README.md`.
 2. **Keep contracts backward compatible.** Preserve every `provides`/`consumes` entry. Add only optional or additive fields with sensible defaults. Never remove or break an endpoint or response shape: un-updated Flutter apps must keep working.
 3. **Update the spec in the same PR** as any API, contract, capability, storage-rule or invariant change, then validate it (below). Endpoints noted `Planned:` do not exist yet; update the note when you ship one.
 4. **Keep mobile in sync.** When features or APIs change, `blastoinc/vibe-mobile` and `blastoinc/bots-mobile` must match `blastoinc/vibe` and `blastoinc/bots`.

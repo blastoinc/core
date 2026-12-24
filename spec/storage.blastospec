@@ -1,0 +1,104 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-storage",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Independent durable and blob storage for Blasto Core, including Hyperdrive MySQL and D1 database choices.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "storage-decoupling",
+      "rule": "Business logic does not depend on a specific durable or blob backend.",
+      "severity": "must"
+    },
+    {
+      "id": "worker-scratch",
+      "rule": "Worker local disk and memory are scratch only. Durable state lives in a durable backend.",
+      "severity": "must"
+    },
+    {
+      "id": "database-choice",
+      "rule": "BLASTO_DATABASE selects hyperdrive_mysql or d1. A dashboard configuration wins. See spec/database.blasto.blastospec.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.storage.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "independent_durable_backends",
+        "independent_blob_backends",
+        "storage_health",
+        "database_options",
+        "recommended_database"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/storage/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns the active config and storage policy."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/storage/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Tests and saves a complete config. See spec/database.blasto.blastospec for the standard database choices."
+        },
+        {
+          "method": "POST",
+          "path": "/api/storage/test",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Tests a config without saving it."
+        },
+        {
+          "method": "GET",
+          "path": "/api/storage/health",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/storage/policy",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns the Worker storage rules."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

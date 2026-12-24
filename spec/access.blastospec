@@ -1,0 +1,184 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-access",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Blasto Core sign-in, users, RBAC, MFA, API tokens and optional Turnstile bot protection for browser forms.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "rbac-mfa",
+      "rule": "Access control enforces RBAC scopes and the configured MFA policy. RBAC denies by default.",
+      "severity": "must"
+    },
+    {
+      "id": "identity-from-auth",
+      "rule": "User identity comes from authentication. Only service or installation API bearers may select a validated X-Blasto-User-Id.",
+      "severity": "must"
+    },
+    {
+      "id": "cookie-writes",
+      "rule": "Cookie-authenticated writes require a same-origin request or explicit loopback CORS in local mode.",
+      "severity": "must"
+    },
+    {
+      "id": "mfa-before-session",
+      "rule": "Where MFA policy requires it, no session is issued before the second factor passes.",
+      "severity": "must"
+    },
+    {
+      "id": "optional-turnstile",
+      "rule": "Turnstile stays optional. Both keys enforce fail-closed verification. Partial config is a server error. Rate-limit login even when Turnstile is off.",
+      "severity": "must"
+    },
+    {
+      "id": "secrets-redacted",
+      "rule": "Passwords, salts and tokens are never returned or logged. Responses report has_password only.",
+      "severity": "must"
+    },
+    {
+      "id": "app-access",
+      "rule": "Every user has one role per app plus optional allow and deny lists. The admin app stays operator-only.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.access.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "rbac",
+        "mfa_totp",
+        "mfa_webauthn",
+        "mfa_passkey",
+        "user_management"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/auth/login",
+          "auth": "none",
+          "notes": "Planned: not implemented as of commit 7ccd181. Current browser login is POST /auth/login, which stays. Login is rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/verify",
+          "auth": "none",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/users",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists local users with their project roles. Requires users:manage. Blasto Vibe reads it for the coding data copy."
+        },
+        {
+          "method": "POST",
+          "path": "/api/users",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Responses report has_password and never include a password or salt. Requires users:manage."
+        },
+        {
+          "method": "GET",
+          "path": "/api/rbac/roles",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns the roles of core, vibe, bots, pulse, command_center and admin, the same catalogs under apps, project roles and the permission list."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/mfa/policy",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Requires mfa:policy."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/me",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns authenticated, login and user with id, username, email, display_name, core_role, apps (role by allowed app) and permissions."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/users/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/users/{id}/password",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Sets password, or removes it with null. Requires users:manage, or current_password for your own account. Ends the user's sessions. The sign-in owner uses /api/auth/password."
+        },
+        {
+          "method": "POST",
+          "path": "/api/rbac/check",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Checks permission with an optional project and user_id. With app, returns allowed, role, permissions and scopes in that app, and permission is optional."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/settings",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Returns sign-in provider settings."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/providers",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Saves sign-in provider settings."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/token",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Creates an API token, or revokes it when revoke is true."
+        },
+        {
+          "method": "GET",
+          "path": "/api/openrouter/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in the Node runtime. Returns the OpenRouter connection status."
+        },
+        {
+          "method": "POST",
+          "path": "/api/openrouter/disconnect",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in the Node runtime. Disconnects OpenRouter."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

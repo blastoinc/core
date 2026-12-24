@@ -1,0 +1,242 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-remote",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Live browser sessions and remote desktop control, including credential fill and WebAuthn bridge, scoped to the session owner.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "view-token-stream",
+      "rule": "A browser view token permits streaming one session only.",
+      "severity": "must"
+    },
+    {
+      "id": "remote-private",
+      "rule": "Remote desktop and browser sessions are private per user.",
+      "severity": "must"
+    },
+    {
+      "id": "owner-remote",
+      "rule": "Remote session mutation stays owner-only unless a later additive grant says otherwise.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.remote.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "live_browser",
+        "remote_desktop_control",
+        "remote_credential_fill",
+        "remote_webauthn_bridge"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/browser/session",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/session",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists workspace sessions."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Starts a session under AI control."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads session details."
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/remote-sessions/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates display settings."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/remote-sessions/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Closes a session."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/focus",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Selects a window, application or URL."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/control",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Changes the controller or pauses or resumes AI control."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/input",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Queues input for the current controller."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}/frame",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Reads the latest frame."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/frame",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Publishes an in-memory frame."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}/windows",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists windows."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/windows",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates the window list."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/pending",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Drains commands for the assigned display worker."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/fill-credential",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Queues credential delivery to the assigned worker."
+        },
+        {
+          "method": "GET",
+          "path": "/api/remote-sessions/{id}/webauthn/challenges",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Lists security key challenges."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/webauthn/challenges",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Creates a security key challenge."
+        },
+        {
+          "method": "POST",
+          "path": "/api/remote-sessions/{id}/webauthn/challenges/{challenge_id}/respond",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Records the result of a challenge."
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists browser sessions, optionally filtered by status. Used by Blasto Vibe.",
+          "request_fields": {
+            "status": {
+              "type": "string",
+              "required": false,
+              "description": "For example active."
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/browser/sessions/{id}/stream",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Live event stream. A view token permits only this session. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/sessions/{id}/control",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Switches control between the AI and a person. Used by Blasto Vibe.",
+          "request_fields": {
+            "controller": {
+              "type": "string",
+              "required": true,
+              "description": "Who controls the session."
+            },
+            "actor": {
+              "type": "string",
+              "required": false,
+              "description": "Who made the change."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/browser/sessions/{id}/action",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Sends an action to the page. Used by Blasto Vibe.",
+          "request_fields": {
+            "action": {
+              "type": "string",
+              "required": true,
+              "description": "Browser action."
+            },
+            "actor": {
+              "type": "string",
+              "required": false,
+              "description": "Who sent the action."
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

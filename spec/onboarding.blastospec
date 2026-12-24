@@ -1,0 +1,206 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-onboarding",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Invite-only first-owner setup, waitlist aliases and guided setup walkthrough for Blasto Core.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "invite-only-signup",
+      "rule": "Before saving the first owner, require successful Admin invite redemption. Send BLASTO_INVITE_SERVICE_SECRET only as X-Blasto-Service-Secret.",
+      "severity": "must"
+    },
+    {
+      "id": "invite-no-retry",
+      "rule": "Never retry a redemption automatically, since each success consumes one use.",
+      "severity": "must"
+    },
+    {
+      "id": "waitlist-cors",
+      "rule": "Both public waitlist paths forward only signup fields and support credential-free CORS.",
+      "severity": "must"
+    },
+    {
+      "id": "guided-setup",
+      "rule": "Guided setup offers a resumable checklist and an end-to-end architecture walkthrough.",
+      "severity": "must"
+    },
+    {
+      "id": "login-invite-free",
+      "rule": "Existing login and authenticated password changes need no invite.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.onboarding.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "guided_setup_wizard",
+        "architecture_walkthrough",
+        "guided_setup",
+        "invite_only_signup",
+        "invite_codes",
+        "waitlist",
+        "waitlist_enabled"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/auth/setup",
+          "auth": "none",
+          "notes": "Same-origin JSON or URL-encoded form. Returns a session on success. Missing code gives 400 INVITE_REQUIRED, unknown gives 404 INVITE_INVALID and unusable gives 410 INVITE_REVOKED, INVITE_EXPIRED or INVITE_EXHAUSTED. Missing service secret or Admin 401 or 503 gives 503 INVITE_SERVICE_UNAVAILABLE. Admin 429 gives 429 RATE_LIMITED. Optional cf-turnstile-response is required when Turnstile is enabled.",
+          "request_fields": {
+            "username": {
+              "type": "string",
+              "required": true
+            },
+            "password": {
+              "type": "string",
+              "required": true
+            },
+            "email": {
+              "type": "string",
+              "required": false
+            },
+            "setup_token": {
+              "type": "string",
+              "required": false,
+              "description": "Required on protected installations."
+            },
+            "invite_code": {
+              "type": "string",
+              "required": false,
+              "description": "Either invite_code or inviteCode is required."
+            },
+            "inviteCode": {
+              "type": "string",
+              "required": false
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/password",
+          "auth": "bearer_or_session",
+          "notes": "Signed-in owner with current password. Only when no owner exists, uses the same public setup rules and fields as /auth/setup."
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/waitlist",
+          "auth": "none",
+          "notes": "Public POST and OPTIONS with wildcard CORS and no credentials. Admin v1 returns ok, api_version 1 and data.request with id and pending status, or error, message and locale. OPTIONS returns 204. Optional cf-turnstile-response is required when Turnstile is enabled.",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": true
+            },
+            "email": {
+              "type": "string",
+              "required": true
+            },
+            "company": {
+              "type": "string",
+              "required": false
+            },
+            "use_case": {
+              "type": "string",
+              "required": false
+            },
+            "language": {
+              "type": "string",
+              "required": false
+            },
+            "source": {
+              "type": "string",
+              "required": false
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/waitlist",
+          "auth": "none",
+          "notes": "Alias of /api/v1/waitlist including OPTIONS."
+        },
+        {
+          "method": "GET",
+          "path": "/api/onboarding/status",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Returns the caller's guided setup checklist/wizard progress and the end-to-end architecture walkthrough covering Blasto Core, Blasto Bots, Blasto Vibe, mobile apps, workers, storage, multi-tenancy and email."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/onboarding/status",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181. Saves the caller's checklist/wizard and walkthrough progress."
+        },
+        {
+          "method": "GET",
+          "path": "/api/setup/walkthrough",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns setup steps, storage backend, saved progress, the active database, database_options and recommended_database."
+        },
+        {
+          "method": "POST",
+          "path": "/api/setup/walkthrough/progress",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Saves dismissal, completed steps or a paired client and returns the walkthrough."
+        }
+      ]
+    }
+  ],
+  "consumes": [
+    {
+      "service": "admin",
+      "interface": "admin.invites.v1",
+      "api_version": "v1",
+      "required_capabilities": [],
+      "required_endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/v1/invites/redeem"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/waitlist"
+        }
+      ],
+      "fallback_behavior": "Missing credentials or Admin 401/503 return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. BLASTO_INVITE_CODES is offline and CI only."
+    }
+  ]
+}

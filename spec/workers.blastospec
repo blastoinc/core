@@ -1,0 +1,269 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-workers",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Outbound worker fleet, node tokens, leases, model-server routing, Workers AI proxy and fleet health for Blasto Core.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "worker-tokens",
+      "rule": "Worker tokens are limited to worker routes, stored hashed and revocable. Tokens issued to non-owner tenants can claim only that tenant's jobs.",
+      "severity": "must"
+    },
+    {
+      "id": "lease-owner-secrets",
+      "rule": "Worker leases resolve credentials from the live job owner. Never share credentials through a project grant.",
+      "severity": "must"
+    },
+    {
+      "id": "model-server-role",
+      "rule": "The model_server role never claims work. Reserve the least-loaded eligible server and cool down a failed server.",
+      "severity": "must"
+    },
+    {
+      "id": "workers-ai-owner",
+      "rule": "Workers AI credentials belong to the selected user. Deployment secrets remain available only to owner.",
+      "severity": "must"
+    },
+    {
+      "id": "outbound-only",
+      "rule": "Workers reach the control plane with scoped tokens and never access its durable storage directly.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.fleet.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "worker_telemetry",
+        "model_servers",
+        "workers_ai"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "POST",
+          "path": "/api/nodes/tokens",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Unwrapped response. The token is a secret. Model server tokens use control_plane instead of a worker join_command.",
+          "request_fields": {
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "role": {
+              "type": "string",
+              "required": false,
+              "description": "worker or model_server. If omitted the first registration binds the role, defaulting to worker."
+            }
+          },
+          "response_fields": {
+            "token_id": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string"
+            },
+            "join_command": {
+              "type": "string"
+            },
+            "control_plane": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/nodes/{id}/telemetry",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "GET",
+          "path": "/api/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns ok, api_version and remote control and component update capabilities, component health and recovery status. Includes trust_guardrails as a sibling of the legacy capabilities array."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/model-server",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Register an external backend with node_id, endpoint_url, backend, models, optional labels and max_concurrency (default 1)."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/register",
+          "auth": "worker_token",
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/heartbeat",
+          "auth": "worker_token",
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/model-route",
+          "auth": "worker_token",
+          "notes": "Implemented. Reserve the least-loaded eligible server for a model, optionally excluding prior attempts. Returns server and reservation_id, or null server when unavailable.",
+          "request_fields": {
+            "timeout": {
+              "type": "number",
+              "required": false,
+              "description": "Effective inference timeout in seconds. Defaults to the longest eligible provider timeout (120 seconds if unset). Expiry allows 60 seconds for cleanup with a minimum reservation of 180 seconds."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/model-release",
+          "auth": "worker_token",
+          "notes": "Implemented. Release an owned reservation_id. Optional failed flag starts a short cooldown."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/workers-ai",
+          "auth": "worker_token",
+          "notes": "Implemented. Proxy model and messages with server-side Cloudflare credentials. Both runtimes accept lease_id for concurrent claims and select credentials from the live job. Without a claim, credentials belong to the worker token issuer."
+        },
+        {
+          "method": "GET",
+          "path": "/api/workers-ai/status",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns connected, account_id and token_masked."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers-ai/connect",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Save server-only account_id and token."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers-ai/disconnect",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Remove saved credentials. Deployment secrets remain available only to owner."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/container",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Creates a container worker, or returns setup_required and a hint without a container binding. Used by Blasto Vibe.",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "Worker name."
+            },
+            "providers": {
+              "type": "array",
+              "required": true,
+              "description": "Configured API providers."
+            },
+            "labels": {
+              "type": "array",
+              "required": false,
+              "description": "Worker labels."
+            },
+            "max_concurrency": {
+              "type": "integer",
+              "required": false,
+              "description": "Parallel jobs."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/{id}/revoke",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workers/{id}/recover",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Releases a worker's active tasks for reassignment. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/nodes/secrets",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. A node fetches its secrets."
+        },
+        {
+          "method": "POST",
+          "path": "/api/state/checkpoints",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. A worker saves a task checkpoint."
+        },
+        {
+          "method": "GET",
+          "path": "/api/state/checkpoints/{id}/latest",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns the latest checkpoint for a scope."
+        },
+        {
+          "method": "GET",
+          "path": "/api/health/fleet",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns fleet health."
+        },
+        {
+          "method": "GET",
+          "path": "/api/nodes",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists nodes."
+        },
+        {
+          "method": "GET",
+          "path": "/api/workers",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists workers."
+        },
+        {
+          "method": "POST",
+          "path": "/api/sync/heartbeat",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. A synced worker reports in."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

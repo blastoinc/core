@@ -1,0 +1,95 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-workspaces",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Per-user isolated workspaces and pluggable toolchains used by jobs and Blasto Vibe coding machines.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "workspace-private",
+      "rule": "Workspaces are private per user. New users start from clean defaults.",
+      "severity": "must"
+    },
+    {
+      "id": "workspace-confinement",
+      "rule": "A job reads and writes only inside its assigned workspace.",
+      "severity": "must"
+    },
+    {
+      "id": "python-host-exec",
+      "rule": "In Python only the installation owner can execute commands directly on the host. Other users run commands in Docker or a configured sandbox.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.workspaces.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "isolated_workspaces",
+        "pluggable_toolchains"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Lists the selected user's workspaces."
+        },
+        {
+          "method": "POST",
+          "path": "/api/workspaces",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Creates a workspace for the selected user. In Python only the installation owner can execute commands directly on the host. Other users run commands in Docker or a configured sandbox."
+        },
+        {
+          "method": "GET",
+          "path": "/api/toolchains",
+          "auth": "bearer_or_session",
+          "notes": "Planned: not implemented as of commit 7ccd181."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/workspaces/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Deletes a workspace and its snapshot. Used by Blasto Vibe."
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

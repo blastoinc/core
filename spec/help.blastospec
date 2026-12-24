@@ -1,0 +1,196 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-help",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "In-app Blasto Core help: frozen English and Spanish articles plus a private help assistant that never uses fleet credentials.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "help-scope",
+      "rule": "Help lookup and session history use only the authenticated help scope. expected_user never selects an identity.",
+      "severity": "must"
+    },
+    {
+      "id": "help-private-provider",
+      "rule": "Only the authenticated principal's private provider can receive a help question. Never fall back to another account or fleet credentials.",
+      "severity": "must"
+    },
+    {
+      "id": "help-offline-excerpts",
+      "rule": "If AI is unavailable, return localized excerpts with ai_configured false.",
+      "severity": "must"
+    },
+    {
+      "id": "help-corpus",
+      "rule": "Keep the six article IDs and both translations in the shared catalogs in sync with shipped features.",
+      "severity": "must"
+    },
+    {
+      "id": "help-products",
+      "rule": "Never mix product corpora. Other products may supply 1-256 frozen articles that replace the Core corpus.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.help.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "in_app_docs",
+        "help_assistant"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/help/docs",
+          "auth": "bearer_or_session",
+          "notes": "Frozen articles with stable id, title, category, summary and body for this release.",
+          "request_fields": {
+            "lang": {
+              "type": "string",
+              "required": false,
+              "description": "en or es, after the saved preference."
+            }
+          },
+          "response_fields": {
+            "ok": {
+              "type": "boolean"
+            },
+            "api_version": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "app_version": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string",
+              "description": "Opaque help scope of the authenticated principal."
+            },
+            "language": {
+              "type": "string"
+            },
+            "categories": {
+              "type": "array"
+            },
+            "articles": {
+              "type": "array"
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/help/ask",
+          "auth": "bearer_or_session",
+          "notes": "Only the authenticated principal’s private provider can receive the question. Never use a delegated user header, fleet credentials or another account. Return localized excerpts with ai_configured false if unavailable.",
+          "request_fields": {
+            "messages": {
+              "type": "array",
+              "required": true,
+              "description": "1-24 user or assistant turns with 1-4000 trimmed characters each, ending with a user question."
+            },
+            "product": {
+              "type": "string",
+              "required": false,
+              "description": "core (default), vibe, pulse or bots."
+            },
+            "language": {
+              "type": "string",
+              "required": false
+            },
+            "platform": {
+              "type": "string",
+              "required": false
+            },
+            "page": {
+              "type": "string",
+              "required": false
+            },
+            "expected_user": {
+              "type": "string",
+              "required": false,
+              "description": "Reject a changed help scope. Never selects an identity."
+            },
+            "docs": {
+              "type": "array",
+              "required": false,
+              "description": "For other products, 1-256 frozen articles with unique id, title, body and optional category and summary replace the Core corpus."
+            }
+          },
+          "response_fields": {
+            "ok": {
+              "type": "boolean"
+            },
+            "api_version": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "product": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "citations": {
+              "type": "array",
+              "description": "Retrieved article IDs, titles and categories."
+            },
+            "ai_configured": {
+              "type": "boolean"
+            },
+            "provider": {
+              "type": "string",
+              "description": "Null on fallback."
+            },
+            "model": {
+              "type": "string",
+              "description": "Null on fallback."
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "consumes": []
+}

@@ -1,0 +1,242 @@
+{
+  "version": 5,
+  "kind": "service",
+  "service": "core-sso",
+  "repo": "blastoinc/core",
+  "revision": 1,
+  "purpose": "Core as SSO relying party of auth.blasto.dev and as the OpenID Connect provider for Vibe, Bots, Pulse, Command Center, Admin and native apps.",
+  "runtime": [
+    "python",
+    "cloudflare-worker"
+  ],
+  "compatibility": {
+    "policy": "additive-only",
+    "min_client_api_version": "v1",
+    "supports_unupdated_clients": true,
+    "rules": [
+      "Never remove or rename endpoints, fields or capabilities, or change response shapes.",
+      "New request fields are optional with sensible defaults; new response fields are additive.",
+      "Keep this module contract aligned with spec/service.blastospec."
+    ]
+  },
+  "invariants": [
+    {
+      "id": "sso-disabled-default",
+      "rule": "SSO is disabled by default. Bind each verified issuer and pairwise subject to one active local user. Never merge accounts.",
+      "severity": "must"
+    },
+    {
+      "id": "broker-separate",
+      "rule": "Keep authentication on auth.blasto.dev separate from connector OAuth. Require S256 and exact verified redirects.",
+      "severity": "must"
+    },
+    {
+      "id": "idp-live-checks",
+      "rule": "Resolve the live session, active user, MFA policy and app role on every token, userinfo and introspection request.",
+      "severity": "must"
+    },
+    {
+      "id": "idp-clients",
+      "rule": "Keep the eight built-in public clients identical in both runtimes and the spec. Show a new client secret once.",
+      "severity": "must"
+    },
+    {
+      "id": "app-sign-out",
+      "rule": "End sessions through endSessions or end_sessions so codes, refresh tokens and back-channel logout follow.",
+      "severity": "must"
+    }
+  ],
+  "provides": [
+    {
+      "id": "core.sso.v1",
+      "api_version": "v1",
+      "discovery_endpoint": "/api/capabilities",
+      "capabilities": [
+        "sso_broker"
+      ],
+      "envelope": {
+        "success_fields": [
+          "ok",
+          "api_version",
+          "data"
+        ],
+        "error_fields": [
+          "ok",
+          "error",
+          "code"
+        ],
+        "content_type": "application/json"
+      },
+      "compatibility": {
+        "additive_only": true,
+        "defaults_for_missing_fields": true,
+        "min_supported_version": "v1"
+      },
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/auth/sso/providers",
+          "auth": "none",
+          "notes": "Implemented. Returns sso_broker_enabled (default false), sso_only and enabled provider IDs."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/sso/start",
+          "auth": "none",
+          "notes": "Implemented. Starts a top-level code + S256 flow. Optional idp, prompt, ui_locales and native handoff request."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/sso/callback",
+          "auth": "none",
+          "notes": "Implemented. Checks browser binding and exchanges the single-use code. Issues a local session or native handoff."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/handoff",
+          "auth": "none",
+          "notes": "Implemented. Redeems code, state and verifier for a local bearer once within 60 seconds."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/link/confirm",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. An authenticated user explicitly starts a link. Returns url with a fresh browser binding."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/logout",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Revokes local SSO session and returns logout_url for optional broker logout."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/sso/backchannel-logout",
+          "auth": "none",
+          "notes": "Implemented. Requires a signed logout_token with a broker sid. Revokes associated local sessions and handoffs."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Returns settings without secrets."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/admin/sso/config",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/openid-configuration",
+          "auth": "none",
+          "notes": "Implemented. OpenID Connect discovery for Core as the provider of the stack. See spec/sso-broker.blastospec."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/jwks.json",
+          "auth": "none",
+          "notes": "Implemented. RS256 public signing key."
+        },
+        {
+          "method": "GET",
+          "path": "/authorize",
+          "auth": "none",
+          "notes": "Implemented. Code flow with S256. Uses the Core session or shows a sign-in page. prompt=none answers login_required, access_denied or interaction_required."
+        },
+        {
+          "method": "POST",
+          "path": "/authorize",
+          "auth": "none",
+          "notes": "Implemented. Same-origin sign-in form with username, password and optional mfa_code. Password posts are rate limited. Optional cf-turnstile-response is required when Turnstile is enabled."
+        },
+        {
+          "method": "POST",
+          "path": "/token",
+          "auth": "none",
+          "notes": "Implemented. Client credentials in the body or Basic header. Grants: authorization_code, refresh_token with rotation, and password for confidential clients only. PKCE and refresh grants ignore Turnstile. When Turnstile is enabled, password grants need a valid cf-turnstile-response."
+        },
+        {
+          "method": "GET",
+          "path": "/userinfo",
+          "auth": "bearer",
+          "notes": "Implemented. Takes an app access token. Returns live claims, app_role, permissions and apps."
+        },
+        {
+          "method": "POST",
+          "path": "/introspect",
+          "auth": "none",
+          "notes": "Implemented. Requires a client secret or the installation bearer. Takes an access token or session ID and an optional app. Returns active false for anything invalid or withdrawn."
+        },
+        {
+          "method": "POST",
+          "path": "/revoke",
+          "auth": "none",
+          "notes": "Implemented. Takes an access token, refresh token or session ID and ends the whole session in every app."
+        },
+        {
+          "method": "GET",
+          "path": "/logout",
+          "auth": "none",
+          "notes": "Implemented. Ends the Core session in every app, then redirects to a registered post_logout_redirect_uri or to Core."
+        },
+        {
+          "method": "POST",
+          "path": "/logout",
+          "auth": "none",
+          "notes": "Implemented. Same as GET. A JSON request gets ok instead of a redirect. The cookie is used only for same-origin requests."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/clients",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists app clients without secrets, including the built-in desktop and mobile clients, which have builtin set to true. Requires settings:write."
+        },
+        {
+          "method": "POST",
+          "path": "/api/admin/sso/clients",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Creates or changes a client. A client with the ID of a built-in one replaces it as a whole. Returns client_secret only when it is created or rotated. Requires settings:write, and an owner for admin app clients."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/admin/sso/clients/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Removes a saved client. Clients from SSO_APP_CLIENTS and built-in clients answer 409. Removing a saved client restores the one it replaced."
+        },
+        {
+          "method": "GET",
+          "path": "/api/admin/sso/sessions",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Lists active sessions by an opaque ID. Requires settings:write."
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/admin/sso/sessions/{sid}",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Ends a session in Core and every app. Requires settings:write."
+        }
+      ]
+    }
+  ],
+  "consumes": [
+    {
+      "service": "sso-broker",
+      "interface": "core.sso.v1",
+      "api_version": "v1",
+      "required_capabilities": [],
+      "required_endpoints": [
+        {
+          "method": "GET",
+          "path": "/authorize"
+        },
+        {
+          "method": "POST",
+          "path": "/token"
+        }
+      ],
+      "fallback_behavior": "When the broker is disabled, Core sign-in continues with local passwords, MFA and Core as identity provider."
+    }
+  ]
+}
