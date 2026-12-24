@@ -575,7 +575,9 @@ export class ForemanState extends DurableObject<Env> {
           if (post && action === "import") {
             try {
               await this.bundles.install(body)
-            } catch {
+            } catch (e) {
+              // A policy runtime failure is a service failure, not an invalid bundle.
+              if (isBlastoRuntimeError(e)) throw e
               return Response.json({ ok: false, api_version: "v1", code: "invalid_bundle",
                 error: t("safety_invalid_bundle", lang) }, { status: 400, headers: { "Cache-Control": "no-store" } })
             }
@@ -1019,8 +1021,10 @@ export class ForemanState extends DurableObject<Env> {
         return Response.json({ ok: true })
       }
       return failure(405, t("invalid_request", lang))
-    } catch {
+    } catch (e) {
       this.fleet.saveFileNodes(access.nodes)
+      // A policy runtime failure is a service failure, not an invalid file request.
+      if (isBlastoRuntimeError(e)) throw e
       return failure(400, t("invalid_request", lang))
     }
   }
