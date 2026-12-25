@@ -17,7 +17,7 @@ import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
 import { heartbeat, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
-import { allows } from "./blasto-policy"
+import { allows, decide } from "./blasto-policy"
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
@@ -1143,12 +1143,11 @@ export class Fleet {
     this.initialize()
     const { s } = this.read()
     this.restore(s)
-    let first = Infinity
-    for (const queue of Object.values<Data>(s.queues ?? {}))
-      for (const j of Object.values<Data>(queue))
-        if (j.status === "running" && typeof j.lease_expires_at === "number")
-          first = Math.min(first, j.lease_expires_at)
-    return first
+    const jobs = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      .map(j => ({ status: j.status, expires: j.lease_expires_at }))
+    const raw = decide("leaseAlarmDeadline", { jobs })
+    const deadline = raw === "" ? Infinity : Number(raw)
+    return Number.isFinite(deadline) ? deadline : Infinity
   }
 
   expireStaleLeases() {
