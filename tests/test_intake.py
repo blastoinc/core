@@ -218,6 +218,33 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("omit-this", (self.root / "fleet.json").read_text())
         self.api("telemetry", dict(resourceLogs=5000000), status=400)
 
+    def test_alerts_url_attachments_and_v1_aliases(self):
+        alert = dict(source="pagerduty", title="Checkout latency", description="p99 above budget",
+                     severity="high", status="firing", summary="Checkout latency", dedup_key="pagerduty:1",
+                     service="checkout", stack_trace="timeout")
+        item = self.api("alerts", alert)["item"]
+        self.assertEqual(item["title"], "Checkout latency")
+        self.assertEqual(item["guardrail_decision"], "off")
+        self.assertTrue(self.api("/v1/intake/alerts", dict(alert, title="Checkout latency 2"))["ok"])
+        shot = "https://cdn.example/shot.png"
+        feature = self.api("feature-requests", dict(FEATURE, attachments=[shot]))["item"]
+        self.assertEqual(feature["attachments"][0]["url"], shot)
+        self.assertEqual(feature["attachments"][0]["key"], "")
+        linked = self.api("feature-requests", dict(FEATURE, description="Linked mock",
+                                                   attachments=[dict(url=shot, name="shot.png")]))["item"]
+        self.assertEqual(linked["attachments"][0]["url"], shot)
+        bug = self.api("bugs", dict(title="Form crash", attachments=[shot]))["item"]
+        self.assertEqual(bug["attachments"][0]["url"], shot)
+        self.api("feature-requests", dict(FEATURE, attachments=["javascript:alert(1)"]), status=400)
+        self.api("feature-requests", dict(FEATURE, attachments=["https://user:pass@cdn.example/shot.png"]), status=400)
+        aliased = self.api("/v1/intake/bugs", dict(title="Alias crash", route="/api/tasks/submit", status_code=500))
+        self.assertEqual(aliased["item"]["title"], "Alias crash")
+        titled = self.api("/v1/intake/features", dict(title="Filter jobs by owner"))["item"]
+        self.assertEqual(titled["description"], "Filter jobs by owner")
+        self.assertTrue(self.api("/v1/intake/telemetry", dict(message="slow", duration_ms=5000, status_code=200))["ok"])
+        self.assertEqual(self.api("/v1/intake/settings")["settings"]["mode"], "off")
+        self.api("/v1/intake/unknown", {}, status=404)
+
     def test_multipart_and_spanish_projection(self):
         from blasto_node.intake import multipart
         body = multipart("multipart/form-data; boundary=bound",

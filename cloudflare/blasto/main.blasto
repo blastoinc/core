@@ -1,4 +1,4 @@
-import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
+import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl } from "./intake.blasto";
 import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
@@ -71,11 +71,22 @@ test(origin("http://localhost.example") === false);
 test(origin("https://.localhost") === false);
 test(origin("http://localhost:") === false);
 
+test(intakePath("/v1/intake/alerts") === "/api/intake/alerts");
+test(intakePath("/v1/intake/features") === "/api/intake/feature-requests");
+test(intakePath("/api/intake/bugs") === "/api/intake/bugs");
+test(intakePath("/api/health") === "/api/health");
 test(intakeRoute("POST","/api/intake/telemetry") === "ingest");
+test(intakeRoute("POST","/api/intake/alerts") === "ingest");
 test(intakeRoute("GET","/api/intake/feature-requests") === "list");
 test(intakeRoute("POST","/api/intake/bugs/a/build-pr") === "build");
 test(intakeRoute("POST","/api/intake/bugs/a/deploy") === "missing");
 test(intakeRoute("GET","/api/intake/simulate-error") === "missing");
+test(intakeRoute("POST","/v1/intake/bugs") === "ingest");
+test(intakeRoute("POST","/v1/intake/features") === "ingest");
+test(intakeRoute("POST","/v1/intake/alerts") === "ingest");
+test(intakeRoute("GET","/v1/intake/settings") === "settings");
+test(safeUrl("https://cdn.example/shot.png") === true);
+test(safeUrl("javascript:alert(1)") === false);
 test(limitText("éé",3) === "é");
 test(numberOf("-1") === 0);
 
@@ -1056,7 +1067,8 @@ test(clientUris("{\"\":\"o2\",\"/redirects\":\"f\",\"/uris\":\"a1\",\"/uris/0\":
 test(clientUris("{\"\":\"o2\",\"/redirects\":\"f\",\"/uris\":\"a1\",\"/uris/0\":\"o2\",\"/uris/0/uri\":\"s24:https://[::ffff:1.2.3.4]\",\"/uris/0/url\":\"o9\",\"/uris/0/url/protocol\":\"s6:https:\",\"/uris/0/url/hostname\":\"s16:[::ffff:102:304]\",\"/uris/0/url/port\":\"s0:\",\"/uris/0/url/pathname\":\"s1:/\",\"/uris/0/url/origin\":\"s24:https://[::ffff:102:304]\",\"/uris/0/url/credentials\":\"f\",\"/uris/0/url/search\":\"f\",\"/uris/0/url/hash\":\"f\",\"/uris/0/url/bare\":\"t\"}") === true);
 
 function main(op: string, value: string): void {
-    if (op === "intakeRoute") { console.log(intakePermission(value)); }
+    if (op === "intakePath") { console.log(intakePath(value)); }
+    else if (op === "intakeRoute") { console.log(intakePermission(value)); }
     else if (op === "decodeIntake") { console.log(decodeIntake(value)); }
     else if (op === "applyIntake") { console.log(applyIntake(value)); }
     else if (op === "route") { console.log(route(value)); }

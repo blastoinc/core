@@ -412,6 +412,7 @@
     {
       "name": "intake",
       "paths": [
+        "/api/intake/alerts",
         "/api/intake/bugs",
         "/api/intake/bugs/{id}",
         "/api/intake/bugs/{id}/build-pr",

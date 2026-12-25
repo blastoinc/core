@@ -53,6 +53,8 @@ export async function intakeBody(request: Request) {
 }
 
 function transfer(file: Data, prefix: string) {
+  if (typeof file === "string") file = { url: file }
+  if (!file || typeof file !== "object" || Array.isArray(file)) throw new Reject()
   const input = file.base64 ?? file.data_base64 ?? file.data
   let bytes = file.bytes instanceof Uint8Array ? file.bytes : null
   if (!bytes && input !== undefined) {
@@ -62,10 +64,11 @@ function transfer(file: Data, prefix: string) {
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
   }
   const head = bytes ? [...bytes.slice(0, 12)].map(b => b.toString(16).padStart(2, "0")).join("") : ""
+  const url = typeof file.url === "string" ? file.url.trim() : ""
   const info = { head, name: clean(String(file.name ?? file.filename ?? "")),
     type: clean(String(file.content_type ?? file.mime_type ?? file.type ?? "")),
     size: bytes?.length ?? Number(file.size ?? file.size_bytes ?? 0),
-    key: bytes ? prefix + crypto.randomUUID() : "" }
+    key: bytes ? prefix + crypto.randomUUID() : "", url }
   if (!Number.isSafeInteger(info.size)) throw new Reject()
   return { info, bytes }
 }
@@ -95,10 +98,14 @@ export async function intakePlan(url: URL, method: string, body: Data, current: 
   const decoded = run("decodeIntake", { ...common, role, dev, bearer, saved: fields(saved),
     files: uploads.map(u => u.info), providers: Object.keys(keys.providers), synthetic: t("intake_synthetic", lang) })
   if (!decoded.events) return decoded
-  const events = await Promise.all(decoded.events.map(async (e: Data) => ({
-    ...e, fingerprint: await hash(JSON.stringify([current, JSON.parse(e.fingerprint)])),
-    user: e.user && await hash(prefix + e.user), session: e.session && await hash(prefix + e.session),
-  })))
+  const events = await Promise.all(decoded.events.map(async (e: Data) => {
+    const detail = JSON.parse(e.detail)
+    if (Array.isArray(detail.attachments))
+      detail.attachments = detail.attachments.map((file: Data) => ({ ...file, url: clean(String(file.url ?? "")) }))
+    return { ...e, detail: JSON.stringify(detail),
+      fingerprint: await hash(JSON.stringify([current, JSON.parse(e.fingerprint)])),
+      user: e.user && await hash(prefix + e.user), session: e.session && await hash(prefix + e.session) }
+  }))
   const copy = { missing: t("intake_missing", lang), problem: t("intake_problem", lang),
     expected: t("intake_expected", lang), target: t("intake_target", lang), criteria: t("intake_criteria", lang),
     build: t("intake_build", lang), triage: t("intake_triage", lang) }

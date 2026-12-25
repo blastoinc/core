@@ -235,6 +235,34 @@ test("shared fingerprint vector, cross-source dedup, hostile attributes and stor
   assert.deepEqual((await api("feature-requests")).items, [])
 })
 
+test("alerts, URL attachments and /v1/intake aliases", async () => {
+  const { api } = server()
+  const alert = { source: "pagerduty", title: "Checkout latency", description: "p99 above budget",
+    severity: "high", status: "firing", summary: "Checkout latency", dedup_key: "pagerduty:1",
+    service: "checkout", stack_trace: "timeout" }
+  const posted = await api("alerts", alert)
+  assert.equal(posted.item.title, "Checkout latency")
+  assert.equal(posted.item.guardrail_decision, "off")
+  assert.equal((await api("/v1/intake/alerts", { ...alert, title: "Checkout latency 2" })).ok, true)
+  const shot = "https://cdn.example/shot.png"
+  const feature = (await api("feature-requests", { ...report, attachments: [shot] })).item
+  assert.equal(feature.attachments[0].url, shot)
+  assert.equal(feature.attachments[0].key, "")
+  const linked = (await api("feature-requests", { ...report, description: "Linked mock " + shot,
+    attachments: [{ url: shot, name: "shot.png" }] })).item
+  assert.equal(linked.attachments[0].url, shot)
+  const bug = (await api("bugs", { title: "Form crash", attachments: [shot] })).item
+  assert.equal(bug.attachments[0].url, shot)
+  await api("feature-requests", { ...report, attachments: ["javascript:alert(1)"] }, { status: 400 })
+  await api("feature-requests", { ...report, attachments: ["https://user:pass@cdn.example/shot.png"] }, { status: 400 })
+  const viaAlias = await api("/v1/intake/bugs", { title: "Alias crash", route: "/api/tasks/submit", status_code: 500 })
+  assert.equal(viaAlias.item.title, "Alias crash")
+  assert.equal((await api("/v1/intake/features", { title: "Filter jobs by owner" })).item.description, "Filter jobs by owner")
+  assert.equal((await api("/v1/intake/telemetry", { message: "slow", duration_ms: 5000, status_code: 200 })).ok, true)
+  assert.equal((await api("/v1/intake/settings")).settings.mode, "off")
+  await api("/v1/intake/unknown", {}, { status: 404 })
+})
+
 test("parallel deliveries submit at most one PR per fingerprint", async () => {
   const { api, state } = server()
   await api("settings", { mode: "pr_only", min_occurrences: 2 }, put)

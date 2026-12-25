@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 39,
+  "revision": 40,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -3114,6 +3114,12 @@
           "path": "/api/intake/telemetry",
           "auth": "bearer_or_session",
           "notes": "Blasto errors and OTLP HTTP JSON resourceLogs/resourceSpans. See spec/intake.blastospec."
+        },
+        {
+          "method": "POST",
+          "path": "/api/intake/alerts",
+          "auth": "bearer_or_session",
+          "notes": "Webhook and monitoring alerts. Same scored bug queue as telemetry. /v1/intake aliases every /api/intake route. POST /v1/intake/features aliases feature-requests."
         },
         {
           "method": "POST",

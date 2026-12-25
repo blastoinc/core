@@ -5,7 +5,7 @@ export interface Limit { name: string; initial: i64; low: i64; high: i64; }
 export interface Choice { name: string; values: string[]; }
 export interface Module { name: string; paths: string[]; }
 export interface Policy { pii: string; sensitive: string; limits: Limit[]; choices: Choice[]; bugs: string[]; features: string[]; modules: Module[]; }
-export interface FileInfo { name: string; type: string; size: i64; head: string; key: string; }
+export interface FileInfo { name: string; type: string; size: i64; head: string; key: string; url: string; }
 export interface Input {
     method: string; path: string; role: string; dev: boolean; bearer: boolean;
     policy: Policy; saved: Field[]; fields: Field[]; files: FileInfo[];
@@ -92,14 +92,34 @@ export function knownModule(modules: Module[], path: string, name: string): stri
     return "";
 }
 
+export function intakePath(path: string): string {
+    let next = path;
+    if (next.startsWith("/v1/intake/")) { next = "/api/intake/" + next.stripPrefix("/v1/intake/"); }
+    if (next === "/api/intake/features" || next.startsWith("/api/intake/features/")) {
+        next = "/api/intake/feature-requests" + next.stripPrefix("/api/intake/features");
+    }
+    return next;
+}
+
+export function safeUrl(value: string): boolean {
+    const text = value.trim();
+    if (text === "" || text.bytes() > 2048) { return false; }
+    if (!text.startsWith("http://") && !text.startsWith("https://")) { return false; }
+    const rest = text.startsWith("https://") ? text.stripPrefix("https://") : text.stripPrefix("http://");
+    if (rest === "" || rest.startsWith("/") || rest.includes(" ") || rest.includes("\\") || rest.includes("@") ||
+        rest.includes("\n") || rest.includes("\r") || rest.includes("\t")) { return false; }
+    const host = rest.split("/")[0].split("?")[0].split("#")[0];
+    return host !== "" && !host.startsWith(":") && !host.includes("..");
+}
+
 export function intakeRoute(method: string, path: string): string {
-    const parts = path.split("/");
+    const parts = intakePath(path).split("/");
     if (parts.length < 4 || parts[1] !== "api" || parts[2] !== "intake") { return ""; }
     const area = parts[3];
     if (parts.length === 4) {
         if (area === "settings" && (method === "GET" || method === "PUT")) { return "settings"; }
         if (method === "POST" && area === "simulate-error") { return "simulate"; }
-        if (method === "POST" && area === "telemetry") { return "ingest"; }
+        if (method === "POST" && (area === "telemetry" || area === "alerts")) { return "ingest"; }
     }
     if (area === "bugs" || area === "feature-requests") {
         if (parts.length === 4 && method === "POST") { return "ingest"; }
@@ -215,8 +235,8 @@ export function logs(m: Map<string,string>, prefix: string, cfg: Map<string,stri
 
 export function event(d: Input, m: Map<string,string>, src: Source, cfg: Map<string,string>, files: string[]): Event {
     const p = src.prefix;
-    const feature = d.path.endsWith("/feature-requests");
-    const telemetry = d.path.endsWith("/telemetry");
+    const feature = intakePath(d.path).endsWith("/feature-requests");
+    const telemetry = intakePath(d.path).endsWith("/telemetry");
     let attrs = new Map<string,string>();
     let places: string[] = [src.resource,p];
     let exception = false;
@@ -239,12 +259,13 @@ export function event(d: Input, m: Map<string,string>, src: Source, cfg: Map<str
         const start = p + "/attributes/";
         for (const f of d.fields) {
             const key = f.key.stripPrefix(start);
-            if (!d.path.endsWith("/simulate-error") && f.key.startsWith(start) && !key.includes("/") &&
+            if (!intakePath(d.path).endsWith("/simulate-error") && f.key.startsWith(start) && !key.includes("/") &&
                 (f.kind === "string" || f.kind === "number" || f.kind === "boolean")) { attrs.set(key,f.text); }
         }
     }
     let title = first(m,p,"title message error/message error body/stringValue body name");
     let description = first(m,p,"description problem_statement problem");
+    if (feature && description === "") { description = title; }
     let trace = first(m,p,"stack_trace stackTrace stack exception/stacktrace");
     let klass = first(m,p,"exception_class exception_type error_type exception/type");
     let path = first(m,p,"route path url");
@@ -275,7 +296,7 @@ export function event(d: Input, m: Map<string,string>, src: Source, cfg: Map<str
         numberOf(val(m,p + "/severityNumber")) >= 17 || ["error","fatal","critical","high"].includes(level) ||
         m.has(p + "/error") || duration >= num(cfg,"slow_request_ms") || cpu >= num(cfg,"cpu_time_ms");
     let skip = telemetry && !error && (src.otlp || level !== "" || duration > 0 || cpu > 0 || status > 0);
-    if (d.path.endsWith("/simulate-error")) {
+    if (intakePath(d.path).endsWith("/simulate-error")) {
         title = d.synthetic;
         status = 500;
         klass = "BlastoSimulation";
@@ -351,12 +372,13 @@ export function num(m: Map<string,string>, name: string): i64 { return numberOf(
 
 export function decodeIntake(value: string): string {
     const d: Input = JSON.parse(value);
-    const action = intakeRoute(d.method,d.path);
+    const path = intakePath(d.path);
+    const action = intakeRoute(d.method,path);
     if (action === "missing") { return failure(404,"not_found"); }
     if (action === "simulate" && (!d.dev || !d.bearer || (d.role !== "admin" && d.role !== "owner"))) { return failure(403,"forbidden"); }
     const config = settings(d,action === "settings" && d.method === "PUT");
     if (config === "") { return failure(400,"invalid_request"); }
-    if (action === "ingest" && d.path.endsWith("/telemetry")) {
+    if (action === "ingest" && path.endsWith("/telemetry")) {
         const data = fields(d.fields);
         for (const name of ["/resourceLogs","/resourceSpans","/events"]) {
             if (data.has(name) && val(data,":" + name) !== "array") { return failure(400,"invalid_request"); }
@@ -371,7 +393,7 @@ export function decodeIntake(value: string): string {
     }
     let m = fields(d.fields);
     if (action === "simulate") { m = new Map<string,string>(); }
-    const feature = d.path.startsWith("/api/intake/feature-requests");
+    const feature = path.startsWith("/api/intake/feature-requests");
     let files: string[] = [];
     if (d.files.length > 5) { return failure(413,"attachment_limit"); }
     for (const file of d.files) {
@@ -381,12 +403,14 @@ export function decodeIntake(value: string): string {
             file.type === "image/jpeg" && sig.startsWith("ffd8ff") ||
             file.type === "image/webp" && sig.startsWith("52494646") && sig.endsWith("57454250") ||
             file.type === "application/pdf" && sig.startsWith("255044462d"));
-        if (file.size < 0 || (feature ? !good : (file.key !== "" || !d.path.endsWith("/bugs")))) { return failure(400,"invalid_attachment"); }
-        files.push("{\"name\":" + JSON.stringify(limitText(file.name,160)) + ",\"content_type\":" + JSON.stringify(limitText(file.type,64)) + ",\"size\":" + file.size.toString() + ",\"key\":" + JSON.stringify(file.key) + "}");
+        const linked = file.url !== "" && safeUrl(file.url) && file.key === "";
+        if (file.url !== "" && !safeUrl(file.url)) { return failure(400,"invalid_attachment"); }
+        if (file.size < 0 || (feature ? !(good || linked) : (file.key !== "" || !(path.endsWith("/bugs") || path.endsWith("/alerts"))))) { return failure(400,"invalid_attachment"); }
+        files.push("{\"name\":" + JSON.stringify(limitText(file.name,160)) + ",\"content_type\":" + JSON.stringify(limitText(file.type,64)) + ",\"size\":" + file.size.toString() + ",\"key\":" + JSON.stringify(file.key) + ",\"url\":" + JSON.stringify(limitText(file.url,2048)) + "}");
     }
     let events: Event[] = [];
     if (action === "ingest" || action === "simulate") {
-        const records = sources(m,d.path.endsWith("/telemetry"));
+        const records = sources(m,path.endsWith("/telemetry"));
         if (records.items.length > 50) { return failure(413,"batch_limit"); }
         for (const record of records.items) {
             const e = event(d,m,record,cfg,files);
@@ -579,8 +603,9 @@ export function taskBody(cfg: Map<string,string>, id: string, r: Row, copy: Copy
 
 export function applyIntake(value: string): string {
     const d: RequestData = JSON.parse(value);
-    const feature = d.path.startsWith("/api/intake/feature-requests");
-    const action = intakeRoute(d.method,d.path);
+    const path = intakePath(d.path);
+    const feature = path.startsWith("/api/intake/feature-requests");
+    const action = intakeRoute(d.method,path);
     if (action === "list") { return listing(d,feature); }
     const cfg = fields(d.cfg);
     const body = fields(d.fields);
@@ -595,7 +620,7 @@ export function applyIntake(value: string): string {
     let pending: i64 = 0;
     let events = d.events;
     const edit = action === "build" || action === "patch";
-    const target = d.path.split("/")[4] ?? "";
+    const target = path.split("/")[4] ?? "";
     for (const r of d.store.rows) {
         const state = liveState(r,d.jobs);
         if (state === "building" || state === "pr_opened") { open++; }
