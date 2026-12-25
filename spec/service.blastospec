@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 36,
+  "revision": 37,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -207,6 +207,11 @@
     {
       "id": "rolling-update-safety",
       "rule": "Rolling updates drain work gracefully, verify health and roll back on failure.",
+      "severity": "must"
+    },
+    {
+      "id": "worker-heartbeat-resilience",
+      "rule": "A blasto-node worker retries HTTP 403 safety_blocked, HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and a 403 that is not safety_blocked remain a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop.",
       "severity": "must"
     },
     {
@@ -1666,7 +1671,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/complete",
           "auth": "worker_token",
-          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type."
+          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, patch and artifact metadata, and a recent event tail."
         },
         {
           "method": "POST",
@@ -1685,7 +1690,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys. The paused field is true when the fleet is paused or this node is paused, so the worker stops claiming new jobs without losing registration."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys. The paused field is true when the fleet is paused or this node is paused, so the worker stops claiming new jobs without losing registration. Workers retry gateway 403 safety_blocked and transient 5xx responses, and they trim oversized stream events before sending."
         },
         {
           "method": "POST",

@@ -208,6 +208,166 @@ def request_json(url, token, data=None, method=None, *, timeout=15, speed_mode=N
         return json.load(response)
 
 
+# Stay under gateway inspection limits. Live 503s started around 300 KB of stream output.
+WORKER_PAYLOAD_LIMIT = 240_000
+COMPLETE_PAYLOAD_LIMIT = 480_000
+EVENT_SUMMARY_LIMIT = 2_000
+EVENT_DATA_LIMIT = 4_000
+STREAM_EVENT_LIMIT = 40
+CHECKPOINT_TEXT_LIMIT = 8_192
+CHECKPOINT_DIFF_LIMIT = 64_000
+API_RETRIES = 4
+API_RETRY_BUDGET_S = 12.0
+CHECKPOINT_RETRIES = 1
+CHECKPOINT_RETRY_BUDGET_S = 1.5
+CHECKPOINT_TIMEOUT_S = 5
+RETRY_BASE_S = 0.4
+RETRY_CAP_S = 8.0
+TRUNCATED = "...[truncated]"
+
+
+def retry_wait(attempt, *, base=RETRY_BASE_S, cap=RETRY_CAP_S):
+    """Return a bounded exponential delay with jitter."""
+    delay = min(cap, base * (2 ** max(0, attempt - 1)))
+    return delay + random.uniform(0, delay * 0.25)
+
+
+def http_error_payload(exc):
+    """Read and cache a JSON error body so later handlers can classify the failure."""
+    cached = getattr(exc, "payload", None)
+    if isinstance(cached, dict):
+        return cached
+    raw = b""
+    with contextlib.suppress(Exception):
+        raw = exc.read() or b""
+    with contextlib.suppress(Exception):
+        exc.close()
+    text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    try:
+        data = json.loads(text) if text else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["_raw"] = text[:500]
+    exc.payload = data
+    return data
+
+
+def is_safety_blocked(code, payload):
+    """Gateway 403 safety_blocked is transient. Core token rejection is not."""
+    if code != 403 or not isinstance(payload, dict):
+        return False
+    if payload.get("code") == "safety_blocked":
+        return True
+    return "safety_blocked" in (str(payload.get("error", "")) + str(payload.get("_raw", "")))
+
+
+def is_auth_rejected(code, payload):
+    return code == 401 or (code == 403 and not is_safety_blocked(code, payload))
+
+
+def is_transient_http(code, payload):
+    return is_safety_blocked(code, payload) or code in (408, 429) or code >= 500
+
+
+def bound_text(value, limit):
+    text = "" if value is None else value if isinstance(value, str) else str(value)
+    if len(text) <= limit:
+        return text
+    keep = max(0, limit - len(TRUNCATED))
+    return text[:keep] + TRUNCATED
+
+
+def bound_event(event):
+    """Keep event identity and a short tail of summary and data."""
+    if not isinstance(event, dict):
+        return {"summary": bound_text(event, EVENT_SUMMARY_LIMIT), "truncated": True}
+    out = {key: event[key] for key in ("timestamp", "type", "task_id", "provider") if key in event}
+    summary = event.get("summary", "")
+    out["summary"] = bound_text(summary, EVENT_SUMMARY_LIMIT)
+    if out["summary"] != (summary if isinstance(summary, str) else str(summary)):
+        out["truncated"] = True
+    data = event.get("data")
+    encoded = json.dumps(data, default=str) if data not in (None, {}, []) else ""
+    if len(encoded) > EVENT_DATA_LIMIT:
+        out["data"] = {"truncated": True, "preview": encoded[:EVENT_DATA_LIMIT]}
+        out["truncated"] = True
+    elif data not in (None,):
+        out["data"] = data
+    return out
+
+
+def bound_streams(streams):
+    if not isinstance(streams, dict):
+        return {}
+    bounded = {}
+    for lid, events in streams.items():
+        rows = events if isinstance(events, list) else []
+        bounded[lid] = [bound_event(event) for event in rows[-STREAM_EVENT_LIMIT:]]
+    return bounded
+
+
+def payload_size(payload):
+    return len(json.dumps(payload, default=str).encode())
+
+
+def bound_worker_payload(payload, limit=WORKER_PAYLOAD_LIMIT):
+    """Trim stream events so heartbeat and complete bodies stay within the gateway budget."""
+    data = copy.deepcopy(payload) if payload else {}
+    if "streams" in data:
+        data["streams"] = bound_streams(data.get("streams") or {})
+    if "events" in data:
+        rows = data.get("events") if isinstance(data.get("events"), list) else []
+        data["events"] = [bound_event(event) for event in rows[-STREAM_EVENT_LIMIT:]]
+    while payload_size(data) > limit:
+        dropped = False
+        streams = data.get("streams")
+        if isinstance(streams, dict):
+            for lid, events in list(streams.items()):
+                if isinstance(events, list) and len(events) > 1:
+                    streams[lid] = events[1:]
+                    dropped = True
+                    break
+                if isinstance(events, list) and events:
+                    event = dict(events[0]) if isinstance(events[0], dict) else {"summary": bound_text(events[0], 240)}
+                    if event.get("truncated") and event.get("data") == {"truncated": True}:
+                        streams[lid] = []
+                    else:
+                        event["data"] = {"truncated": True}
+                        event["summary"] = bound_text(event.get("summary", ""), 240)
+                        event["truncated"] = True
+                        streams[lid] = [event]
+                    dropped = True
+                    break
+        events = data.get("events")
+        if not dropped and isinstance(events, list) and len(events) > 1:
+            data["events"] = events[1:]
+            dropped = True
+        if not dropped:
+            break
+    return data
+
+
+def bound_complete_payload(payload, limit=COMPLETE_PAYLOAD_LIMIT):
+    """Keep status, patch and artifact metadata, and a recent output tail."""
+    data = bound_worker_payload(payload, limit)
+    for key, cap in (("report", 32_000), ("tasks", 32_000), ("error", 4_000)):
+        if payload_size(data) <= limit:
+            return data
+        if isinstance(data.get(key), str) and len(data[key]) > cap:
+            data[key] = bound_text(data[key], cap)
+            data[key + "_truncated"] = True
+    if payload_size(data) > limit and isinstance(data.get("patch"), str):
+        overhead = payload_size({key: value for key, value in data.items() if key != "patch"})
+        room = max(1_000, limit - overhead - 64)
+        patch = data["patch"]
+        data["patch"] = bound_text(patch[-room:] if len(patch) > room else patch, room)
+        data["patch_truncated"] = True
+        data["patch_bytes"] = len(patch)
+    return data
+
+
 def current_user(caller, user_id):
     if caller and caller.kind == "service" and user_id != "":
         return tenants.validate_user_id(user_id)
@@ -2260,11 +2420,35 @@ class NodeClient:
         self.sessions = {}
         self.clone_locks = defaultdict(threading.Lock)
         self.failures = 0
+        self.transport_failures = 0
         self.pool = None
 
     def api(self, path, data=None, *, timeout=15):
         query = self.query.replace("?", "&", 1) if "?" in path else self.query
-        return request_json(self.base + path + query, self.args.token, data, timeout=timeout)
+        checkpoint = path.startswith("state/checkpoints")
+        retries = CHECKPOINT_RETRIES if checkpoint else API_RETRIES
+        budget = CHECKPOINT_RETRY_BUDGET_S if checkpoint else API_RETRY_BUDGET_S
+        if checkpoint:
+            timeout = min(timeout, CHECKPOINT_TIMEOUT_S)
+        deadline = time.monotonic() + budget
+        attempt = 0
+        url = self.base + path + query
+        while True:
+            try:
+                return request_json(url, self.args.token, data, timeout=timeout)
+            except HTTPError as exc:
+                payload = http_error_payload(exc)
+                attempt += 1
+                remaining = deadline - time.monotonic()
+                if (not is_transient_http(exc.code, payload) or attempt > retries or remaining <= 0):
+                    raise
+                time.sleep(min(retry_wait(attempt), remaining))
+            except OSError:
+                attempt += 1
+                remaining = deadline - time.monotonic()
+                if attempt > retries or remaining <= 0:
+                    raise
+                time.sleep(min(retry_wait(attempt), remaining))
 
     def next_delay(self, ttl):
         """Honor the control plane's check-in hint while idle, within a third of the lease TTL."""
@@ -2285,10 +2469,17 @@ class NodeClient:
                 delay = self.args.poll_interval
                 try:
                     delay = self.next_delay(self.tick())
+                    self.transport_failures = 0
                 except HTTPError as exc:
-                    if exc.code in (401, 403):
+                    payload = http_error_payload(exc)
+                    if is_auth_rejected(exc.code, payload):
                         raise ValueError(t("server_node_rejected")) from None
-                    if exc.code == 402:
+                    if is_transient_http(exc.code, payload):
+                        self.transport_failures += 1
+                        delay = max(delay, retry_wait(
+                            self.transport_failures, base=self.args.poll_interval,
+                            cap=max(self.args.poll_interval, 30)))
+                    elif exc.code == 402:
                         for _, _, cancel in self.active.values():
                             cancel.set()
                     elif exc.code == 409:
@@ -2299,7 +2490,10 @@ class NodeClient:
                 except (FileNotFoundError, PermissionError):
                     raise ValueError("cannot read worker configuration or state directory") from None
                 except OSError:
-                    pass
+                    self.transport_failures += 1
+                    delay = max(delay, retry_wait(
+                        self.transport_failures, base=self.args.poll_interval,
+                        cap=max(self.args.poll_interval, 30)))
                 time.sleep(delay)
         finally:
             for _, _, cancel in self.active.values():
@@ -2600,7 +2794,7 @@ class Worker(NodeClient):
                 payload["healthy"] = False
         if self.update_result:
             payload["update_result"] = self.update_result
-        hb = self.api(self.prefix + "heartbeat", payload)
+        hb = self.api(self.prefix + "heartbeat", bound_worker_payload(payload))
         self.licensed_until = time.monotonic() + hb["ttl"]
         self.update_result = None
         self.check_in = None if hb.get("draining") else hb.get("check_in")
@@ -2615,7 +2809,8 @@ class Worker(NodeClient):
                 )
                 self.checkpoint(lid, streams[lid], result)
                 self.failures = self.failures + 1 if result["status"] == "blocked" else 0
-                self.api(self.prefix + "complete", dict(result, lease_id=lid, provider_metrics=metrics))
+                self.api(self.prefix + "complete", bound_complete_payload(
+                    dict(result, lease_id=lid, provider_metrics=metrics)))
             else:
                 self.checkpoint(lid, streams[lid])
                 continue
@@ -2666,10 +2861,12 @@ class Worker(NodeClient):
             tree = getattr(runner, "active_tree", None)
             if tree and tree.exists():
                 diff = _git(tree, "diff", "--no-ext-diff", "--no-textconv", sha).decode(errors="replace")
-            summary = job["prompt"][:2048] + "\n" + "\n".join(str(e.get("summary", "")) for e in stream[-8:])[-4096:]
+            summary = bound_text(job["prompt"][:2048] + "\n" + "\n".join(
+                str(e.get("summary", "")) for e in stream[-8:])[-4096:], CHECKPOINT_TEXT_LIMIT)
             self.api("state/checkpoints", dict(scope_id=scope_id(job), lease_id=lid,
                      task_state=(result or {}).get("status", "running"), context_summary=summary,
-                     workspace={"git_ref": sha} if sha else {}, session={"worker": self.name, "task_id": job["id"]}, diff=diff))
+                     workspace={"git_ref": sha} if sha else {}, session={"worker": self.name, "task_id": job["id"]},
+                     diff=bound_text(diff, CHECKPOINT_DIFF_LIMIT)))
             job["next_sync"] = time.monotonic() + 30
         except (OSError, ValueError, GitError):
             logging.warning("Checkpoint sync failed for %s", job["id"])
