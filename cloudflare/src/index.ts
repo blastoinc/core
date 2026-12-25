@@ -1,4 +1,5 @@
 import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
+import { TelemetryEdge } from "./intake-bridge"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
 import { clientIp, guard, type TurnstileEnv } from "./turnstile"
@@ -79,6 +80,8 @@ export class ContainerWorker extends DurableObject<Env> {
   }
 }
 
+const telemetry = new TelemetryEdge()
+
 const worker = {
   async fetch(request: Request, env: Env) {
     const failure = await safetyFailure(request, env)
@@ -118,7 +121,8 @@ const worker = {
       return Response.json(metadata)
     const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
     const state = namespace.get(namespace.idFromName("default"))
-    if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true") return state.fetch(request)
+    if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true")
+      return route === "telemetry" ? telemetry.forward(request, () => state.fetch(request)) : state.fetch(request)
     const origin = request.headers.get("Origin") || ""
     const allow = invoke("origin", origin) === "true"
     if (allow) {

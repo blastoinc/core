@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 41,
+  "revision": 42,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -111,7 +111,7 @@
     },
     {
       "id": "commercial-license",
-      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Requests that arrive during a periodic check-in share it, so a slow Admin never delays them one after another. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
       "severity": "must"
     },
     {
@@ -216,7 +216,7 @@
     },
     {
       "id": "worker-heartbeat-resilience",
-      "rule": "A blasto-node worker retries HTTP 403 safety_blocked, HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and a 403 that is not safety_blocked remain a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop. A failed job completion is retried with bounded backoff without blocking the poll loop or new claims. After the retry window the worker drops the undelivered completion so Core can expire the lease. Both runtimes expire stale running jobs on the scheduler alarm when a completion never arrives.",
+      "rule": "A blasto-node worker retries HTTP 403 safety_blocked, HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and a 403 that is not safety_blocked remain a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop. A failed job completion is retried with bounded backoff without blocking the poll loop or new claims. The worker reports finished results before each heartbeat and keeps offering them while Core lists the lease and for 15 minutes after. HTTP 402, 408, 429, 5xx and network errors never shrink or drop a result. Other refusals shrink it once, and it is dropped after eight more. Both runtimes expire stale running jobs on the scheduler alarm, ahead of other alarm work. For 24 hours after a lease expired, Core still accepts the result from the same worker and lease while the job waits unchanged. A claim, stop, new instructions, deletion or manual recovery ends that, and the worker gets 409. While Core is busy, a worker waits for secrets and checkpoints instead of failing the job. A failed run reports its cause as an HTTP status or error type only.",
       "severity": "must"
     },
     {
@@ -809,9 +809,29 @@
             "attachments_omitted": {
               "type": "number",
               "description": "How many submitted attachments did not fit the limits. Present only when some were left out."
+            },
+            "deleted": {
+              "type": "boolean",
+              "description": "True with status deleted for ten minutes after the job was deleted. The reply then has only task_id, project, status, events and the fields below."
+            },
+            "cancelled": {
+              "type": "boolean",
+              "description": "Deleted jobs only. True when the job was not finished. Omitted for local jobs."
+            },
+            "previous_status": {
+              "type": "string",
+              "description": "Deleted jobs only. The status before deletion. Omitted for local jobs."
+            },
+            "deleted_at": {
+              "type": "string",
+              "description": "Deleted jobs only. UTC time of deletion."
+            },
+            "expires_at": {
+              "type": "string",
+              "description": "Deleted jobs only. After this time the route returns 404."
             }
           },
-          "notes": "Implemented. Unwrapped job object. Requires ownership or an explicit project grant in addition to route permissions. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available."
+          "notes": "Implemented. Unwrapped job object, or a short deleted record instead of 404 for ten minutes after deletion, to callers who could read the job. Requires ownership or an explicit project grant in addition to route permissions. Jobs here and in state may include pr, pr_url, pr_unlinked, pr_title, pr_head, branch, merge_status (open, merged or closed) and merge_commit. Ignore pr_url as a link when pr_unlinked is true. The resolved model is reported in result_provider and result_model when available."
         },
         {
           "method": "POST",
@@ -1055,7 +1075,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Unwrapped response. Cancels a job and removes its record and artifacts. Used by Blasto Vibe."
+          "notes": "Implemented. Unwrapped response. Cancels a job and removes its record and artifacts. A worker that runs it loses its lease and stops. No force flag is needed. GET /api/jobs/{id} returns a deleted record for ten minutes. Repeating the request in that time returns ok. Used by Blasto Vibe."
         },
         {
           "method": "POST",
@@ -1729,7 +1749,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/complete",
           "auth": "worker_token",
-          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
+          "notes": "Require the live lease, or one that expired in the last 24 hours while the job still waits unchanged. Otherwise return 409. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
         },
         {
           "method": "POST",
@@ -2996,7 +3016,7 @@
           "method": "POST",
           "path": "/api/trust/breakers/signals",
           "auth": "bearer_or_session",
-          "notes": "bot_id, service, signal, source=pulse|vibe -> rule, tripped"
+          "notes": "bot_id, service, signal, source=pulse|vibe, optional count from 1 to 1000 for grouped failures -> rule, tripped"
         },
         {
           "method": "POST",
@@ -3118,7 +3138,7 @@
           "method": "POST",
           "path": "/api/intake/telemetry",
           "auth": "bearer_or_session",
-          "notes": "Blasto errors and OTLP HTTP JSON resourceLogs/resourceSpans. See spec/intake.blastospec."
+          "notes": "Blasto errors and OTLP HTTP JSON resourceLogs/resourceSpans. Uploads over the limit get 429 with Retry-After. See spec/intake.blastospec."
         },
         {
           "method": "POST",

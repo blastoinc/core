@@ -378,7 +378,7 @@ class Trust:
                 if not global_stop and job.get("owner_user_id", "owner") != self.user:
                     continue
                 if matches(stop, job) and job["status"] in ("waiting", "running", "needs_human"):
-                    for field in ("lease_id", "lease_expires_at", "node_id"):
+                    for field in ("lease_id", "lease_expires_at", "node_id", "lost_lease"):
                         job.pop(field, None)
                     job.update(status="stopped")
                     drained["jobs"] += 1
@@ -580,9 +580,11 @@ class Trust:
                 return dict(rule=public(rule))
             require(rule, "not_found")
             require(data.get("source") in ("pulse", "vibe"))
+            count = 1 if data.get("count") is None else data["count"]  # senders that group equal failures set this
+            require(type(count) is int and 1 <= count <= 1000)
             tripped = False
             if not rule["open"]:
-                rule["hits"] = [v for v in rule["hits"] if v > self.now - rule["window_seconds"]] + [self.now]
+                rule["hits"] = [v for v in rule["hits"] if v > self.now - rule["window_seconds"]] + [self.now] * count
                 if len(rule["hits"]) >= rule["threshold"]:
                     tripped = rule["open"] = True
                     self.append("alerts", dict(id=uid(), at=self.at, source=data["source"], rule_id=rule["id"],

@@ -61,7 +61,7 @@ def evaluate_fleet_health(nodes, now, ttl=120):
     return {key: evaluate_health(node, now, ttl) for key, node in nodes.items()}
 
 
-def recover_offline_workers(state, jobs, now, ttl, release, force=None):
+def recover_offline_workers(state, jobs, now, ttl, expire, release, force=None):
     nodes = state["nodes"]
     events = state.setdefault("recoveries", [])
     for key, health in evaluate_fleet_health(nodes, now, ttl).items():
@@ -74,7 +74,10 @@ def recover_offline_workers(state, jobs, now, ttl, release, force=None):
                 for job in jobs:
                     if job.get("node_id") == key and job["status"] == "running":
                         scopes.append(job.get("project", "default") + ":" + job["task_id"])
-                        release(job)
+                        if key == force:
+                            release(job)
+                        else:
+                            expire(job, now)
                 events.append(dict(node_id=key, at=now, reason="manual" if force == key else health, scopes=scopes))
                 del events[:-100]
             node["drained"] = True

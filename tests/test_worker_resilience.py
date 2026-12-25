@@ -10,7 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from blasto_node.cli import build_parser
@@ -220,7 +220,8 @@ class WorkerResilienceTests(unittest.TestCase):
         self.assertGreaterEqual(len(completes), 2)
         for body in heartbeats:
             self.assertLessEqual(payload_size(body), WORKER_PAYLOAD_LIMIT)
-            self.assertTrue(body["streams"]["lease"])
+            if body["lease_ids"]:  # the second tick delivers the result before its heartbeat
+                self.assertTrue(body["streams"]["lease"])
         for body in completes:
             self.assertLessEqual(payload_size(body), COMPLETE_PAYLOAD_LIMIT)
             self.assertEqual("review", body["status"])
@@ -344,3 +345,126 @@ class WorkerResilienceTests(unittest.TestCase):
         self.assertEqual("blocked", completes[1]["status"])
         self.assertEqual("", completes[1]["patch"])
         self.assertNotIn("lease", worker.pending_completes)
+
+    def finished(self, **result):
+        worker, root = self.primed()
+        (root / "events.jsonl").write_text("")
+        future = Future()
+        future.set_result(dict(status="review", patch="diff --git a/file b/file\n", report="done", **result))
+        worker.sessions["lease"] = ({"id": "job", "task_id": "job", "prompt": "fix", "git_ref": "abc"}, worker.runner)
+        worker.active["lease"] = (future, root, threading.Event())
+        return worker
+
+    def ticks(self, worker, count, complete, leases=("lease",), heartbeat=None):
+        """Run ticks against a fake Core and return the paths and bodies it received."""
+        sent = []
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            sent.append((url.rsplit("/", 1)[1], data))
+            if url.endswith("/heartbeat"):
+                if heartbeat:
+                    heartbeat(url)
+                return {"ok": True, "ttl": 120, "lease_ids": list(leases), "config_version": 1,
+                        "paused": False, "draining": False}
+            if url.endswith("/complete"):
+                complete(url)
+            return {"ok": True}
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), patch("blasto_node.fleet.time.sleep"), \
+                patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}):
+            for _ in range(count):
+                for pending in worker.pending_completes.values():
+                    pending["next_at"] = 0
+                try:
+                    worker.tick()
+                except HTTPError:
+                    pass
+        return sent
+
+    def test_a_result_is_delivered_before_and_without_a_working_heartbeat(self):
+        def down(url):
+            raise http_error(503, {"error": "unavailable"}, url)
+
+        worker = self.finished()
+        sent = self.ticks(worker, 1, lambda url: None, heartbeat=down)
+        paths = [path for path, _ in sent]
+        self.assertLess(paths.index("complete"), paths.index("heartbeat"))
+        self.assertEqual((worker.active, worker.pending_completes), ({}, {}))
+
+    def test_a_result_outlasts_a_long_outage_while_core_lists_the_lease(self):
+        def down(url):
+            raise http_error(503, {"error": "unavailable"}, url)
+
+        worker = self.finished()
+        self.ticks(worker, 30, down)
+        self.assertIn("lease", worker.pending_completes)
+        sent = self.ticks(worker, 1, lambda url: None)
+        self.assertEqual([body["patch"] for path, body in sent if path == "complete"], ["diff --git a/file b/file\n"])
+        self.assertEqual(worker.pending_completes, {})
+
+    def test_a_result_is_still_offered_after_the_lease_expired_and_a_409_ends_it(self):
+        def down(url):
+            raise http_error(503, {"error": "unavailable"}, url)
+
+        def moved_on(url):
+            raise http_error(409, {"error": "conflict"}, url)
+
+        worker = self.finished()
+        self.ticks(worker, 2, down, leases=())
+        self.assertIn("lease", worker.pending_completes)
+        self.ticks(worker, 1, moved_on, leases=())
+        self.assertEqual(worker.pending_completes, {})
+
+        worker = self.finished()
+        self.ticks(worker, 1, down, leases=())
+        worker.pending_completes["lease"]["lost_at"] -= 901
+        self.ticks(worker, 1, down, leases=())
+        self.assertEqual(worker.pending_completes, {})
+
+    def test_a_license_problem_keeps_the_full_result(self):
+        def unpaid(url):
+            raise http_error(402, {"code": "LICENSE_UNAVAILABLE"}, url)
+
+        worker = self.finished()
+        self.ticks(worker, 20, unpaid)
+        payload = worker.pending_completes["lease"]["payload"]
+        self.assertEqual((payload["status"], payload["patch"]), ("review", "diff --git a/file b/file\n"))
+
+    def test_a_refused_result_is_dropped_only_after_a_smaller_one_was_refused_too(self):
+        def refused(url):
+            raise http_error(400, {"error": "invalid"}, url)
+
+        worker = self.finished()
+        sent = self.ticks(worker, 12, refused)
+        self.assertEqual(sum(path == "complete" for path, _ in sent), 9)
+        self.assertEqual(worker.pending_completes, {})
+
+    def test_core_errors_during_setup_wait_instead_of_blocking_the_task(self):
+        worker = self.worker()
+        cancel = SimpleNamespace(wait=lambda seconds: False)
+        answers = [http_error(503, {}), OSError(), http_error(429, {}), {"env": {}}]
+
+        def call():
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.assertEqual(worker.patient(call, cancel), {"env": {}})
+        for error, stop in ((http_error(403, {"error": "forbidden"}), False), (http_error(503, {}), True)):
+            answers[:] = [error]
+            with self.assertRaises(HTTPError):
+                worker.patient(call, SimpleNamespace(wait=lambda seconds, stop=stop: stop))
+
+    def test_a_failed_run_reports_its_cause_without_private_text(self):
+        worker, root = self.primed()
+        for error, reason in ((http_error(404, {"error": "private"}), "HTTP 404"), (KeyError("private"), "KeyError")):
+            worker._execute = Mock(side_effect=error)
+            with self.assertLogs(level="WARNING") as logs:
+                result = worker.execute({"id": "job"}, worker.runner, threading.Event())
+            self.assertEqual(result, {"status": "blocked", "error": t("worker_run_failed", reason=reason)})
+            self.assertNotIn("private", str(logs.output) + result["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

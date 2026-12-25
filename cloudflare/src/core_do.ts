@@ -1,4 +1,4 @@
-import { intakeBody } from "./intake-bridge"
+import { intakeBody, telemetryBusy, TelemetryWindow } from "./intake-bridge"
 import { invoke, isBlastoRuntimeError } from "./blasto-runtime"
 import { SafetyBundles, bundleBase } from "./safety_bundles"
 import { control, prepare, Reject, surface, tier } from "./trust"
@@ -87,6 +87,7 @@ interface Heartbeat {
 
 export class ForemanState extends DurableObject<Env> {
   private claimingOwner = false
+  private telemetry = new TelemetryWindow()
   private hub: Hub
   private fleet: Fleet
   private remote?: Remote
@@ -218,7 +219,12 @@ export class ForemanState extends DurableObject<Env> {
     const prefix = body.project === "default" ? "" : body.project + "/"
     const worker = current === "owner" ? prefix + body.worker : userKey("user_sync", current) + "/" + prefix + body.worker
     if (!ownsSyncWorker(worker, current)) return failure(400)
-    const { jobs, ...summary } = state
+    const { jobs: reported, ...summary } = state
+    // Until the worker applies a delete it still reports the job. Do not bring it back meanwhile.
+    const deleting = new Set(this.sql.exec("SELECT id, data FROM pending WHERE worker=? AND kind='task'", worker).toArray()
+      .filter(row => !ack.includes(String(row.id))).map(row => JSON.parse(String(row.data)))
+      .filter(command => command.action === "delete").map(command => command.task_id))
+    const jobs = reported.filter(job => !deleting.has(job.task_id))
     const tasks = new Set(jobs.map(job => job.task_id))
     for (const job of jobs) {
       const [row] = this.sql.exec("SELECT data FROM jobs WHERE id=?", prefix + job.task_id).toArray()
@@ -274,6 +280,7 @@ export class ForemanState extends DurableObject<Env> {
           else if (review && reviewResult(old) === reviewResult(job)) job.review = review
         }
       }
+      if (removed.length) this.fleet.buryJobs(body.project, removed.map(id => readJob(stored.get(id))))
       for (const id of removed) {
         this.sql.exec("DELETE FROM jobs WHERE id=?", id)
         this.sql.exec("DELETE FROM events WHERE job=?", id)
@@ -394,8 +401,9 @@ export class ForemanState extends DurableObject<Env> {
   async alarm() {
     try {
       this.initialize()
-      await this.componentUpdates().expire()
+      // Recover jobs first. A slow or failing component update must not delay them.
       this.fleet.expireStaleLeases()
+      await this.componentUpdates().expire()
       for (const record of this.fleet.schedules()) {
         if (record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > Date.now()) continue
         const blocked = await this.licensing.gate()
@@ -523,6 +531,11 @@ export class ForemanState extends DurableObject<Env> {
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
+      // Check for room before the license check-in, the body and the state, which all cost time under load.
+      if (post && caller && path === "/api/intake/telemetry") {
+        const wait = this.telemetry.admit(current)
+        if (wait) return telemetryBusy(wait, lang)
+      }
       if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
             "/api/auth/sso/backchannel-logout"].includes(path)) {
@@ -818,7 +831,8 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (admin && post && path === "/api/workers-ai/connect") Object.assign(body, await this.fleet.prepareWorkersAI(body))
       const completing = post && /^\/api\/nodes\/[\w.-]+\/complete$/.test(path)
-      const claimOwner = completing || path === "/api/nodes/secrets" ? this.fleet.claimOwner(token, digest, body) : undefined
+      const claimOwner = completing ? this.fleet.completionOwner(token, digest, body)
+        : path === "/api/nodes/secrets" ? this.fleet.claimOwner(token, digest, body) : undefined
       if (claimOwner && !completing) await this.fleet.refreshOAuth(url.origin, claimOwner)
       const execute = () =>
         this.fleet.run(
@@ -943,7 +957,7 @@ export class ForemanState extends DurableObject<Env> {
     if (match && this.ready) {
       const id = prefix + match[1]
       const [row] = this.sql.exec("SELECT * FROM jobs WHERE id=?", id).toArray()
-      if (!row) return new Response(null, { status: 404 })
+      if (!row) return this.deletedJob(prefix, match[1], match[2], get, current)
       const job = readJob(row.data)
       if (!this.fleet.jobAccess(current)(job, prefix.slice(0, -1) || "default")) return failure(404)
       if (get && !match[2]) {
@@ -970,6 +984,7 @@ export class ForemanState extends DurableObject<Env> {
         this.enqueue(String(row.worker), "task", { task_id: match[1], action: match[2] })
         if (status === "deleted") {
           // The worker owns the job and stops reporting it once it applies the command.
+          this.fleet.buryJobs(prefix.slice(0, -1) || "default", [job])
           this.sql.exec("DELETE FROM jobs WHERE id=?", id)
           this.sql.exec("DELETE FROM events WHERE job=?", id)
         }
@@ -987,7 +1002,14 @@ export class ForemanState extends DurableObject<Env> {
         return Response.json({ ok: true })
       }
     }
-    return new Response(null, { status: 404 })
+    return match ? this.deletedJob(prefix, match[1], match[2], get, current) : new Response(null, { status: 404 })
+  }
+
+  /** Answer a client that still polls, or deletes again, a job that was just deleted. */
+  private deletedJob(prefix: string, id: string, action: string | undefined, get: boolean, current: string) {
+    const deleted = (get ? !action : action === "delete") && this.fleet.tombstone(prefix.slice(0, -1) || "default", id, current)
+    return deleted ? Response.json(get ? deleted : { ok: true }, { headers: { "Cache-Control": "no-store" } })
+      : new Response(null, { status: 404 })
   }
 
   private objectStore() {

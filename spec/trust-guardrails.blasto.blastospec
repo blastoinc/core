@@ -53,7 +53,7 @@
     "POST /dry-run": "Action -> Decision without side effects",
     "GET /breakers": "rules, alerts",
     "PUT /breakers": "Rule -> rule",
-    "POST /breakers/signals": "bot_id, service, signal, source=pulse|vibe -> rule, tripped",
+    "POST /breakers/signals": "bot_id, service, signal, source=pulse|vibe, optional count from 1 to 1000 for grouped failures -> rule, tripped",
     "POST /breakers/{id}/reset": "reason -> rule. Resume explicitly after closing."
   },
   "invariants": [

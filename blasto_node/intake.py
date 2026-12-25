@@ -5,6 +5,8 @@ import json
 import os
 import re
 import secrets
+import threading
+import time
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -26,6 +28,38 @@ CHOICES = {r["name"]: r["values"] for r in RULES["choices"]}
 DEFAULTS = {k: r["initial"] for k, r in LIMITS.items()} | {k: v[0] for k, v in CHOICES.items()}
 DEFAULTS["pr_builder"] = dict(mode="core_managed", provider="", model="", configured=False)
 DAY = 86_400_000
+
+
+class TelemetryWindow:
+    """Limit uploads per tenant and in total, so job reads and completions always get their turn.
+
+    Keep the limits the same as telemetryAdmission in cloudflare/blasto/intake.blasto.
+    """
+
+    USER, TOTAL, SECONDS = 20, 40, 10
+
+    def __init__(self):
+        self.users, self.total, self.lock = {}, (0, 0), threading.Lock()
+
+    def admit(self, uid, now=None):
+        """Return the seconds to wait before another upload, or 0 when Core takes this one."""
+        now = int(time.time() * 1000) if now is None else now
+        span = self.SECONDS * 1000
+
+        def current(window):
+            return window if 0 <= now - window[0] < span else (now, 0)
+
+        with self.lock:
+            user, total = current(self.users.get(uid, (0, 0))), current(self.total)
+            wait = max((start + span - now for (start, count), limit in ((user, self.USER), (total, self.TOTAL))
+                        if count >= limit), default=0)
+            added = 0 if wait else 1
+            self.users.pop(uid, None)
+            self.users[uid] = (user[0], user[1] + added)
+            self.total = (total[0], total[1] + added)
+            if len(self.users) > 1000:
+                del self.users[next(iter(self.users))]
+        return -(-wait // 1000)
 
 
 def digest(text):
@@ -292,7 +326,9 @@ def normalize(record, attrs, otlp, kind, cfg, uid, files):
     fingerprint = digest(compact([uid, [queue] + [s.strip().lower() for s in signature]]))
     user = first(record, "user_id userId") or first(attrs, "user.id enduser.id")
     session = first(record, "session_id sessionId") or first(attrs, "session.id")
-    return dict(fingerprint=fingerprint, detail=detail, route=path, spec_module=route_module or explicit,
+    seen = record.get("occurrences") if telemetry else 1  # senders that group equal failures set this
+    return dict(occurrences=max(1, min(1000, int(seen))) if type(seen) in (int, float) else 1,
+                fingerprint=fingerprint, detail=detail, route=path, spec_module=route_module or explicit,
                 conflict=conflict, weight=weight, missing=missing, user=user and digest(uid + "/" + user),
                 session=session and digest(uid + "/" + session))
 
@@ -342,7 +378,7 @@ def sync(row, jobs):
 
 
 def decision(cfg, db, row, jobs, now, cutoff, manual, triage):
-    if len(db["hits"]) > cfg["storm_threshold"]:
+    if len(db["hits"]) > min(cfg["storm_threshold"], 999):  # a full window is always a storm
         return "storm_threshold"
     if cfg["mode"] == "off":
         return "off"
@@ -461,7 +497,8 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
     for e in events:
         key = e["fingerprint"]
         if not manual:
-            db["hits"] = (db["hits"] + [now])[-2001:]
+            seen = e.pop("occurrences")
+            db["hits"] = (db["hits"] + [now] * seen)[-1000:]
             row = rows.setdefault(key, dict(feature=feature, event=e, spec_module=e["spec_module"], state="new",
                                              first_seen=now, times=[], count=0, users=[], sessions=[], routes=[],
                                              notes="", assignment="", task_id="", triage_task_id="", last_task=0))
@@ -471,9 +508,9 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
                 values = row[name + "s"]
                 if e[name] and len(values) < 128 and e[name] not in values:
                     values.append(e[name])
-            row["count"] += 1
+            row["count"] += seen
             row["last_seen"] = now
-            row["times"] = ([x for x in row["times"] if x > cutoff] + [now])[-1000:]
+            row["times"] = ([x for x in row["times"] if x > cutoff] + [now] * seen)[-1000:]
             if feature and row["state"] in ("new", "scored", "needs_info"):
                 row["state"] = "needs_info" if row["event"]["missing"] or row["event"]["conflict"] else "ready"
             if not feature and row["state"] == "new" and len(row["times"]) >= cfg["min_occurrences"]:

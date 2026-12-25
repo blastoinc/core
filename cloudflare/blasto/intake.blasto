@@ -1,5 +1,6 @@
 // The WASI host passes scalar JSON pointer entries, preserving actual JSON types.
 // Arrays carry their lengths. No client data selects the tenant or task project.
+import { parsed, whole } from "./facts.blasto";
 export interface Field { key: string; text: string; kind: string; }
 export interface Limit { name: string; initial: i64; low: i64; high: i64; }
 export interface Choice { name: string; values: string[]; }
@@ -368,6 +369,13 @@ export function event(d: Input, m: Map<string,string>, src: Source, cfg: Map<str
     return result;
 }
 
+/// How many equal failures one telemetry event reports. Senders that group them set occurrences, up to 1,000.
+export function occurrences(m: Map<string,string>, prefix: string): i64 {
+    const key = prefix + "/occurrences";
+    if (val(m,":" + key) !== "number") { return 1; }
+    return Math.max(1,Math.min(1000,numberOf(val(m,key))));
+}
+
 export function num(m: Map<string,string>, name: string): i64 { return numberOf(val(m,"/" + name)); }
 
 export function decodeIntake(value: string): string {
@@ -409,16 +417,20 @@ export function decodeIntake(value: string): string {
         files.push("{\"name\":" + JSON.stringify(limitText(file.name,160)) + ",\"content_type\":" + JSON.stringify(limitText(file.type,64)) + ",\"size\":" + file.size.toString() + ",\"key\":" + JSON.stringify(file.key) + ",\"url\":" + JSON.stringify(limitText(file.url,2048)) + "}");
     }
     let events: Event[] = [];
+    let seen: i64[] = [];
     if (action === "ingest" || action === "simulate") {
         const records = sources(m,path.endsWith("/telemetry"));
         if (records.items.length > 50) { return failure(413,"batch_limit"); }
         for (const record of records.items) {
             const e = event(d,m,record,cfg,files);
             if (e.fingerprint === "") { return failure(400,"invalid_request"); }
-            if (e.fingerprint !== "skip") { events.push(e); }
+            if (e.fingerprint !== "skip") {
+                events.push(e);
+                seen.push(path.endsWith("/telemetry") ? occurrences(m,record.prefix) : 1);
+            }
         }
     }
-    return "{\"settings\":" + config + ",\"events\":" + JSON.stringify(events) + "}";
+    return "{\"settings\":" + config + ",\"events\":" + JSON.stringify(events) + ",\"seen\":" + JSON.stringify(seen) + "}";
 }
 
 // Only redacted fields and digests cross into durable state. Internal rolling
@@ -437,7 +449,7 @@ export interface Job { id: string; status: string; merge: string; pr: boolean; }
 export interface Copy { missing: string; problem: string; expected: string; target: string; criteria: string; build: string; triage: string; }
 export interface RequestData {
     method: string; path: string; current: string; now: i64; policy: Policy; cfg: Field[];
-    fields: Field[]; events: Event[]; store: Store; jobs: Job[]; copy: Copy; nonce: string;
+    fields: Field[]; events: Event[]; seen: i64[]; store: Store; jobs: Job[]; copy: Copy; nonce: string;
 }
 
 export function score(e: Event, stats: Stats, feature: boolean, moduleName: string): i64 {
@@ -539,16 +551,24 @@ export function listing(d: RequestData, feature: boolean): string {
     return "{\"response\":{\"items\":[" + result.join(",") + "]}}";
 }
 
-export function sample(old: Stats, e: Event, now: i64, cutoff: i64): Stats {
+/// Where to start keeping earlier times when seen more arrive. A window holds 1,000, since a Blasto
+/// list has room for at most 1,024 items.
+export function keepFrom(length: u32, seen: i64): u32 {
+    const room = u32(1000 - seen);
+    return length > room ? length - room : 0;
+}
+
+export function sample(old: Stats, e: Event, seen: i64, now: i64, cutoff: i64): Stats {
     let times = old.times.filter(t => t > cutoff);
-    times.push(now);
+    times = times.slice(keepFrom(times.length,seen),times.length);
+    for (let i: i64 = 0; i < seen; i++) { times.push(now); }
     let users = old.users;
     let sessions = old.sessions;
     let routes = old.routes;
     if (e.user !== "" && users.length < 128 && !users.includes(e.user)) { users.push(e.user); }
     if (e.session !== "" && sessions.length < 128 && !sessions.includes(e.session)) { sessions.push(e.session); }
     if (e.route !== "" && routes.length < 128 && !routes.includes(e.route)) { routes.push(e.route); }
-    const out: Stats = { count:old.count+1,first_seen:old.first_seen,last_seen:now,times:times.reverse().slice(0,1000).reverse(),
+    const out: Stats = { count:old.count+seen,first_seen:old.first_seen,last_seen:now,times:times,
         users:users,sessions:sessions,routes:routes };
     return out;
 }
@@ -635,7 +655,10 @@ export function applyIntake(value: string): string {
     let status: i64 = 200;
     let code = "";
     const triage = action === "patch" && val(body,":/ai_triage") === "boolean" && val(body,"/ai_triage") === "true";
+    let index = 0;
     for (const incoming of events) {
+        const seen = d.seen.at(index) ?? 1;
+        index++;
         const id = incoming.fingerprint;
         let prior = initial(incoming,feature,now);
         for (const r of rows) { if (r.event.fingerprint === id) { prior = r; } }
@@ -650,7 +673,8 @@ export function applyIntake(value: string): string {
         let last = prior.last_task;
         const cap = num(cfg,"max_pending_queue_depth");
         if (!edit) {
-            hits.push(now);
+            hits = hits.slice(keepFrom(hits.length,seen),hits.length);
+            for (let i: i64 = 0; i < seen; i++) { hits.push(now); }
             if (stats.count === 0) {
                 if (depth >= cap || rows.length >= 500) { return failure(429,"max_pending_queue_depth"); }
                 depth++;
@@ -658,7 +682,7 @@ export function applyIntake(value: string): string {
                 e = incoming;
                 moduleName = e.spec_module;
             }
-            stats = sample(stats,incoming,now,cutoff);
+            stats = sample(stats,incoming,seen,now,cutoff);
             if (feature && ["new","scored","needs_info"].includes(state)) {
                 state = e.missing.length === 0 && !e.conflict ? "ready" : "needs_info";
             }
@@ -686,7 +710,7 @@ export function applyIntake(value: string): string {
         if (action !== "patch" || triage) {
             const recent = stats.times.filter(x => x > cutoff);
             const hourly = times.filter(x => x > now - 3600000);
-            reason = decision(cfg,item,now,edit,triage,i64(recent.length),i64(hits.length) > num(cfg,"storm_threshold"),
+            reason = decision(cfg,item,now,edit,triage,i64(recent.length),hits.length >= 1000 || i64(hits.length) > num(cfg,"storm_threshold"),
                 i64(hourly.length),i64(times.length),open,pending,i64(triages.length));
             if (reason === "submitted") {
                 const taskId = "intake-" + d.nonce + "-" + tasks.length.toString();
@@ -704,8 +728,50 @@ export function applyIntake(value: string): string {
         rows.push(updated);
         output.push(view(updated,d.current,d.copy));
     }
-    const store: Store = { rows:rows,tasks:times,triage:triages,hits:hits.reverse().slice(0,2001).reverse() };
+    const store: Store = { rows:rows,tasks:times,triage:triages,hits:hits };
     const lastItem = output.at(-1) ?? "null";
     return "{\"status\":" + status.toString() + ",\"code\":" + JSON.stringify(code) + ",\"store\":" + JSON.stringify(store) +
         ",\"tasks\":[" + tasks.join(",") + "],\"response\":{\"item\":" + lastItem + ",\"items\":[" + output.join(",") + "]}}";
+}
+
+// Telemetry admission. Every upload rewrites the whole fleet state while other requests wait. Limit
+// uploads to 20 per tenant and 40 in total every ten seconds, so job reads and worker completions
+// always get their turn. blasto_node/intake.py uses the same limits.
+export function windowStart(m: Map<string,string>, key: string, now: i64): i64 {
+    const start = whole(m,key + "/start",0);
+    return start > now || now - start >= 10000 ? now : start;
+}
+
+export function windowCount(m: Map<string,string>, key: string, now: i64): i64 {
+    return windowStart(m,key,now) === whole(m,key + "/start",0) ? whole(m,key + "/count",0) : 0;
+}
+
+export function windowText(start: i64, count: i64): string {
+    return "{\"start\":" + start.toString() + ",\"count\":" + count.toString() + "}";
+}
+
+export function telemetryAdmission(value: string): string {
+    const m = parsed(value);
+    const now = whole(m,"/now",0);
+    const userStart = windowStart(m,"/user",now);
+    const totalStart = windowStart(m,"/total",now);
+    const user = windowCount(m,"/user",now);
+    const total = windowCount(m,"/total",now);
+    let wait: i64 = 0;
+    if (user >= 20) { wait = userStart + 10000 - now; }
+    if (total >= 40) { wait = Math.max(wait,totalStart + 10000 - now); }
+    const allowed = wait === 0;
+    const added: i64 = allowed ? 1 : 0;
+    return "{\"allowed\":" + allowed.toString() + ",\"retry_after\":" + ((wait + 999) / 1000).toString() +
+        ",\"user\":" + windowText(userStart,user + added) + ",\"total\":" + windowText(totalStart,total + added) + "}";
+}
+
+/// Seconds a sender must wait before the edge passes its next upload on, or 0. The edge allows four
+/// open uploads per sender and repeats the wait that Core gave last.
+export function telemetryEdge(value: string): i64 {
+    const m = parsed(value);
+    const now = whole(m,"/now",0);
+    const until = Math.min(whole(m,"/until",0),now + 60000);
+    if (until > now) { return (until - now + 999) / 1000; }
+    return whole(m,"/open",0) >= 4 ? 1 : 0;
 }

@@ -14,10 +14,26 @@ const script = buildSync({
         if (path === "/expire") {
           const { id } = await request.json()
           const { s } = this.fleet.read()
-          s.queues.default[id].lease_expires_at = 1
+          s.queues.default[id].lease_expires_at = Date.now() / 1000 - 1
           this.fleet.write(JSON.stringify(s))
           this.fleet.expireStaleLeases()
           return Response.json({ status: s.queues.default[id].status })
+        }
+        if (path === "/age") {
+          const { id, key, value } = await request.json()
+          const { s } = this.fleet.read()
+          s.tombstones[id][key] = value
+          this.fleet.write(JSON.stringify(s))
+          return Response.json({ count: Object.keys(s.tombstones).length })
+        }
+        if (path === "/stuck-component") {
+          const { id } = await request.json()
+          const { s } = this.fleet.read()
+          s.queues.default[id].lease_expires_at = Date.now() / 1000 - 1
+          this.fleet.write(JSON.stringify(s))
+          this.componentUpdates = () => ({ expire: async () => { throw Error("stuck") } })
+          await this.alarm().catch(() => {})
+          return Response.json({ status: this.fleet.read().s.queues.default[id].status })
         }
         if (path === "/alarm-expire") {
           await this.alarm()
@@ -38,13 +54,13 @@ function server(t) {
     bindings: { CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption" },
   })
   t.after(() => mf.dispose())
-  const api = async (path, data, { method = data ? "POST" : "GET", status = 200, token = "admin" } = {}) => {
+  const api = async (path, data, { method = data ? "POST" : "GET", status = 200, token = "admin", empty = false } = {}) => {
     const response = await mf.dispatchFetch("https://core.blasto.dev/api/" + path, {
       method, body: data === undefined ? undefined : JSON.stringify(data),
       headers: token ? { Authorization: "Bearer " + token, "Content-Type": "application/json" } : { "Content-Type": "application/json" },
     })
     assert.equal(response.status, status, method + " " + path)
-    return response.json()
+    return empty ? response.text() : response.json()
   }
   const fixture = async (path, data) => {
     const response = await mf.dispatchFetch("https://core.blasto.dev" + path, {
@@ -70,4 +86,103 @@ test("scheduler expires a running job whose completion never arrives", async t =
   const job = await api("jobs/stale")
   assert.equal(job.status, "waiting")
   assert.equal(job.lease_id, undefined)
+})
+
+async function running(t, id = "job") {
+  const core = server(t)
+  const { token } = await core.api("nodes/tokens", {})
+  const { token: other } = await core.api("nodes/tokens", {})
+  await core.api("nodes/register", { node_id: "one", providers: ["codex"] }, { token })
+  await core.api("nodes/register", { node_id: "two", providers: ["codex"] }, { token: other })
+  await core.api("tasks/submit", { id, prompt: "work" })
+  const lease = await core.api("nodes/one/claim", {}, { token })
+  const finish = (status, extra = {}, by = token, node = "one") =>
+    core.api("nodes/" + node + "/complete", { lease_id: lease.lease_id, status: "review", report: "done", ...extra }, { token: by, status })
+  return { ...core, token, other, lease, finish }
+}
+
+test("a finished result still counts after its lease expired", async t => {
+  const { api, fixture, finish } = await running(t)
+  await fixture("/expire", { id: "job" })
+  const waiting = await api("jobs/job")
+  assert.equal(waiting.status, "waiting")
+  assert.equal(waiting.lost_lease, undefined)
+  assert.equal((await api("state")).jobs[0].lost_lease, undefined)
+  await finish(200)
+  const job = await api("jobs/job")
+  assert.deepEqual([job.status, job.report, job.lease_id], ["review", "done", undefined])
+  await finish(409)
+})
+
+test("a late result is refused once the job moved on or when another worker sends it", async t => {
+  const { api, fixture, token, other, finish } = await running(t)
+  await fixture("/expire", { id: "job" })
+  await finish(409, {}, other, "two")
+  await finish(409, { lease_id: "guess" })
+  const hb = await api("nodes/one/heartbeat", { lease_ids: ["lost"] }, { token })
+  assert.deepEqual(hb.lease_ids, [])
+  const next = await api("nodes/two/claim", {}, { token: other })
+  assert.equal(next.task.id, "job")
+  assert.equal(next.task.lost_lease, undefined)
+  await finish(409)
+  assert.equal((await api("jobs/job")).lease_id, next.lease_id)
+})
+
+for (const [name, change] of [
+  ["a stop and resume", async api => { await api("jobs/job/stop", {}); await api("jobs/job/resume", {}) }],
+  ["new instructions", api => api("jobs/job/append", { text: "also this" })],
+]) test("a late result is refused after " + name, async t => {
+  const { api, fixture, finish } = await running(t)
+  await fixture("/expire", { id: "job" })
+  await change(api)
+  await finish(409)
+  assert.equal((await api("jobs/job")).status, "waiting")
+})
+
+test("a failing component update does not delay lease recovery", async t => {
+  const { fixture } = await running(t)
+  assert.equal((await fixture("/stuck-component", { id: "job" })).status, "waiting")
+})
+
+test("deleting a running job cancels it and answers polls until the record expires", async t => {
+  const { api, fixture, token, lease, finish } = await running(t)
+  await api("jobs/job/delete", {})
+  const gone = await api("jobs/job")
+  assert.deepEqual([gone.task_id, gone.status, gone.deleted, gone.cancelled, gone.previous_status, gone.prompt],
+    ["job", "deleted", true, true, "running", undefined])
+  assert.equal(Date.parse(gone.expires_at) - Date.parse(gone.deleted_at), 600_000)
+  assert.deepEqual((await api("nodes/one/heartbeat", { lease_ids: [lease.lease_id] }, { token })).lease_ids, [])
+  await finish(409)
+  assert.deepEqual((await api("state")).jobs, [])
+  assert.deepEqual(await api("jobs/job/delete", {}), { ok: true })
+  await fixture("/age", { id: "default/job", key: "expires", value: 1 })
+  await api("jobs/job", undefined, { status: 404, empty: true })
+})
+
+test("deleting a finished job is not a cancellation, and the same ID can be used again", async t => {
+  const { api, finish } = await running(t)
+  await finish(200)
+  await api("jobs/job/delete", {})
+  assert.equal((await api("jobs/job")).cancelled, false)
+  await api("tasks/submit", { id: "job", prompt: "again" })
+  assert.equal((await api("jobs/job")).status, "waiting")
+})
+
+test("a synced job stays deleted while its worker still reports it", async t => {
+  const { api } = server(t)
+  const report = (jobs, ack = []) => api("sync/heartbeat", { project: "default", worker: "w", heartbeat: new Date().toISOString(),
+    ack, events: [], state: { version: "1", providers: {}, counts: {}, max_jobs: 1, paused: false, jobs } })
+  const job = { task_id: "synced", stream: "s", status: "running", prompt: "work", attempts: [] }
+  await report([job])
+  assert.equal((await api("jobs/synced")).status, "running")
+  await api("jobs/synced/delete", {})
+  assert.equal((await api("jobs/synced")).status, "deleted")
+  const { tasks: [command] } = await report([job])
+  assert.equal(command.action, "delete")
+  assert.deepEqual([(await api("jobs/synced")).status, (await api("state")).jobs], ["deleted", []])
+  await report([], [command.id])
+  assert.equal((await api("jobs/synced")).deleted, true)
+  await report([{ ...job, task_id: "gone", status: "review" }])
+  await report([])
+  assert.equal((await api("jobs/gone")).previous_status, "review")
 })

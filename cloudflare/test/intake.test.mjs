@@ -42,7 +42,10 @@ function server(overrides = {}) {
     assert.equal(res.status, status, path + " " + JSON.stringify(data).slice(0, 300))
     return data
   }
-  return { api, blobs, rows, parts, state }
+  const send = (path, { user = "alice", language = "en", body = { message: "Failed", status_code: 500 } } = {}) =>
+    gateway.fetch(new Request("https://core.blasto.dev" + path, { method: "POST", body: JSON.stringify(body),
+      headers: { Authorization: "Bearer installation-test", "X-Blasto-User-Id": user, "Accept-Language": language } }), env)
+  return { api, blobs, rows, parts, state, send }
 }
 
 test("auth, licensing, attestation, deterministic dedup and tenant isolation", async () => {
@@ -271,4 +274,69 @@ test("parallel deliveries submit at most one PR per fingerprint", async () => {
   assert.equal(items[0].occurrences, 3)
   assert.equal(items[0].distinct_sessions, 3)
   assert.equal(Object.keys(state.fleet.read().s.queues.default).length, 1)
+})
+
+test("a telemetry burst is refused before it reaches the state, and other requests keep working", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 2) })
+  const { api, send, state } = server()
+  let writes = 0
+  const write = state.fleet.write.bind(state.fleet)
+  state.fleet.write = text => { writes++; write(text) }
+  const direct = user => state.fetch(new Request("https://core.blasto.dev/api/intake/telemetry", { method: "POST",
+    body: JSON.stringify({ message: "Failed", status_code: 500 }),
+    headers: { Authorization: "Bearer installation-test", "X-Blasto-User-Id": user, "Accept-Language": "es" } }))
+  const burst = await Promise.all(Array.from({ length: 120 }, () => direct("burst")))
+  assert.deepEqual([burst.filter(r => r.status === 200).length, burst.filter(r => r.status === 429).length], [20, 100])
+  assert.equal(writes, 20)
+  const refused = burst.at(-1)
+  assert.equal(refused.headers.get("Retry-After"), "10")
+  const reply = await refused.json()
+  assert.deepEqual([reply.ok, reply.code, reply.retry_after], [false, "rate_limited", 10])
+  assert.match(reply.error, /^Core está recibiendo/)
+  // One noisy tenant leaves room for others, and nothing but telemetry is limited.
+  assert.equal((await direct("quiet")).status, 200)
+  await api("bugs", { title: "Crash" }, { user: "burst" })
+  await api("/api/tasks/submit", { id: "work", prompt: "work" }, { user: "burst" })
+  assert.equal((await api("/api/jobs/work", undefined, { user: "burst" })).status, "waiting")
+  // The edge learns the wait from Core and answers alone until it ends.
+  const reached = t.mock.method(state, "fetch")
+  assert.equal((await send("/v1/intake/telemetry", { user: "burst" })).status, 429)
+  assert.equal(reached.mock.callCount(), 1)
+  const edge = await send("/api/intake/telemetry", { user: "burst" })
+  assert.deepEqual([edge.status, edge.headers.get("Retry-After"), reached.mock.callCount()], [429, "10", 1])
+  t.mock.timers.tick(10_000)
+  assert.equal((await send("/api/intake/telemetry", { user: "burst" })).status, 200)
+})
+
+test("the edge holds at most four open telemetry uploads per sender", async t => {
+  const { send, state } = server()
+  const waiting = []
+  t.mock.method(state, "fetch", () => new Promise(done => waiting.push(done)))
+  const open = Array.from({ length: 100 }, () => send("/api/intake/telemetry", { user: "edge" }))
+  while (waiting.length < 4) await new Promise(setImmediate)
+  const refused = await Promise.all(open.slice(4))
+  assert.ok(refused.every(r => r.status === 429 && r.headers.get("Retry-After") === "1"))
+  assert.equal(waiting.length, 4)
+  waiting.splice(0).forEach(done => done(Response.json({ ok: true })))
+  assert.ok((await Promise.all(open.slice(0, 4))).every(r => r.status === 200))
+  const next = send("/api/intake/telemetry", { user: "edge" })
+  while (!waiting.length) await new Promise(setImmediate)
+  waiting[0](Response.json({ ok: true }))
+  assert.equal((await next).status, 200)
+})
+
+test("grouped telemetry counts every occurrence", async () => {
+  const { api } = server()
+  const event = { service: "orders", message: "Failed", status_code: 500 }
+  const first = (await api("telemetry", { events: [{ ...event, occurrences: 40 }] })).item
+  assert.deepEqual([first.occurrences, first.state], [40, "confirmed"])
+  assert.equal((await api("telemetry", { events: [{ ...event, occurrences: "9" }, { ...event, occurrences: -5 }] })).item.occurrences, 42)
+  assert.equal((await api("telemetry", { events: [{ ...event, occurrences: 5000 }] })).item.occurrences, 1042)
+  assert.equal((await api("bugs", { title: "One", occurrences: 40 })).item.occurrences, 1)
+  // A full window stays usable. Large groups in one batch must not overflow a list.
+  await api("settings", { max_pending_queue_depth: 100 }, put)
+  const many = await api("telemetry", { events: Array.from({ length: 50 }, (_, i) => ({ ...event, service: "s" + i, occurrences: 1000 })) })
+  assert.ok(many.items.every(item => item.occurrences === 1000))
+  await api("settings", { mode: "pr_only", storm_threshold: 2000 }, put)
+  assert.equal((await api("telemetry", event)).item.guardrail_decision, "storm_threshold")
 })

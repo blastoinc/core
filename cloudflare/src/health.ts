@@ -40,7 +40,7 @@ export function evaluateFleetHealth(nodes: Data, now: number, ttl = 120) {
 }
 
 export function recoverOfflineWorkers(state: Data, jobs: Data[], now: number, ttl: number,
-  release: (job: Data) => void, force?: string) {
+  expire: (job: Data, now: number) => void, release: (job: Data) => void, force?: string) {
   const { nodes } = state
   const events = state.recoveries ??= []
   for (const [id, health] of Object.entries(evaluateFleetHealth(nodes, now, ttl))) {
@@ -53,7 +53,8 @@ export function recoverOfflineWorkers(state: Data, jobs: Data[], now: number, tt
       for (const job of jobs)
         if (job.node_id === id && job.status === "running") {
           scopes.push((job.project ?? "default") + ":" + job.task_id)
-          release(job)
+          if (id === force) release(job)
+          else expire(job, now)
         }
       events.push({ node_id: id, at: now, reason: id === force ? "manual" : health, scopes })
       if (events.length > 100) events.shift()

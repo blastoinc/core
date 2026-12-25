@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -110,6 +111,7 @@ class LicenseManager:
         self.path = Path(state_dir) / "license.json" if state_dir else None
         self.cache = {}
         self.lock = threading.RLock()
+        self.flight, self.flight_lock = None, threading.Lock()
         if self.path:
             try:
                 saved = json.loads(self.path.read_text())
@@ -135,6 +137,27 @@ class LicenseManager:
                     pass
 
     def status(self, *, periodic=False):
+        if not periodic:
+            return self._status(False)
+        # Requests that arrive during a check-in share it. In a queue, each would wait for its own Admin timeout.
+        with self.flight_lock:
+            flight, leads = self.flight, self.flight is None
+            if leads:
+                flight = self.flight = Future()
+        if not leads:
+            return dict(flight.result())
+        try:
+            state = self._status(True)
+            flight.set_result(state)
+            return dict(state)
+        except BaseException as exc:
+            flight.set_exception(exc)
+            raise
+        finally:
+            with self.flight_lock:
+                self.flight = None
+
+    def _status(self, periodic):
         with self.lock:
             state = self._check(periodic=periodic)
             if state["status"] == "unavailable":

@@ -5,7 +5,7 @@
   "api_version": "v1",
   "routes": {
     "GET /health": "Public liveness only. Return ok and service without configuration, credentials or upstream requests.",
-    "POST /poll": "Require Authorization with the POLL_AUTH_TOKEN bearer. Missing configuration or invalid credentials return 401 UNAUTHORIZED. Run one poll ending at the current time. Return ok and accepted, the number of selected events sent to Core. Core applies its own admission settings.",
+    "POST /poll": "Require Authorization with the POLL_AUTH_TOKEN bearer. Missing configuration or invalid credentials return 401 UNAUTHORIZED. Run one poll ending at the current time. Return ok and accepted, the number of selected samples sent to Core. Core applies its own admission settings.",
     "other": "Return 404 NOT_FOUND for every other path or method."
   },
   "sources": {
@@ -19,13 +19,17 @@
     "SLOW_WALL_MS": { "default": 2000, "max": 3600000 },
     "MAX_BATCH_SIZE": { "default": 10, "max": 25 },
     "MAX_EVENTS_PER_FLUSH": { "default": 40, "max": 100 },
+    "grouping": "Merge failures with the same script, fingerprint and outcome into one event. Keep the first text, add up occurrences, errors and requests, and keep the longest times and the latest timestamp. MAX_BATCH_SIZE limits different events per upload and MAX_EVENTS_PER_FLUSH different events per invocation. Occurrences stop at 1000.",
     "overrides": "Use positive decimal integers. Missing, zero, malformed or over-nine-digit inputs use defaults. Clamp other inputs at the maximum. TELEMETRY_SCRIPTS overrides the built-in Analytics list with comma-separated names.",
     "privacy": "Use the URL pathname only. Never forward headers, bodies, URL credentials, queries, fragments, stacks or user and session identities. Suppress fields matching credential or PII patterns before hashing. Bound service and exception class to 128 UTF-8 bytes each, route to 256 and message to 512. Omit oversized diagnostics and send at most 50 log lines. No durable storage."
   },
   "delivery": {
     "access": "Send JSON to the HTTPS origin of CORE_API_URL through Core safety. Use Authorization with the CORE_INTAKE_TOKEN bearer. Never follow redirects or delegate user identity.",
-    "POST /api/intake/telemetry": "Send an object with an events array to Core unified intake. Stay within 50 records and 16000000 request bytes. Each event has service, route, status_code, message, exception_class, logs, duration_ms, cpu_time_ms, severity_hint and attributes. Attributes carry source, kind, outcome, errors, requests, UTC timestamp and a normalized producer fingerprint. Core assigns the tenant, queue fingerprint and admission decision.",
-    "POST /api/trust/breakers/signals": "After successful intake send one signal per failure, using the script name for bot_id and service, pulse for source, and invariant for resource exhaustion or error for other failures. Skip slow-only samples. A 404 is non-fatal.",
-    "failure": "Stop on failed delivery. Never retry a partial flush. Background handlers emit only a fixed failure code. Manual polling returns 502 for upstream or configuration failures and 503 for runtime failures with code TELEMETRY_UNAVAILABLE."
+    "POST /api/intake/telemetry": "Send an object with an events array to Core unified intake. Stay within 50 records and 16000000 request bytes. Each event has service, route, status_code, message, exception_class, logs, duration_ms, cpu_time_ms, severity_hint, occurrences and attributes. Attributes carry source, kind, outcome, errors, requests, UTC timestamp and a normalized producer fingerprint. Core assigns the tenant, queue fingerprint and admission decision.",
+    "POST /api/trust/breakers/signals": "After successful intake send one signal per script and kind of failure in the upload, with count for the number of failures, using the script name for bot_id and service, pulse for source, and invariant for resource exhaustion or error for other failures. Skip slow-only samples. A 404 is non-fatal.",
+    "pace": "Each isolate has one outbox for tail events and sends one request at a time, at least one second after the last answer. The first failure leaves at once. One tail run delivers for up to 25 seconds, and later runs or the next cron run in that isolate send what is left. The outbox holds 100 different events in memory and drops new ones when full. Polls use their own outbox and the same pace. The limits apply per isolate, and Core admission bounds the total.",
+    "backoff": "Repeat an upload only when Core refused it: 429, or 503 with Retry-After. Wait for Retry-After in seconds or as a date, up to one hour. Without the header, double the pause from two seconds to one minute with jitter, and drop the upload after three refusals. Drop an upload after any other failure, since Core may have recorded it, and pause the same way.",
+    "order": "Deploy Core first. An older Core ignores occurrences and count and records each group once.",
+    "failure": "A tail run continues with the next upload after a failed delivery. A poll stops. Never send signals for events that Core did not accept. Background handlers emit only a fixed failure code. Manual polling returns 502 for upstream or configuration failures and 503 for runtime failures with code TELEMETRY_UNAVAILABLE."
   }
 }

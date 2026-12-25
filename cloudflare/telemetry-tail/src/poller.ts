@@ -13,7 +13,7 @@ export interface Env {
   MAX_EVENTS_PER_FLUSH?: string
 }
 
-interface Policy {
+export interface Policy {
   scripts: string[]
   scan: number
   lookback_ms: number
@@ -43,11 +43,6 @@ export interface Sample {
   timestamp: string
 }
 
-interface Plan {
-  batches: { events: unknown[]; signals: unknown[] }[]
-  accepted: number
-}
-
 // Keep even escaped UTF-16 input within the Blasto JSON reader's 1 MiB limit.
 // Omit oversized fields in full. A clipped credential could lose its marker.
 export function field(value: string | null | undefined, limit: number) {
@@ -55,31 +50,97 @@ export function field(value: string | null | undefined, limit: number) {
   return value.replace(/[\uD800-\uDFFF]/gu, "\uFFFD")
 }
 
-export async function forward(env: Env, policy: Policy, source: string, samples: Sample[]) {
-  const plan: Plan = JSON.parse(invoke("plan", JSON.stringify({ policy, source, samples })))
-  if (!plan.accepted) return { ok: true, accepted: 0 }
+/** Failures that wait for delivery, and breaker signals for the events that Core already has. */
+export interface Outbox { events: unknown[]; signals: unknown[] }
+
+// Every request of this isolate shares one pace. Tail runs also share one outbox, so a burst of failed
+// requests becomes a few grouped uploads. Nothing here is durable: a lost isolate loses its samples.
+const outbox: Outbox = { events: [], signals: [] }
+const gate = { next_at: 0, failures: 0, lease: 0 }
+const ask = <T>(op: string, value: unknown): T => JSON.parse(invoke(op, JSON.stringify(value)))
+
+function origin(env: Env) {
   const core = new URL(env.CORE_API_URL)
   if (!allows("core", { protocol: core.protocol, credentials: !!(core.username || core.password), token: !!env.CORE_INTAKE_TOKEN }))
     throw new Error("CORE_CONFIGURATION")
+  return core.origin
+}
 
-  const post = async (path: string, payload: unknown) => {
-    const response = await fetch(core.origin + path, {
+async function post(env: Env, path: string, payload: unknown) {
+  try {
+    const response = await fetch(origin(env) + path, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
       headers: { Authorization: "Bearer " + env.CORE_INTAKE_TOKEN, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     })
     await response.body?.cancel()
-    return response.status
+    const after = response.headers.get("Retry-After") ?? ""
+    const seconds = Number(after || 0)
+    const wait = Number.isNaN(seconds) ? (Date.parse(after) - Date.now()) / 1000 : seconds
+    return { status: response.status, retry_after: Math.max(0, Math.ceil(wait)) || 0 }
+  } catch {
+    return { status: 0, retry_after: 0 }
   }
-  for (const { events, signals } of plan.batches) {
-    const status = await post("/api/intake/telemetry", { events })
-    if (!allows("delivery", { kind: "events", status })) throw new Error("INTAKE_FAILED")
-    for (const signal of signals) {
-      const code = await post("/api/trust/breakers/signals", signal)
-      if (!allows("delivery", { kind: "signal", status: code })) throw new Error("SIGNAL_FAILED")
+}
+
+function add(box: Outbox, pending: unknown[], events: unknown[]) {
+  const { events: kept, dropped } = ask<{ events: unknown[]; dropped: number }>("merge", { pending, events })
+  box.events = kept
+  if (dropped) console.warn("TELEMETRY_TAIL_FULL")
+}
+
+/** Send the outbox in order. A poll owns its outbox and fails on the first loss. Tail runs keep going. */
+export async function deliver(env: Env, policy: Policy, box = outbox) {
+  const poll = box !== outbox
+  const started = Date.now()
+  let own = poll
+  try {
+    while (box.events.length || box.signals.length) {
+      const move = ask<{ action: string; wait_ms: number; next_at: number; lease: number }>("turn",
+        { now: Date.now(), started, next_at: gate.next_at, lease: gate.lease, own })
+      if (move.action === "leave") {
+        if (poll) throw new Error("CORE_BUSY")
+        return
+      }
+      own = true
+      if (!poll) gate.lease = move.lease
+      if (move.action === "wait") {
+        await new Promise(resolve => setTimeout(resolve, move.wait_ms))
+        continue
+      }
+      gate.next_at = move.next_at
+      const kind = box.signals.length ? "signal" : "events"
+      const batch = kind === "events" ? ask<Outbox & { rest: unknown[] }>("take", { policy, events: box.events }) : null
+      if (batch) box.events = batch.rest
+      const reply = await (batch ? post(env, "/api/intake/telemetry", { events: batch.events })
+        : post(env, "/api/trust/breakers/signals", box.signals[0]))
+      const { action, wait_ms, failures } = ask<{ action: string; wait_ms: number; failures: number }>("pace",
+        { kind, ...reply, failures: gate.failures, jitter: Math.floor(Math.random() * 1000) })
+      gate.failures = failures
+      gate.next_at = Date.now() + wait_ms
+      if (action === "retry") {
+        if (batch) add(box, batch.events, box.events)
+        continue
+      }
+      if (!batch) box.signals.shift()
+      else if (action === "next") box.signals = batch.signals
+      if (action === "next") continue
+      if (poll) throw new Error(batch ? "INTAKE_FAILED" : "SIGNAL_FAILED")
+      console.warn("TELEMETRY_TAIL_FAILED")
     }
+  } finally {
+    if (own && !poll) gate.lease = 0
   }
-  return { ok: true, accepted: plan.accepted }
+}
+
+export async function forward(env: Env, policy: Policy, source: string, samples: Sample[], box = outbox) {
+  const { events, accepted } = ask<{ events: unknown[]; accepted: number }>("plan", { policy, source, samples })
+  if (accepted) {
+    origin(env)
+    add(box, box.events, events)
+    await deliver(env, policy, box)
+  }
+  return { ok: true, accepted }
 }
 
 interface Group {
@@ -136,5 +197,5 @@ export async function poll(env: Env, now = Date.now()) {
     cpu_ms: Math.floor((quantiles?.cpuTimeP99 ?? 0) / 1000),
     wall_ms: Math.floor((quantiles?.wallTimeP99 ?? 0) / 1000),
     timestamp: variables.filter.datetime_lt, path: "", name: "", message: "", logs: "",
-  })))
+  })), { events: [], signals: [] })
 }
