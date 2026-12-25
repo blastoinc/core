@@ -11,7 +11,7 @@ Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-fron
 - Set a high-entropy `BLASTO_MASTER_KEY` in the server environment or Worker secrets. Both servers also accept `CORE_SECRET_KEY`. Without either key, development stores derive a key from the local store path or Durable Object ID. Anyone who knows that identifier can derive the development key.
 - Set a separate high-entropy `BLASTO_WORKER_KEY` on the server and trusted display worker for encrypted credential delivery. Keep both keys out of command arguments, job configuration and source control.
 - Records are scoped to the owner username and workspace. A workspace defaults to the selected project, then to `default`. Keep the owner name, master key and workspace stable. Changing the name selects a different namespace and changing the key makes earlier records unreadable.
-- In Connections & Secrets, add a login with the intended domain or configure 1Password. Choose Connect Server for a Connect URL and token. Python can run a locally installed `op` with the service account token in its environment. On Cloudflare, set `ONEPASSWORD_ADAPTER_URL` or supply a trusted adapter URL there. The adapter must accept the service account bearer token and implement the Connect vault, item list and item detail GET routes under `/v1/vaults`. Use HTTPS. The offline `mock` mode accepts fixture arrays named `vaults` and `items`.
+- In Connections & Secrets → Advanced, add a login with the intended domain or configure 1Password. Choose Connect Server for a Connect URL and token. Python can run a locally installed `op` with the service account token in its environment. On Cloudflare, set `ONEPASSWORD_ADAPTER_URL` or supply a trusted adapter URL there. The adapter must accept the service account bearer token and implement the Connect vault, item list and item detail GET routes under `/v1/vaults`. Use HTTPS. The offline `mock` mode accepts fixture arrays named `vaults` and `items`.
 - Use `GET /api/secrets?provider=core_secrets` to list only Core records. An unfiltered request also includes legacy connection metadata for older clients. Existing environment credentials remain managed through Connections.
 
 ## Connect a display
@@ -23,7 +23,7 @@ python3 -m pip install '.[remote]'
 python3 -m playwright install chromium
 ```
 
-In **Connections & Secrets → Blasto Remote**, start a browser session with a URL and copy the session ID. Start the foreground worker with the same worker name and project as the session.
+In **Connections & Secrets → Advanced → Blasto Remote**, start a browser session with a URL and copy the session ID. Start the foreground worker with the same worker name and project as the session.
 
 ```sh
 blasto-display https://your-control-plane.example SESSION_ID --worker default --workspace default

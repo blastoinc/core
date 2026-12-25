@@ -67,7 +67,7 @@ def catalog(app=None):
         item = dict(item, auth_modes=item["legacy_auth_modes"])
         available = "oauth" in item["auth_modes"] and bool(oauth_client(provider, app))
         reason = OAUTH_REASON if "oauth" in item["auth_modes"] else "This provider uses API Key / Token."
-        result.append({k: v for k, v in item.items() if k not in ("oauth", "group", "operations", "legacy_auth_modes")} |
+        result.append({k: v for k, v in item.items() if k not in ("oauth", "operations", "legacy_auth_modes")} |
                       dict(oauth_available=available, oauth_reason=None if available else reason))
     return result
 

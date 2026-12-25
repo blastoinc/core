@@ -138,7 +138,7 @@ A confidential server app can use `grant_type=password` for its own sign-in form
 
 ### Roles by app
 
-Open **Users & Access** and find **Identity & App Permissions**. Give each person a password and a role for each app. Extra permissions can be allowed or denied, and any app ID that matches `^[a-z][a-z0-9_-]{0,31}$` works for your own apps.
+Open **Team & Permissions**, expand **Advanced** and find **App Access**. Give each person a password and a role for each app. Extra permissions can be allowed or denied, and any app ID that matches `^[a-z][a-z0-9_-]{0,31}$` works for your own apps.
 
 Core owners have every Blasto app. Fresh setup stores the first owner with those roles, and an existing owner missing an app entry is backfilled. Secondary Core owners receive those defaults as derived grants. Demoting a Core owner withdraws the derived grants immediately, including Admin, Command Center and Bots, unless that app was granted explicitly. Everyone else has only the apps they have a role in. **Admin is for operators**: only owners have it, and only an owner can grant it. Managers cannot grant Core permissions they do not have.
 

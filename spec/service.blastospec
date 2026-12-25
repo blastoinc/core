@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 40,
+  "revision": 41,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -158,6 +158,11 @@
       "id": "connector-safety",
       "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.blastospec. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
       "severity": "must"
+    },
+    {
+      "id": "plain-dashboard",
+      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs.",
+      "severity": "should"
     },
     {
       "id": "work-type-routing-metadata",
@@ -1923,7 +1928,7 @@
           "method": "GET",
           "path": "/api/connections/catalog",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Returns the connection catalog."
+          "notes": "Implemented in both runtimes. Returns the connection catalog. Each provider has one category from the shared list in spec/connectors.blasto.blastospec."
         },
         {
           "method": "GET",

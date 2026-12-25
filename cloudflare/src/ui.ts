@@ -47,10 +47,16 @@ pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid 
 dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}dialog input:not([type=checkbox]),dialog select{width:100%}
 #vault h2,.head h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
 #accounts>div,.rows>div,#workerVersions>div{padding:14px 0;border-top:1px solid var(--line)}
+.provider{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:12px 14px;margin:10px 0;background:var(--card);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
+.provider .identity{flex:1 1 200px;overflow-wrap:anywhere}.provider .identity small{display:block}
+#hubAccounts{margin:12px 0}#hubFilter{width:100%;margin:8px 0}#hubProviders details{border:0}
+#vault .action-group{margin:12px 0}#vault h3{margin:0 0 6px}
+.advanced{border:0;margin-bottom:var(--blasto-card-gap)}.advanced>summary{font-weight:600}.advanced>article{margin-top:12px}
 .rows{margin:12px 0}.identity{flex:1 1 320px;min-width:0}#accounts small,.rows small{display:block;margin:4px 0 8px}#accounts code{font-size:12px}
 #connectionForm h2,#connectionForm h3,#connectionForm p,dialog .fields h2,dialog .fields h3,dialog .fields p{margin:0}
 dialog form>.row:last-child{justify-content:flex-end}
 #credentials,#mfaPolicy{display:grid;gap:12px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
+#mailAdvanced{flex:1 1 100%;border:0}
 #workersAi label,#opSetup label,#remoteStart label,#coreVault label{max-width:none}
 #rolloutOptions{grid-column:1/-1}#rolloutOptions .fields{margin-bottom:12px}
 #workerPolicy .form-actions,#workerPolicy .action-error{grid-column:1/-1}
@@ -73,6 +79,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 @media(max-width:639px){
   .row>label:has(>:is(select,input:not([type=checkbox]))),.row>:is(input:not([type=checkbox]),select){flex:1 1 100%;max-width:none;width:100%}
   .row>button.btn{flex:1 1 auto}
+  .provider .identity,.provider .action-group{flex:1 1 100%}
 }
 /* Unified top bar: 56px sticky chrome with the app switcher, product slot and Sign out. */
 :root{--blasto-topbar-h:56px}
@@ -148,7 +155,7 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 
 <div id="error" role="alert"></div>
 <div class="layout"><div id="sidebar"><nav id="nav" aria-label="[[settings]]">
-<button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[users_access_rbac]]</button>
+<button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[team_permissions]]</button>
 <button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button><button class="nav-item" data-open="waitlist">[[waitlist]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
@@ -169,23 +176,24 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <h3 id="themeLabel">[[theme]]</h3><div data-blasto-theme-control aria-labelledby="themeLabel"></div>
 <p><small>[[theme_help]]</small></p></article>
 <article id="aiConfig"><h2>[[global_ai_config]]</h2><div class="row">
-<label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
-<label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
 <label>[[prefer]] <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
 <label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
 <label><input type="checkbox" id="autoPick"> [[auto_pick_model_family_by]]</label>
 <label><input type="checkbox" id="autoPr"> [[auto_open_github_prs_auto]]</label></div>
 <p><small>[[auto_pick_ranks_the_providers]]</small></p>
-<details id="catalog"><summary>[[popular_provider_presets]]</summary><div class="row">
-<select id="presetGroup" aria-label="[[preset_category]]"><option value="">[[all]]</option><option value="subscription_cli">[[subscription_cli]]</option><option value="cloud_api">[[cloud_api]]</option><option value="self_hosted">[[self_hosted]]</option></select>
-<input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
 <div class="row"><label>[[provider]] <select id="modelProvider"></select></label>
 <label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
 <label>[[speed_mode]] <select id="providerSpeed"><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
-<span id="providerStatus" class="badge"></span>
+<span id="providerStatus" class="badge"></span></div>
+<details><summary>[[advanced_ai]]</summary>
+<div class="row"><label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
+<label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
 <button class="btn btn-secondary" id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
-<details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details>
+<details id="catalog"><summary>[[popular_provider_presets]]</summary><div class="row">
+<select id="presetGroup" aria-label="[[preset_category]]"><option value="">[[all]]</option><option value="subscription_cli">[[subscription_cli]]</option><option value="cloud_api">[[cloud_api]]</option><option value="self_hosted">[[self_hosted]]</option></select>
+<input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
+<details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details></details>
 <p><button class="btn btn-primary" id="save">[[save_settings]]</button> <span class="form-status" role="status"></span> <small id="saved"></small></p></article>
 <article><h2>[[server_ai]]</h2>
 <form class="row" id="workersAi">
@@ -211,18 +219,20 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <option value="microsoft">[[microsoft_365]]</option>
 <option value="apple">[[apple_icloud]]</option>
 <option value="smtp">[[custom_smtp]]</option></select></label>
+<label>[[sender_address]] <input type="email" id="mailFrom" autocomplete="off"></label>
+<label>[[sender_name]] <input id="mailFromName" maxlength="100" autocomplete="off"></label>
+<label>[[email_username]] <input id="mailUsername" autocomplete="off"></label>
+<label>[[access_token]] <input type="password" id="mailToken" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
+<label>[[app_password]] <input type="password" id="mailPassword" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
+<details id="mailAdvanced"><summary>[[advanced_email]]</summary><div class="row">
 <label>[[email_transport]] <select id="mailTransport">
 <option value="api">[[gmail_api]]</option>
 <option value="graph">[[graph_api]]</option>
 <option value="smtp">[[smtp_label]]</option></select></label>
-<label>[[sender_address]] <input type="email" id="mailFrom" autocomplete="off"></label>
-<label>[[sender_name]] <input id="mailFromName" maxlength="100" autocomplete="off"></label>
 <label>[[reply_to_address]] <input type="email" id="mailReplyTo" autocomplete="off"></label>
-<label>[[email_username]] <input id="mailUsername" autocomplete="off"></label>
-<label>[[access_token]] <input type="password" id="mailToken" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
-<label>[[app_password]] <input type="password" id="mailPassword" autocomplete="off" placeholder="[[leave_blank_to_keep_secret]]"></label>
 <label>[[smtp_host]] <input id="mailSmtpHost" autocomplete="off"></label>
 <label>[[smtp_port]] <input type="number" id="mailSmtpPort" min="1" max="65535" value="587"></label>
+</div></details>
 <button class="btn btn-secondary">[[save_email_settings]]</button></form>
 <p id="mailStatus"></p><div class="row"><label>[[test_recipient]]<input type="email" id="testTo"></label>
 <button class="btn btn-secondary" id="mailTest">[[send_test_email]]</button></div><p role="status" id="mailResult"></p>
@@ -270,7 +280,7 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 </article></section>
 <section data-page="access" hidden>
 <article class="row"><a href="/security">[[auth_security]]</a><button class="btn btn-secondary" id="logout">[[sign_out]]</button></article>
-<article><div class="row head"><h2>[[users_access_rbac]]</h2><button class="btn btn-primary" id="newUser">[[add_user]]</button></div>
+<article><div class="row head"><h2>[[team_permissions]]</h2><button class="btn btn-primary" id="newUser">[[add_user]]</button></div>
 <small>[[only_the_owner_signs_in_here]]</small>
 <div id="users" class="rows"></div><p id="userStatus" role="status"></p>
 <h3>[[two_factor_authentication_2fa]]</h3>
@@ -279,19 +289,29 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <div>[[allowed_methods]]<div class="row" id="mfaAllowed"></div></div>
 <div>[[accept_only_these_when_2fa_is]]<div class="row" id="mfaRequired"></div></div>
 <div class="row"><button class="btn btn-secondary">[[save_policy]]</button><span class="form-status" role="status"></span></div></form></article>
+<details class="advanced"><summary>[[advanced_access]]</summary>
 <article id="identityApps"><div class="row head"><h2>[[idp_title]]</h2><button class="btn btn-secondary" id="newIdentity">[[add_user]]</button></div>
 <small>[[idp_intro]]</small>
 <div id="appUsers" class="rows"></div>
 <h3>[[idp_sessions]]</h3><small>[[idp_sessions_hint]]</small>
-<div id="ssoSessions" class="rows"></div><p id="sessionStatus" role="status"></p></article></section>
+<div id="ssoSessions" class="rows"></div><p id="sessionStatus" role="status"></p></article></details></section>
 <section data-page="connections" hidden>
 <article id="blastoHub">
-<div class="row"><h2>[[hub_title]]</h2>
-<button class="btn btn-secondary" id="hubNew">[[hub_new]]</button></div>
-<small>[[hub_brand]]</small>
+<h2>[[connections_secrets]]</h2>
+<small>[[hub_intro]]</small>
 <div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
 <input id="hubFilter" type="search" aria-label="[[hub_search]]" placeholder="[[hub_search]]">
 <div id="hubProviders"></div>
+<section class="subsection" id="vault"><h3>[[saved_keys]]</h3>
+<small>[[saved_keys_help]]</small>
+<div class="action-group"><button class="btn btn-secondary" id="hubNew">[[hub_new]]</button>
+<button class="btn btn-secondary" id="newSecret" disabled>[[add_custom_secret]]</button>
+<button class="btn btn-secondary" id="newConnection" disabled>[[add_job_key]]</button></div>
+<div class="row" id="vaultFilters">
+<select id="category" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
+<input id="connectionSearch" type="search" aria-label="[[search_connections_and_secrets]]" placeholder="[[search_connections_and_secrets]]"></div>
+<div id="accounts"></div><small id="vaultStatus" role="status"></small>
+</section>
 <dialog id="hubDialog"><form id="hubForm" autocomplete="off">
 <h3 id="hubTitle"></h3>
 <p><input required id="hubName" aria-label="[[hub_label]]" placeholder="[[hub_label]]"></p>
@@ -300,18 +320,12 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <p><input id="hubEmail" type="email" placeholder="[[email]]" aria-label="[[email]]"></p>
 <p><select id="hubPreset" aria-label="[[hub_preset]]"></select></p>
 <p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="[[hub_password]]" aria-label="[[hub_password]]"></p>
+<p id="hubAccountRow"><input id="hubAccountId" autocomplete="off" spellcheck="false" placeholder="[[hub_account_id]]" aria-label="[[hub_account_id]]" aria-describedby="hubAccountHint">
+<small id="hubAccountHint">[[hub_account_id_hint]]</small></p>
 <p><button class="btn btn-primary" id="hubSave">[[hub_connect]]</button> <button class="btn btn-secondary" type="button" id="hubCancel">[[cancel]]</button></p>
 </form></dialog>
 </article>
-<article id="vault">
-<div class="row"><h2>[[connections_secrets]]</h2>
-<button class="btn btn-secondary" id="newSecret" disabled>[[custom_secret]]</button><button class="btn btn-primary" id="newConnection" disabled>[[add_connection]]</button></div>
-<small>[[workers_use_the_default_account]]</small>
-<div class="row" id="vaultFilters">
-<select id="category" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
-<input id="connectionSearch" type="search" aria-label="[[search_connections_and_secrets]]" placeholder="[[search_connections_and_secrets]]"></div>
-<div id="accounts"></div><small id="vaultStatus" role="status"></small>
-</article>
+<details class="advanced"><summary>[[advanced_connections]]</summary>
 <article>
 <h2>[[blasto_core_secrets]]</h2>
 <form class="row" id="coreVault" autocomplete="off">
@@ -353,11 +367,12 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <img draggable="false" referrerpolicy="no-referrer" id="remoteView" alt="[[waiting_for_a_frame_from_the]]" tabindex="0" style="display:block;width:100%;height:auto;touch-action:none;margin:12px 0;border-radius:10px;background:#191919;color:white">
 <form id="remoteType" class="row"><input name="text" required aria-label="[[type_on_remote_computer]]" placeholder="[[type_on_remote_computer]]"><button class="btn btn-secondary">[[send_text]]</button></form>
 <select id="remoteLogin" aria-label="[[saved_login]]"></select><button class="btn btn-secondary" id="remoteFill">[[fill_login]]</button><button class="btn btn-secondary" id="remoteOtp">[[fill_code]]</button>
-</div></article></section>
+</div></article></details></section>
 <section data-page="system" hidden>
 <article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
 <div class="row"><button class="btn btn-secondary" id="updateCheck">[[check_for_updates]]</button><button class="btn btn-primary" id="updateStart" disabled>[[update_control_plane]]</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article>
+<details class="advanced" id="systemAdvanced"><summary>[[advanced_system]]</summary>
 <article><h2>[[recovery_title]]</h2>
 <p id="watchdog"></p><div id="componentList"></div>
 <details><summary>[[recovery_history]]</summary><div id="migrationList"></div></details>
@@ -418,7 +433,7 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <label>[[hmac_secret_env]] <input id="hmac_secret_env"></label>
 <label>[[service_account_env]] <input id="service_account_env"></label>
 </div></details><div class="row"><button class="btn btn-secondary" id="testStorage">[[test]]</button><button class="btn btn-secondary" id="saveStorage">[[save_storage]]</button></div></details>
-<div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></section>
+<div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></details></section>
 <section data-page="schedules" hidden>
 <article><div class="row"><h2>[[schedules]]</h2><button class="btn btn-primary" id="scheduleNew">[[schedule_new]]</button></div>
 <form id="scheduleForm" hidden>
@@ -1253,7 +1268,7 @@ for(const button of document.querySelectorAll('[data-database]'))onAction(button
   // Load the saved settings first so they cannot replace the choice.
   await storagePanel()
   openPage('system')
-  $('storageOptions').open=true
+  $('systemAdvanced').open=$('storageOptions').open=true
   $('database').value=button.dataset.database
   $('storageOptions').scrollIntoView()
 })
@@ -1478,6 +1493,8 @@ $('autoPick').onchange=()=>{
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
 function renderConnections(){
+  $('vaultFilters').hidden=connections.length<2
+  if($('vaultFilters').hidden)$('connectionSearch').value=$('category').value=''
   const rows=$('accounts'), query=$('connectionSearch').value.trim().toLowerCase(), category=$('category').value
   rows.replaceChildren()
   for(const c of connections){
@@ -1489,7 +1506,7 @@ function renderConnections(){
     add(name,'b',c.account_label)
     if(c.is_default)add(name,'span',t('default')).className='badge plus'
     const scope=c.projects.includes('*')?t('all_projects'):t('projects')+c.projects.join(', ')
-    const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?'OAuth':t('api_key_token')
+    const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?t('signed_in'):t('api_key_token')
     add(info,'small',[service.display_name,mode,scope,c.status==='connected'?t('connected'):c.status].filter(Boolean).join(' · '))
     const fields=add(info,'div','');fields.className='row'
     for(const key of c.env_vars)add(fields,'code',key+' '+c.masked_preview[key])
@@ -1539,7 +1556,7 @@ function renderCredentials(){
   $('connectionOAuth').hidden=!!editing||!s.oauth_available
   $('connectionOAuth').textContent=t('connect_oauth',{service:s.display_name})
   $('authMode').hidden=custom
-  $('authMode').textContent=oauth?'OAuth':t('api_key_token')
+  $('authMode').textContent=oauth?t('signed_in'):t('api_key_token')
   $('oauthReason').hidden=!!editing||s.oauth_available||!s.auth_modes.includes('oauth')
   $('oauthReason').textContent=s.oauth_reason?t('oauth_reason'):''
   $('serviceHint').textContent=!editing?s.hint:oauth?t('edit_the_label_or_scope'):t('leave_a_value_blank_to')
@@ -1567,7 +1584,7 @@ function renderCredentials(){
     }
   }
 }
-$('newConnection').onclick=()=>openConnection(catalog.find(c=>c.provider!=='custom').provider)
+$('newConnection').onclick=()=>openConnection('github')
 $('newSecret').onclick=()=>openConnection('custom')
 $('service').onchange=renderCredentials
 $('connectionDialog').onclose=()=>{
@@ -1609,50 +1626,59 @@ async function saveConnection(oauth){
 }
 $('connectionOAuth').onclick=()=>saveConnection(true)
 $('connectionForm').onsubmit=e=>{e.preventDefault();return saveConnection(false)}
+// The keys are the API category names. Their order is the display order.
 const categoryNames={
-  'Email & Productivity':t('hub_productivity'),
-  'Project & Docs':t('hub_docs'),
-  'Dev & Ops':t('hub_ops'),
-  'CRM/Support/Finance':t('hub_crm'),
-  'Communication':t('hub_communication'),
-  'Files & Scheduling':t('hub_files'),
-  'Custom Connections':t('hub_custom_group'),
-  'Cloud & Infra':t('category_cloud'),
-  'Development & CI':t('category_development'),
-  'Observability':t('category_observability'),
-  'Payments & Messaging':t('category_payments'),
+  'Hosting & Cloud':t('category_hosting'),
+  'Code & Ops':t('category_code'),
+  'Email & Calendar':t('category_email'),
+  'Chat & Messaging':t('category_chat'),
+  'Projects & Docs':t('category_projects'),
+  'Business & Billing':t('category_business'),
   'AI & Voice':t('category_ai'),
+  'Files & Design':t('category_files'),
   'Custom':t('category_custom')
 }
+const orderCategories=found=>[...new Set([...Object.keys(categoryNames).filter(name=>found.includes(name)),...found])]
 async function loadHub(){
  const button=rowAction
  const request=(path,...args)=>api('connectors/'+path,...args)
  const {providers,categories}=await request('providers')
- const manual=p=>{
+ const needsAccountId=p=>!!p?.env_vars?.includes('CLOUDFLARE_ACCOUNT_ID')
+ const manual=(p,saved)=>{
   const mail=p&&['apple','imap_smtp'].includes(p.provider)
   const dialog=$('hubDialog'),form=$('hubForm')
   form.reset()
   form.querySelector('.action-error')?.replaceChildren()
   $('hubTitle').textContent=p?p.display_name:$('hubNew').textContent
-  $('hubName').value=p?p.display_name:''
+  $('hubName').value=saved?saved.account_label:p?p.display_name:''
   $('hubType').hidden=!!p
   $('hubEmail').hidden=!!p&&!mail
-  $('hubPassword').required=!!p
+  $('hubPassword').required=!!p&&!saved
+  $('hubAccountRow').hidden=!needsAccountId(p)
+  $('hubAccountId').value=saved?.provider_account_id||''
+  $('hubSave').textContent=t(saved?'save_changes':'hub_connect')
   $('hubPreset').hidden=!p?.presets
   $('hubPreset').replaceChildren(...Object.keys(p?.presets||{}).map(k=>new Option(t('hub_'+k),k)))
-  const change=()=>{$('hubUrl').hidden=!!p&&$('hubPreset').value!=='custom';$('hubUrl').required=!$('hubUrl').hidden}
-  $('hubPreset').onchange=change;change()
+  const change=()=>{
+   $('hubUrl').hidden=!!p&&$('hubPreset').value!=='custom';$('hubUrl').required=!$('hubUrl').hidden
+   const label=t(saved?'leave_blank_to_keep_secret':!p&&$('hubType').value==='webhook'?'signing_secret':'hub_password')
+   $('hubPassword').placeholder=label;$('hubPassword').setAttribute('aria-label',label)
+  }
+  $('hubPreset').onchange=$('hubType').onchange=change;change()
   $('hubCancel').onclick=()=>dialog.close()
   dialog.onclose=()=>form.reset()
   onSave(form,async()=>{
    const type=$('hubType').value,url=$('hubUrl').value,secret=$('hubPassword').value
-   const d={account_label:$('hubName').value,email:$('hubEmail').value}
+   const d={account_label:$('hubName').value}
+   if(!$('hubEmail').hidden)d.email=$('hubEmail').value
+   if(!$('hubAccountRow').hidden)d.account_id=$('hubAccountId').value.trim()
    if(p){
     d.provider=p.provider
     if(p.presets){d.preset=$('hubPreset').value;if(d.preset==='custom')d.imap=url}
    }else{d.type=type;if(type==='mail_dav')d.imap=url;else d.url=url}
    if(secret)d.credentials=mail||(!p&&type==='mail_dav')?{app_password:secret}:!p&&type==='webhook'?{hmac_secret:secret}:{token:secret}
-   await request(p?'accounts':'custom',d)
+   if(saved)await request('accounts/'+saved.id,d,'PATCH')
+   else await request(p?'accounts':'custom',d)
    dialog.close()
    notice(t('connection_saved'))
    await accounts()
@@ -1660,15 +1686,24 @@ async function loadHub(){
   dialog.showModal()
  }
  $('hubNew').onclick=()=>manual()
+ // One bordered card per service. Its buttons wrap inside the card, never next to another service.
+ function card(parent,name,note){
+  const row=add(parent,'div','');row.className='provider'
+  const info=add(row,'div','');info.className='identity'
+  add(info,'b',name)
+  if(note)add(info,'small',note)
+  const actions=add(row,'div','');actions.className='action-group'
+  return actions
+ }
  async function accounts(){
   const parent=$('hubAccounts'); parent.replaceChildren()
   for(const kind of ['accounts','custom']){
    for(const a of (await request(kind))[kind]){
-    const row=add(parent,'div','');row.className='row'
-    const provider=a.type?t('hub_'+a.type):providers.find(p=>p.provider===a.provider)?.display_name||a.provider
-    add(row,'b',a.account_label);add(row,'small',provider+' · '+t('hub_'+a.health))
+    const p=a.type?null:providers.find(p=>p.provider===a.provider)
+    const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health))
     const path=kind+'/'+a.id
     button(row,t('hub_test'),async()=>{await request(path+'/test',{});notice(t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
+    if(p&&a.auth_mode==='api_key')button(row,t('edit'),()=>manual(p,a))
     button(row,t('disconnect'),async()=>{await request(path,undefined,'DELETE');notice(t('disconnected'));await accounts()},'btn-danger')
    }
   }
@@ -1676,21 +1711,17 @@ async function loadHub(){
  function render(){
   const parent=$('hubProviders'),term=$('hubFilter').value.toLocaleLowerCase(locale)
   parent.replaceChildren()
-  for(const group of categories){
+  for(const group of orderCategories(categories)){
    const label=categoryNames[group]||group
    const matches=providers.filter(p=>p.category===group&&p.provider!=='custom'&&(p.display_name+' '+p.provider+' '+label).toLocaleLowerCase(locale).includes(term))
    if(!matches.length)continue
-   const section=add(parent,'details','');section.open=!!term||group==='Email & Productivity'
+   const first=!parent.childElementCount
+   const section=add(parent,'details','');section.open=!!term||first
    add(section,'summary',label+' · '+matches.length.toLocaleString(locale))
    for(const p of matches){
-    const row=add(section,'div','');row.className='row';row.style.marginBlock='10px'
-    add(row,'b',p.display_name).style.marginRight='auto'
-    if(p.auth_modes.includes('oauth')){
-     add(row,'small',t('hub_'+p.oauth_mode))
-     const b=button(row,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)},'btn-primary',{pendingLabel:t('connecting')})
-     allow(b,!!p.oauth_available)
-    }
-    button(row,t('hub_manual'),()=>manual(p))
+    const actions=card(section,p.display_name)
+    if(p.oauth_available)button(actions,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)},'btn-primary',{pendingLabel:t('connecting')})
+    button(actions,t('hub_manual'),()=>manual(p))
    }
   }
  }
@@ -1973,11 +2004,14 @@ async function showGuide(change){
 onAction($('guideDismiss'),()=>showGuide({dismissed:true}))
 onAction($('guideOpen'),async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()},{pendingLabel:t('loading')})
 onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
+const showMailServer=()=>{$('mailAdvanced').open=$('mailProvider').value==='smtp'}
+$('mailProvider').onchange=showMailServer
 async function mailSettings(){
   const status=await api('email/status')
   const config=status.config||{}
   $('mailProvider').value=config.provider||status.provider||'cloudflare'
   $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
+  showMailServer()
   $('mailFrom').value=config.from||''
   $('mailFromName').value=config.from_name||''
   $('mailReplyTo').value=config.reply_to||''
@@ -2428,15 +2462,15 @@ async function settings(){
   showVoice(await api('voice-models'))
   await loadAccess()
   catalog=(await api('connections/catalog')).catalog.map(service=>({
-    ...service, category:categoryNames[service.category]||service.category,
+    ...service,
     display_name:service.provider==='custom'?t('custom_secret'):service.display_name,
     hint:messages['hint_'+service.provider]||service.hint
   }))
-  const categories=[...new Set(catalog.map(s=>s.category))]
-  $('category').replaceChildren(new Option(t('all_categories'),''),...categories.map(c=>new Option(c,c)))
+  const categories=orderCategories(catalog.map(s=>s.category))
+  $('category').replaceChildren(new Option(t('all_categories'),''),...categories.map(c=>new Option(categoryNames[c]||c,c)))
   $('service').replaceChildren()
   for(const name of categories){
-    const group=add($('service'),'optgroup','');group.label=name
+    const group=add($('service'),'optgroup','');group.label=categoryNames[name]||name
     for(const s of catalog.filter(s=>s.category===name))group.append(new Option(s.display_name,s.provider))
   }
   await reloadConnections()
