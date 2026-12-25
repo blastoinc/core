@@ -417,8 +417,7 @@ export class ForemanState extends DurableObject<Env> {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
-    let path = url.pathname
-    if (path.startsWith("/v1/intake/")) path = "/api/intake/" + path.slice("/v1/intake/".length)
+    let path = invoke("intakePath", url.pathname)
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const icon = get && path.match(/^\/repo-icons\/([a-z-]+)\.svg$/)
