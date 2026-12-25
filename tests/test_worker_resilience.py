@@ -1,0 +1,257 @@
+"""Worker transport resilience for gateway blocks, oversized streams and checkpoints."""
+
+import json
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import Future
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from blasto_node.cli import build_parser
+from blasto_node.fleet import (
+    COMPLETE_PAYLOAD_LIMIT,
+    HARD_COMPLETE_LIMIT,
+    WORKER_PAYLOAD_LIMIT,
+    Worker,
+    bound_complete_payload,
+    bound_worker_payload,
+    payload_size,
+    retry_wait,
+)
+from blasto_node.i18n import t
+
+
+def http_error(code, body, url="https://example.org/api/nodes/n/heartbeat"):
+    raw = body if isinstance(body, (bytes, bytearray)) else json.dumps(body).encode()
+    return HTTPError(url, code, "error", {}, BytesIO(raw))
+
+
+class WorkerResilienceTests(unittest.TestCase):
+    def worker(self):
+        args = build_parser().parse_args([
+            "worker", "--control-plane", "https://example.org", "--token", "node-token",
+            "--node-id", "n", "--execute",
+        ])
+        worker = Worker(args)
+        self.addCleanup(lambda: worker.pool and worker.pool.shutdown())
+        return worker
+
+    def primed(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        worker = self.worker()
+        worker.version = 1
+        worker.capabilities = {}
+        worker.quota = {}
+        worker.report = lambda runner: {}
+        worker.args.execute = False
+        worker.runner = SimpleNamespace(
+            repo=str(root),
+            config=SimpleNamespace(max_jobs=1),
+            router=SimpleNamespace(metrics=lambda: {}),
+            state=SimpleNamespace(root=root),
+        )
+        return worker, root
+
+    def test_safety_blocked_is_retried_without_exiting(self):
+        worker = self.worker()
+        calls = {"n": 0}
+
+        def tick():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise http_error(403, {"ok": False, "api_version": "v1", "code": "safety_blocked",
+                                       "error": "blocked", "category": "S5"})
+            raise SystemExit("continued")
+
+        worker.tick = tick
+        with patch("blasto_node.fleet.time.sleep"), self.assertRaises(SystemExit):
+            worker.run()
+        self.assertEqual(2, calls["n"])
+        self.assertEqual(1, worker.transport_failures)
+
+    def test_auth_failures_still_stop_the_worker(self):
+        for code, body in ((401, {"error": "unauthorized"}),
+                           (403, {"error": "forbidden"}),
+                           (403, {"code": "safety_attestation_required"})):
+            worker = self.worker()
+            worker.tick = lambda code=code, body=body: (_ for _ in ()).throw(http_error(code, body))
+            with self.assertRaises(ValueError) as caught:
+                worker.run()
+            self.assertEqual(t("server_node_rejected"), str(caught.exception))
+
+    def test_api_retries_safety_blocked_and_503(self):
+        worker = self.worker()
+        attempts = {"n": 0}
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise http_error(403, {"code": "safety_blocked"})
+            if attempts["n"] == 2:
+                raise http_error(503, {"error": "unavailable"})
+            return {"ok": True, "ttl": 90}
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), patch("blasto_node.fleet.time.sleep"):
+            self.assertEqual({"ok": True, "ttl": 90}, worker.api("nodes/n/heartbeat", {"lease_ids": []}))
+        self.assertEqual(3, attempts["n"])
+
+    def test_api_does_not_retry_real_token_rejection(self):
+        worker = self.worker()
+        attempts = {"n": 0}
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            attempts["n"] += 1
+            raise http_error(403, {"error": "forbidden"})
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), patch("blasto_node.fleet.time.sleep"):
+            with self.assertRaises(HTTPError) as caught:
+                worker.api("nodes/n/heartbeat", {})
+        self.assertEqual(403, caught.exception.code)
+        self.assertEqual(1, attempts["n"])
+
+    def test_oversized_stream_events_are_trimmed(self):
+        huge = "x" * 50_000
+        events = [{"timestamp": "t", "type": "stdout", "task_id": "job", "provider": "codex",
+                   "summary": huge, "data": {"text": huge}} for _ in range(80)]
+        payload = bound_worker_payload({"lease_ids": ["lease"], "streams": {"lease": events}})
+        self.assertLessEqual(payload_size(payload), WORKER_PAYLOAD_LIMIT)
+        kept = payload["streams"]["lease"]
+        self.assertLessEqual(len(kept), 40)
+        self.assertTrue(kept)
+        self.assertLessEqual(len(kept[-1]["summary"]), 2_000 + len("...[truncated]"))
+        complete = bound_complete_payload({
+            "status": "review", "lease_id": "lease", "patch": "diff --git a/a b/a\n",
+            "report": "r" * 80_000, "events": events, "provider": "codex",
+        })
+        self.assertLessEqual(payload_size(complete), COMPLETE_PAYLOAD_LIMIT)
+        self.assertEqual("review", complete["status"])
+        self.assertIn("diff --git", complete["patch"])
+        heartbeat_events = bound_worker_payload({"events": events})["events"]
+        self.assertEqual(heartbeat_events, complete["events"])
+
+    def test_complete_keeps_the_full_patch_and_serialized_limit(self):
+        patch = "diff --git a/file b/file\n" + ("+x\n" * 200_000)
+        complete = bound_complete_payload({
+            "status": "review", "lease_id": "lease", "patch": patch,
+            "events": [{"summary": "done", "type": "result"}], "provider": "codex",
+        })
+        self.assertEqual(patch, complete["patch"])
+        self.assertTrue(complete["patch"].startswith("diff --git"))
+        self.assertLessEqual(payload_size(complete), HARD_COMPLETE_LIMIT)
+        huge = "diff --git a/file b/file\n" + ("+y\n" * 800_000)
+        blocked = bound_complete_payload({
+            "status": "review", "lease_id": "lease", "patch": huge, "provider": "codex",
+        })
+        self.assertEqual("", blocked["patch"])
+        self.assertEqual("blocked", blocked["status"])
+        self.assertIn("transport limit", blocked["error"])
+        self.assertLessEqual(payload_size(blocked), HARD_COMPLETE_LIMIT)
+
+    def test_retry_wait_caps_before_overflow(self):
+        delay = retry_wait(1025, base=5.0, cap=30)
+        self.assertGreaterEqual(delay, 30)
+        self.assertLessEqual(delay, 30 * 1.25)
+
+    def test_api_leaves_http_errors_readable(self):
+        worker = self.worker()
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            raise http_error(429, {"error": "rate limited"}, url)
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), patch("blasto_node.fleet.time.sleep"):
+            with self.assertRaises(HTTPError) as caught:
+                worker.api("nodes/ai-chat", {"lease_id": "lease"})
+        with caught.exception as exc:
+            body = exc.read(8192).decode()
+        self.assertIn("rate limited", body)
+
+    def test_heartbeat_and_complete_retry_503_with_trimmed_payload(self):
+        worker, root = self.primed()
+        events_dir = root / "job"
+        events_dir.mkdir()
+        huge = "y" * 40_000
+        (events_dir / "events.jsonl").write_text("".join(
+            json.dumps({"timestamp": "t", "type": "stdout", "summary": huge, "data": {"chunk": huge}}) + "\n"
+            for _ in range(20)
+        ))
+        future = Future()
+        future.set_result({
+            "status": "review",
+            "patch": "diff --git a/file b/file\n",
+            "events": [{"summary": huge, "data": {"chunk": huge}} for _ in range(20)],
+            "report": "done",
+        })
+        worker.sessions["lease"] = ({"id": "job", "task_id": "job", "prompt": "fix", "git_ref": "abc"}, worker.runner)
+        worker.active["lease"] = (future, events_dir, threading.Event())
+        sent = []
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            sent.append((url, data))
+            if url.endswith("/heartbeat") or url.endswith("/complete"):
+                if sum(1 for item, _ in sent if item == url) == 1:
+                    raise http_error(503, {"error": "unavailable"}, url)
+            if url.endswith("/heartbeat"):
+                return {"ok": True, "ttl": 120, "lease_ids": ["lease"], "config_version": 1,
+                        "paused": False, "draining": False}
+            if "checkpoints" in url:
+                return {"ok": True}
+            if url.endswith("/complete"):
+                return {"ok": True}
+            return {"ok": True}
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), \
+                patch("blasto_node.fleet.time.sleep"), \
+                patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}):
+            worker.tick()
+        heartbeats = [data for url, data in sent if url.endswith("/heartbeat")]
+        completes = [data for url, data in sent if url.endswith("/complete")]
+        self.assertGreaterEqual(len(heartbeats), 2)
+        self.assertGreaterEqual(len(completes), 2)
+        for body in heartbeats:
+            self.assertLessEqual(payload_size(body), WORKER_PAYLOAD_LIMIT)
+            self.assertTrue(body["streams"]["lease"])
+        for body in completes:
+            self.assertLessEqual(payload_size(body), COMPLETE_PAYLOAD_LIMIT)
+            self.assertEqual("review", body["status"])
+            self.assertIn("diff --git", body["patch"])
+        self.assertNotIn("lease", worker.active)
+
+    def test_checkpoint_failures_do_not_starve_heartbeats(self):
+        worker, root = self.primed()
+        events_dir = root / "job"
+        events_dir.mkdir()
+        (events_dir / "events.jsonl").write_text("")
+        pending = Future()
+        worker.sessions["lease"] = ({"id": "job", "task_id": "job", "prompt": "fix", "git_ref": "abc"}, worker.runner)
+        worker.active["lease"] = (pending, events_dir, threading.Event())
+        stamps = []
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            if url.endswith("/heartbeat"):
+                stamps.append(("heartbeat", time.monotonic()))
+                return {"ok": True, "ttl": 120, "lease_ids": ["lease"], "config_version": 1,
+                        "paused": False, "draining": False}
+            if "checkpoints" in url:
+                stamps.append(("checkpoint", time.monotonic()))
+                raise http_error(503, {"error": "unavailable"}, url)
+            return {"task": None}
+
+        started = time.monotonic()
+        with patch("blasto_node.fleet.request_json", side_effect=fake), \
+                patch("blasto_node.fleet.time.sleep"), \
+                patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}):
+            worker.tick()
+            worker.tick()
+        elapsed = time.monotonic() - started
+        heartbeats = [stamp for kind, stamp in stamps if kind == "heartbeat"]
+        self.assertEqual(2, len(heartbeats))
+        self.assertLess(elapsed, 2.0)
+        self.assertLess(heartbeats[1] - heartbeats[0], 2.0)
+        self.assertIn("lease", worker.active)
