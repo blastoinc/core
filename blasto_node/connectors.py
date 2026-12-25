@@ -75,6 +75,8 @@ class HttpError(ValueError):
         detail = reply.get("detail")
         codes = (reply.get("name"), detail.get("status") if isinstance(detail, dict) else None, reply.get("error"), reply.get("code"))
         self.status, self.step = status, step
+        # A sign-in server accepted the saved credentials before the service refused this request.
+        self.exchanged = False
         self.code = next((x for x in codes if isinstance(x, str)), "")[:200]
         self.detail = reply["message"][:200] if isinstance(reply.get("message"), str) else ""
 
@@ -554,10 +556,12 @@ def operation(a, route, method, d, http):
         return verify_cloudflare(a, token, http)
     if plan["strip"]:
         token = token[len(plan["strip"]):].strip()
+    exchanged = False
     if plan["exchange"] == "client_credentials":
         token = sign_in(plan["address"], dict(
             grant_type="client_credentials", client_id=a["settings"]["client_id"], client_secret=c["client_secret"],
             scope=plan["scope"]), http)
+        exchanged = True
     if plan["exchange"] == "service_account":
         try:
             assertion = signing.google_assertion(account, plan["scope"], plan["address"])
@@ -565,6 +569,7 @@ def operation(a, route, method, d, http):
             raise ConnectorError("hub_key_file_invalid") from None
         token = sign_in(plan["address"], dict(
             grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer", assertion=assertion), http)
+        exchanged = True
     filled = {str(k): str(v) for k, v in c.items()} | dict(token=token)
     h = {
         "Content-Type": "application/json",
@@ -700,9 +705,13 @@ def operation(a, route, method, d, http):
     url = re.sub(r"{(\w+)}", sub, url)
     if plan["exchange"] == "aws":
         h |= signing.aws_headers(url, "sts", plan["region"], c)
-    result = http(
-        method, url, h, json.dumps(body).encode() if method != "GET" else None
-    )
+    try:
+        result = http(
+            method, url, h, json.dumps(body).encode() if method != "GET" else None
+        )
+    except HttpError as e:
+        e.exchanged = exchanged
+        raise
     if isinstance(result, dict) and not replied(result, p):
         raise HttpError(200, result, "reply")
     return redact(result, [token]) if token else result
@@ -863,10 +872,9 @@ class Hub:
         if not isinstance(result.get("access_token"), str) or not result["access_token"].strip():
             raise HttpError(400, step="refresh")
         grant = {k: result[k] for k in ("access_token", "refresh_token") if result.get(k)}
-        try:
-            grant["expires_at"] = time.time() + float(result["expires_in"])
-        except (KeyError, TypeError, ValueError):
-            pass
+        ends = rules.expiry(dict(expires_in=result.get("expires_in"), now=time.time()))["expires_at"]
+        if ends is not None:
+            grant["expires_at"] = ends
         return grant, result
 
     def renew(self, a, rejected=False):
@@ -902,7 +910,7 @@ class Hub:
         found = rules.outcome(dict(
             provider=a["provider"], cause=e.step, status=e.status, code=e.code, message=e.detail, test=test,
             oauth=a["auth_mode"] in ("oauth", "oauth2_pkce"),
-            exchanged=any(a["credentials"].get(k) for k in ("client_secret", "service_account_json"))))
+            exchanged=e.exchanged))
         return Note(found["key"]) if found["ok"] else ConnectorError(found["key"], e.status)
 
     def attempt(self, a, test, work):

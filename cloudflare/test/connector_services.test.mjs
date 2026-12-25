@@ -82,13 +82,38 @@ test("Azure trades its app registration for a token", async t => {
   assert.deepEqual(Object.fromEntries(new URLSearchParams(calls[0].body)), { grant_type: "client_credentials", client_id: "app-1",
     client_secret: "test_secret", scope: "https://management.azure.com/.default" })
   assert.equal(calls[1].headers.Authorization, "Bearer " + secret)
-  for (const [replies, error, note] of [[[[401]], messages.hub_fail_key], [[[503]], say("hub_fail_server", { status: 503 })],
-    [[{ access_token: secret }, [403]], undefined, messages.hub_note_limited]]) {
+  // Only a refusal after a successful sign-in is limited access.
+  for (const [replies, error, note] of [[[[401]], messages.hub_fail_key], [[[403]], messages.hub_fail_key],
+    [[[503]], say("hub_fail_server", { status: 503 })], [[{ access_token: secret }, [403]], undefined, messages.hub_note_limited]]) {
     t.mock.restoreAll()
-    answer(t, ...replies)
+    const calls = answer(t, ...replies)
     const tested = await check()
-    assert.deepEqual([tested.error, tested.note], [error, note])
+    assert.deepEqual([tested.status, tested.health, tested.error, tested.note, calls.length],
+      [error ? 400 : 200, error ? undefined : "ok", error, note, replies.length])
   }
+})
+
+test("a refused Azure sign-in never marks the connection healthy", async t => {
+  const { api, id, check } = await saved({ provider: "azure", credentials: { tenant_id: "t", client_id: "c", client_secret: "test_secret" } })
+  const health = async () => (await api("accounts")).accounts[0].health
+  answer(t, [403])
+  assert.equal((await check()).status, 400)
+  assert.equal(await health(), "unknown")
+  // A pasted token was never exchanged, so a 403 is a missing permission.
+  await api("accounts/" + id, { credentials: { client_secret: null, token: secret } }, "PATCH")
+  assert.equal((await check()).error, messages.hub_fail_permission)
+  assert.equal(await health(), "unknown")
+})
+
+test("an Azure connection keeps its access token when only the name changes", async t => {
+  const { api, id, check } = await saved({ provider: "azure", credentials: { tenant_id: "t", client_id: "c", client_secret: "test_secret" } })
+  const settings = { tenant_id: "t", client_id: "c" }
+  await api("accounts/" + id, { settings, credentials: { client_secret: null, token: secret } }, "PATCH")
+  const renamed = await api("accounts/" + id, { account_label: "Renamed", settings }, "PATCH")
+  assert.deepEqual([renamed.status, renamed.account.account_label, renamed.account.credential_fields], [200, "Renamed", ["token"]])
+  const calls = answer(t, {})
+  assert.equal((await check()).status, 200)
+  assert.deepEqual(calls.map(x => x.headers.Authorization), ["Bearer " + secret])
 })
 
 test("Google Cloud signs in with a service account key", async t => {
@@ -112,6 +137,13 @@ test("Google Cloud signs in with a service account key", async t => {
   assert.equal(exp - iat, 3600)
   assert.ok(createVerify("RSA-SHA256").update(head + "." + claims).verify(publicKey, signature, "base64url"))
   assert.equal(calls[1].headers.Authorization, "Bearer " + secret)
+  t.mock.restoreAll()
+  for (const [replies, error, note] of [[[[403]], messages.hub_fail_key], [[{ access_token: secret }, [403]], undefined, messages.hub_note_limited]]) {
+    answer(t, ...replies)
+    const refused = await check()
+    assert.deepEqual([refused.status, refused.error, refused.note], [error ? 400 : 200, error, note])
+    t.mock.restoreAll()
+  }
   for (const broken of ["{", "{}", JSON.stringify({ ...file, private_key: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----" })]) {
     await api("accounts/" + id, { credentials: { service_account_json: broken } }, "PATCH")
     assert.equal((await check()).error, messages.hub_key_file_invalid)
@@ -242,6 +274,30 @@ test("a sign-in about to end is renewed before the request, and saved", async t 
   assert.deepEqual(calls.map(x => x.headers.Authorization).slice(1), ["Bearer test_new", "Bearer test_new"])
 })
 
+test("a renewal without an end is not repeated", async t => {
+  // null, zero and text are not an end either.
+  for (const reply of [{}, { expires_in: null }, { expires_in: 0 }, { expires_in: "soon" }]) {
+    const { api, id, check } = await signedIn({ expires_at: Date.now() / 1000 + 30 })
+    const calls = answer(t, call => call.url.includes("token") ? { access_token: "test_new", ...reply } : { messages: [] })
+    for (let i = 0; i < 2; i++) assert.equal((await api("mail/messages?account_id=" + id)).status, 200)
+    assert.equal((await check()).status, 200)
+    assert.equal(calls.filter(x => x.url.includes("token")).length, 1, JSON.stringify(reply))
+    assert.deepEqual(calls.slice(1).map(x => x.headers.Authorization), Array(3).fill("Bearer test_new"))
+    t.mock.restoreAll()
+  }
+})
+
+test("a renewal with an end uses the new one", async t => {
+  // Numbers and numeric text both count. An end within a minute is renewed again.
+  for (const [expires_in, renewals] of [[3600, 1], ["3600", 1], [30, 2]]) {
+    const { check } = await signedIn({ expires_at: Date.now() / 1000 + 30 })
+    const calls = answer(t, call => call.url.includes("token") ? { access_token: "test_new", expires_in } : {})
+    await check(); await check()
+    assert.equal(calls.filter(x => x.url.includes("token")).length, renewals, String(expires_in))
+    t.mock.restoreAll()
+  }
+})
+
 test("a sign-in with time left is not renewed", async t => {
   const { check } = await signedIn({ expires_at: soon() })
   const calls = answer(t, {})
@@ -363,8 +419,9 @@ test("a policy failure is never reported as a refused connection", async t => {
   const mcp = await custom({ type: "mcp" }), rest = await custom({ type: "rest" }), key = await saved({ provider: "github", token: secret })
   const pending = connectorHub({ BLASTO_PUBLIC_URL: "https://core.test", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "a", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "b" })
   answer(t, call => call.url.includes("token") ? { access_token: secret } : [405])
-  const { state } = await pending.api("oauth/google/start", {})
+  const { state } = await pending.api("oauth/google/start", {}), due = await signedIn({ expires_at: 5 })
   for (const [op, run] of [["connectorHandshake", mcp.check], ["connectorProbe", rest.check], ["connectorOutcome", key.check],
+    ["connectorExpiry", due.check],
     ["connectorSettings", () => key.api("accounts", { provider: "aws", token: secret, region: "us-east-1" })],
     ["callbackCompany", () => pending.api("oauth/google/callback", { state, code: "code" })]]) {
     const restore = faultBlastoOps([op])
@@ -372,4 +429,52 @@ test("a policy failure is never reported as a refused connection", async t => {
       await assert.rejects(run(), error => error.name === "BlastoRuntimeError", op)
     } finally { restore() }
   }
+})
+
+test("project connections do not repeat a renewal without an end", async t => {
+  const { Connections } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/connections.ts"], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const vault = new Connections([{ id: "a", provider: "google", auth_mode: "oauth", env: {},
+    oauth: { access_token: "test_old", refresh_token: "test_refresh", expires_at: Date.now() / 1000 + 30 } }])
+  const [account] = vault.accounts, renew = () => vault.refresh(google, "https://core.test")
+  answer(t, { access_token: "test_new" })
+  assert.deepEqual([await renew(), await renew()], [true, false])
+  assert.deepEqual(account.oauth, { access_token: "test_new", refresh_token: "test_refresh" })
+  // A policy failure is not a refused renewal.
+  account.oauth.expires_at = 5
+  const restore = (await import("./fixtures/blasto_fault.mjs")).faultBlastoOps(["connectorExpiry"])
+  try {
+    await assert.rejects(renew(), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+})
+
+test("editing a connection keeps the kind of credential in use", async () => {
+  const { runInNewContext } = await import("node:vm")
+  const fields = path => readFileSync(new URL(path, import.meta.url), "utf8").match(/ const fieldInputs=[\s\S]*?(?= const manual=)/)[0]
+  const script = fields("../src/ui.ts")
+  assert.equal(script, fields("../../blasto_node/ui.py"))
+  const { fieldInputs, readFields } = runInNewContext(script + ";({fieldInputs,readFields})", {
+    $: () => ({ replaceChildren() {} }), add: () => ({ value: "", focus() {}, append() {} }), t: key => key, fieldLabel: (p, name) => name, messages: {} })
+  const ids = { tenant_id: "t", client_id: "c" }
+  // Open the dialog for a saved connection, type into it and read what would be sent.
+  const edit = (provider, credential_fields, typed = {}, settings = ids) => {
+    const p = catalog.find(x => x.provider === provider), inputs = fieldInputs(p, credential_fields && { settings, credential_fields })
+    for (const f of inputs) if (f.name in typed) f.input.value = typed[f.name]
+    return JSON.parse(JSON.stringify(readFields(p, inputs)))
+  }
+  const missing = { message: "hub_field_missing" }
+  assert.deepEqual(edit("azure", ["token"]), { settings: ids })
+  assert.deepEqual(edit("azure", ["token"], { token: secret }), { settings: ids, credentials: { token: secret } })
+  assert.deepEqual(edit("azure", ["token"], { tenant_id: "" }), { settings: { ...ids, tenant_id: "" } })
+  // New app details switch back, and need all of them.
+  assert.deepEqual(edit("azure", ["token"], { client_secret: secret }), { settings: ids, credentials: { client_secret: secret, token: null } })
+  assert.throws(() => edit("azure", ["token"], { tenant_id: "other" }), missing)
+  assert.deepEqual(edit("azure", ["client_secret"]), { settings: ids })
+  assert.deepEqual(edit("azure", ["client_secret"], { token: secret }), { settings: ids, credentials: { client_secret: null, token: secret } })
+  assert.throws(() => edit("azure", ["client_secret"], { tenant_id: "" }), missing)
+  assert.throws(() => edit("azure", undefined, ids), missing)
+  assert.deepEqual(edit("gcp", ["token"], {}, {}), { settings: {} })
+  assert.deepEqual(edit("gcp", ["token"], { service_account_json: "{}" }, {}), { settings: {}, credentials: { service_account_json: "{}", token: null } })
 })

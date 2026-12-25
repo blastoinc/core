@@ -56,6 +56,8 @@ class ConnectorError extends Error {
 class HttpError extends Error {
   readonly code: string
   readonly detail: string
+  /** A sign-in server accepted the saved credentials before the service refused this request. */
+  exchanged = false
   constructor(readonly status = 0, reply: any = {}, readonly step = "") {
     super("Request failed")
     const text = (values: unknown[]) => String(values.find((x) => typeof x === "string") ?? "").slice(0, 200)
@@ -335,14 +337,18 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
   if (plan.advice) throw new ConnectorError(plan.advice)
   if (allows("cloudflareVerifies", { provider: p, route, auth_mode: a.auth_mode })) return verifyCloudflare(a, token)
   if (plan.strip) token = token.slice(plan.strip.length).trim()
-  if (plan.exchange === "client_credentials")
+  let exchanged = false
+  if (plan.exchange === "client_credentials") {
     token = await signIn(plan.address, { grant_type: "client_credentials", client_id: settings.client_id,
       client_secret: c.client_secret, scope: plan.scope })
+    exchanged = true
+  }
   if (plan.exchange === "service_account") {
     const assertion = await googleAssertion(file!, plan.scope, plan.address).catch(() => {
       throw new ConnectorError("hub_key_file_invalid")
     })
     token = await signIn(plan.address, { grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
+    exchanged = true
   }
   const ops: Data = entryOf(p)?.operations || {}
   let url: string,
@@ -459,7 +465,10 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
   }
   if (plan.basic) headers.Authorization = "Basic " + b64(encode(plan.basic + ":" + values[plan.secret]))
   if (plan.exchange === "aws") Object.assign(headers, await awsHeaders(url, "sts", plan.region, c as AwsKeys))
-  const result = await http(url, method, headers, method === "GET" ? undefined : JSON.stringify(body))
+  const result = await http(url, method, headers, method === "GET" ? undefined : JSON.stringify(body)).catch((e) => {
+    if (e instanceof HttpError) e.exchanged = exchanged
+    throw e
+  })
   if (!replied(result, p)) throw new HttpError(200, result, "reply")
   return clean(result, { ...c, token })
 }
@@ -736,21 +745,21 @@ export class Hub {
     if (step === "reconnect") throw new ConnectorError("hub_reconnect")
     if (a.type) validateCustom(a, this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1")
     try {
-      Object.assign(c, await refreshGrant(client!, c as Grant))
+      const grant = await refreshGrant(client!, c as Grant)
+      delete c.expires_at
+      Object.assign(c, grant)
     } catch (e) {
       if (!(e instanceof GrantError)) throw e
       if (next(true) === "none") return false
       throw this.explain(a, new HttpError(e.status, {}, "refresh"))
     }
-    // A renewed grant without an end keeps the old one, which would renew it on every request.
-    if (c.expires_at <= Date.now() / 1000) delete c.expires_at
     await this.save()
     return true
   }
   private explain(a: Account, e: HttpError, test = false) {
     const { ok, key } = verdict<{ ok: boolean; key: MessageKey }>("connectorOutcome", { provider: a.provider, cause: e.step,
       status: e.status, code: e.code, message: e.detail, test, oauth: ["oauth", "oauth2_pkce"].includes(a.auth_mode),
-      exchanged: !!(a.credentials.client_secret || a.credentials.service_account_json) })
+      exchanged: e.exchanged })
     return ok ? new Note(key) : new ConnectorError(key, e.status)
   }
   /** Send a request with a current sign-in and explain a refusal. */

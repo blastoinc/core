@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 _held = threading.local()
 
-from . import ai_keys, environment
+from . import ai_keys, connector_rules, environment
 from .human import now
 from .i18n import t
 from .models import _check_name
@@ -144,10 +144,9 @@ def oauth_tokens(result):
     info = {}
     if isinstance(result.get("refresh_token"), str) and result["refresh_token"].strip():
         info["refresh_token"] = result["refresh_token"]
-    try:
-        info["expires_at"] = time.time() + float(result["expires_in"])
-    except (KeyError, TypeError, ValueError):
-        pass
+    ends = connector_rules.expiry(dict(expires_in=result.get("expires_in"), now=time.time()))["expires_at"]
+    if ends is not None:
+        info["expires_at"] = ends
     return info
 
 
@@ -360,7 +359,8 @@ class SecretStore:
                         if isinstance(token, str) and token.strip():
                             before[latest["id"]] = info["refresh_token"]
                             latest["env"][oauth["env_var"]] = token
-                            latest["oauth"] = {**info, **oauth_tokens(result)}
+                            # The end of the replaced token never applies to the new one.
+                            latest["oauth"] = {k: v for k, v in info.items() if k != "expires_at"} | oauth_tokens(result)
                             renewed[latest["id"]] = latest
                     except Exception:
                         pass  # keep the stored token; the provider call reports any failure

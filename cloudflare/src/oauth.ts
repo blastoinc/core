@@ -1,3 +1,4 @@
+import { verdict } from "./blasto-policy"
 import type { oauthClient } from "./connections"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
@@ -76,9 +77,8 @@ function grant(result: TokenResponse, previous?: Grant): Grant {
   const refresh = typeof result.refresh_token === "string" && result.refresh_token.trim()
     ? result.refresh_token : previous?.refresh_token
   if (refresh) out.refresh_token = refresh
-  const seconds = Number(result.expires_in)
-  if (result.expires_in !== undefined && Number.isFinite(seconds)) out.expires_at = Date.now() / 1000 + seconds
-  else if (previous?.expires_at) out.expires_at = previous.expires_at
+  const { expires_at } = verdict<{ expires_at: number | null }>("connectorExpiry", { expires_in: result.expires_in, now: Date.now() / 1000 })
+  if (expires_at !== null) out.expires_at = expires_at
   return out
 }
 

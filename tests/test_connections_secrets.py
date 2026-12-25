@@ -413,6 +413,18 @@ class OAuthRefreshTests(ConnectionsTests):
         self.assertGreater(saved._items[0]["oauth"]["expires_at"], time.time() + 7000)
         self.assertIn("next-refresh", saved.values())
 
+    def test_refresh_without_an_end_is_not_repeated(self):
+        import time
+        os.environ.update(FOREMAN_PUBLIC_URL="https://core.example.org",
+                          FOREMAN_OAUTH_GITLAB_CLIENT_ID="client", FOREMAN_OAUTH_GITLAB_CLIENT_SECRET="cred")
+        SecretStore(self.root).create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "old-gitlab-token"},
+                                       "oauth": {"refresh_token": "gitlab-refresh", "expires_at": time.time() + 30}})
+        with patch.object(auth, "exchange", return_value={"access_token": "new-gitlab-token"}) as send:
+            for _ in range(2):
+                self.assertEqual(SecretStore(self.root).resolve(), {"GITLAB_TOKEN": "new-gitlab-token"})
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(SecretStore(self.root)._items[0]["oauth"], {"refresh_token": "gitlab-refresh"})
+
     def test_metadata_edit_keeps_oauth_grant(self):
         store = SecretStore(self.root)
         created = store.create({"provider": "gitlab", "auth_mode": "oauth", "env": {"GITLAB_TOKEN": "gitlab-token"},

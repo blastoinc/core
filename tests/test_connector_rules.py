@@ -14,7 +14,7 @@ def value(facts):
     for path, fact in facts.items():
         kind, body = fact[0], fact[1:]
         item = {"s": lambda: body.split(":", 1)[1], "i": lambda: int(body), "n": lambda: float(body), "t": lambda: True,
-                "f": lambda: False, "z": lambda: None, "o": dict}[kind]()
+                "f": lambda: False, "z": lambda: None, "o": dict, "x": lambda: float("nan")}[kind]()
         if not path:
             continue
         *parents, name = path[1:].split("/")
@@ -44,6 +44,7 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("connectorPlan", rules.plan)
         self.replay("connectorOutcome", rules.outcome)
         self.replay("connectorRefresh", rules.refresh)
+        self.replay("connectorExpiry", rules.expiry)
         self.replay("connectorProbe", lambda e: rules.probe(**e))
         self.replay("connectorHandshake", lambda e: rules.handshake(**e))
         self.replay("callbackCompany", lambda e: rules.callback_company(**e))

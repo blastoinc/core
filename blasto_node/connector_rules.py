@@ -254,8 +254,8 @@ def outcome(e):
     if test and provider == "resend" and denied and (
             code == "restricted_api_key" or "only send emails" in e.get("message", "").lower()):
         return dict(ok=True, key="hub_note_sending_only")
-    # The sign-in server already accepted these credentials.
-    if test and e.get("exchanged") and status == 403:
+    # The sign-in server accepted these credentials, and then the service itself refused the request.
+    if test and e.get("exchanged") and not cause and status == 403:
         return dict(ok=True, key="hub_note_limited")
     if cause == "mail":
         key = "hub_mail_unavailable"
@@ -304,6 +304,16 @@ def refresh(e):
     if renewable:
         return "refresh"
     return "reconnect" if left <= 0 else "none"
+
+
+def expiry(e):
+    """When a new grant ends, or None when the sign-in server does not say. See connectorExpiry."""
+    given = e.get("expires_in")
+    try:
+        seconds = 0 if isinstance(given, bool) else float(given)
+    except (TypeError, ValueError, OverflowError):
+        seconds = 0
+    return dict(expires_at=e["now"] + seconds if 0 < seconds < 1e10 else None)
 
 
 def probe(method, status):

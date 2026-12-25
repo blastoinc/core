@@ -151,8 +151,35 @@ class ConnectorServices(unittest.TestCase):
         self.failure(account, "hub_fail_key")
         self.answer(HttpError(503))
         self.failure(account, "hub_fail_server", status=503)
+        self.limited(account)
+
+    def limited(self, account):
+        """Only a refusal after a successful sign-in is limited access."""
+        self.answer(HttpError(403))
+        self.failure(account, "hub_fail_key")
+        self.assertEqual(len(self.calls), 1)
         self.answer(dict(access_token=SECRET), HttpError(403))
-        self.assertEqual(self.check(account)[1].get("note"), t("hub_note_limited", "en"))
+        code, body = self.check(account)
+        self.assertEqual((code, body["health"], body.get("note")), (200, "ok", t("hub_note_limited", "en")))
+
+    def test_azure_refusal_is_not_healthy(self):
+        account = self.saved(provider="azure", credentials=dict(tenant_id="t", client_id="c", client_secret="test_secret"))
+        self.answer(HttpError(403))
+        self.failure(account, "hub_fail_key")
+        # A pasted token was never exchanged, so a 403 is a missing permission.
+        self.api("accounts/" + account["id"], dict(credentials=dict(client_secret=None, token=SECRET)), "PATCH")
+        self.failure(account, "hub_fail_permission")
+        self.assertEqual(self.api("accounts")[1]["accounts"][0]["health"], "unknown")
+
+    def test_azure_keeps_its_access_token(self):
+        settings = dict(tenant_id="t", client_id="c")
+        path = "accounts/" + self.saved(provider="azure", credentials=dict(settings, client_secret="test_secret"))["id"]
+        self.api(path, dict(settings=settings, credentials=dict(client_secret=None, token=SECRET)), "PATCH")
+        code, body = self.api(path, dict(account_label="Renamed", settings=settings), "PATCH")
+        self.assertEqual((code, body["account"]["account_label"], body["account"]["credential_fields"]), (200, "Renamed", ["token"]))
+        self.answer({})
+        self.assertEqual(self.check(body["account"])[0], 200)
+        self.assertEqual(self.sent(), ["Bearer " + SECRET])
 
     def test_google_cloud(self):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -181,6 +208,7 @@ class ConnectorServices(unittest.TestCase):
         # Raises when the signature is wrong.
         key.public_key().verify(raw(signature), (head + "." + claims).encode(), padding.PKCS1v15(), hashes.SHA256())
         self.assertEqual(self.calls[1]["headers"]["Authorization"], "Bearer " + SECRET)
+        self.limited(account)
         broken = dict(file, private_key="-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")
         for text in ("{", "{}", json.dumps(broken)):
             self.api("accounts/" + account["id"], dict(credentials=dict(service_account_json=text)), "PATCH")
@@ -330,6 +358,18 @@ class ConnectorServices(unittest.TestCase):
         self.answer({})
         self.check(self.google(expires_at=time.time() + 3600))
         self.assertEqual((len(self.calls), self.sent()), (1, ["Bearer test_old"]))
+
+    def test_refresh_without_an_end_is_not_repeated(self):
+        for more, renewals in (({}, 1), (dict(expires_in=None), 1), (dict(expires_in=0), 1), (dict(expires_in="soon"), 1),
+                               (dict(expires_in=3600), 1), (dict(expires_in="3600"), 1), (dict(expires_in=30), 2)):
+            with self.subTest(more=more):
+                account = self.google(expires_at=time.time() + 30)
+                self.answer({}, grants=[dict(more, access_token="test_new")])
+                for _ in range(2):
+                    self.assertEqual(self.check(account)[0], 200)
+                self.assertEqual((len(self.calls) - 2, self.sent()), (renewals, ["Bearer test_new"] * 2))
+                saved = self.hub.db["accounts"][account["id"]]["credentials"]
+                self.assertEqual("expires_at" in saved, more.get("expires_in") in (30, 3600, "3600"))
 
     def test_refresh_after_a_refusal(self):
         account = self.google()

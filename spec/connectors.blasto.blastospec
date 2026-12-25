@@ -58,9 +58,9 @@
       "gcp": "RS256 service account assertion at oauth2.googleapis.com. The token_uri in the key file is ignored."
     }
   },
-  "sign_in_refresh": "Core renews an OAuth access token that has ended or ends within 60 seconds before a test or request, and once when the service answers 401. The new grant is saved first. A refresh that is refused, or impossible after expiry, returns an error that asks the user to connect again. A temporary refresh failure does not stop a request while the token is valid.",
+  "sign_in_refresh": "Core renews an OAuth access token that has ended or ends within 60 seconds before a test or request, and once when the service answers 401. The new grant is saved first and replaces the old one with its end. When the sign-in server gives no expires_in, the new grant has no known end and is renewed only after a 401. A refresh that is refused, or impossible after expiry, returns an error that asks the user to connect again. A temporary refresh failure does not stop a request while the token is valid.",
   "test_results": {
-    "note": "Optional localized text on a test that passed with a limit, such as a sending-only Resend key",
+    "note": "Optional localized text on a test that passed with a limit, such as a sending-only Resend key, or an Azure or Google Cloud account that signed in and then got 403 from the service. A sign-in server that refuses the saved details fails the test with any status.",
     "error": "Localized advice about the key, permission, address, rate limit, server error with its HTTP status, connection or reply. It never includes the reply or a credential.",
     "mail": "Without MAIL_ADAPTER the Worker returns an error that says mail is not turned on for the server."
   },

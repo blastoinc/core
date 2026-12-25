@@ -498,8 +498,8 @@ export function connectorOutcome(value: string): string {
         (code === "restricted_api_key" || text(m, "/message").toLowerCase().includes("only send emails"))) {
         return "{\"ok\":true,\"key\":\"hub_note_sending_only\"}";
     }
-    // The sign-in server already accepted these credentials.
-    if (test && yes(m, "/exchanged") && status === 403) { return "{\"ok\":true,\"key\":\"hub_note_limited\"}"; }
+    // The sign-in server accepted these credentials, and then the service itself refused the request.
+    if (test && yes(m, "/exchanged") && cause === "" && status === 403) { return "{\"ok\":true,\"key\":\"hub_note_limited\"}"; }
     if (cause === "mail") { key = "hub_mail_unavailable"; }
     else if (cause === "reply") {
         if (["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"].includes(code) ||
@@ -537,6 +537,15 @@ export function connectorRefresh(value: string): string {
     if (left > 60.0) { return "none"; }
     if (renewable) { return "refresh"; }
     return left <= 0.0 ? "reconnect" : "none";
+}
+
+/// When a new grant ends: {"expires_at":...} in seconds, or null when the sign-in server does not say. The end of the
+/// grant it replaces plays no part, because keeping it would renew the new grant on every request.
+export function connectorExpiry(value: string): string {
+    const m = parsed(value);
+    const seconds = isNumber(m, "/expires_in") ? amount(m, "/expires_in", 0.0) : float(text(m, "/expires_in")) ?? 0.0;
+    const known = seconds > 0.0 && seconds < 10000000000.0;
+    return "{\"expires_at\":" + (known ? `${amount(m, "/now", 0.0) + seconds}` : "null") + "}";
 }
 
 /// What to do after a Web API refuses a test request: "GET" after HEAD, "note" when the address answers but accepts

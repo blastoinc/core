@@ -263,7 +263,9 @@ test("services with several details get one labeled input each, in both language
     const accounts = [{ id: "a1", provider: "aws", account_label: "Work", auth_mode: "api_key", health: "ok", settings: { region: "eu-west-1" },
       credential_fields: ["access_key_id", "secret_access_key", "session_token"] },
       { id: "z1", provider: "azure", account_label: "Cloud", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
-        credential_fields: ["client_secret"] }]
+        credential_fields: ["client_secret"] },
+      { id: "z2", provider: "azure", account_label: "Pasted", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
+        credential_fields: ["token"] }]
     const { window, document, calls, messages } = await connections(t, lang, { categories: [...new Set(several.map(item => item.category))],
       providers: several }, accounts)
     const field = id => document.getElementById(id)
@@ -314,6 +316,13 @@ test("services with several details get one labeled input each, in both language
     Object.values(inputs()).at(-1).value = "test_token_123"
     await submit()
     assert.deepEqual(sent()[1].credentials, { client_secret: null, token: "test_token_123" })
+
+    // The saved tenant and client IDs do not turn a pasted token back into an app registration.
+    open("#hubAccounts", "Pasted", "button:nth-child(2)")
+    field("hubName").value = "Renamed"
+    await submit()
+    assert.deepEqual(sent(), ["connectors/accounts/z2", { account_label: "Renamed", provider: "azure",
+      settings: { tenant_id: "t", client_id: "c" } }, "PATCH"])
   }
 })
 

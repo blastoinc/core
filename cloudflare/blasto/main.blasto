@@ -25,7 +25,7 @@ import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, works
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorProbe, connectorHandshake, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1181,6 +1181,10 @@ test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s6:github\",\"/cause\":\"s7:
 test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s6:github\",\"/cause\":\"s7:refresh\",\"/status\":\"i0\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"t\",\"/exchanged\":\"f\"}") === "{\"ok\":false,\"key\":\"hub_fail_unreachable\"}");
 test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s6:github\",\"/cause\":\"s8:exchange\",\"/status\":\"i400\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"f\",\"/exchanged\":\"f\"}") === "{\"ok\":false,\"key\":\"hub_fail_key\"}");
 test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s6:github\",\"/cause\":\"s8:exchange\",\"/status\":\"i500\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"f\",\"/exchanged\":\"f\"}") === "{\"ok\":false,\"key\":\"hub_fail_server\"}");
+test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s5:azure\",\"/cause\":\"s8:exchange\",\"/status\":\"i403\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"f\",\"/exchanged\":\"t\"}") === "{\"ok\":false,\"key\":\"hub_fail_key\"}");
+test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s3:gcp\",\"/cause\":\"s8:exchange\",\"/status\":\"i401\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"f\",\"/exchanged\":\"t\"}") === "{\"ok\":false,\"key\":\"hub_fail_key\"}");
+test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s5:azure\",\"/cause\":\"s7:refresh\",\"/status\":\"i403\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"f\",\"/exchanged\":\"t\"}") === "{\"ok\":false,\"key\":\"hub_reconnect\"}");
+test(connectorOutcome("{\"\":\"o8\",\"/provider\":\"s5:azure\",\"/cause\":\"s0:\",\"/status\":\"i403\",\"/code\":\"s0:\",\"/message\":\"s0:\",\"/test\":\"t\",\"/oauth\":\"f\",\"/exchanged\":\"t\"}") === "{\"ok\":true,\"key\":\"hub_note_limited\"}");
 test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i900\",\"/rejected\":\"f\",\"/failed\":\"f\"}") === "none");
 test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i940\",\"/rejected\":\"f\",\"/failed\":\"f\"}") === "refresh");
 test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"n939.5\",\"/rejected\":\"f\",\"/failed\":\"f\"}") === "none");
@@ -1196,6 +1200,19 @@ test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token
 test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s5:oauth\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i950\",\"/rejected\":\"t\",\"/failed\":\"t\"}") === "reconnect");
 test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s7:api_key\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i1001\",\"/rejected\":\"f\",\"/failed\":\"f\"}") === "none");
 test(connectorRefresh("{\"\":\"o7\",\"/auth_mode\":\"s11:oauth2_pkce\",\"/refresh_token\":\"t\",\"/client\":\"t\",\"/expires_at\":\"i1000\",\"/now\":\"i1001\",\"/rejected\":\"f\",\"/failed\":\"f\"}") === "refresh");
+test(connectorExpiry("{\"\":\"o1\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"z\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"i3600\",\"/now\":\"i1000\"}") === "{\"expires_at\":4600}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"n0.5\",\"/now\":\"i1000\"}") === "{\"expires_at\":1000.5}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"s4:3600\",\"/now\":\"i1000\"}") === "{\"expires_at\":4600}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"s0:\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"s4:soon\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"s3:inf\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"s3:nan\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"i0\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"i-5\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"t\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
+test(connectorExpiry("{\"\":\"o2\",\"/expires_in\":\"x\",\"/now\":\"i1000\"}") === "{\"expires_at\":null}");
 test(connectorProbe("{\"\":\"o2\",\"/method\":\"s4:HEAD\",\"/status\":\"i405\"}") === "GET");
 test(connectorProbe("{\"\":\"o2\",\"/method\":\"s4:HEAD\",\"/status\":\"i501\"}") === "GET");
 test(connectorProbe("{\"\":\"o2\",\"/method\":\"s4:HEAD\",\"/status\":\"i404\"}") === "fail");
@@ -1519,6 +1536,7 @@ function main(op: string, value: string): void {
     if (op === "connectorPlan") { console.log(connectorPlan(value)); }
     if (op === "connectorOutcome") { console.log(connectorOutcome(value)); }
     if (op === "connectorRefresh") { console.log(connectorRefresh(value)); }
+    if (op === "connectorExpiry") { console.log(connectorExpiry(value)); }
     if (op === "connectorProbe") { console.log(connectorProbe(value)); }
     if (op === "connectorHandshake") { console.log(connectorHandshake(value)); }
     if (op === "callbackCompany") { console.log(callbackCompany(value)); }

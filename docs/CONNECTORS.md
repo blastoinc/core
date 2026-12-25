@@ -90,7 +90,7 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 
 Core checks each setting before it is saved and before it enters a URL. Full web addresses are shortened to the part Core needs.
 
-**Test Connection** asks each service for something small that a valid key can read. AWS uses `GetCallerIdentity`. Azure and Google Cloud first trade the saved details for an access token. A Resend key that can only send emails passes with a `note`. A failure says what to fix, such as the key, the permission or the web address, and never repeats the reply of the service.
+**Test Connection** asks each service for something small that a valid key can read. AWS uses `GetCallerIdentity`. Azure and Google Cloud first trade the saved details for an access token. If they sign in but may not read the resource, the test passes with a `note`. If the sign-in itself is refused, the test fails. A Resend key that can only send emails also passes with a `note`. A failure says what to fix, such as the key, the permission or the web address, and never repeats the reply of the service.
 
 Core renews a sign-in that has ended or ends within a minute before it sends a request, and once more if the service refuses the token. If the sign-in cannot be renewed, the error asks you to connect the service again.
 

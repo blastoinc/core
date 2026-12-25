@@ -1662,7 +1662,8 @@ async function loadHub(){
     input.autocomplete=f.secret?'new-password':'off';input.spellcheck=false
     input.placeholder=kept?t('saved_leave_blank_to_keep'):f.placeholder||''
    }
-   if(!f.secret)input.value=saved?.settings?.[f.name]||f.options?.[0]||''
+   const initial=f.secret?'':saved?.settings?.[f.name]||f.options?.[0]||''
+   input.value=initial
    let remove
    if(kept&&f.optional){
     const row=add(parent,'label','');row.className='row'
@@ -1670,13 +1671,15 @@ async function loadHub(){
     row.append(t('hub_remove_saved',{field:fieldLabel(p,f.name)}))
     remove.onchange=()=>input.disabled=remove.checked
    }
-   return {...f,input,kept,remove}
+   return {...f,input,kept,remove,initial}
   })
  }
  const readFields=(p,fields)=>{
   const typed=f=>!!f.input.value.trim(),main=fields.filter(f=>!f.optional&&!f.alternative),other=fields.find(f=>f.alternative)
-  const instead=!!other&&(typed(other)||other.kept&&!main.some(typed))
-  const missing=!instead&&main.find(f=>!typed(f)&&!f.kept)
+  const blank=f=>!typed(f)&&!f.kept,changed=f=>typed(f)&&f.input.value.trim()!==f.initial
+  // A saved alternative, such as an access token, stays in use until the other details are filled in. Saved ones do not count.
+  const instead=!!other&&(typed(other)||other.kept&&main.some(blank)&&!main.some(changed))
+  const missing=!instead&&main.find(blank)
   if(missing){missing.input.focus();throw Error(t('hub_field_missing',{field:fieldLabel(p,missing.name)}))}
   const settings={},credentials={}
   for(const f of fields){
