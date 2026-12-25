@@ -1,12 +1,13 @@
 import { allows, ask, decide, holds, textKinds, urlFacts, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { userKey } from "./tenants"
-import { t } from "./i18n"
+import { isMessage, t, type MessageKey } from "./i18n"
 import type { Language } from "./languages"
 import { b64, seal, unseal } from "./vault"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
-import { authorize, exchangeGrant, refreshGrant } from "./oauth"
+import { authorize, exchangeGrant, GrantError, refreshGrant, type Grant } from "./oauth"
+import { awsHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
 
@@ -42,14 +43,42 @@ const json = (data: Data, status = 200) =>
 function check(ok: any): asserts ok {
   if (!ok) throw Error()
 }
-type MessageKey = Parameters<typeof t>[0]
-/** A failure the user can fix. The key names its message in the catalogs. */
+/** A failure the user can fix. The key names its message in the catalogs, and the field names a label in them. */
 class ConnectorError extends Error {
-  constructor(readonly key: MessageKey) {
+  constructor(readonly key: MessageKey, readonly status = 0, readonly field?: MessageKey) {
     super(key)
   }
+  text(lang: Language) {
+    return t(this.key, lang, { status: String(this.status), field: this.field ? t(this.field, lang) : "" })
+  }
 }
-const categoryOf = (provider: string) => catalog.find((x) => x.provider === provider)?.category || "Custom"
+/** A refused request, or status 0 when nobody answered. The code and the message only help a policy to explain it. */
+class HttpError extends Error {
+  readonly code: string
+  readonly detail: string
+  constructor(readonly status = 0, reply: any = {}, readonly step = "") {
+    super("Request failed")
+    const text = (values: unknown[]) => String(values.find((x) => typeof x === "string") ?? "").slice(0, 200)
+    this.code = text([reply?.name, reply?.detail?.status, reply?.error, reply?.code])
+    this.detail = text([reply?.message])
+  }
+}
+/** A test that passed with something the user should know. */
+class Note {
+  constructor(readonly key: MessageKey) {}
+}
+interface Field {
+  name: string
+  secret?: boolean
+}
+const entryOf = (provider: string) => catalog.find((x) => x.provider === provider)
+const categoryOf = (provider: string) => entryOf(provider)?.category || "Custom"
+const secretsOf = (provider: string) =>
+  ((entryOf(provider)?.fields || []) as Field[]).filter((x) => x.secret).map((x) => x.name)
+function labelOf(provider: string, name: string): MessageKey {
+  const own = "field_" + provider + "_" + name, shared = "field_" + name
+  return isMessage(own) ? own : isMessage(shared) ? shared : "field_token"
+}
 function clean(data: any, credentials: Data): any {
   const secrets: string[] = []
   function collect(x: any) {
@@ -78,29 +107,56 @@ function metadata(a: Account) {
   const row: Data = Object.fromEntries(keys.map((k) => [k, a[k]]))
   row.category = categoryOf(a.provider)
   if (a.account_id) row.provider_account_id = a.account_id
-  return clean(row, a.credentials)
+  const out = clean(row, a.credentials)
+  // The names of these details can look like secrets, so only their values are cleaned.
+  if (Object.keys(a.settings || {}).length)
+    out.settings = Object.fromEntries(Object.entries(a.settings).map(([k, v]) => [k, clean(v, a.credentials)]))
+  const saved = secretsOf(a.provider).filter((k) => a.credentials[k])
+  if (saved.length) out.credential_fields = saved
+  return out
 }
 export function validateUrl(value: string, local = false) {
   check(allows("publicUrl", { address: value, url: urlFacts(value), local }))
 }
-async function http(url: string, method: string, headers: Record<string, string>, body?: string) {
-  const r = await fetch(url, {
-    method,
-    headers,
-    body,
-    redirect: "manual",
-    signal: AbortSignal.timeout(15000),
-  })
-  check(r.ok)
-  let s = await r.text()
+const object = (text: string) => (/^[\s]*[\[{]/.test(text) ? JSON.parse(text) : {})
+/** The JSON-RPC response in an event stream. A server can send empty events and notifications before it. */
+function streamed(text: string) {
+  const events = text.split("\n").filter((x) => x.startsWith("data:")).map((x) => object(x.slice(5)))
+  return events.find((x) => "result" in x || "error" in x) || events.find((x) => Object.keys(x).length) || {}
+}
+async function http(url: string, method: string, headers: Record<string, string>, body?: string, seen?: Data) {
+  let r: Response, s: string
+  try {
+    r = await fetch(url, {
+      method,
+      headers,
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    })
+    s = await r.text()
+  } catch {
+    throw new HttpError()
+  }
+  if (!r.ok) {
+    let reply = {}
+    try {
+      reply = object(s)
+    } catch {}
+    throw new HttpError(r.status, reply)
+  }
   check(s.length <= 4000000)
-  if (r.headers.get("content-type")?.includes("event-stream"))
-    s =
-      s
-        .split("\n")
-        .find((x) => x.startsWith("data:"))
-        ?.slice(5) || ""
-  return /^[\s]*[\[{]/.test(s) ? JSON.parse(s) : {}
+  if (seen) seen.session = r.headers.get("mcp-session-id")
+  return r.headers.get("content-type")?.includes("event-stream") ? streamed(s) : object(s)
+}
+/** Ask a sign-in server for an access token. */
+async function signIn(url: string, form: Record<string, string>): Promise<string> {
+  const reply: Data = await http(url, "POST", { "Content-Type": "application/x-www-form-urlencoded" },
+    new URLSearchParams(form).toString()).catch((e) => {
+      throw e instanceof HttpError ? new HttpError(e.status, {}, "exchange") : e
+    })
+  if (typeof reply.access_token !== "string" || !reply.access_token) throw new HttpError(400, {}, "exchange")
+  return reply.access_token
 }
 function validateCustom(a: Data, local: boolean) {
   for (const k of ["url", "base_url"]) if (a[k]) validateUrl(a[k], local)
@@ -149,32 +205,15 @@ async function custom(a: Account, test: boolean, d: Data, local: boolean) {
   else if (mode === "api_key") h["X-API-Key"] = c.api_key
   else if (mode === "oauth2_client_credentials") {
     validateUrl(c.token_url, local)
-    const r = await http(
-      c.token_url,
-      "POST",
-      { "Content-Type": "application/x-www-form-urlencoded" },
-      new URLSearchParams({
-        grant_type: "client_credentials",
-        client_id: c.client_id,
-        client_secret: c.client_secret,
-      }).toString(),
-    )
-    check(r.access_token)
-    h.Authorization = "Bearer " + r.access_token
+    h.Authorization = "Bearer " + await signIn(c.token_url, {
+      grant_type: "client_credentials",
+      client_id: c.client_id,
+      client_secret: c.client_secret,
+    })
   } else if (c.token || c.access_token) h.Authorization = "Bearer " + (c.token || c.access_token)
   let url = a.url || a.base_url,
-    method = test ? "HEAD" : "POST",
-    payload = d.payload ?? d.input ?? {}
-  if (a.type === "mcp") {
     method = "POST"
-    h.Accept = "application/json, text/event-stream"
-    payload = {
-      jsonrpc: "2.0",
-      id: 1,
-      method: test ? "tools/list" : "tools/call",
-      params: test ? {} : { name: d.action, arguments: payload },
-    }
-  }
+  const payload = d.payload ?? d.input ?? {}
   if (a.type === "rest" && !test && d.action) {
     let action = a.actions?.[d.action]
     if (!action)
@@ -185,12 +224,59 @@ async function custom(a: Account, test: boolean, d: Data, local: boolean) {
     check(holds("connectorVerb", method))
     url = url.replace(/\/+$/, "") + "/" + action.path.replace(/^\/+/, "")
   }
-  if (a.type === "webhook") method = "POST"
   validateUrl(url, local)
-  const body = ["GET", "HEAD"].includes(method) ? undefined : JSON.stringify(payload)
-  if (mode === "hmac" || c.hmac_secret)
-    h["X-Blasto-Signature"] = await signature(c.hmac_secret || c.secret, body || "")
-  return clean(await http(url, method, h, body), { ...c, headers: h })
+  async function send(method: string, payload: unknown, seen?: Data) {
+    const body = ["GET", "HEAD"].includes(method) ? undefined : JSON.stringify(payload)
+    if (mode === "hmac" || c.hmac_secret)
+      h["X-Blasto-Signature"] = await signature(c.hmac_secret || c.secret, body || "")
+    const [, token] = h.Authorization?.split(" ") || []
+    return clean(await http(url, method, h, body, seen), { c, token, sent: [h.Authorization, h["X-Blasto-Signature"], h["Mcp-Session-Id"]] })
+  }
+  if (a.type === "mcp") return mcp(send, h, test, d.action, payload)
+  if (a.type !== "rest" || !test) return send(method, payload)
+  for (method = "HEAD"; ; method = "GET")
+    try {
+      return await send(method, payload)
+    } catch (e) {
+      const step = e instanceof HttpError ? decide("connectorProbe", { method, status: e.status }) : "fail"
+      if (step === "note") return new Note("hub_note_post_only")
+      if (step !== "GET") throw e
+    }
+}
+type Send = (method: string, payload: unknown, seen?: Data) => Promise<Data>
+/** Open an MCP session when the server has them, then list its tools or call one. */
+async function mcp(send: Send, h: Record<string, string>, test: boolean, name: string, input: unknown) {
+  const clientInfo = { name: "Blasto Core", version: meta.api_version }
+  const request: Data = { jsonrpc: "2.0", id: 1, method: test ? "tools/list" : "tools/call",
+    params: test ? {} : { name, arguments: input } }
+  h.Accept = "application/json, text/event-stream"
+  const seen: Data = {}
+  let refused: HttpError | undefined
+  const hello = await send("POST", { jsonrpc: "2.0", id: 0, method: "initialize",
+    params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo } }, seen).catch((e): Data => {
+      if (!(e instanceof HttpError)) throw e
+      refused = e
+      return {}
+    })
+  const chosen = hello.result?.protocolVersion
+  const { version, stateless } = verdict<{ version: string; stateless: boolean }>("connectorHandshake", {
+    ok: !!hello.result, status: refused ? refused.status : 200, version: typeof chosen === "string" ? chosen : null })
+  if (!version) throw refused
+  h["MCP-Protocol-Version"] = version
+  if (stateless) {
+    h["Mcp-Method"] = request.method
+    if (!test) h["Mcp-Name"] = name
+    request.params._meta = { "io.modelcontextprotocol/protocolVersion": version,
+      "io.modelcontextprotocol/clientInfo": clientInfo, "io.modelcontextprotocol/clientCapabilities": {} }
+  } else {
+    if (/^[\x21-\x7e]+$/.test(seen.session || "")) h["Mcp-Session-Id"] = seen.session
+    await send("POST", { jsonrpc: "2.0", method: "notifications/initialized" }).catch((e) => {
+      if (!(e instanceof HttpError)) throw e  // The next request reports a server that does not answer.
+    })
+  }
+  const reply = await send("POST", request)
+  if (test && reply.error) throw new HttpError(200, {}, "reply")
+  return reply
 }
 /** Count the errors in a reply instead of sending their text to the policy. */
 function replied(result: Data, provider: string) {
@@ -225,23 +311,48 @@ async function verifyCloudflare(a: Account, token: string) {
   }
   throw new ConnectorError(advice)
 }
-async function operation(a: Account, route: string, method: string, d: Data) {
+interface Plan {
+  missing: string
+  advice: MessageKey | ""
+  headers: Record<string, string>
+  [key: string]: any
+}
+async function operation(a: Account, route: string, method: string, d: Data, base?: string) {
   const p = a.provider,
     c = a.credentials,
-    token = c.access_token || c.token || c.api_key
-  check(token)
+    settings: Record<string, string> = a.settings || {},
+    action = route === "test" ? "profile" : route === "actions/invoke" ? d.action : ""
+  let token = [c.access_token, c.token, c.api_key].find((x) => typeof x === "string" && x) || ""
+  const keys = secretsOf(p).filter((k) => k !== "service_account_json").map((k) => c[k] || "")
+  const file = serviceAccount(c.service_account_json)
+  // The policy learns which credentials exist and what they look like, never their values.
+  const plan = verdict<Plan>("connectorPlan", { provider: p, auth_mode: a.auth_mode, profile: action === "profile", settings,
+    has: Object.fromEntries(Object.entries(c).map(([k, v]) => [k, !!v])), token: !!token,
+    broken: [token, ...keys].some((x) => /[^\x20-\x7e]/.test(x)), key_file: !!file, personal: token.startsWith("pk_"),
+    pair: token.includes(":"), scheme: (/^(bearer|bot|flyv1)\s/i.exec(token)?.[1] || "").toLowerCase(),
+    tenant: a.tenant || "", company: !!d.company, base: base || "" })
+  if (plan.missing) throw new ConnectorError("hub_fields_needed", 0, labelOf(p, plan.missing))
+  if (plan.advice) throw new ConnectorError(plan.advice)
   if (allows("cloudflareVerifies", { provider: p, route, auth_mode: a.auth_mode })) return verifyCloudflare(a, token)
-  const ops: Data = catalog.find((x) => x.provider === p)?.operations || {}
+  if (plan.strip) token = token.slice(plan.strip.length).trim()
+  if (plan.exchange === "client_credentials")
+    token = await signIn(plan.address, { grant_type: "client_credentials", client_id: settings.client_id,
+      client_secret: c.client_secret, scope: plan.scope })
+  if (plan.exchange === "service_account") {
+    const assertion = await googleAssertion(file!, plan.scope, plan.address).catch(() => {
+      throw new ConnectorError("hub_key_file_invalid")
+    })
+    token = await signIn(plan.address, { grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
+  }
+  const ops: Data = entryOf(p)?.operations || {}
   let url: string,
     body = d.input || {}
   if (route === "test" || route === "actions/invoke") {
-    const action = route === "test" ? "profile" : d.action
     check(["profile", "repos", "channels", "teams"].includes(action))
-    url = ops[action]
+    url = (action === "profile" && plan.profile) || ops[action]
     method = "GET"
     if (url.includes(" ")) [method, url] = url.split(" ")
-    if (["linear", "monday"].includes(p))
-      body = { query: "{ " + (p === "linear" ? "viewer" : "me") + " { id name } }" }
+    if (plan.query) body = { query: plan.query }
     if (p === "dropbox") body = null
   } else {
     let key = route
@@ -331,26 +442,26 @@ async function operation(a: Account, route: string, method: string, d: Data) {
     }
     if (p === "asana" && method === "GET") url += "?project={project_id}"
   }
+  if (plan.from && plan.to) url = url.replaceAll(plan.from, plan.to)
   url = url.replace(/{(\w+)}/g, (_, k) => {
-    const v = k === "tenant" ? a.tenant : d[k] || (k === "calendar_id" ? "primary" : "")
-    check(v && v !== "." && v !== ".." && (k !== "tenant" || /^[a-z0-9-]+$/.test(v)))
+    const v = d[k] || (k === "calendar_id" ? "primary" : "")
+    check(v && v !== "." && v !== "..")
     return encodeURIComponent(v).replaceAll("'", "%27")
   })
+  // Saved details can choose the host.
+  if (plan.to) validateUrl(url)
+  const values: Data = { ...c, token }
   const headers: Record<string, string> = {
-    Authorization: "Bearer " + token,
     "Content-Type": "application/json",
+    Accept: "application/json",
     "User-Agent": "Blasto Core",
-    "Notion-Version": "2022-06-28",
+    ...Object.fromEntries(Object.entries(plan.headers).map(([k, v]) => [k, v.replace(/{(\w+)}/g, (_, name) => values[name])])),
   }
-  if (p === "trello") {
-    check(c.api_key)
-    headers.Authorization = 'OAuth oauth_consumer_key="' + c.api_key + '", oauth_token="' + token + '"'
-  }
-  if (p === "linear" && a.auth_mode === "api_key") headers.Authorization = token
-  if (p === "shopify") headers["X-Shopify-Access-Token"] = token
+  if (plan.basic) headers.Authorization = "Basic " + b64(encode(plan.basic + ":" + values[plan.secret]))
+  if (plan.exchange === "aws") Object.assign(headers, await awsHeaders(url, "sts", plan.region, c as AwsKeys))
   const result = await http(url, method, headers, method === "GET" ? undefined : JSON.stringify(body))
-  check(replied(result, p))
-  return clean(result, c)
+  if (!replied(result, p)) throw new HttpError(200, result, "reply")
+  return clean(result, { ...c, token })
 }
 function normalize(r: Data) {
   for (const k of "value messages items files entries connections contacts tasks issues data matches".split(
@@ -387,7 +498,7 @@ export class Hub {
         .catch((e) => {
           // A policy runtime failure is a service failure, not a connector failure.
           if (isBlastoRuntimeError(e)) throw e
-          return json({ error: t(e instanceof ConnectorError ? e.key : "hub_failure", lang) }, 400)
+          return json({ error: e instanceof ConnectorError ? e.text(lang) : t("hub_failure", lang) }, 400)
         })
     })
     this.queue = task.then(() => {}, () => {})
@@ -411,6 +522,8 @@ export class Hub {
     const env = this.env,
       local = env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1"
     const client = (p: string) => oauthClient(env, url.origin, p, this.fleet.githubApp())
+    const clientOf = (a: Account) =>
+      a.auth_mode === "oauth" ? client(a.provider) : a.auth_mode === "oauth2_pkce" ? this.customClient(a, url.origin) : undefined
     if (path === "providers" && m === "GET") {
       const broker_url = (env.BLASTO_OAUTH_BROKER_URL || "https://oauth.blasto.dev").replace(/\/+$/, "")
       const providers = catalog.map(({ legacy_auth_modes, operations, oauth, ...item }) => {
@@ -445,33 +558,8 @@ export class Hub {
       let c = client(id)
       if (customAccount) {
         validateCustom(customAccount, local)
-        const credentials = customAccount.credentials
-        check(
-          customAccount.auth_mode === "oauth2_pkce" &&
-            credentials.client_id &&
-            credentials.authorize_url &&
-            new URL(credentials.token_url).protocol === "https:",
-        )
-        const callback = new URL(
-          "/api/connectors/oauth/custom/callback",
-          env.BLASTO_PUBLIC_URL || env.FOREMAN_PUBLIC_URL || url.origin,
-        ).href
-        check(callback.startsWith("https://"))
-        c = {
-          provider: id,
-          id: credentials.client_id,
-          secret: credentials.client_secret || "",
-          callback,
-          redirect_uri: callback,
-          broker: "",
-          oauth: {
-            authorize: credentials.authorize_url,
-            token: credentials.token_url,
-            pkce: true,
-            scope: customAccount.scopes.join(" "),
-            env_var: "CUSTOM_TOKEN",
-          },
-        }
+        c = this.customClient(customAccount, url.origin)
+        check(c?.callback.startsWith("https://"))
       }
       check(c)
       c.callback = c.callback.replace("/connections/", "/connectors/")
@@ -524,6 +612,8 @@ export class Hub {
           auth_mode: "oauth",
           account_label: flow.label || catalog.find((x) => x.provider === id)!.display_name,
           scopes: c.oauth.scope.split(/[, ]+/).filter(Boolean),
+          // QuickBooks names the company only in this redirect.
+          ...(allows("callbackCompany", { provider: id, realm_id: d.realmId ?? null }) ? { settings: { realm_id: d.realmId } } : {}),
         })
       }
       if (customAccount) {
@@ -531,11 +621,9 @@ export class Hub {
         if (action === "revoke") {
           delete credentials.access_token
           delete credentials.refresh_token
-        } else {
-          check(action === "refresh" && credentials.refresh_token)
-          Object.assign(credentials, await refreshGrant(c, credentials))
-        }
-        await this.save()
+          delete credentials.expires_at
+          await this.save()
+        } else check(action === "refresh" && (await this.renew(customAccount, c, true)))
         return json({ connector: metadata(customAccount) })
       }
       const a = accounts[d.account_id]
@@ -555,9 +643,7 @@ export class Hub {
         await this.save()
         return json({ ok: true })
       }
-      check(action === "refresh" && a.credentials.refresh_token)
-      a.credentials = await refreshGrant(c, a.credentials)
-      await this.save()
+      check(action === "refresh" && (await this.renew(a, c, true)))
       return json({ account: metadata(a) })
     }
     if (path === "apple/device-bridge") {
@@ -589,14 +675,15 @@ export class Hub {
               d.action,
             ),
           )
-        const result =
+        const test = action === "test"
+        const result = await this.attempt(a, clientOf(a), test, () =>
           kind === "custom" && a.type !== "mail_dav"
-            ? await custom(a, action === "test", d, local)
-            : await this.adapter(a, action === "test" ? "test" : d.action, "GET", d)
-        if (action === "invoke") return json({ result })
+            ? custom(a, test, d, local)
+            : this.adapter(a, test ? "test" : d.action, "GET", d))
+        if (!test) return json({ result })
         a.health = "ok"
         await this.save()
-        return json({ ok: true, health: "ok", account: metadata(a) })
+        return json({ ok: true, health: "ok", ...(result instanceof Note ? { note: t(result.key, lang) } : {}), account: metadata(a) })
       }
       check(parts.length === 2)
       if (m === "DELETE") {
@@ -627,17 +714,69 @@ export class Hub {
           ),
         ),
       )
-    const result = await this.adapter(a, route, m, d)
+    const result = await this.attempt(a, clientOf(a), false, () => this.adapter(a, route, m, d))
     return json(route === "actions/invoke" ? { result } : normalize(result))
   }
+  /** The OAuth client that a custom connection describes. */
+  private customClient(a: Account, origin: string): ReturnType<typeof oauthClient> {
+    const { client_id, client_secret, authorize_url, token_url } = a.credentials
+    check(a.auth_mode === "oauth2_pkce" && client_id && authorize_url && new URL(token_url).protocol === "https:")
+    const callback = new URL("/api/connectors/oauth/custom/callback",
+      this.env.BLASTO_PUBLIC_URL || this.env.FOREMAN_PUBLIC_URL || origin).href
+    return { provider: "custom", id: client_id, secret: client_secret || "", callback, redirect_uri: callback, broker: "",
+      oauth: { authorize: authorize_url, token: token_url, pkce: true, scope: a.scopes.join(" "), env_var: "CUSTOM_TOKEN" } }
+  }
+  /** Renew a sign-in that is about to end, or that the service just refused. Returns whether it changed. */
+  private async renew(a: Account, client: ReturnType<typeof oauthClient>, rejected = false) {
+    const c = a.credentials
+    const next = (failed: boolean) => decide("connectorRefresh", { auth_mode: a.auth_mode, refresh_token: !!c.refresh_token,
+      client: !!client, expires_at: typeof c.expires_at === "number" ? c.expires_at : null, now: Date.now() / 1000, rejected, failed })
+    const step = next(false)
+    if (step === "none") return false
+    if (step === "reconnect") throw new ConnectorError("hub_reconnect")
+    if (a.type) validateCustom(a, this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1")
+    try {
+      Object.assign(c, await refreshGrant(client!, c as Grant))
+    } catch (e) {
+      if (!(e instanceof GrantError)) throw e
+      if (next(true) === "none") return false
+      throw this.explain(a, new HttpError(e.status, {}, "refresh"))
+    }
+    // A renewed grant without an end keeps the old one, which would renew it on every request.
+    if (c.expires_at <= Date.now() / 1000) delete c.expires_at
+    await this.save()
+    return true
+  }
+  private explain(a: Account, e: HttpError, test = false) {
+    const { ok, key } = verdict<{ ok: boolean; key: MessageKey }>("connectorOutcome", { provider: a.provider, cause: e.step,
+      status: e.status, code: e.code, message: e.detail, test, oauth: ["oauth", "oauth2_pkce"].includes(a.auth_mode),
+      exchanged: !!(a.credentials.client_secret || a.credentials.service_account_json) })
+    return ok ? new Note(key) : new ConnectorError(key, e.status)
+  }
+  /** Send a request with a current sign-in and explain a refusal. */
+  private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>) {
+    await this.renew(a, client)
+    for (let renewed = false; ; renewed = true)
+      try {
+        return await work()
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e
+        if (!renewed && !e.step && e.status === 401 && (await this.renew(a, client, true))) continue
+        const outcome = this.explain(a, e, test)
+        if (outcome instanceof ConnectorError) throw outcome
+        return outcome
+      }
+  }
   private async adapter(a: Account, route: string, method: string, d: Data) {
-    if (!["apple", "imap_smtp", "mail_dav"].includes(a.provider)) return operation(a, route, method, d)
+    if (!["apple", "imap_smtp", "mail_dav"].includes(a.provider))
+      return operation({ ...a, tenant: a.tenant || this.env[`BLASTO_OAUTH_${a.provider.toUpperCase()}_TENANT`] }, route, method, d,
+        a.provider === "origin" ? this.env.ORIGIN_API_URL?.replace(/\/+$/, "") : "")
     if (a.auth_mode === "device_bridge" && route === "test") {
       check(this.db.snapshot)
       return {}
     }
     const service = this.env.MAIL_ADAPTER
-    check(service)
+    if (!service) throw new HttpError(0, {}, "mail")
     if (a.provider !== "apple")
       validateCustom({ ...a, type: "mail_dav" }, this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1")
     if (route === "mail/send") check(d.confirm_send === true)
@@ -646,12 +785,12 @@ export class Hub {
       redirect: "manual",
       body: JSON.stringify({ account: a, route, method, input: d }),
     })
-    check(response.ok)
+    if (!response.ok) throw new HttpError(response.status)
     return clean(await response.json(), a.credentials)
   }
   private async edit(kind: string, m: Method, d: Data, old?: Account) {
     const p = old?.provider || (kind === "accounts" ? d.provider : d.type)
-    const spec = catalog.find((x) => x.provider === p)
+    const spec = entryOf(p)
     check(kind === "custom" ? allows("connectorKind", p) : spec)
     const a: Account = old || {
       id: crypto.randomUUID(),
@@ -676,8 +815,22 @@ export class Hub {
     check(allows("connectorFields", { email: a.email, account_label: a.account_label, auth_mode: a.auth_mode,
       scopes: textKinds(a.scopes) }))
     a.credentials = { ...a.credentials, ...d.credentials }
-    for (const k of "token api_key access_token password app_password headers hmac_secret".split(" "))
+    for (const k of ["token", "api_key", "access_token", "password", "app_password", "headers", "hmac_secret", ...secretsOf(p)])
       if (k in d) a.credentials[k] = d[k]
+    if (kind === "accounts") {
+      const named = secretsOf(p), given = d.token || d.credentials?.token
+      // Datadog and New Relic keep their key as api_key. Older apps send every key as a token.
+      if (named.includes("api_key") && !named.includes("token")) {
+        if (given) a.credentials.api_key = given
+        if (a.credentials.api_key) delete a.credentials.token
+      }
+      // Pasted keys often carry spaces or a line break. An empty value removes a saved one.
+      for (const [k, v] of Object.entries(a.credentials)) {
+        if (typeof v === "string") a.credentials[k] = v.trim()
+        if (v === null || a.credentials[k] === "") delete a.credentials[k]
+      }
+      this.details(a, d)
+    }
     const idFields: string[] = JSON.parse(ask("accountIdFields", p))
     const ids = [a.credentials, d].flatMap((source) => idFields.filter((k) => k in source).map((k) => source[k]))
     for (const k of idFields) delete a.credentials[k]
@@ -703,5 +856,18 @@ export class Hub {
     this.db[kind][a.id] = a
     await this.save()
     return json({ [kind === "accounts" ? "account" : "connector"]: metadata(a) })
+  }
+  /** Keep the details that are not secret, such as a region, apart from the credentials. */
+  private details(a: Account, d: Data) {
+    const names: string[] = JSON.parse(ask("connectorDetails", a.provider))
+    const values: Data = {}
+    for (const source of [d.credentials, d.settings, d])
+      for (const k of names) if (source && k in source) values[k] = typeof source[k] === "number" ? String(source[k]) : source[k]
+    for (const k of names) delete a.credentials[k]
+    if (!Object.keys(values).length) return
+    const { settings, invalid } = verdict<{ settings: Data; invalid: string }>("connectorSettings", { provider: a.provider, values })
+    if (invalid) throw new ConnectorError("hub_detail_invalid", 0, labelOf(a.provider, invalid))
+    a.settings = Object.fromEntries(Object.entries({ ...a.settings, ...settings }).filter(([, v]) => v))
+    if ("email" in settings) a.email = settings.email
   }
 }

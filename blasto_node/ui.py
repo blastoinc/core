@@ -1161,7 +1161,7 @@ dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}dialog inp
 .rows{margin:12px 0}.identity{flex:1 1 320px;min-width:0}#accounts small,.rows small{display:block;margin:4px 0 8px}#accounts code{font-size:12px}
 #connectionForm h2,#connectionForm h3,#connectionForm p,dialog .fields h2,dialog .fields h3,dialog .fields p{margin:0}
 dialog form>.row:last-child{justify-content:flex-end}
-#credentials,#mfaPolicy{display:grid;gap:12px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
+#credentials,#hubFields,#mfaPolicy{display:grid;gap:12px}#hubFields:empty{display:none}#credentials textarea,#hubFields textarea{min-height:60px;-webkit-text-security:disc}
 #mailAdvanced{flex:1 1 100%;border:0}
 #workersAi label,#opSetup label,#remoteStart label,#coreVault label{max-width:none}
 #rolloutOptions{grid-column:1/-1}#rolloutOptions .fields{margin-bottom:12px}
@@ -1420,12 +1420,14 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 </section>
 <dialog id="hubDialog"><form id="hubForm" autocomplete="off">
 <h3 id="hubTitle"></h3>
+<p id="hubHint"></p>
 <p><input required id="hubName" aria-label="[[hub_label]]" placeholder="[[hub_label]]"></p>
 <p><select id="hubType" aria-label="[[hub_type]]"><option value="mcp">[[hub_mcp]]</option><option value="rest">[[hub_rest]]</option><option value="mail_dav">[[hub_mail_dav]]</option><option value="webhook">[[hub_webhook]]</option></select></p>
-<p><input id="hubUrl" placeholder="[[hub_url]]" aria-label="[[endpoint]]"></p>
+<p><input id="hubUrl" placeholder="[[hub_url]]" aria-label="[[hub_address]]"></p>
 <p><input id="hubEmail" type="email" placeholder="[[email]]" aria-label="[[email]]"></p>
 <p><select id="hubPreset" aria-label="[[hub_preset]]"></select></p>
 <p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="[[hub_password]]" aria-label="[[hub_password]]"></p>
+<div id="hubFields"></div>
 <p id="hubAccountRow"><input id="hubAccountId" autocomplete="off" spellcheck="false" placeholder="[[hub_account_id]]" aria-label="[[hub_account_id]]" aria-describedby="hubAccountHint">
 <small id="hubAccountHint">[[hub_account_id_hint]]</small></p>
 <p><button class="btn btn-primary" id="hubSave">[[hub_connect]]</button> <button class="btn btn-secondary" type="button" id="hubCancel">[[cancel]]</button></p>
@@ -2573,6 +2575,7 @@ $('autoPick').onchange=()=>{
 }
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
+const keyLabel=key=>messages['key_'+key]||(key.endsWith('_TOKEN')?t('field_token'):key.endsWith('_KEY')?t('field_api_key'):key)
 function renderConnections(){
   $('vaultFilters').hidden=connections.length<2
   if($('vaultFilters').hidden)$('connectionSearch').value=$('category').value=''
@@ -2590,7 +2593,7 @@ function renderConnections(){
     const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?t('signed_in'):t('api_key_token')
     add(info,'small',[service.display_name,mode,scope,c.status==='connected'?t('connected'):c.status].filter(Boolean).join(' · '))
     const fields=add(info,'div','');fields.className='row'
-    for(const key of c.env_vars)add(fields,'code',key+' '+c.masked_preview[key])
+    for(const key of c.env_vars)add(fields,'code',(c.provider==='custom'?key:keyLabel(key))+' '+c.masked_preview[key]).title=key
     if(!c.is_default)
       rowAction(row,t('set_default'),()=>changeConnection(c,{is_default:true}))
     add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
@@ -2648,7 +2651,8 @@ function renderCredentials(){
   for(const key of custom?['value']:s.env_vars){
     if(s.provider==='github'&&key==='GH_TOKEN')continue // alias for GITHUB_TOKEN
     const optional=s.optional.includes(key)
-    const label=add(fields,'label',custom?t('value'):key+(optional?t('optional'):''))
+    const label=add(fields,'label',custom?t('value'):keyLabel(key)+(optional?t('optional'):''))
+    label.title=custom?'':key
     // Password inputs strip line breaks from pasted keys and JSON.
     const multiline=custom||key==='GOOGLE_APPLICATION_CREDENTIALS_JSON'
     const field=add(label,multiline?'textarea':'input','')
@@ -2660,7 +2664,7 @@ function renderCredentials(){
     if(optional&&preview){
       const clear=add(fields,'label',''), box=add(clear,'input','')
       clear.className='row';box.type='checkbox'
-      clear.append(t('remove_alt')+key)
+      clear.append(t('remove_alt')+keyLabel(key))
       box.onchange=()=>field.disabled=box.checked
     }
   }
@@ -2725,6 +2729,45 @@ async function loadHub(){
  const request=(path,...args)=>api('connectors/'+path,...args)
  const {providers,categories}=await request('providers')
  const needsAccountId=p=>!!p?.env_vars?.includes('CLOUDFLARE_ACCOUNT_ID')
+ // One input for each detail a service needs. Core never sends a saved secret back, only its name.
+ const fieldLabel=(p,name)=>t(messages['field_'+p.provider+'_'+name]?'field_'+p.provider+'_'+name:'field_'+name)
+ const fieldInputs=(p,saved)=>{
+  const parent=$('hubFields');parent.replaceChildren()
+  return (p?.fields||[]).map(f=>{
+   const label=add(parent,'label',fieldLabel(p,f.name)+(f.optional?t('optional'):f.alternative?t('field_alternative'):''))
+   const input=add(label,f.options?'select':f.multiline?'textarea':'input','')
+   const kept=!!f.secret&&!!saved?.credential_fields?.includes(f.name)
+   if(f.options)input.append(...f.options.map(option=>new Option(messages['option_'+option]||option,option)))
+   else{
+    if(f.secret&&!f.multiline)input.type='password'
+    input.autocomplete=f.secret?'new-password':'off';input.spellcheck=false
+    input.placeholder=kept?t('saved_leave_blank_to_keep'):f.placeholder||''
+   }
+   if(!f.secret)input.value=saved?.settings?.[f.name]||f.options?.[0]||''
+   let remove
+   if(kept&&f.optional){
+    const row=add(parent,'label','');row.className='row'
+    remove=add(row,'input','');remove.type='checkbox'
+    row.append(t('hub_remove_saved',{field:fieldLabel(p,f.name)}))
+    remove.onchange=()=>input.disabled=remove.checked
+   }
+   return {...f,input,kept,remove}
+  })
+ }
+ const readFields=(p,fields)=>{
+  const typed=f=>!!f.input.value.trim(),main=fields.filter(f=>!f.optional&&!f.alternative),other=fields.find(f=>f.alternative)
+  const instead=!!other&&(typed(other)||other.kept&&!main.some(typed))
+  const missing=!instead&&main.find(f=>!typed(f)&&!f.kept)
+  if(missing){missing.input.focus();throw Error(t('hub_field_missing',{field:fieldLabel(p,missing.name)}))}
+  const settings={},credentials={}
+  for(const f of fields){
+   const value=f.input.value.trim(),unused=!!other&&!f.optional&&instead!==(f===other)
+   if(!f.secret)settings[f.name]=value
+   else if(f.remove?.checked||unused&&f.kept)credentials[f.name]=null
+   else if(value&&!unused)credentials[f.name]=value
+  }
+  return {settings,...(Object.keys(credentials).length?{credentials}:{})}
+ }
  const manual=(p,saved)=>{
   const mail=p&&['apple','imap_smtp'].includes(p.provider)
   const dialog=$('hubDialog'),form=$('hubForm')
@@ -2734,7 +2777,11 @@ async function loadHub(){
   $('hubName').value=saved?saved.account_label:p?p.display_name:''
   $('hubType').hidden=!!p
   $('hubEmail').hidden=!!p&&!mail
-  $('hubPassword').required=!!p&&!saved
+  $('hubHint').textContent=p?messages['hint_'+p.provider]||p.hint||'':''
+  $('hubHint').hidden=!p
+  const fields=fieldInputs(p,saved)
+  $('hubPassword').hidden=!!fields.length
+  $('hubPassword').required=!!p&&!saved&&!fields.length
   $('hubAccountRow').hidden=!needsAccountId(p)
   $('hubAccountId').value=saved?.provider_account_id||''
   $('hubSave').textContent=t(saved?'save_changes':'hub_connect')
@@ -2747,7 +2794,7 @@ async function loadHub(){
   }
   $('hubPreset').onchange=$('hubType').onchange=change;change()
   $('hubCancel').onclick=()=>dialog.close()
-  dialog.onclose=()=>form.reset()
+  dialog.onclose=()=>{form.reset();$('hubFields').replaceChildren()}
   onSave(form,async()=>{
    const type=$('hubType').value,url=$('hubUrl').value,secret=$('hubPassword').value
    const d={account_label:$('hubName').value}
@@ -2758,6 +2805,7 @@ async function loadHub(){
     if(p.presets){d.preset=$('hubPreset').value;if(d.preset==='custom')d.imap=url}
    }else{d.type=type;if(type==='mail_dav')d.imap=url;else d.url=url}
    if(secret)d.credentials=mail||(!p&&type==='mail_dav')?{app_password:secret}:!p&&type==='webhook'?{hmac_secret:secret}:{token:secret}
+   if(fields.length)Object.assign(d,readFields(p,fields))
    if(saved)await request('accounts/'+saved.id,d,'PATCH')
    else await request(p?'accounts':'custom',d)
    dialog.close()
@@ -2783,7 +2831,7 @@ async function loadHub(){
     const p=a.type?null:providers.find(p=>p.provider===a.provider)
     const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health))
     const path=kind+'/'+a.id
-    button(row,t('hub_test'),async()=>{await request(path+'/test',{});notice(t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
+    button(row,t('hub_test'),async()=>{const {note}=await request(path+'/test',{});notice(note||t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
     if(p&&a.auth_mode==='api_key')button(row,t('edit'),()=>manual(p,a))
     button(row,t('disconnect'),async()=>{await request(path,undefined,'DELETE');notice(t('disconnected'));await accounts()},'btn-danger')
    }

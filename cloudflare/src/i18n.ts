@@ -9,6 +9,9 @@ export function t(key: keyof typeof en, lang: Language = DEFAULT_LANGUAGE, value
   return catalogs[lang][key].replace(/\{\{(\w+)\}\}/g, (_, name) => values[name])
 }
 
+export type MessageKey = keyof typeof en
+export const isMessage = (key: string): key is MessageKey => Object.hasOwn(en, key)
+
 export function render(template: string, lang: Language) {
   const messages = JSON.stringify(catalogs[lang]).replaceAll("<", "\\u003c")
   return template.replace("__LANG__", lang).replace("__LOCALE__", localeFor(lang))

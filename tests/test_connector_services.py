@@ -1,0 +1,448 @@
+import base64
+import io
+import json
+import os
+import re
+import tempfile
+import time
+import unittest
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from blasto_node import signing
+from blasto_node.connections import CATALOG
+from blasto_node.connectors import HttpError, Hub, request
+from blasto_node.i18n import CATALOGS, t
+
+# The Worker sends the same requests in cloudflare/test/connector_services.test.mjs.
+REQUESTS = json.loads(Path(__file__).with_name("connector_requests.json").read_text(encoding="utf8"))
+SECRET = "test_token_123"
+GOOGLE = dict(BLASTO_PUBLIC_URL="https://core.test", BLASTO_OAUTH_GOOGLE_CLIENT_ID="client",
+              BLASTO_OAUTH_GOOGLE_CLIENT_SECRET="test-secret")
+
+
+class ConnectorServices(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.environment()
+        self.calls, self.replies, self.grants = [], [{}], [{}]
+        self.hub = Hub(self.root, http=self.http)
+        exchange = patch("blasto_node.connectors.exchange", side_effect=self.exchange)
+        exchange.start()
+        self.addCleanup(exchange.stop)
+
+    def environment(self, **values):
+        env = patch.dict(os.environ, dict(values, BLASTO_CONNECTOR_KEY="synthetic"), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    @staticmethod
+    def next(replies):
+        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def http(self, method, url, headers, body=None, seen=None):
+        """Answer with the next reply, or raise it, and record what was sent."""
+        self.calls.append(dict(method=method, url=url, headers=dict(headers), body=body))
+        reply = self.next(self.replies)
+        if isinstance(reply, tuple):
+            reply, seen["session"] = reply
+        return reply
+
+    def exchange(self, url, data, **options):
+        self.calls.append(dict(method="POST", url=url, grant=dict(data)))
+        return self.next(self.grants)
+
+    def answer(self, *replies, grants=({},)):
+        self.calls.clear()
+        self.replies, self.grants = list(replies), list(grants)
+
+    def api(self, path, data=None, method=None, lang="en"):
+        result = self.hub.handle(method or ("GET" if data is None else "POST"), path, dict(data or {}), lang)
+        code, body, _ = result if isinstance(result, tuple) else (200, result, "")
+        return code, body
+
+    def saved(self, **account):
+        code, body = self.api("accounts", account)
+        self.assertEqual(code, 200, (account["provider"], body))
+        return body["account"]
+
+    def check(self, account, lang="en"):
+        code, body = self.api("accounts/" + account["id"] + "/test", {}, lang=lang)
+        self.assertNotRegex(json.dumps(body), "test_(token|app|api|old|new|refresh|secret|pass)")
+        return code, body
+
+    def failure(self, account, key, lang="en", **values):
+        code, body = self.check(account, lang)
+        self.assertEqual((code, body.get("error")), (400, t(key, lang, **values)))
+
+    def test_requests(self):
+        for case in REQUESTS:
+            with self.subTest(case["name"]):
+                account = self.saved(**case["account"])
+                self.answer({})
+                code, body = self.check(account)
+                self.assertEqual((code, body.get("health"), body.get("note")), (200, "ok", None), body)
+                self.assertEqual(len(self.calls), 1)
+                call = self.calls[0]
+                self.assertEqual((call["method"], call["url"]), (case["method"], case["url"]))
+                self.assertEqual(call["headers"], {"Content-Type": "application/json", "Accept": "application/json",
+                                                   "User-Agent": "Blasto Core", **case["headers"]})
+                if "body" in case:
+                    self.assertEqual(json.loads(call["body"]), case["body"])
+
+    def test_every_service_has_a_test(self):
+        missing = {p for p, item in CATALOG.items() if not item.get("operations", {}).get("profile")}
+        self.assertEqual(missing, {"custom", "apple", "imap_smtp"})
+
+    def test_aws(self):
+        # The get-vanilla case of the AWS Signature Version 4 test suite.
+        keys = dict(access_key_id="AKIDEXAMPLE", secret_access_key="wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+        self.assertEqual(
+            signing.aws_headers("https://example.amazonaws.com/", "service", "us-east-1", keys,
+                                datetime(2015, 8, 30, 12, 36, tzinfo=timezone.utc)),
+            {"x-amz-date": "20150830T123600Z", "Authorization":
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, "
+                "Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"})
+        keys = dict(access_key_id="AKIDEXAMPLE", secret_access_key="test_secret")
+        for extra, host, region, signed in (
+            ({}, "sts.amazonaws.com", "us-east-1", "host;x-amz-date"),
+            (dict(session_token="test_session", region="eu-west-1"), "sts.amazonaws.com", "us-east-1",
+             "host;x-amz-date;x-amz-security-token"),
+            (dict(region="cn-north-1"), "sts.cn-north-1.amazonaws.com.cn", "cn-north-1", "host;x-amz-date"),
+        ):
+            with self.subTest(extra=extra):
+                account = self.saved(provider="aws", credentials=keys | extra)
+                self.assertEqual(account.get("settings"), {"region": extra["region"]} if "region" in extra else None)
+                self.answer({})
+                self.assertEqual(self.check(account)[0], 200)
+                call = self.calls[0]
+                self.assertEqual(call["url"], f"https://{host}/?Action=GetCallerIdentity&Version=2011-06-15")
+                self.assertRegex(call["headers"]["Authorization"],
+                                 rf"^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/\d{{8}}/{region}/sts/aws4_request, "
+                                 rf"SignedHeaders={signed}, Signature=[0-9a-f]{{64}}$")
+                self.assertEqual(call["headers"].get("x-amz-security-token"), extra.get("session_token"))
+        self.answer(HttpError(403))
+        self.failure(account, "hub_fail_key")
+
+    def test_azure(self):
+        account = self.saved(provider="azure", credentials=dict(
+            tenant_id="contoso.onmicrosoft.com", client_id="app-1", client_secret="test_secret"))
+        self.assertEqual(account["settings"], dict(tenant_id="contoso.onmicrosoft.com", client_id="app-1"))
+        self.assertEqual(account["credential_fields"], ["client_secret"])
+        self.answer(dict(access_token=SECRET), dict(value=[dict(id=SECRET)]))
+        self.assertEqual(self.check(account)[0], 200)
+        self.assertEqual(self.calls[0]["url"], "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token")
+        self.assertEqual(parse_qs(self.calls[0]["body"].decode()), dict(
+            grant_type=["client_credentials"], client_id=["app-1"], client_secret=["test_secret"],
+            scope=["https://management.azure.com/.default"]))
+        self.assertEqual(self.calls[1]["headers"]["Authorization"], "Bearer " + SECRET)
+        self.answer(HttpError(401))
+        self.failure(account, "hub_fail_key")
+        self.answer(HttpError(503))
+        self.failure(account, "hub_fail_server", status=503)
+        self.answer(dict(access_token=SECRET), HttpError(403))
+        self.assertEqual(self.check(account)[1].get("note"), t("hub_note_limited", "en"))
+
+    def test_google_cloud(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        file = dict(type="service_account", client_email="robot@example.iam.gserviceaccount.com", private_key_id="k1",
+                    private_key=key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                  serialization.NoEncryption()).decode(),
+                    token_uri="https://evil.example/token")
+        account = self.saved(provider="gcp", credentials=dict(service_account_json=json.dumps(file, indent=2)))
+        self.assertEqual(account["credential_fields"], ["service_account_json"])
+        self.answer(dict(access_token=SECRET), dict(projects=[]))
+        self.assertEqual(self.check(account)[0], 200)
+        # The address in the file is never used.
+        self.assertEqual(self.calls[0]["url"], "https://oauth2.googleapis.com/token")
+        form = parse_qs(self.calls[0]["body"].decode())
+        self.assertEqual(form["grant_type"], ["urn:ietf:params:oauth:grant-type:jwt-bearer"])
+        head, claims, signature = form["assertion"][0].split(".")
+
+        def raw(part):
+            return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+        self.assertEqual(json.loads(raw(head)), dict(alg="RS256", typ="JWT", kid="k1"))
+        claimed = json.loads(raw(claims))
+        self.assertEqual(claimed["exp"] - claimed["iat"], 3600)
+        self.assertEqual((claimed["iss"], claimed["scope"], claimed["aud"]), (
+            file["client_email"], "https://www.googleapis.com/auth/cloud-platform", "https://oauth2.googleapis.com/token"))
+        # Raises when the signature is wrong.
+        key.public_key().verify(raw(signature), (head + "." + claims).encode(), padding.PKCS1v15(), hashes.SHA256())
+        self.assertEqual(self.calls[1]["headers"]["Authorization"], "Bearer " + SECRET)
+        broken = dict(file, private_key="-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")
+        for text in ("{", "{}", json.dumps(broken)):
+            self.api("accounts/" + account["id"], dict(credentials=dict(service_account_json=text)), "PATCH")
+            self.failure(account, "hub_key_file_invalid")
+
+    def test_details(self):
+        account = self.saved(provider="datadog", credentials=dict(api_key=SECRET, application_key="test_app", site="eu"))
+        self.assertEqual((account["settings"], account["credential_fields"]),
+                         (dict(site="datadoghq.eu"), ["api_key", "application_key"]))
+        path = "accounts/" + account["id"]
+
+        def edit(**data):
+            return self.api(path, data, "PATCH")[1]["account"]
+
+        self.assertEqual(edit(settings=dict(site="us3"))["settings"], dict(site="us3.datadoghq.com"))
+        self.assertEqual(edit(account_label="Work")["settings"], dict(site="us3.datadoghq.com"))
+        self.assertEqual(edit(credentials=dict(application_key=None))["credential_fields"], ["api_key"])
+        self.assertNotIn("settings", edit(settings=dict(site="")))
+        self.assertNotIn("test_", json.dumps(self.api("accounts")[1]))
+        # A key from an older app replaces the saved one.
+        edit(token="test_other")
+        self.answer({})
+        self.check(account)
+        self.assertEqual(self.calls[0]["headers"]["DD-API-KEY"], "test_other")
+        for provider, settings, field in (
+            ("jira", dict(site="http://10.0.0.1"), "field_site"), ("shopify", dict(domain="evil.example"), "field_domain"),
+            ("zendesk", dict(subdomain="a.b"), "field_subdomain"), ("quickbooks", dict(realm_id="../1"), "field_realm_id"),
+            ("datadog", dict(site="evil.example"), "field_site"), ("twilio", dict(account_sid="../x"), "field_account_sid"),
+            ("azure", dict(tenant_id="a/b"), "field_tenant_id"), ("aws", dict(region="x.evil.example"), "field_region"),
+        ):
+            for lang in ("en", "es"):
+                code, body = self.api("accounts", dict(provider=provider, token=SECRET, settings=settings), lang=lang)
+                self.assertEqual((code, body["error"]), (400, t("hub_detail_invalid", lang, field=t(field, lang))))
+
+    def test_missing_details(self):
+        self.answer({})
+        for provider, given, field in (
+            ("twilio", dict(token=SECRET), "field_account_sid"), ("trello", dict(token=SECRET), "field_api_key"),
+            ("shopify", dict(token=SECRET), "field_domain"), ("zendesk", dict(token=SECRET), "field_subdomain"),
+            ("quickbooks", dict(token=SECRET), "field_realm_id"),
+            ("jira", dict(token=SECRET, settings=dict(site="acme")), "field_email"),
+            ("aws", dict(credentials=dict(access_key_id="AKID")), "field_secret_access_key"),
+            ("azure", dict(credentials=dict(client_secret=SECRET)), "field_tenant_id"),
+        ):
+            account = self.saved(provider=provider, **given)
+            for lang in ("en", "es"):
+                with self.subTest(provider=provider, lang=lang):
+                    self.failure(account, "hub_fields_needed", lang, field=t(field, lang))
+        self.assertEqual(self.calls, [])
+
+    def test_addresses(self):
+        self.environment(BLASTO_OAUTH_SHOPIFY_TENANT="global", ORIGIN_API_URL="https://origin.example/v1/")
+        for settings, host in ((dict(domain="own"), "own"), ({}, "global")):
+            account = self.saved(provider="shopify", token=SECRET, settings=settings)
+            self.answer({})
+            self.check(account)
+            self.assertEqual(urlsplit(self.calls[0]["url"]).hostname, host + ".myshopify.com")
+        self.answer({})
+        self.check(self.saved(provider="origin", token=SECRET))
+        self.assertEqual(self.calls[0]["url"], "https://origin.example/v1/origin/rate_limit")
+        # Other requests use the saved site too.
+        account = self.saved(provider="jira", token=SECRET, settings=dict(site="acme", email="a@example.com"))
+        self.answer(dict(issues=[dict(id="1", fields=dict(summary="Fix"))]))
+        self.assertEqual(self.api("tasks", dict(account_id=account["id"]), "GET")[1]["items"][0]["title"], "Fix")
+        self.assertEqual(self.calls[0]["url"], "https://acme.atlassian.net/rest/api/3/search/jql")
+        self.assertTrue(self.calls[0]["headers"]["Authorization"].startswith("Basic "))
+
+    def test_resend_sending_only(self):
+        account = self.saved(provider="resend", token=SECRET)
+        for status, reply in ((401, dict(name="restricted_api_key", message="This API key is restricted to only send emails")),
+                              (403, dict(message="This API key is restricted to only send emails."))):
+            self.answer(HttpError(status, reply))
+            code, body = self.check(account, "es")
+            self.assertEqual((code, body["health"], body.get("note")), (200, "ok", t("hub_note_sending_only", "es")))
+        self.answer(HttpError(401, dict(name="missing_api_key", message="Missing API key")))
+        self.failure(account, "hub_fail_key")
+
+    def test_failures(self):
+        account = self.saved(provider="github", token=SECRET)
+        for reply, key, status in (
+            (HttpError(401, dict(message=SECRET)), "hub_fail_key", 0), (HttpError(403), "hub_fail_permission", 0),
+            (HttpError(404), "hub_fail_address", 0), (HttpError(301), "hub_fail_address", 0), (HttpError(429), "hub_fail_busy", 0),
+            (HttpError(502, SECRET), "hub_fail_server", 502), (HttpError(418), "hub_fail_status", 418),
+            (HttpError(), "hub_fail_unreachable", 0), (dict(errors=[dict(message=SECRET)]), "hub_fail_reply", 0),
+        ):
+            for lang in ("en", "es"):
+                with self.subTest(key=key, lang=lang):
+                    self.answer(reply)
+                    self.failure(account, key, lang, status=status)
+        self.failure(self.saved(provider="github", token="test\u2011token"), "hub_fail_key")
+
+    def test_request_reports_the_status(self):
+        """The real request keeps the status and never the address or the key."""
+        class Reply(io.BytesIO):
+            status = 401
+
+            def getheader(self, name, default=None):
+                return default
+
+        with patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("93.184.216.34", 443))]), \
+                patch("http.client.HTTPSConnection") as connection:
+            connection.return_value.getresponse.return_value = Reply(b'{"name":"restricted_api_key","message":"no"}')
+            with self.assertRaises(HttpError) as raised:
+                request("GET", "https://example.org/", {"Authorization": SECRET})
+            self.assertEqual((raised.exception.status, raised.exception.code), (401, "restricted_api_key"))
+            connection.return_value.getresponse.return_value = Reply(b"<html>")
+            with self.assertRaises(HttpError) as raised:
+                request("GET", "https://example.org/", {})
+            self.assertEqual((raised.exception.status, raised.exception.code), (401, ""))
+            connection.return_value.request.side_effect = OSError(SECRET)
+            with self.assertRaises(HttpError) as raised:
+                request("GET", "https://example.org/", {})
+            self.assertEqual((raised.exception.status, str(raised.exception)), (0, "Request failed"))
+
+    def test_copy(self):
+        for lang in ("en", "es"):
+            keys = [k for k in CATALOGS[lang] if re.match("(hub|hint|field|option|key)_", k)]
+            self.assertGreater(len(keys), 150)
+            for key in keys:
+                self.assertNotRegex(CATALOGS[lang][key], r"(?i)[\u2013\u2014]|confirm_send|GH_TOKEN|\bMCP\b|\bIAM\b|bearer|portador", key)
+
+    def test_mail_failures(self):
+        import imaplib
+
+        account = self.saved(provider="apple", email="a@example.com", credentials=dict(app_password="test_pass"))
+        for failure, key in ((imaplib.IMAP4.error("test_pass"), "hub_fail_key"), (OSError("test_pass"), "hub_fail_unreachable")):
+            with patch("blasto_node.mail_adapter.mail", side_effect=failure):
+                self.failure(account, key)
+
+    def google(self, env=GOOGLE, **credentials):
+        self.environment(**env)
+        return self.saved(provider="google", auth_mode="oauth",
+                          credentials=dict(dict(access_token="test_old", refresh_token="test_refresh"), **credentials))
+
+    def sent(self):
+        return [x["headers"]["Authorization"] for x in self.calls if "headers" in x]
+
+    def test_refresh_before_a_request(self):
+        account = self.google(expires_at=time.time() + 30)
+        self.answer(dict(messages=[dict(id="42")]), grants=[dict(access_token="test_new", expires_in=3600)])
+        self.assertEqual(self.api("mail/messages", dict(account_id=account["id"]), "GET")[1]["items"][0]["id"], "42")
+        self.assertEqual((self.calls[0]["grant"]["grant_type"], self.calls[0]["grant"]["refresh_token"]),
+                         ("refresh_token", "test_refresh"))
+        self.assertEqual(self.check(account)[0], 200)
+        # One renewal serves both requests, because it was saved.
+        self.assertEqual((len(self.calls), self.sent()), (3, ["Bearer test_new"] * 2))
+        self.answer({})
+        self.check(self.google(expires_at=time.time() + 3600))
+        self.assertEqual((len(self.calls), self.sent()), (1, ["Bearer test_old"]))
+
+    def test_refresh_after_a_refusal(self):
+        account = self.google()
+        self.answer(HttpError(401), {}, grants=[dict(access_token="test_new")])
+        self.assertEqual(self.check(account)[0], 200)
+        self.assertEqual(self.sent(), ["Bearer test_old", "Bearer test_new"])
+        self.answer(HttpError(401), grants=[dict(access_token="test_newer")])
+        self.failure(account, "hub_reconnect")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_refresh_failures(self):
+        def refused(status):
+            return urllib.error.HTTPError("https://example.org", status, SECRET, {}, None)
+
+        past = time.time() - 5
+        for more, env, grant, key, status in (
+            ({}, GOOGLE, refused(400), "hub_reconnect", 0), ({}, GOOGLE, dict(error="bad_refresh_token"), "hub_reconnect", 0),
+            ({}, GOOGLE, refused(503), "hub_fail_server", 503), (dict(refresh_token=""), GOOGLE, {}, "hub_reconnect", 0),
+            ({}, {}, {}, "hub_reconnect", 0),
+        ):
+            with self.subTest(key=key, more=more, grant=grant):
+                account = self.google(env, expires_at=past, **more)
+                self.answer({}, grants=[grant])
+                self.failure(account, key, "es", status=status)
+        # The token still works for a few seconds, so a failed renewal does not stop the request.
+        account = self.google(expires_at=time.time() + 30)
+        self.answer({}, grants=[refused(503)])
+        self.assertEqual(self.check(account)[0], 200)
+
+    def test_quickbooks_company(self):
+        self.environment(BLASTO_PUBLIC_URL="https://core.test", BLASTO_OAUTH_QUICKBOOKS_CLIENT_ID="client",
+                         BLASTO_OAUTH_QUICKBOOKS_CLIENT_SECRET="test-secret")
+        for realm, settings in (("9130357", dict(realm_id="9130357")), ("../1", None)):
+            self.answer({}, grants=[dict(access_token=SECRET, refresh_token="test_refresh", expires_in=3600)])
+            state = self.api("oauth/quickbooks/start", {}, "POST")[1]["state"]
+            account = self.api("oauth/quickbooks/callback", dict(state=state, code="code", realmId=realm))[1]["account"]
+            self.assertEqual(account.get("settings"), settings)
+            if settings:
+                self.check(account)
+                self.assertEqual(self.calls[-1]["url"], "https://quickbooks.api.intuit.com/v3/company/9130357/companyinfo/9130357")
+            else:
+                self.failure(account, "hub_fields_needed", field=t("field_realm_id", "en"))
+
+    def custom(self, **data):
+        code, body = self.api("custom", dict(dict(url="https://example.org/hook"), **data))
+        self.assertEqual(code, 200, body)
+        return "custom/" + body["connector"]["id"]
+
+    def test_web_api_without_head(self):
+        path = self.custom(type="rest")
+        for replies, methods, error, note in (
+            ([{}], ["HEAD"], None, None), ([HttpError(405), {}], ["HEAD", "GET"], None, None),
+            ([HttpError(501), {}], ["HEAD", "GET"], None, None),
+            ([HttpError(405), HttpError(405)], ["HEAD", "GET"], None, "hub_note_post_only"),
+            ([HttpError(405), HttpError(401)], ["HEAD", "GET"], "hub_fail_key", None),
+            ([HttpError(404)], ["HEAD"], "hub_fail_address", None),
+        ):
+            with self.subTest(methods=methods, error=error, note=note):
+                self.answer(*replies)
+                _, body = self.api(path + "/test", {})
+                self.assertEqual([x["method"] for x in self.calls], methods)
+                self.assertEqual((body.get("error"), body.get("note")), (error and t(error, "en"), note and t(note, "en")))
+
+    def test_custom_refresh(self):
+        self.environment(BLASTO_PUBLIC_URL="https://core.test")
+        path = self.custom(type="rest", auth_mode="oauth2_pkce", credentials=dict(
+            client_id="app", authorize_url="https://example.org/auth", token_url="https://example.org/token",
+            access_token="test_old", refresh_token="test_refresh", expires_at=5))
+        self.answer(dict(access_token="test_new", expires_in=60), {})
+        self.assertEqual(self.api(path + "/test", {})[0], 200)
+        self.assertEqual([(x["method"], x["url"]) for x in self.calls],
+                         [("POST", "https://example.org/token"), ("HEAD", "https://example.org/hook")])
+        self.assertEqual(self.calls[1]["headers"]["Authorization"], "Bearer test_new")
+
+    def test_ai_tools_session(self):
+        path = self.custom(type="mcp", token=SECRET)
+        hello = dict(jsonrpc="2.0", id=0, result=dict(protocolVersion="2025-06-18", capabilities={})), "session-1"
+        self.answer(hello, {}, dict(result=dict(tools=[])))
+        self.assertEqual(self.api(path + "/test", {})[0], 200)
+        sent = [json.loads(x["body"]) for x in self.calls]
+        self.assertEqual([x["method"] for x in sent], ["initialize", "notifications/initialized", "tools/list"])
+        self.assertEqual(sent[0]["params"]["protocolVersion"], "2025-11-25")
+        self.assertNotIn("Mcp-Session-Id", self.calls[0]["headers"])
+        for call in self.calls[1:]:
+            self.assertEqual([call["headers"][k] for k in ("Mcp-Session-Id", "MCP-Protocol-Version", "Authorization")],
+                             ["session-1", "2025-06-18", "Bearer " + SECRET])
+        self.answer(hello, {}, dict(result=dict(content=[dict(text=SECRET + " hi")])))
+        _, body = self.api(path + "/invoke", dict(action="search", input=dict(q="x")))
+        self.assertEqual(json.loads(self.calls[2]["body"])["params"], dict(name="search", arguments=dict(q="x")))
+        self.assertEqual(body["result"]["result"]["content"][0]["text"], "[REDACTED] hi")
+
+    def test_ai_tools_without_sessions(self):
+        path = self.custom(type="mcp")
+        for refused in (HttpError(400), HttpError(404), dict(error=dict(code=-32601))):
+            self.answer(refused, dict(result=dict(tools=[])))
+            self.assertEqual(self.api(path + "/test", {})[0], 200)
+            headers, sent = self.calls[1]["headers"], json.loads(self.calls[1]["body"])
+            self.assertEqual((sent["method"], headers["Mcp-Method"], headers["MCP-Protocol-Version"],
+                              sent["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"]),
+                             ("tools/list", "tools/list", "2026-07-28", "2026-07-28"))
+        for replies, key, count in (([HttpError(401)], "hub_fail_key", 1), ([HttpError()], "hub_fail_unreachable", 1),
+                                    ([HttpError(400), dict(error=dict(code=-32601))], "hub_fail_reply", 2)):
+            self.answer(*replies)
+            code, body = self.api(path + "/test", {})
+            self.assertEqual((code, body["error"], len(self.calls)), (400, t(key, "en"), count))
+
+    def test_event_streams(self):
+        from blasto_node.connectors import streamed
+
+        self.assertEqual(streamed(b'id: 1\ndata:\n\ndata: {"method":"notifications/message"}\n\ndata: {"id":1,"result":{}}\n\n'),
+                         dict(id=1, result={}))
+        self.assertEqual(streamed(b""), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

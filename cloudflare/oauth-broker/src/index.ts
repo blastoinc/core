@@ -118,6 +118,8 @@ export default {
         return redirect(u)
       }
       u.searchParams.set("code", q.get("code")!)
+      const realm = q.get("realmId") || ""
+      if (invoke("company", (provider + " " + realm).replaceAll("\0", "")) === "true") u.searchParams.set("realmId", realm)
       return redirect(u)
     } catch (error) {
       if (isBlastoRuntimeError(error)) {

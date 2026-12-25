@@ -1,0 +1,375 @@
+import assert from "node:assert/strict"
+import { generateKeyPairSync, createVerify } from "node:crypto"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import { buildSync } from "esbuild"
+import { answer, connectorHub, messages, spanish } from "./fixtures/connector_hub.mjs"
+
+const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)))
+const catalog = read("../../blasto_node/catalog.json")
+// Python sends the same requests in tests/test_connector_services.py.
+const requests = read("../../tests/connector_requests.json")
+const secret = "test_token_123", soon = () => Date.now() / 1000 + 3600
+const say = (key, values = {}, from = messages) => from[key].replace(/\{\{(\w+)\}\}/g, (_, name) => values[name])
+
+async function saved(body, env) {
+  const { api, data } = connectorHub(env)
+  const reply = await api("accounts", body)
+  assert.equal(reply.status, 200, JSON.stringify([body.provider, reply]))
+  const { id } = reply.account
+  return { api, data, account: reply.account, id, check: (lang) => api("accounts/" + id + "/test", {}, "POST", lang) }
+}
+
+test("every service sends the test request it documents", async t => {
+  for (const { name, account, method, url, headers, body } of requests) {
+    const { check, account: shown } = await saved(account)
+    const calls = answer(t, {})
+    const tested = await check()
+    assert.equal(tested.status, 200, name + " " + tested.error)
+    assert.equal(tested.note, undefined)
+    assert.doesNotMatch(JSON.stringify([shown, tested]), /test_(token|app|api)/)
+    assert.equal(calls.length, 1, name)
+    const { "Content-Type": type, Accept, "User-Agent": agent, ...signed } = calls[0].headers
+    assert.deepEqual([type, Accept, agent], ["application/json", "application/json", "Blasto Core"])
+    assert.deepEqual([calls[0].method, calls[0].url, signed], [method, url, headers], name)
+    if (body) assert.deepEqual(JSON.parse(calls[0].body), body)
+    t.mock.restoreAll()
+  }
+})
+
+test("every service in the catalog can be tested", () => {
+  const local = ["custom", "apple", "imap_smtp"]
+  assert.deepEqual(catalog.filter(x => !x.operations?.profile).map(x => x.provider).sort(), local.sort())
+})
+
+test("AWS signs GetCallerIdentity with Signature Version 4", async t => {
+  const { awsHeaders } = await import("data:text/javascript;base64," + Buffer.from(buildSync({ entryPoints: ["src/signing.ts"],
+    bundle: true, format: "esm", write: false }).outputFiles[0].text).toString("base64"))
+  // The get-vanilla case of the AWS Signature Version 4 test suite.
+  const keys = { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+  const vanilla = await awsHeaders("https://example.amazonaws.com/", "service", "us-east-1", keys, new Date("2015-08-30T12:36:00Z"))
+  assert.deepEqual(vanilla, { "x-amz-date": "20150830T123600Z", Authorization: "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/" +
+    "service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31" })
+
+  const credentials = { access_key_id: "AKIDEXAMPLE", secret_access_key: "test_secret" }
+  for (const [extra, host, region, signed] of [[{}, "sts.amazonaws.com", "us-east-1", "host;x-amz-date"],
+    [{ session_token: "test_session", region: "eu-west-1" }, "sts.amazonaws.com", "us-east-1", "host;x-amz-date;x-amz-security-token"],
+    [{ region: "cn-north-1" }, "sts.cn-north-1.amazonaws.com.cn", "cn-north-1", "host;x-amz-date"]]) {
+    const { check, account } = await saved({ provider: "aws", credentials: { ...credentials, ...extra } })
+    assert.deepEqual(account.settings, extra.region ? { region: extra.region } : undefined)
+    const calls = answer(t, {})
+    const tested = await check()
+    assert.equal(tested.status, 200)
+    assert.equal(calls[0].url, "https://" + host + "/?Action=GetCallerIdentity&Version=2011-06-15")
+    assert.match(calls[0].headers.Authorization, new RegExp("^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/\\d{8}/" + region +
+      "/sts/aws4_request, SignedHeaders=" + signed + ", Signature=[0-9a-f]{64}$"))
+    assert.equal(calls[0].headers["x-amz-security-token"], extra.session_token)
+    assert.doesNotMatch(JSON.stringify([account, tested]), /AKID|test_s/)
+    t.mock.restoreAll()
+  }
+  const { check } = await saved({ provider: "aws", credentials })
+  answer(t, [403])
+  assert.equal((await check()).error, messages.hub_fail_key)
+})
+
+test("Azure trades its app registration for a token", async t => {
+  const { check, account } = await saved({ provider: "azure", credentials: { tenant_id: "contoso.onmicrosoft.com", client_id: "app-1", client_secret: "test_secret" } })
+  assert.deepEqual(account.settings, { tenant_id: "contoso.onmicrosoft.com", client_id: "app-1" })
+  assert.deepEqual(account.credential_fields, ["client_secret"])
+  const calls = answer(t, { access_token: secret }, { value: [{ id: secret }] })
+  assert.equal((await check()).status, 200)
+  assert.equal(calls[0].url, "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token")
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(calls[0].body)), { grant_type: "client_credentials", client_id: "app-1",
+    client_secret: "test_secret", scope: "https://management.azure.com/.default" })
+  assert.equal(calls[1].headers.Authorization, "Bearer " + secret)
+  for (const [replies, error, note] of [[[[401]], messages.hub_fail_key], [[[503]], say("hub_fail_server", { status: 503 })],
+    [[{ access_token: secret }, [403]], undefined, messages.hub_note_limited]]) {
+    t.mock.restoreAll()
+    answer(t, ...replies)
+    const tested = await check()
+    assert.deepEqual([tested.error, tested.note], [error, note])
+  }
+})
+
+test("Google Cloud signs in with a service account key", async t => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  const file = { type: "service_account", client_email: "robot@example.iam.gserviceaccount.com", private_key_id: "k1",
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }), token_uri: "https://evil.example/token" }
+  const { api, id, check, account } = await saved({ provider: "gcp", credentials: { service_account_json: JSON.stringify(file, null, 2) } })
+  assert.deepEqual(account.credential_fields, ["service_account_json"])
+  const calls = answer(t, { access_token: secret }, { projects: [] })
+  const tested = await check()
+  assert.equal(tested.status, 200, tested.error)
+  // The address in the file is never used.
+  assert.equal(calls[0].url, "https://oauth2.googleapis.com/token")
+  const form = new URLSearchParams(calls[0].body)
+  assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer")
+  const [head, claims, signature] = form.get("assertion").split(".")
+  const decoded = part => JSON.parse(Buffer.from(part, "base64url"))
+  assert.deepEqual(decoded(head), { alg: "RS256", typ: "JWT", kid: "k1" })
+  const { iat, exp, ...rest } = decoded(claims)
+  assert.deepEqual(rest, { iss: file.client_email, scope: "https://www.googleapis.com/auth/cloud-platform", aud: "https://oauth2.googleapis.com/token" })
+  assert.equal(exp - iat, 3600)
+  assert.ok(createVerify("RSA-SHA256").update(head + "." + claims).verify(publicKey, signature, "base64url"))
+  assert.equal(calls[1].headers.Authorization, "Bearer " + secret)
+  for (const broken of ["{", "{}", JSON.stringify({ ...file, private_key: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----" })]) {
+    await api("accounts/" + id, { credentials: { service_account_json: broken } }, "PATCH")
+    assert.equal((await check()).error, messages.hub_key_file_invalid)
+  }
+})
+
+test("details are checked, shown and editable, and secrets are not", async t => {
+  const { api, id, account, check } = await saved({ provider: "datadog", credentials: { api_key: secret, application_key: "test_app", site: "eu" } })
+  assert.deepEqual([account.settings, account.credential_fields], [{ site: "datadoghq.eu" }, ["api_key", "application_key"]])
+  const edit = async body => (await api("accounts/" + id, body, "PATCH")).account
+  assert.deepEqual((await edit({ settings: { site: "us3" } })).settings, { site: "us3.datadoghq.com" })
+  assert.deepEqual((await edit({ account_label: "Work" })).settings, { site: "us3.datadoghq.com" })
+  assert.deepEqual((await edit({ credentials: { application_key: null } })).credential_fields, ["api_key"])
+  assert.equal((await edit({ settings: { site: "" } })).settings, undefined)
+  const listed = (await api("accounts")).accounts
+  assert.doesNotMatch(JSON.stringify(listed), /test_/)
+  // A key from an older app replaces the saved one.
+  await edit({ token: "test_other" })
+  const calls = answer(t, {})
+  await check()
+  assert.equal(calls[0].headers["DD-API-KEY"], "test_other")
+  for (const [provider, settings, field] of [["jira", { site: "http://10.0.0.1" }, "field_site"], ["shopify", { domain: "evil.example" }, "field_domain"],
+    ["zendesk", { subdomain: "a.b" }, "field_subdomain"], ["quickbooks", { realm_id: "../1" }, "field_realm_id"], ["datadog", { site: "evil.example" }, "field_site"],
+    ["twilio", { account_sid: "../x" }, "field_account_sid"], ["azure", { tenant_id: "a/b" }, "field_tenant_id"], ["aws", { region: "x.evil.example" }, "field_region"]])
+    for (const [lang, from] of [["en", messages], ["es", spanish]]) {
+      const refused = await api("accounts", { provider, token: secret, settings }, "POST", lang)
+      assert.deepEqual([refused.status, refused.error], [400, say("hub_detail_invalid", { field: from[field] }, from)])
+    }
+})
+
+test("a test names the detail that is missing", async t => {
+  const calls = answer(t, {})
+  for (const [provider, body, field] of [["twilio", { token: secret }, "field_account_sid"], ["trello", { token: secret }, "field_api_key"],
+    ["shopify", { token: secret }, "field_domain"], ["zendesk", { token: secret }, "field_subdomain"], ["quickbooks", { token: secret }, "field_realm_id"],
+    ["jira", { token: secret, settings: { site: "acme" } }, "field_email"], ["aws", { credentials: { access_key_id: "AKID" } }, "field_secret_access_key"],
+    ["azure", { credentials: { client_secret: secret } }, "field_tenant_id"]]) {
+    const { check } = await saved({ provider, ...body })
+    for (const [lang, from] of [["en", messages], ["es", spanish]])
+      assert.equal((await check(lang)).error, say("hub_fields_needed", { field: from[field] }, from))
+  }
+  assert.equal(calls.length, 0)
+})
+
+test("a store address on the connection wins over the server setting", async t => {
+  const env = { BLASTO_OAUTH_SHOPIFY_TENANT: "global" }
+  for (const [settings, host] of [[{ domain: "own" }, "own"], [{}, "global"]]) {
+    const { check } = await saved({ provider: "shopify", token: secret, settings }, env)
+    const calls = answer(t, {})
+    await check()
+    assert.equal(new URL(calls[0].url).hostname, host + ".myshopify.com")
+    t.mock.restoreAll()
+  }
+})
+
+test("other requests use the saved site too", async t => {
+  const { api, id } = await saved({ provider: "jira", token: secret, settings: { site: "acme", email: "a@example.com" } })
+  const calls = answer(t, { issues: [{ id: "1", fields: { summary: "Fix" } }] })
+  const { items } = await api("tasks?account_id=" + id)
+  assert.equal(items[0].title, "Fix")
+  assert.equal(calls[0].url, "https://acme.atlassian.net/rest/api/3/search/jql")
+  assert.match(calls[0].headers.Authorization, /^Basic /)
+  const origin = await saved({ provider: "origin", token: secret }, { ORIGIN_API_URL: "https://origin.example/v1/" })
+  await origin.check()
+  assert.equal(calls[1].url, "https://origin.example/v1/origin/rate_limit")
+})
+
+test("a sending-only Resend key passes with a note", async t => {
+  const { check } = await saved({ provider: "resend", token: secret })
+  for (const [status, body] of [[401, { statusCode: 401, name: "restricted_api_key", message: "This API key is restricted to only send emails" }],
+    [403, { message: "This API key is restricted to only send emails." }]]) {
+    answer(t, [status, body])
+    const tested = await check("es")
+    assert.deepEqual([tested.status, tested.ok, tested.health, tested.note], [200, true, "ok", spanish.hub_note_sending_only])
+    t.mock.restoreAll()
+  }
+  answer(t, [401, { name: "missing_api_key", message: "Missing API key" }])
+  assert.equal((await check()).error, messages.hub_fail_key)
+})
+
+test("failures say what to do, in both languages, without leaking anything", async t => {
+  const { check } = await saved({ provider: "github", token: secret })
+  for (const [reply, key, status] of [[[401, { message: secret }], "hub_fail_key"], [[403], "hub_fail_permission"], [[404], "hub_fail_address"],
+    [[301], "hub_fail_address"], [[429], "hub_fail_busy"], [[502, secret], "hub_fail_server", 502], [[418], "hub_fail_status", 418],
+    [new TypeError("bad " + secret), "hub_fail_unreachable"], [{ errors: [{ message: secret }] }, "hub_fail_reply"],
+    [new Response("<html>", { status: 503 }), "hub_fail_server", 503]])
+    for (const [lang, from] of [["en", messages], ["es", spanish]]) {
+      answer(t, reply)
+      const tested = await check(lang)
+      assert.deepEqual([tested.status, tested.error], [400, say(key, { status }, from)])
+      assert.doesNotMatch(JSON.stringify(tested), /test_token/)
+      t.mock.restoreAll()
+    }
+  const broken = await saved({ provider: "github", token: "test\u2011token" })
+  assert.equal((await broken.check()).error, messages.hub_fail_key)
+})
+
+test("new messages are plain in both languages", () => {
+  const keys = Object.keys(messages).filter(key => /^(hub|hint|field|option|key)_/.test(key))
+  assert.ok(keys.length > 150)
+  for (const from of [messages, spanish])
+    for (const key of keys) assert.doesNotMatch(from[key], /[\u2013\u2014]|confirm_send|GH_TOKEN|\bMCP\b|\bIAM\b|bearer|portador/i, key)
+})
+
+test("mail connections explain a server without a mail service", async t => {
+  for (const [lang, from] of [["en", messages], ["es", spanish]]) {
+    const { api, id, check } = await saved({ provider: "apple", email: "a@example.com", credentials: { app_password: "test_pass" } })
+    assert.deepEqual([(await check(lang)).error, (await api("mail/messages?account_id=" + id, undefined, "GET", lang)).error],
+      [from.hub_mail_unavailable, from.hub_mail_unavailable])
+  }
+  const sent = []
+  const env = { MAIL_ADAPTER: { fetch: async (url, { body }) => (sent.push(JSON.parse(body)), Response.json({})) } }
+  assert.equal((await (await saved({ provider: "apple", email: "a@example.com", credentials: { app_password: "test_pass" } }, env)).check()).status, 200)
+  assert.equal(sent[0].route, "test")
+})
+
+const google = { BLASTO_PUBLIC_URL: "https://core.test", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "client", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "test-secret" }
+const signedIn = (more, env = google) => saved({ provider: "google", auth_mode: "oauth",
+  credentials: { access_token: "test_old", refresh_token: "test_refresh", ...more } }, env)
+
+test("a sign-in about to end is renewed before the request, and saved", async t => {
+  const { api, id, check } = await signedIn({ expires_at: Date.now() / 1000 + 30 })
+  const calls = answer(t, call => call.url.includes("token") ? { access_token: "test_new", expires_in: 3600 } : { messages: [{ id: "42" }] })
+  assert.equal((await api("mail/messages?account_id=" + id)).items[0].id, "42")
+  const form = new URLSearchParams(calls[0].body)
+  assert.deepEqual([form.get("grant_type"), form.get("refresh_token")], ["refresh_token", "test_refresh"])
+  assert.equal((await check()).status, 200)
+  // One renewal serves both requests.
+  assert.deepEqual(calls.map(x => x.headers.Authorization).slice(1), ["Bearer test_new", "Bearer test_new"])
+})
+
+test("a sign-in with time left is not renewed", async t => {
+  const { check } = await signedIn({ expires_at: soon() })
+  const calls = answer(t, {})
+  await check()
+  assert.deepEqual(calls.map(x => x.headers.Authorization), ["Bearer test_old"])
+})
+
+test("a refused sign-in is renewed once", async t => {
+  const { check } = await signedIn()
+  const calls = answer(t, call => call.url.includes("token") ? { access_token: "test_new" } : [call.headers.Authorization === "Bearer test_new" ? 200 : 401])
+  assert.equal((await check()).status, 200)
+  assert.equal(calls.length, 3)
+  t.mock.restoreAll()
+  const again = answer(t, call => call.url.includes("token") ? { access_token: "test_newer" } : [401])
+  assert.equal((await check()).error, messages.hub_reconnect)
+  assert.equal(again.length, 3)
+})
+
+test("a sign-in that cannot be renewed asks to reconnect", async t => {
+  const past = Date.now() / 1000 - 5
+  for (const [more, env, replies, key, status] of [[{ expires_at: past }, google, [[400, { error: "invalid_grant" }]], "hub_reconnect"],
+    [{ expires_at: past }, google, [{ error: "bad_refresh_token" }], "hub_reconnect"],
+    [{ expires_at: past }, google, [[503]], "hub_fail_server", 503],
+    [{ expires_at: past, refresh_token: "" }, google, [{}], "hub_reconnect"], [{ expires_at: past }, {}, [{}], "hub_reconnect"]]) {
+    const { check } = await signedIn(more, env)
+    answer(t, ...replies)
+    const tested = await check("es")
+    assert.deepEqual([tested.status, tested.error], [400, say(key, { status }, spanish)])
+    assert.doesNotMatch(JSON.stringify(tested), /test_/)
+    t.mock.restoreAll()
+  }
+  // The token still works for a few seconds, so a failed renewal does not stop the request.
+  const { check } = await signedIn({ expires_at: Date.now() / 1000 + 30 })
+  answer(t, call => call.url.includes("token") ? [503] : {})
+  assert.equal((await check()).status, 200)
+})
+
+test("a QuickBooks sign-in keeps its company", async t => {
+  const env = { BLASTO_PUBLIC_URL: "https://core.test", BLASTO_OAUTH_QUICKBOOKS_CLIENT_ID: "client", BLASTO_OAUTH_QUICKBOOKS_CLIENT_SECRET: "test-secret" }
+  for (const [realmId, settings] of [["9130357", { realm_id: "9130357" }], ["../1", undefined]]) {
+    const { api } = connectorHub(env)
+    const calls = answer(t, { access_token: secret, refresh_token: "test_refresh", expires_in: 3600 }, {})
+    const { state } = await api("oauth/quickbooks/start", {})
+    const { account } = await api("oauth/quickbooks/callback", { state, code: "code", realmId })
+    assert.deepEqual(account.settings, settings)
+    const tested = await api("accounts/" + account.id + "/test", {})
+    if (settings) assert.equal(calls[1].url, "https://quickbooks.api.intuit.com/v3/company/9130357/companyinfo/9130357")
+    else assert.equal(tested.error, say("hub_fields_needed", { field: messages.field_realm_id }))
+    t.mock.restoreAll()
+  }
+})
+
+async function custom(body) {
+  const { api } = connectorHub()
+  const { connector } = await api("custom", { url: "https://example.org/hook", ...body })
+  return { api, id: connector.id, check: () => api("custom/" + connector.id + "/test", {}) }
+}
+
+test("a Web API that refuses HEAD is tested with GET", async t => {
+  for (const [replies, methods, error, note] of [[[[204]], ["HEAD"]], [[[405], {}], ["HEAD", "GET"]], [[[501], {}], ["HEAD", "GET"]],
+    [[[405], [405]], ["HEAD", "GET"], undefined, messages.hub_note_post_only], [[[405], [401]], ["HEAD", "GET"], messages.hub_fail_key],
+    [[[404]], ["HEAD"], messages.hub_fail_address]]) {
+    const { check } = await custom({ type: "rest" })
+    const calls = answer(t, ...replies)
+    const tested = await check()
+    assert.deepEqual([calls.map(x => x.method), tested.error, tested.note], [methods, error, note])
+    t.mock.restoreAll()
+  }
+})
+
+test("a custom sign-in renews itself", async t => {
+  const { api, id } = await custom({ type: "rest", auth_mode: "oauth2_pkce", credentials: { client_id: "app", authorize_url: "https://example.org/auth",
+    token_url: "https://example.org/token", access_token: "test_old", refresh_token: "test_refresh", expires_at: 5 } })
+  const calls = answer(t, { access_token: "test_new", expires_in: 60 }, {})
+  assert.equal((await api("custom/" + id + "/test", {})).status, 200)
+  assert.deepEqual(calls.map(x => [x.method, x.url]), [["POST", "https://example.org/token"], ["HEAD", "https://example.org/hook"]])
+  assert.equal(calls[1].headers.Authorization, "Bearer test_new")
+})
+
+test("AI tools open a session first", async t => {
+  const { api, id, check } = await custom({ type: "mcp", token: secret })
+  const hello = [200, { jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-06-18", capabilities: {} } }, { "Mcp-Session-Id": "session-1" }]
+  const calls = answer(t, hello, [202], { result: { tools: [] } })
+  assert.equal((await check()).status, 200)
+  assert.deepEqual(calls.map(x => JSON.parse(x.body).method), ["initialize", "notifications/initialized", "tools/list"])
+  assert.equal(JSON.parse(calls[0].body).params.protocolVersion, "2025-11-25")
+  assert.equal(calls[0].headers["Mcp-Session-Id"], undefined)
+  for (const { headers } of calls.slice(1))
+    assert.deepEqual([headers["Mcp-Session-Id"], headers["MCP-Protocol-Version"], headers.Authorization], ["session-1", "2025-06-18", "Bearer " + secret])
+  t.mock.restoreAll()
+  const events = 'id: 1\ndata:\n\ndata: {"jsonrpc":"2.0","method":"notifications/message"}\n\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"' + secret + ' hi"}]}}\n\n'
+  const invoked = answer(t, hello, [202], new Response(events, { headers: { "Content-Type": "text/event-stream" } }))
+  const { result } = await api("custom/" + id + "/invoke", { action: "search", input: { q: "x" } })
+  assert.deepEqual(JSON.parse(invoked[2].body).params, { name: "search", arguments: { q: "x" } })
+  assert.equal(result.result.content[0].text, "[REDACTED] hi")
+})
+
+test("AI tools without sessions still pass, and real failures do not", async t => {
+  for (const refused of [[400], [404], { error: { code: -32601 } }]) {
+    const { check } = await custom({ type: "mcp" })
+    const calls = answer(t, refused, { result: { tools: [] } })
+    assert.equal((await check()).status, 200)
+    const { method, params } = JSON.parse(calls[1].body)
+    assert.deepEqual([method, calls[1].headers["Mcp-Method"], calls[1].headers["MCP-Protocol-Version"],
+      params._meta["io.modelcontextprotocol/protocolVersion"]], ["tools/list", "tools/list", "2026-07-28", "2026-07-28"])
+    t.mock.restoreAll()
+  }
+  for (const [replies, key, count] of [[[[401]], "hub_fail_key", 1], [[new TypeError()], "hub_fail_unreachable", 1],
+    [[[400], { error: { code: -32601 } }], "hub_fail_reply", 2]]) {
+    const { check } = await custom({ type: "mcp" })
+    const calls = answer(t, ...replies)
+    assert.deepEqual([(await check()).error, calls.length], [messages[key], count])
+    t.mock.restoreAll()
+  }
+})
+
+test("a policy failure is never reported as a refused connection", async t => {
+  const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
+  const mcp = await custom({ type: "mcp" }), rest = await custom({ type: "rest" }), key = await saved({ provider: "github", token: secret })
+  const pending = connectorHub({ BLASTO_PUBLIC_URL: "https://core.test", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "a", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "b" })
+  answer(t, call => call.url.includes("token") ? { access_token: secret } : [405])
+  const { state } = await pending.api("oauth/google/start", {})
+  for (const [op, run] of [["connectorHandshake", mcp.check], ["connectorProbe", rest.check], ["connectorOutcome", key.check],
+    ["connectorSettings", () => key.api("accounts", { provider: "aws", token: secret, region: "us-east-1" })],
+    ["callbackCompany", () => pending.api("oauth/google/callback", { state, code: "code" })]]) {
+    const restore = faultBlastoOps([op])
+    try {
+      await assert.rejects(run(), error => error.name === "BlastoRuntimeError", op)
+    } finally { restore() }
+  }
+})

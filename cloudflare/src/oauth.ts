@@ -82,6 +82,13 @@ function grant(result: TokenResponse, previous?: Grant): Grant {
   return out
 }
 
+/** A refused token request. Status 0 means that the provider did not answer. */
+export class GrantError extends Error {
+  constructor(readonly status: number) {
+    super("OAuth exchange failed")
+  }
+}
+
 async function tokenRequest(client: Client, data: Record<string, string>) {
   const { id, secret, oauth } = client
   const headers = new Headers({ Accept: "application/json", "User-Agent": "Blasto Core" })
@@ -91,9 +98,11 @@ async function tokenRequest(client: Client, data: Record<string, string>) {
   headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
   const res = await fetch(oauth.token, {
     method: "POST", redirect: "manual", headers, body: json ? JSON.stringify(data) : new URLSearchParams(data),
-  })
-  const result = await res.json<TokenResponse>()
-  if (!res.ok || typeof result.access_token !== "string" || !result.access_token.trim()) throw Error("OAuth exchange failed")
+  }).catch(() => { throw new GrantError(0) })
+  const result = await res.json<TokenResponse>().catch((): TokenResponse => ({}))
+  // GitHub reports a refused token with status 200.
+  if (!res.ok || typeof result.access_token !== "string" || !result.access_token.trim())
+    throw new GrantError(res.ok ? 400 : res.status)
   return result
 }
 

@@ -68,7 +68,7 @@ export function oauthClient(env: Env, origin: string, provider: string, app?: Da
 }
 
 export function publicCatalog(env: Env, origin: string, app?: Data) {
-  return catalog.filter(p=>p.legacy_auth_modes).map(({ oauth, legacy_auth_modes, operations, ...entry }) => {
+  return catalog.filter(p=>p.legacy_auth_modes).map(({ oauth, legacy_auth_modes, operations, fields, ...entry }) => {
     entry.auth_modes = legacy_auth_modes!
     if (!entry.auth_modes.includes("oauth")) oauth = undefined
     const oauth_available = !!oauth && !!oauthClient(env, origin, entry.provider, app)

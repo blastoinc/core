@@ -156,7 +156,7 @@
     },
     {
       "id": "connector-safety",
-      "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.blastospec. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery.",
+      "rule": "Both runtimes share the catalog and routes in spec/connectors.blasto.blastospec. Core retains OAuth verifiers and exchanges codes in direct and broker modes. Encrypt credentials, redact secrets, validate destinations at configuration and dispatch, and require boolean confirm_send set to true for connector mail delivery. Decide the headers, address and token exchange of each provider in cloudflare/blasto/connectors.blasto, mirrored by blasto_node/connector_rules.py. Never send the headers of one provider to another. Renew a sign-in before it ends, and explain failures without the reply or any credential.",
       "severity": "must"
     },
     {

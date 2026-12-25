@@ -328,7 +328,7 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 ### Source control across products
 
-In **Connections & Secrets → Saved Keys**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
+In **Connections & Secrets → Saved Keys**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket needs an access token here. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
 
 Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
 

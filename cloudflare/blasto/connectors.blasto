@@ -1,7 +1,8 @@
 // Connected accounts and custom connections. src/connectors.ts and src/connections.ts keep the sealed credentials.
 import {
     parsed, text, yes, isText, isFlag, isList, isRecord, given, units, choice, item, alnum, numeric, plainId, hasControl,
-    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole, trimmed, truthy
+    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole, trimmed, truthy, part, isNull, filled,
+    isNumber, amount
 } from "./facts.blasto";
 
 export function smallNumber(value: string): i64 {
@@ -199,4 +200,370 @@ export function connectionLabel(value: string): boolean {
 export function connectionName(value: string): boolean {
     return alnum(value, "_") && !numeric(value.slice(0, 1)) &&
         !["__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString", "valueOf"].includes(value);
+}
+
+/// The host name in a pasted web address, in lower case and without its path.
+export function hostOf(value: string): string {
+    let host = trimmed(value).toLowerCase().stripPrefix("https://").stripPrefix("http://");
+    for (const end of ["/", "?", "#"]) { host = part(host, end, 0); }
+    return host.stripSuffix(".");
+}
+
+/// One label of a host name, such as the name of a store.
+export function siteLabel(value: string): string {
+    return alnum(value, "-") && value.chars() <= 63 && !value.startsWith("-") && !value.endsWith("-") ? value : "";
+}
+
+export function datadogSite(value: string): string {
+    const site = hostOf(value).stripPrefix("app.").stripPrefix("api.");
+    if (site === "us1") { return "datadoghq.com"; }
+    if (site === "eu" || site === "eu1") { return "datadoghq.eu"; }
+    if (["us3", "us5", "ap1", "ap2", "uk1"].includes(site)) { return site + ".datadoghq.com"; }
+    return ["datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com", "ap2.datadoghq.com",
+        "uk1.datadoghq.com", "ddog-gov.com", "us2.ddog-gov.com"].includes(site) ? site : "";
+}
+
+/// Digits of a company ID, which QuickBooks shows in groups.
+export function companyId(value: string): string {
+    let digits = "";
+    for (const group of value.split(" ")) { for (const run of group.split("-")) { digits = digits + run; } }
+    return numeric(digits) && digits.chars() <= 32 ? digits : "";
+}
+
+export function jiraSite(value: string): string {
+    const host = hostOf(value);
+    if (siteLabel(host) !== "") { return "https://" + host + ".atlassian.net"; }
+    const known = host.includes(".") && alnum(host, ".-") && !host.endsWith(".localhost") && !host.endsWith(".internal") &&
+        !host.endsWith(".local") && publicNumber(host);
+    return known ? "https://" + host : "";
+}
+
+export function shopifyDomain(value: string): string {
+    const path = trimmed(value).toLowerCase().stripPrefix("https://").stripPrefix("http://");
+    const store = path.startsWith("admin.shopify.com/store/") ? part(path.stripPrefix("admin.shopify.com/store/"), "/", 0) :
+        hostOf(value).stripSuffix(".myshopify.com");
+    return siteLabel(store) === "" ? "" : store + ".myshopify.com";
+}
+
+/// One detail in the form Core keeps, or nothing when it is not valid. It may enter a URL or a header.
+export function connectorDetail(provider: string, name: string, given: string): string {
+    const value = trimmed(given);
+    if (value.chars() > 320 || hasControl(value)) { return ""; }
+    if (name === "email") {
+        const email = value.stripSuffix("/token");
+        return email.includes("@") && !email.includes(":") && !spaced(email) ? email : "";
+    }
+    if (provider === "jira" && name === "site") { return jiraSite(value); }
+    if (provider === "shopify" && name === "domain") { return shopifyDomain(value); }
+    if (provider === "zendesk" && name === "subdomain") { return siteLabel(hostOf(value).stripSuffix(".zendesk.com")); }
+    if (provider === "quickbooks" && name === "realm_id") { return companyId(value); }
+    if (provider === "datadog" && name === "site") { return datadogSite(value); }
+    if (provider === "newrelic" && name === "region") { return ["us", "eu"].includes(value.toLowerCase()) ? value.toLowerCase() : ""; }
+    if (provider === "railway" && name === "token_type") { return ["account", "workspace", "project"].includes(value) ? value : ""; }
+    if (provider === "aws" && name === "region") { return value.includes("-") ? siteLabel(value.toLowerCase()) : ""; }
+    if (provider === "twilio" && name === "account_sid") { return value.startsWith("AC") && value.chars() === 34 && alnum(value, "") ? value : ""; }
+    if (provider === "twilio" && name === "api_key_sid") { return value.startsWith("SK") && value.chars() === 34 && alnum(value, "") ? value : ""; }
+    if (provider === "azure" && name === "tenant_id") { return plainId(value) && alnum(value, ".-") && !value.includes("..") ? value : ""; }
+    if (provider === "azure" && name === "client_id") { return siteLabel(value); }
+    if (provider === "planetscale" && name === "service_token_id") { return alnum(value, "_-") ? value : ""; }
+    if (provider === "bitbucket" && name === "username") { return value.includes(":") || spaced(value) ? "" : value; }
+    return "";
+}
+
+/// The details that are not secret for each provider. The host keeps them apart from the credentials and shows them again.
+export function detailNames(provider: string): string {
+    if (provider === "aws" || provider === "newrelic") { return "region"; }
+    if (provider === "azure") { return "tenant_id client_id"; }
+    if (provider === "jira") { return "site email"; }
+    if (provider === "datadog") { return "site"; }
+    if (provider === "twilio") { return "account_sid api_key_sid"; }
+    if (provider === "planetscale") { return "service_token_id"; }
+    if (provider === "shopify") { return "domain"; }
+    if (provider === "zendesk") { return "subdomain email"; }
+    if (provider === "quickbooks") { return "realm_id"; }
+    if (provider === "bitbucket") { return "username"; }
+    return provider === "railway" ? "token_type" : "";
+}
+
+/// The same names as a JSON list.
+export function connectorDetails(provider: string): string {
+    const names: string[] = detailNames(provider).split(" ");
+    let list = "";
+    for (const name of names) {
+        if (name !== "") { list = list + (list === "" ? "" : ",") + quoted(name); }
+    }
+    return "[" + list + "]";
+}
+
+/// The details to keep on a connection, or the name of the first one that is not valid. Empty text removes a detail.
+export function connectorSettings(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const names: string[] = detailNames(provider).split(" ");
+    let kept = "";
+    for (const name of names) {
+        const key = "/values/" + name;
+        if (name === "" || !given(m, key)) { continue; }
+        const empty = isNull(m, key) || (isText(m, key) && !filled(m, key));
+        const detail = connectorDetail(provider, name, text(m, key));
+        if (!empty && detail === "") { return "{\"settings\":{},\"invalid\":" + quoted(name) + "}"; }
+        kept = kept + (kept === "" ? "" : ",") + quoted(name) + ":" + quoted(empty ? "" : detail);
+    }
+    return "{\"settings\":{" + kept + "},\"invalid\":\"\"}";
+}
+
+/// The first named credential or detail that the connection does not have.
+export function absent(m: Map<string,string>, names: string): string {
+    for (const name of names.split(" ")) {
+        if (!yes(m, "/has/" + name) && text(m, "/settings/" + name) === "") { return name; }
+    }
+    return "";
+}
+
+export function refusal(missing: string, advice: string): string {
+    return "{\"missing\":" + quoted(missing) + ",\"advice\":" + quoted(advice) + "}";
+}
+
+export function header(name: string, template: string): string {
+    return quoted(name) + ":" + quoted(template);
+}
+
+/// How to sign one request to a provider. Evidence holds the saved details and which credentials exist, never their values.
+/// Templates name a credential in braces and the host fills it in. "profile" replaces the test request of the catalog,
+/// "from" and "to" replace part of its address, and "exchange" names a grant to obtain first.
+export function connectorPlan(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const pasted = text(m, "/auth_mode") !== "oauth";
+    const test = yes(m, "/profile");
+    const scheme = text(m, "/scheme");
+    let headers = header("Authorization", "Bearer {token}");
+    let basic = "";
+    let secret = "token";
+    let strip = scheme === "bearer" ? "bearer" : "";
+    let profile = "";
+    let query = "";
+    let from = "";
+    let to = "";
+    let exchange = "";
+    let address = "";
+    let scope = "";
+    let region = "";
+
+    // A line break or another character that no key has cannot enter a header.
+    if (yes(m, "/broken")) { return refusal("", "hub_fail_key"); }
+    if (provider === "aws") {
+        const missing = absent(m, "access_key_id secret_access_key");
+        if (missing !== "") { return refusal(missing, ""); }
+        const chosen = text(m, "/settings/region");
+        // The global address knows every commercial region. China and the US government have their own.
+        const apart = chosen.startsWith("cn-") || chosen.startsWith("us-gov-");
+        region = apart ? chosen : "us-east-1";
+        const host = apart ? "sts." + region + ".amazonaws.com" + (region.startsWith("cn-") ? ".cn" : "") : "sts.amazonaws.com";
+        profile = "GET https://" + host + "/?Action=GetCallerIdentity&Version=2011-06-15";
+        exchange = "aws";
+        headers = "";
+    } else if (provider === "azure" && pasted) {
+        const missing = absent(m, "tenant_id client_id client_secret");
+        if (missing === "") {
+            exchange = "client_credentials";
+            address = "https://login.microsoftonline.com/" + text(m, "/settings/tenant_id") + "/oauth2/v2.0/token";
+            scope = "https://management.azure.com/.default";
+        } else if (!yes(m, "/token")) { return refusal(missing, ""); }
+    } else if (provider === "gcp" && pasted) {
+        if (yes(m, "/has/service_account_json")) {
+            if (!yes(m, "/key_file")) { return refusal("", "hub_key_file_invalid"); }
+            exchange = "service_account";
+            address = "https://oauth2.googleapis.com/token";
+            scope = "https://www.googleapis.com/auth/cloud-platform";
+        } else if (!yes(m, "/token")) { return refusal("service_account_json", ""); }
+    } else if (provider === "twilio") {
+        const key = text(m, "/settings/api_key_sid");
+        // The dialog has one box for the secret, so an API key can keep its secret there.
+        secret = key !== "" && yes(m, "/has/api_key_secret") ? "api_key_secret" : "auth_token";
+        const missing = absent(m, "account_sid " + secret);
+        if (missing !== "") { return refusal(missing, ""); }
+        const account = text(m, "/settings/account_sid");
+        basic = key === "" ? account : key;
+        from = "{account_sid}";
+        to = account;
+        // Standard API keys cannot read the account itself.
+        if (key !== "" && test) { profile = "GET https://api.twilio.com/2010-04-01/Accounts/" + account + "/IncomingPhoneNumbers.json?PageSize=1"; }
+    } else if (provider === "trello") {
+        const missing = absent(m, "api_key");
+        if (missing !== "") { return refusal(missing, ""); }
+        if (!yes(m, "/has/token") && !yes(m, "/has/access_token")) { return refusal("token", ""); }
+        headers = header("Authorization", "OAuth oauth_consumer_key=\"{api_key}\", oauth_token=\"{token}\"");
+    } else if (!yes(m, "/token")) {
+        return refusal(provider === "datadog" ? "api_key" : "token", "");
+    } else if (provider === "jira" && pasted) {
+        // A token without a site and an email is an access token, which keeps using the shared Atlassian address.
+        const site = text(m, "/settings/site");
+        const email = text(m, "/settings/email");
+        if (site !== "" || email !== "") {
+            if (site === "" || email === "") { return refusal(site === "" ? "site" : "email", ""); }
+            basic = email;
+            from = "https://api.atlassian.com/ex/jira/{cloud_id}";
+            to = site;
+            profile = "GET " + site + "/rest/api/3/myself";
+        }
+    } else if (provider === "datadog") {
+        const site = text(m, "/settings/site");
+        const base = "https://api." + (site === "" ? "datadoghq.com" : site);
+        from = "https://api.datadoghq.com";
+        to = base;
+        if (pasted) {
+            const both = yes(m, "/has/application_key");
+            headers = header("DD-API-KEY", "{token}") + (both ? "," + header("DD-APPLICATION-KEY", "{application_key}") : "");
+            if (test) { profile = "GET " + base + (both ? "/api/v2/validate_keys" : "/api/v1/validate"); }
+        }
+    } else if (provider === "newrelic") {
+        headers = header("API-Key", "{token}");
+        query = "{ actor { user { id name } } }";
+        if (text(m, "/settings/region") === "eu") { from = "https://api.newrelic.com"; to = "https://api.eu.newrelic.com"; }
+    } else if (provider === "shopify" || provider === "zendesk") {
+        const shop = provider === "shopify";
+        const own = text(m, shop ? "/settings/domain" : "/settings/subdomain").stripSuffix(".myshopify.com");
+        from = "{tenant}";
+        to = siteLabel(own === "" ? text(m, "/tenant") : own);
+        if (to === "") { return refusal(shop ? "domain" : "subdomain", ""); }
+        if (shop) { headers = header("X-Shopify-Access-Token", "{token}"); }
+        else if (pasted && text(m, "/settings/email") !== "") { basic = text(m, "/settings/email") + "/token"; }
+    } else if (provider === "quickbooks") {
+        from = "{company}";
+        to = text(m, "/settings/realm_id");
+        if (to === "" && !yes(m, "/company")) { return refusal("realm_id", ""); }
+    } else if (provider === "railway") {
+        const kind = text(m, "/settings/token_type");
+        query = "{ me { id } }";
+        if (kind === "workspace") { query = "{ projects(first: 1) { edges { node { id } } } }"; }
+        if (kind === "project") {
+            headers = header("Project-Access-Token", "{token}");
+            query = "{ projectToken { projectId environmentId } }";
+        }
+    } else if (provider === "origin") {
+        from = "https://api.origin.cursor.com/v1";
+        to = text(m, "/base");
+    } else if (provider === "planetscale" && yes(m, "/pair")) {
+        headers = header("Authorization", "{token}");
+    } else if (provider === "planetscale" && text(m, "/settings/service_token_id") !== "") {
+        headers = header("Authorization", text(m, "/settings/service_token_id") + ":{token}");
+    } else if (provider === "bitbucket" && pasted && text(m, "/settings/username") !== "") {
+        basic = text(m, "/settings/username");
+    } else if (provider === "discord" && pasted) {
+        headers = header("Authorization", "Bot {token}");
+        if (scheme === "bot") { strip = "bot"; }
+    } else if (provider === "pagerduty" && pasted) {
+        headers = header("Authorization", "Token token={token}");
+        // Account keys have no user, so they cannot read users/me.
+        profile = "GET https://api.pagerduty.com/abilities";
+    } else if (provider === "linear" || provider === "monday") {
+        if (pasted) { headers = header("Authorization", "{token}"); }
+        query = provider === "linear" ? "{ viewer { id name } }" : "{ me { id name } }";
+    } else if ((provider === "clickup" && yes(m, "/personal")) || (provider === "fly" && scheme === "flyv1")) {
+        headers = header("Authorization", "{token}");
+    } else if (provider === "figma" && pasted) {
+        headers = header("X-Figma-Token", "{token}");
+    } else if (provider === "codemagic") {
+        headers = header("x-auth-token", "{token}");
+    } else if (provider === "elevenlabs") {
+        headers = header("xi-api-key", "{token}");
+    } else if (provider === "anthropic") {
+        headers = header("x-api-key", "{token}") + "," + header("anthropic-version", "2023-06-01");
+    } else if (provider === "gemini") {
+        headers = header("x-goog-api-key", "{token}");
+    } else if (provider === "notion") {
+        headers = headers + "," + header("Notion-Version", "2022-06-28");
+    }
+
+    return "{\"missing\":\"\",\"advice\":\"\",\"headers\":{" + (basic === "" ? headers : "") + "},\"basic\":" + quoted(basic) +
+        ",\"secret\":" + quoted(secret) + ",\"strip\":" + quoted(strip) + ",\"profile\":" + quoted(profile) + ",\"query\":" + quoted(query) +
+        ",\"from\":" + quoted(from) + ",\"to\":" + quoted(to) + ",\"exchange\":" + quoted(exchange) + ",\"address\":" + quoted(address) +
+        ",\"scope\":" + quoted(scope) + ",\"region\":" + quoted(region) + "}";
+}
+
+/// What a refused request means: {"ok":...,"key":"..."} with a catalog message. The cause is "" for a plain request,
+/// "exchange" or "refresh" for a sign-in server, "reply" for a refusal inside a successful response, or "mail" when the
+/// server has no mail service. Only the status, the provider's error code and a short message arrive here.
+export function connectorOutcome(value: string): string {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const cause = text(m, "/cause");
+    const code = text(m, "/code");
+    const status = whole(m, "/status", 0);
+    const test = yes(m, "/test");
+    const wrong = yes(m, "/oauth") ? "hub_reconnect" : "hub_fail_key";
+    let key = "hub_fail_status";
+    if (test && provider === "resend" && (status === 401 || status === 403) &&
+        (code === "restricted_api_key" || text(m, "/message").toLowerCase().includes("only send emails"))) {
+        return "{\"ok\":true,\"key\":\"hub_note_sending_only\"}";
+    }
+    // The sign-in server already accepted these credentials.
+    if (test && yes(m, "/exchanged") && status === 403) { return "{\"ok\":true,\"key\":\"hub_note_limited\"}"; }
+    if (cause === "mail") { key = "hub_mail_unavailable"; }
+    else if (cause === "reply") {
+        if (["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"].includes(code) ||
+            (test && provider === "railway")) { key = wrong; }
+        else { key = code === "missing_scope" ? "hub_fail_permission" : "hub_fail_reply"; }
+    }
+    else if (status === 0) { key = "hub_fail_unreachable"; }
+    else if (status === 429) { key = "hub_fail_busy"; }
+    else if (status >= 500) { key = "hub_fail_server"; }
+    else if (cause === "refresh") { key = "hub_reconnect"; }
+    else if (cause === "exchange") { key = "hub_fail_key"; }
+    else if (code === "missing_permissions") { key = "hub_fail_permission"; }
+    // These services answer a wrong key with 400 or 403 instead of 401.
+    else if ((status === 403 && ["aws", "datadog"].includes(provider)) ||
+        (status === 400 && test && ["xai", "gemini", "resend"].includes(provider))) { key = "hub_fail_key"; }
+    else if (status === 401) { key = wrong; }
+    else if (status === 403) { key = "hub_fail_permission"; }
+    else if (status === 404 || status === 410 || status < 400) { key = "hub_fail_address"; }
+    return "{\"ok\":false,\"key\":" + quoted(key) + "}";
+}
+
+/// "refresh" a sign-in within a minute of its end, "reconnect" when it ended and cannot be renewed, or "none".
+/// A provider can also refuse an access token whose end is unknown. After a failed renewal the token serves until it ends.
+export function connectorRefresh(value: string): string {
+    const m = parsed(value);
+    if (!choice(m, "/auth_mode", "oauth oauth2_pkce")) { return "none"; }
+    if (yes(m, "/failed")) {
+        const valid = isNumber(m, "/expires_at") && amount(m, "/expires_at", 0.0) > amount(m, "/now", 0.0);
+        return valid && !yes(m, "/rejected") ? "none" : "reconnect";
+    }
+    const renewable = yes(m, "/refresh_token") && yes(m, "/client");
+    if (yes(m, "/rejected")) { return renewable ? "refresh" : "none"; }
+    if (!isNumber(m, "/expires_at")) { return "none"; }
+    const left = amount(m, "/expires_at", 0.0) - amount(m, "/now", 0.0);
+    if (left > 60.0) { return "none"; }
+    if (renewable) { return "refresh"; }
+    return left <= 0.0 ? "reconnect" : "none";
+}
+
+/// What to do after a Web API refuses a test request: "GET" after HEAD, "note" when the address answers but accepts
+/// only other requests, or "fail".
+export function connectorProbe(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    if (status !== 405 && status !== 501) { return "fail"; }
+    return text(m, "/method") === "HEAD" ? "GET" : "note";
+}
+
+/// How to speak to an MCP server after "initialize": the protocol version for the next requests, and whether it is a
+/// revision without sessions. An empty version stops when the server cannot be reached or refuses the credentials.
+export function connectorHandshake(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    if (yes(m, "/ok")) {
+        const known = choice(m, "/version", "2025-11-25 2025-06-18 2025-03-26 2024-11-05");
+        return "{\"version\":" + quoted(known ? text(m, "/version") : "2025-11-25") + ",\"stateless\":false}";
+    }
+    if (status === 0 || status === 401 || status === 403 || status === 429) { return "{\"version\":\"\",\"stateless\":false}"; }
+    return "{\"version\":\"2026-07-28\",\"stateless\":true}";
+}
+
+/// A company ID that came back from a QuickBooks sign-in. Other providers have none.
+export function callbackCompany(value: string): boolean {
+    const m = parsed(value);
+    const company = text(m, "/realm_id");
+    return text(m, "/provider") === "quickbooks" && numeric(company) && company.chars() <= 32;
 }
