@@ -193,4 +193,10 @@ test("dashboard filters by provider and requires confirmation before merging", a
   assert.equal(calls.at(-1).path, "github/repos")
   assert.equal(calls.at(-1).body.name, "fresh")
   assert.equal(element("vRepo").value, "blastoinc/fresh")
+  assert.equal(element("vProvider").value, "github")
+  element("vProvider").value = "bitbucket"
+  element("vRepo").oninput()
+  const before = calls.filter(call => call.path === "github/repos" && !call.body).length
+  await element("vRepo").onfocus()
+  assert.equal(calls.filter(call => call.path === "github/repos" && !call.body).length, before)
 })

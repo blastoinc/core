@@ -183,6 +183,11 @@ export function githubCreateFault(field: string): string {
     return "{\"ok\":false,\"error\":" + quoted(field) + "}";
 }
 
+/// Map a GitHub create failure onto a Core status. Keep 400, 401, 403 and 422; otherwise 400.
+export function githubCreateStatus(status: string): string {
+    return ["400", "401", "403", "422"].includes(status) ? status : "400";
+}
+
 /// Normalized create request, or {"ok":false,"error":"name"|"org"|"description"|"private"|"auto_init"}.
 export function githubCreate(value: string): string {
     const m = parsed(value);

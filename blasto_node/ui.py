@@ -3572,15 +3572,25 @@ function sourceControl(){
     reset()
     bound(saved)
   }
-  let repos=null
+  let repos=null, listing=null
   const repoList=$('vRepoList'), repoCreate=$('vRepoCreate')
+  const githubPicker=()=>{
+    const provider=$('vProvider').value
+    return !provider||provider==='github'
+  }
   function hideRepos(){
     if(!repoList)return
     repoList.hidden=true
     $('vRepo').setAttribute('aria-expanded','false')
   }
+  function pickGithub(fullName){
+    $('vRepo').value=fullName
+    if($('vProvider'))$('vProvider').value='github'
+    hideRepos()
+    reset()
+  }
   function showRepos(){
-    if(!repos||!repoList)return
+    if(!repos||!repoList||!githubPicker())return
     const q=$('vRepo').value.trim().toLowerCase()
     repoList.replaceChildren()
     const matches=repos.filter(item=>!q||String(item.full_name||'').toLowerCase().includes(q)).slice(0,50)
@@ -3588,12 +3598,15 @@ function sourceControl(){
       const option=add(repoList,'button',item.full_name)
       option.type='button'
       option.setAttribute('role','option')
-      option.onclick=()=>{$('vRepo').value=item.full_name;hideRepos();reset()}
+      option.onmousedown=event=>event.preventDefault()
+      option.onclick=()=>pickGithub(item.full_name)
     }
     const create=add(repoList,'button',t('create_new_repository'))
     create.type='button'
+    create.onmousedown=event=>event.preventDefault()
     create.onclick=()=>{
       hideRepos()
+      if($('vProvider'))$('vProvider').value='github'
       if(repoCreate)repoCreate.hidden=false
       const typed=$('vRepo').value.trim(), parts=typed.split('/')
       if($('vRepoName'))$('vRepoName').value=parts.length>1?parts.at(-1):typed
@@ -3605,35 +3618,53 @@ function sourceControl(){
   }
   async function loadRepos(){
     if(repos)return repos
-    try{
-      const listed=await api('github/repos')
-      repos=Array.isArray(listed)?listed:[]
-    }catch{
-      repos=null
-      hideRepos()
-      if(repoCreate)repoCreate.hidden=true
-    }
-    return repos
+    if(listing)return listing
+    listing=(async()=>{
+      try{
+        const listed=await api('github/repos')
+        repos=Array.isArray(listed)?listed:[]
+      }catch{
+        repos=null
+        hideRepos()
+        if(repoCreate)repoCreate.hidden=true
+      }finally{
+        listing=null
+      }
+      return repos
+    })()
+    return listing
   }
   $('vRepo').onfocus=async()=>{
+    if(!githubPicker())return
     await loadRepos()
     if(repos)showRepos()
   }
   $('vRepo').oninput=()=>{
     reset()
+    if(!githubPicker())return
     if(repos)showRepos()
     else loadRepos().then(()=>{if(repos)showRepos()})
   }
-  $('vRepo').onblur=()=>setTimeout(hideRepos,150)
-  $('vProvider').onchange=reset
+  $('vRepo').onblur=event=>{
+    const next=event?.relatedTarget
+    if(next&&(next===$('vRepo')||repoList?.contains?.(next)))return
+    setTimeout(()=>{
+      const active=typeof document!=='undefined'?document.activeElement:null
+      if(active===$('vRepo')||repoList?.contains?.(active))return
+      hideRepos()
+    },150)
+  }
+  $('vProvider').onchange=()=>{
+    reset()
+    hideRepos()
+    if(!githubPicker()&&repoCreate)repoCreate.hidden=true
+  }
   if($('vRepoCreateBtn'))action($('vRepoCreateBtn'),async()=>{
     const name=($('vRepoName')?.value||'').trim(), org=($('vRepoOrg')?.value||'').trim()
     const created=await api('github/repos',{name,org:org||undefined,private:!!$('vRepoPrivate')?.checked,auto_init:true})
-    $('vRepo').value=created.full_name||created.repo?.full_name||''
+    pickGithub(created.full_name||created.repo?.full_name||'')
     repos=null
     if(repoCreate)repoCreate.hidden=true
-    hideRepos()
-    reset()
     return created
   })
   action($('vBind'),async()=>{

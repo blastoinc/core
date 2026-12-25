@@ -390,8 +390,7 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
   const data = await result.json<Data>().catch(() => ({} as Data))
   if (!result.ok) {
     const detail = typeof data.message === "string" && data.message ? data.message : t("github_create_failed", lang)
-    const status = [400, 401, 403, 422].includes(result.status) ? result.status : 400
-    throw new Refused(detail, status)
+    throw new Refused(detail, Number(ask("githubCreateStatus", String(result.status))))
   }
   return data
 }
