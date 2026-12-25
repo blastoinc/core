@@ -122,17 +122,30 @@ export function listMarker(text: string): i64 {
     return rest === "" ? size : 0;
 }
 
+/// The column after these spaces, tabs and > markers. A tab goes to the next multiple of four. It
+/// swaps each four columns for four # signs, so it uses no loop turns.
+export function columnAfter(column: i64, text: string): i64 {
+    const past = column % 4;
+    const odd: string[] = JSON.parse("[\"\\u0000\",\"\\u000b\"]"); // Blasto has no escapes for these two spaces
+    const blank = text.replaceAll(">", " ").replaceAll("\r", " ").replaceAll(odd[0], " ").replaceAll(odd[1], " ");
+    const full = (" ".repeat(past) + blank).replaceAll("    ", "####").replaceAll("   \t", "####")
+        .replaceAll("  \t", "####").replaceAll(" \t", "####").replaceAll("\t", "####");
+    return column - past + full.chars();
+}
+
 /// The code fence that is open after this line. It can follow list and quote markers. Only a line of
-/// at least as many backticks closes it, behind as many > markers and in its columns. One indented by
-/// four columns outside a list item closes at any column. A fence line that leaves the quote or list
-/// item could close the block or open another, so nothing closes after it. A tab counts as four columns.
+/// at least as many backticks closes it, behind as many > markers and in its columns. In a list item,
+/// low is the column of the item's text. A fence indented by four columns outside a list item closes at
+/// any column. A fence line that leaves the quote or list item could close the block or open another,
+/// so nothing closes after it. Columns count from the text of the quote.
 export function fenceAfter(fence: Fence, line: string): Fence {
     if (!line.includes("```")) { return fence; }
     const head = i64(line.indexOf("```") ?? 0);
     let rest = line.slice(0, head);
     let quotes: i64 = 0;
-    let low: i64 = 0;
+    let start: i64 = 0;
     let column: i64 = 0;
+    let first: i64 = -1; // The column of the first list marker
     let found = false;
     for (let level = 0; level < 100; level++) {
         const text = rest.replaceAll(">", " ").trimStart();
@@ -142,19 +155,21 @@ export function fenceAfter(fence: Fence, line: string): Fence {
         if (marks > 0) {
             quotes += marks;
             if (fence.ticks > 0 && quotes > fence.quotes) { return fence; }
-            low = 0;
-            column = 0;
-            space = lead.slice(lead.trimEnd().chars(), lead.chars()).stripPrefix(" ");
+            const at = lead.trimEnd().chars();
+            column = columnAfter(column, lead.slice(0, at));
+            space = lead.slice(at, lead.chars());
+            start = space.startsWith(" ") || space.startsWith("\t") ? column + 1 : column;
+            first = -1;
         }
-        column += space.replaceAll("\t", "    ").chars();
+        column = columnAfter(column, space);
         rest = rest.slice(lead.chars(), rest.chars());
         if (rest === "") {
             found = true;
             break;
         }
         const size = listMarker(rest);
-        if (size === 0 || fence.ticks > 0) { return fence; }
-        low = column + 1;
+        if (first < 0) { first = column - start; }
+        if (size === 0 || (fence.ticks > 0 && first >= fence.low)) { return fence; }
         column += size;
         rest = rest.slice(size, rest.chars());
     }
@@ -163,11 +178,12 @@ export function fenceAfter(fence: Fence, line: string): Fence {
     const other = bare.replaceAll("`", "").chars();
     const ticks = bare.chars() - other;
     if (!bare.startsWith("`".repeat(ticks))) { return fence; }
+    column -= start;
     if (fence.ticks === 0) {
-        const high = low > 0 ? column + 4 : column < 4 ? 4 : 1000000;
-        return { ticks: ticks, quotes: quotes, low: low, high: high };
+        if (first >= 0) { return { ticks: ticks, quotes: quotes, low: column, high: column + 4 }; }
+        return { ticks: ticks, quotes: quotes, low: 0, high: column < 4 ? 4 : 1000000 };
     }
-    if (quotes < fence.quotes || column < fence.low) { return { ticks: ticks, quotes: 0, low: 0, high: 0 }; }
+    if (quotes < fence.quotes || (first < 0 ? column : first) < fence.low) { return { ticks: ticks, quotes: 0, low: 0, high: 0 }; }
     if (other > 0 || ticks < fence.ticks || column >= fence.high) { return fence; }
     return { ticks: 0, quotes: 0, low: 0, high: 0 };
 }

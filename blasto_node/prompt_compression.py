@@ -44,19 +44,26 @@ def _deep(line):
     return line.startswith(("    ", "\t", " \t", "  \t", "   \t"))
 
 
+def _column_after(column, text):
+    """Return the column after this text. A tab goes to the next multiple of four."""
+    for char in text:
+        column += 4 - column % 4 if char == "\t" else 1
+    return column
+
+
 def _fence_after(fence, line):
     """Return the code fence that is open after this line, or None.
 
     A fence is (backticks, quotes, low, high) and can follow list and quote markers. Only a line of at
     least as many backticks closes it, behind as many > markers, from column low and before column high.
-    One indented by four columns outside a list item closes at any column. A fence line that leaves the
-    quote or list item could close the block or open another, so nothing closes after it. A tab counts
-    as four columns.
+    In a list item, low is the column of the item's text. A fence indented by four columns outside a list
+    item closes at any column. A fence line that leaves the quote or list item could close the block or
+    open another, so nothing closes after it. Columns count from the text of the quote.
     """
     rest, found, bare = line.partition("```")
     if not found:
         return fence
-    quotes, low, column = 0, 0, 0
+    quotes, start, column, first = 0, 0, 0, None  # first: the column of the first list marker
     for _ in range(MAX_LEVELS):
         text = rest.lstrip(_SPACE + ">")
         lead = rest[:len(rest) - len(text)]
@@ -64,23 +71,29 @@ def _fence_after(fence, line):
             quotes += marks
             if fence and quotes > fence[1]:
                 return fence
-            low, column, lead = 0, 0, lead[lead.rindex(">") + 1:].removeprefix(" ")
-        column += len(lead) + 3 * lead.count("\t")
+            at = lead.rindex(">") + 1
+            column, lead = _column_after(column, lead[:at]), lead[at:]
+            start, first = column + lead.startswith((" ", "\t")), None
+        column = _column_after(column, lead)
         if not text:
             break
         marker = _LIST_MARKER.match(text)
-        if fence or not marker:
+        first = column - start if first is None else first
+        if not marker or fence and first >= fence[2]:
             return fence
-        low, column, rest = column + 1, column + marker.end(), text[marker.end():]
+        column, rest = column + marker.end(), text[marker.end():]
     else:
         return fence
     bare = (found + bare).strip(_SPACE)
     ticks = bare.count("`")
     if not bare.startswith("`" * ticks):
         return fence
+    column -= start
     if not fence:
-        return ticks, quotes, low, column + 4 if low else 4 if column < 4 else 1_000_000
-    if quotes < fence[1] or column < fence[2]:
+        if first is not None:
+            return ticks, quotes, column, column + 4
+        return ticks, quotes, 0, 4 if column < 4 else 1_000_000
+    if quotes < fence[1] or (column if first is None else first) < fence[2]:
         return ticks, 0, 0, 0
     return None if ticks == len(bare) and ticks >= fence[0] and column < fence[3] else fence
 

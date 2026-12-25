@@ -1099,6 +1099,118 @@
     "Fix this:\n\n- ```\n  use function_identifier_long_name()  \n\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\n\nEnd  "
    ],
    "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "- ```\n  first\n ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "- ```\n  first\n ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its numbered list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1. ```\n   first\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1. ```\n   first\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its nested list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1. - ```\n     first\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1. - ```\n     first\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its quoted list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> - ```\n>   first\n>  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n>  ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "> - ```\n>   first\n>  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n>  ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a tab after a quote marker goes to the next multiple of four columns",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">   - ```\n>     first\n> \t```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n> \t``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">   - ```\n>     first\n> \t```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n> \t``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in the next list item does not close the one before",
+   "messages": [
+    {
+     "role": "user",
+     "content": "- ```\n  first\n1. ```\n   x\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "- ```\n  first\n1. ```\n   x\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence after a list marker and a tab closes at the next multiple of four columns",
+   "messages": [
+    {
+     "role": "user",
+     "content": "-\t```\n    x  \n\n\n    ```\ny  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "-\t```\n    x  \n\n\n    ```\ny"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence after a quoted list marker and a tab closes at the text of the item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> -\t```\n>   x  \n\n\n>   ```\ny  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "> -\t```\n>   x  \n\n\n>   ```\ny"
+   ],
+   "aliases": []
   }
  ],
  "large": [
