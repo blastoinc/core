@@ -522,16 +522,21 @@ export function connectorOutcome(value: string): string {
 }
 
 /// "refresh" a sign-in within a minute of its end, "reconnect" when it ended and cannot be renewed, or "none".
-/// A provider can also refuse an access token whose end is unknown. After a failed renewal the token serves until it ends.
+/// The stage is "before" a request, "asked" when the user renews, "service" when the service itself refused the request, or
+/// the cause of any other failure, as in connectorOutcome. A refusal with 401 renews a sign-in once for each request, even
+/// when its end is unknown. After a failed renewal before a request the token serves until it ends.
 export function connectorRefresh(value: string): string {
     const m = parsed(value);
-    if (!choice(m, "/auth_mode", "oauth oauth2_pkce")) { return "none"; }
+    const stage = text(m, "/stage");
+    const refused = stage === "service" && whole(m, "/status", 0) === 401 && factKind(m, "/retried") === "f";
+    const forced = stage === "asked" || refused;
+    if (!choice(m, "/auth_mode", "oauth oauth2_pkce") || (stage !== "before" && !forced)) { return "none"; }
     if (yes(m, "/failed")) {
         const valid = isNumber(m, "/expires_at") && amount(m, "/expires_at", 0.0) > amount(m, "/now", 0.0);
-        return valid && !yes(m, "/rejected") ? "none" : "reconnect";
+        return valid && !forced ? "none" : "reconnect";
     }
     const renewable = yes(m, "/refresh_token") && yes(m, "/client");
-    if (yes(m, "/rejected")) { return renewable ? "refresh" : "none"; }
+    if (forced) { return renewable ? "refresh" : "none"; }
     if (!isNumber(m, "/expires_at")) { return "none"; }
     const left = amount(m, "/expires_at", 0.0) - amount(m, "/now", 0.0);
     if (left > 60.0) { return "none"; }

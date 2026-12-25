@@ -414,6 +414,37 @@ class ConnectorServices(unittest.TestCase):
         self.failure(account, "hub_reconnect")
         self.assertEqual(len(self.calls), 3)
 
+    def test_only_a_401_from_the_service_renews(self):
+        for failure, key, status in ((HttpError(400), "hub_fail_status", 400), (HttpError(403), "hub_fail_permission", 0),
+                                     (HttpError(404), "hub_fail_address", 0), (HttpError(429), "hub_fail_busy", 0),
+                                     (HttpError(500), "hub_fail_server", 500), (HttpError(), "hub_fail_unreachable", 0),
+                                     # The same status at another stage of the request.
+                                     (HttpError(401, step="refresh"), "hub_reconnect", 0),
+                                     (HttpError(401, step="exchange"), "hub_fail_key", 0),
+                                     (HttpError(401, step="reply"), "hub_fail_reply", 0)):
+            with self.subTest(step=failure.step, status=failure.status):
+                account = self.google()
+                self.answer(failure, grants=[dict(access_token="test_new")])
+                self.failure(account, key, status=status)
+                self.assertEqual(len(self.calls), 1)
+        # A 401 from the sign-in server ends the renewal.
+        account = self.google()
+        self.answer(HttpError(401), grants=[urllib.error.HTTPError("https://example.org", 401, SECRET, {}, None)])
+        self.failure(account, "hub_reconnect")
+        self.assertEqual(["grant" in x for x in self.calls], [False, True])
+
+    def test_jira_access_token_edit(self):
+        account = self.saved(provider="jira", credentials=dict(token=SECRET))
+        self.assertEqual((account.get("settings"), account["credential_fields"]), (None, ["token"]))
+        for body, token in ((dict(account_label="Renamed", settings={}), SECRET),
+                            (dict(settings={}, credentials=dict(token="test_token_new")), "test_token_new")):
+            code, reply = self.api("accounts/" + account["id"], body, "PATCH")
+            self.assertEqual((code, reply["account"]["account_label"], reply["account"].get("settings")), (200, "Renamed", None))
+            self.answer([dict(id="cloud")])
+            self.assertEqual(self.check(account)[0], 200)
+            self.assertEqual((self.calls[0]["url"], self.sent()),
+                             ("https://api.atlassian.com/oauth/token/accessible-resources", ["Bearer " + token]))
+
     def test_refresh_failures(self):
         def refused(status):
             return urllib.error.HTTPError("https://example.org", status, SECRET, {}, None)

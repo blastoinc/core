@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import unittest
 import urllib.request
@@ -49,6 +51,37 @@ class ModelControlsTests(unittest.TestCase):
         self.assertEqual(controls["aiToken"][1]["type"], "password")
         self.assertEqual(controls["aiToken"][1]["autocomplete"], "off")
         self.assertEqual(controls["aiDisconnect"][0], "button")
+
+
+class ConnectionFieldTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_edit_jira_access_token(self):
+        """Run the dialog code of the dashboard for a Jira token saved without a site and an email."""
+        jira = connections.CATALOG["jira"]
+        script = re.search(r" const readFields=.*?(?= const manual=)", HTML, re.S)[0]
+        details = dict(site="acme.atlassian.net", email="a@example.com")
+        cases = (
+            (["token"], {}, {}, dict(settings={})),
+            (["token"], {}, dict(token="test_new"), dict(settings={}, credentials=dict(token="test_new"))),
+            (["token"], {}, details, dict(settings=details)),
+            (["token"], {}, dict(site=details["site"]), "email"),
+            (["token"], {}, dict(email=details["email"]), "site"),
+            (["token"], details, {}, dict(settings=details)),
+            (["token"], details, dict(site="", email=""), "site"),
+            ([], {}, dict(token="test_new"), "site"),
+        )
+        run = """
+const t=(key,values)=>values.field,fieldLabel=(p,name)=>name
+%s
+console.log(JSON.stringify(%s.map(([kept,saved,typed])=>{
+ const fields=%s.map(f=>({...f,kept:!!f.secret&&kept.includes(f.name),initial:saved[f.name]||'',
+  input:{value:typed[f.name]??saved[f.name]??'',focus(){}}}))
+ try{return readFields({provider:'jira'},fields)}catch(e){return e.message}
+})))""" % (script, json.dumps([case[:3] for case in cases]), json.dumps(jira["fields"]))
+        result = subprocess.run(["node", "-e", run], capture_output=True, text=True, check=True, timeout=30)
+        for case, found in zip(cases, json.loads(result.stdout), strict=True):
+            with self.subTest(case=case[:3]):
+                self.assertEqual(found, case[3])
 
 
 class PlainLanguageTests(unittest.TestCase):

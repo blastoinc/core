@@ -76,7 +76,7 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | AWS | `region` (optional) | `access_key_id`, `secret_access_key`, `session_token` (optional) |
 | Azure | `tenant_id`, `client_id` | `client_secret`, or an access `token` alone |
 | Google Cloud | | `service_account_json`, or an access `token` alone |
-| Jira | `site`, `email` | `token` |
+| Jira | `site`, `email` for an API token | `token` |
 | Datadog | `site` | `api_key`, `application_key` (optional) |
 | New Relic | `region` (`us` or `eu`) | `api_key` |
 | Twilio | `account_sid`, `api_key_sid` (optional) | `auth_token`, or `api_key_secret` with `api_key_sid` |

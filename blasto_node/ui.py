@@ -2760,12 +2760,14 @@ async function loadHub(){
   const blank=f=>!typed(f)&&!f.kept,changed=f=>typed(f)&&f.input.value.trim()!==f.initial
   // A saved alternative, such as an access token, stays in use until the other details are filled in. Saved ones do not count.
   const instead=!!other&&(typed(other)||other.kept&&main.some(blank)&&!main.some(changed))
-  const missing=!instead&&main.find(blank)
+  // A Jira token saved without a site and an email is an access token. It stays one until either is filled in.
+  const bare=p.provider==='jira'&&fields.some(f=>f.name==='token'&&f.kept)&&!fields.some(f=>!f.secret&&(f.initial||typed(f)))
+  const missing=!instead&&!bare&&main.find(blank)
   if(missing){missing.input.focus();throw Error(t('hub_field_missing',{field:fieldLabel(p,missing.name)}))}
   const settings={},credentials={}
   for(const f of fields){
    const value=f.input.value.trim(),unused=!!other&&!f.optional&&instead!==(f===other)
-   if(!f.secret)settings[f.name]=value
+   if(!f.secret){if(!bare)settings[f.name]=value}
    else if(f.remove?.checked||unused&&f.kept)credentials[f.name]=null
    else if(value&&!unused)credentials[f.name]=value
   }

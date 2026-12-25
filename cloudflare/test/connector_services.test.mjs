@@ -360,6 +360,49 @@ test("a refused sign-in is renewed once", async t => {
   assert.equal(again.length, 3)
 })
 
+test("only a 401 from the service itself renews a refused sign-in", async t => {
+  for (const [reply, key, status] of [[[400], "hub_fail_status", 400], [[403], "hub_fail_permission"], [[404], "hub_fail_address"],
+    [[429], "hub_fail_busy"], [[500], "hub_fail_server", 500], [new TypeError(), "hub_fail_unreachable"]]) {
+    const { check } = await signedIn()
+    const calls = answer(t, reply)
+    assert.deepEqual([(await check()).error, calls.length], [say(key, { status }), 1])
+    t.mock.restoreAll()
+  }
+  // A refusal inside a successful reply is another stage.
+  const slack = await saved({ provider: "slack", auth_mode: "oauth", credentials: { access_token: "test_old", refresh_token: "test_refresh" } },
+    { BLASTO_PUBLIC_URL: "https://core.test", BLASTO_OAUTH_SLACK_CLIENT_ID: "client", BLASTO_OAUTH_SLACK_CLIENT_SECRET: "test-secret" })
+  const replied = answer(t, { ok: false, error: "invalid_auth" })
+  assert.deepEqual([(await slack.check()).error, replied.length], [messages.hub_reconnect, 1])
+  t.mock.restoreAll()
+  // A 401 from the sign-in server ends the renewal.
+  const { check } = await signedIn()
+  const calls = answer(t, [401])
+  assert.equal((await check()).error, messages.hub_reconnect)
+  assert.deepEqual(calls.map(x => x.url.includes("token")), [false, true])
+  t.mock.restoreAll()
+  // The policy decides after a refusal too, so nothing is renewed without it.
+  const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
+  let restore
+  const unruled = answer(t, () => { restore = faultBlastoOps(["connectorRefresh"]); return [401] })
+  try {
+    await assert.rejects(check(), error => error.name === "BlastoRuntimeError")
+  } finally { restore?.() }
+  assert.equal(unruled.length, 1)
+})
+
+test("a Jira access token stays one through an edit", async t => {
+  const { api, id, account, check } = await saved({ provider: "jira", credentials: { token: secret } })
+  assert.deepEqual([account.settings, account.credential_fields], [undefined, ["token"]])
+  for (const [body, token] of [[{ account_label: "Renamed", settings: {} }, secret], [{ settings: {}, credentials: { token: "test_token_new" } }, "test_token_new"]]) {
+    const edited = await api("accounts/" + id, body, "PATCH")
+    assert.deepEqual([edited.status, edited.account.account_label, edited.account.settings], [200, "Renamed", undefined])
+    const calls = answer(t, [200, [{ id: "cloud" }]])
+    assert.equal((await check()).status, 200)
+    assert.deepEqual([calls[0].url, calls[0].headers.Authorization], ["https://api.atlassian.com/oauth/token/accessible-resources", "Bearer " + token])
+    t.mock.restoreAll()
+  }
+})
+
 test("a sign-in that cannot be renewed asks to reconnect", async t => {
   const past = Date.now() / 1000 - 5
   for (const [more, env, replies, key, status] of [[{ expires_at: past }, google, [[400, { error: "invalid_grant" }]], "hub_reconnect"],
@@ -546,5 +589,14 @@ test("editing a connection keeps the kind of credential in use", async () => {
   // Without the name of its saved key, a new label alone could not be sent.
   assert.deepEqual(edit("newrelic", ["api_key"], {}, { region: "eu" }), { settings: { region: "eu" } })
   assert.throws(() => edit("newrelic", [], {}, { region: "eu" }), missing)
+  // A Jira access token needs no site and email, until one of them is filled in.
+  const site = "acme.atlassian.net", email = "a@example.com"
+  assert.deepEqual(edit("jira", ["token"], {}, undefined), { settings: {} })
+  assert.deepEqual(edit("jira", ["token"], { token: secret }, undefined), { settings: {}, credentials: { token: secret } })
+  assert.deepEqual(edit("jira", ["token"], { site, email }, undefined), { settings: { site, email } })
+  for (const typed of [{ site }, { email }, { site, token: secret }]) assert.throws(() => edit("jira", ["token"], typed, undefined), missing)
+  assert.deepEqual(edit("jira", ["token"], {}, { site, email }), { settings: { site, email } })
+  assert.throws(() => edit("jira", ["token"], { site: "", email: "" }, { site, email }), missing)
+  for (const names of [undefined, []]) assert.throws(() => edit("jira", names, { token: secret }, undefined), missing)
   assert.deepEqual(edit("gcp", ["token"], { service_account_json: "{}" }, {}), { settings: {}, credentials: { service_account_json: "{}", token: null } })
 })

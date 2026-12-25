@@ -265,7 +265,8 @@ test("services with several details get one labeled input each, in both language
       { id: "z1", provider: "azure", account_label: "Cloud", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
         credential_fields: ["client_secret"] },
       { id: "z2", provider: "azure", account_label: "Pasted", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
-        credential_fields: ["token"] }]
+        credential_fields: ["token"] },
+      { id: "j1", provider: "jira", account_label: "Tickets", auth_mode: "api_key", health: "ok", credential_fields: ["token"] }]
     const { window, document, calls, messages } = await connections(t, lang, { categories: [...new Set(several.map(item => item.category))],
       providers: several }, accounts)
     const field = id => document.getElementById(id)
@@ -323,6 +324,17 @@ test("services with several details get one labeled input each, in both language
     await submit()
     assert.deepEqual(sent(), ["connectors/accounts/z2", { account_label: "Renamed", provider: "azure",
       settings: { tenant_id: "t", client_id: "c" } }, "PATCH"])
+
+    // A Jira access token saved without a site and an email can be renamed. Filling in one of them needs both.
+    open("#hubAccounts", "Tickets", "button:nth-child(2)")
+    field("hubName").value = "Issues"
+    await submit()
+    assert.deepEqual(sent(), ["connectors/accounts/j1", { account_label: "Issues", provider: "jira", settings: {} }, "PATCH"])
+    open("#hubAccounts", "Tickets", "button:nth-child(2)")
+    Object.values(inputs())[0].value = "acme.atlassian.net"
+    calls.length = 0
+    await assert.rejects(submit(), error => error.message === messages.hub_field_missing)
+    assert.equal(calls.length, 0)
   }
 })
 

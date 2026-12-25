@@ -291,13 +291,16 @@ def outcome(e):
 
 def refresh(e):
     """Whether to renew a sign-in before a request, after a refusal or not at all. See connectorRefresh."""
-    if e.get("auth_mode") not in ("oauth", "oauth2_pkce"):
+    stage = e.get("stage")
+    refused = stage == "service" and e.get("status") == 401 and e.get("retried") is False
+    forced = stage == "asked" or refused
+    if e.get("auth_mode") not in ("oauth", "oauth2_pkce") or (stage != "before" and not forced):
         return "none"
     left = None if e.get("expires_at") is None else e["expires_at"] - e["now"]
     if e.get("failed"):
-        return "none" if left is not None and left > 0 and not e.get("rejected") else "reconnect"
+        return "none" if left is not None and left > 0 and not forced else "reconnect"
     renewable = e.get("refresh_token") and e.get("client")
-    if e.get("rejected"):
+    if forced:
         return "refresh" if renewable else "none"
     if left is None or left > 60:
         return "none"

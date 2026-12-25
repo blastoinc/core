@@ -883,8 +883,8 @@ class Hub:
             grant["expires_at"] = ends
         return grant, result
 
-    def renew(self, a, rejected=False):
-        """Renew a sign-in that is about to end, or that the service just refused. Returns whether it changed."""
+    def renew(self, a, stage, status=0, retried=False):
+        """Renew a sign-in when the policy says so for this stage of a request. Returns whether it changed."""
         c, custom_type = a["credentials"], a.get("type")
         connected = None
         if a["auth_mode"] == "oauth":
@@ -894,7 +894,8 @@ class Hub:
             connected = self.custom_client(a)
         expires = c.get("expires_at")
         facts = dict(auth_mode=a["auth_mode"], refresh_token=bool(c.get("refresh_token")), client=bool(connected),
-                     expires_at=expires if isinstance(expires, (int, float)) else None, now=time.time(), rejected=rejected)
+                     expires_at=expires if isinstance(expires, (int, float)) else None, now=time.time(),
+                     stage=stage, status=status, retried=retried)
         step = rules.refresh(facts)
         if step == "none":
             return False
@@ -921,14 +922,14 @@ class Hub:
 
     def attempt(self, a, test, work):
         """Send a request with a current sign-in and explain a refusal."""
-        self.renew(a)
-        renewed = False
+        self.renew(a, "before")
+        retried = False
         while True:
             try:
                 return work()
             except HttpError as e:
-                if not renewed and not e.step and e.status == 401 and self.renew(a, rejected=True):
-                    renewed = True
+                if self.renew(a, e.step or "service", e.status, retried):
+                    retried = True
                     continue
                 found = self.explain(a, e, test)
                 if isinstance(found, ConnectorError):
@@ -1255,7 +1256,7 @@ class Hub:
                     del self.db["accounts"][a["id"]]
                 self.save()
                 return dict(ok=True)
-            check(action == "refresh" and self.renew(a, rejected=True))
+            check(action == "refresh" and self.renew(a, "asked"))
             return {"connector" if p == "custom" else "account": self.public(a)}
         credentials, result = self.token(p, connected, payload)
         if p == "custom":

@@ -636,7 +636,7 @@ export class Hub {
           delete credentials.refresh_token
           delete credentials.expires_at
           await this.save()
-        } else check(action === "refresh" && (await this.renew(customAccount, c, true)))
+        } else check(action === "refresh" && (await this.renew(customAccount, c, "asked")))
         return json({ connector: metadata(customAccount) })
       }
       const a = accounts[d.account_id]
@@ -656,7 +656,7 @@ export class Hub {
         await this.save()
         return json({ ok: true })
       }
-      check(action === "refresh" && (await this.renew(a, c, true)))
+      check(action === "refresh" && (await this.renew(a, c, "asked")))
       return json({ account: metadata(a) })
     }
     if (path === "apple/device-bridge") {
@@ -739,11 +739,12 @@ export class Hub {
     return { provider: "custom", id: client_id, secret: client_secret || "", callback, redirect_uri: callback, broker: "",
       oauth: { authorize: authorize_url, token: token_url, pkce: true, scope: a.scopes.join(" "), env_var: "CUSTOM_TOKEN" } }
   }
-  /** Renew a sign-in that is about to end, or that the service just refused. Returns whether it changed. */
-  private async renew(a: Account, client: ReturnType<typeof oauthClient>, rejected = false) {
+  /** Renew a sign-in when the policy says so for this stage of a request. Returns whether it changed. */
+  private async renew(a: Account, client: ReturnType<typeof oauthClient>, stage: string, status = 0, retried = false) {
     const c = a.credentials
     const next = (failed: boolean) => decide("connectorRefresh", { auth_mode: a.auth_mode, refresh_token: !!c.refresh_token,
-      client: !!client, expires_at: typeof c.expires_at === "number" ? c.expires_at : null, now: Date.now() / 1000, rejected, failed })
+      client: !!client, expires_at: typeof c.expires_at === "number" ? c.expires_at : null, now: Date.now() / 1000,
+      stage, status, retried, failed })
     const step = next(false)
     if (step === "none") return false
     if (step === "reconnect") throw new ConnectorError("hub_reconnect")
@@ -768,13 +769,13 @@ export class Hub {
   }
   /** Send a request with a current sign-in and explain a refusal. */
   private async attempt<T>(a: Account, client: ReturnType<typeof oauthClient>, test: boolean, work: () => Promise<T>) {
-    await this.renew(a, client)
-    for (let renewed = false; ; renewed = true)
+    await this.renew(a, client, "before")
+    for (let retried = false; ; retried = true)
       try {
         return await work()
       } catch (e) {
         if (!(e instanceof HttpError)) throw e
-        if (!renewed && !e.step && e.status === 401 && (await this.renew(a, client, true))) continue
+        if (await this.renew(a, client, e.step || "service", e.status, retried)) continue
         const outcome = this.explain(a, e, test)
         if (outcome instanceof ConnectorError) throw outcome
         return outcome
