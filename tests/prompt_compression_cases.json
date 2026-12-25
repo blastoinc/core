@@ -1,0 +1,666 @@
+{
+ "prompts": [
+  {
+   "name": "system and tool schemas stay",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "developer",
+     "content": "{ \"tools\": [ { \"name\": \"read  file\" } ] }  "
+    },
+    {
+     "role": "user",
+     "content": "Hi  \n\n\n\nthere"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "{ \"tools\": [ { \"name\": \"read  file\" } ] }  ",
+    "Hi\n\nthere"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "labeled worktree JSON keeps code",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Fix it.\nWorktree:\n{\"src/a.py\": \"def f(n):\\n    if n  == 0:  \\n        return \\\"a  b\\\"\\n\\n\\n    return 1\\n\", \"README.md\": \"# Core  \\n\\n\\n\\ntext\"}"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Fix it.\nWorktree:\n{\"src/a.py\":\"def f(n):\\n    if n  == 0:  \\n        return \\\"a  b\\\"\\n\\n\\n    return 1\\n\",\"README.md\":\"# Core  \\n\\n\\n\\ntext\"}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "pretty JSON",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Data:\n{\n  \"a\": [\n    1,\n    -2500.0,\n    true,\n    null\n  ],\n  \"b\": {\n    \"c  d\": \"e\\t f\"\n  },\n  \"é\": \"😀\"\n}\n\n\n\nDone  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Data:\n{\"a\":[1,-2500.0,true,null],\"b\":{\"c  d\":\"e\\t f\"},\"é\":\"😀\"}\n\nDone"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "escaped JSON",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{\n \"a\": \"\\u00e9 \\\"q\\\" \\\\ \\n  x\"\n}"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "{\"a\":\"\\u00e9 \\\"q\\\" \\\\ \\n  x\"}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "broken JSON stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{\"a\": 1,}\n{ \"a\" 1 }\n[ 01 ]\n[INFO]  start  \n{ \"a\": \"open"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "{\"a\": 1,}\n{ \"a\" 1 }\n[ 01 ]\n[INFO]  start\n{ \"a\": \"open"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Run:\n```python\ndef f(n):\n    if n  == 0:  \n        return \"a  b\"\n\n\n    return 1\n```  \nand `a  b`  \n\n\n\nend"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Run:\n```python\ndef f(n):\n    if n  == 0:  \n        return \"a  b\"\n\n\n    return 1\n```  \nand `a  b`\n\nend"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "diff stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Review.  \ndiff --git a/x b/x\n@@ -1,3 +1,3 @@\n \n \n-a  \n+a\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Review.\ndiff --git a/x b/x\n@@ -1,3 +1,3 @@\n \n \n-a  \n+a\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "repeated log lines stay",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Logs:\n2026-12-25T10:00:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:01:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:02:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:03:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:04:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:05:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:06:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:07:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:08:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:09:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:10:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:11:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nHow many?"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Aliases, use the full text in replies: ~1~=blasto-worker-03 ~2~=/api/nodes/ai-chat\nLogs:\n2026-12-25T10:00:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:01:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:02:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:03:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:04:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:05:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:06:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:07:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:08:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:09:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:10:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:11:11Z INFO worker=~1~ lease=lease_9f2c status=ok\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nHow many?"
+   ],
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat"
+   ]
+  },
+  {
+   "name": "aliases across turns",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 0"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 0."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 1"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 1."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 2"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 2."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 3"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 3."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 4"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 4."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 5"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 5."
+    },
+    {
+     "role": "tool",
+     "content": "ok"
+    },
+    {
+     "role": "user",
+     "content": "Why?"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Aliases, use the full text in replies: ~1~=/api/nodes/ai-chat ~2~=blasto-worker-03\nIs ~2~ on ~1~ up? Turn 0",
+    "Yes, ~2~ serves ~1~: turn 0.",
+    "Is ~2~ on ~1~ up? Turn 1",
+    "Yes, ~2~ serves ~1~: turn 1.",
+    "Is ~2~ on ~1~ up? Turn 2",
+    "Yes, ~2~ serves ~1~: turn 2.",
+    "Is ~2~ on ~1~ up? Turn 3",
+    "Yes, ~2~ serves ~1~: turn 3.",
+    "Is ~2~ on ~1~ up? Turn 4",
+    "Yes, ~2~ serves ~1~: turn 4.",
+    "Is ~2~ on ~1~ up? Turn 5",
+    "Yes, ~2~ serves ~1~: turn 5.",
+    "ok",
+    "Why?"
+   ],
+   "aliases": [
+    "/api/nodes/ai-chat",
+    "blasto-worker-03"
+   ]
+  },
+  {
+   "name": "JSON rows",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Rows:\n[{\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 0}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 1}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 2}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 3}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 4}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 5}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 6}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 7}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 8}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 9}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 10}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 11}]"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=/api/nodes/ai-chat ~2~=blasto-worker-03\nRows:\n[{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":0},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":1},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":2},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":3},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":4},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":5},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":6},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":7},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":8},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":9},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":10},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":11}]"
+   ],
+   "aliases": [
+    "/api/nodes/ai-chat",
+    "blasto-worker-03"
+   ]
+  },
+  {
+   "name": "whole lines are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "cloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "cloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "code names are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\n```\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "```\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\n```\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "no legend without a user message",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "assistant",
+     "content": "a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Open ~/notes  \n\n\non blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Open ~/notes  \n\n\non blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign in the system message",
+   "messages": [
+    {
+     "role": "system",
+     "content": "~"
+    },
+    {
+     "role": "user",
+     "content": "a  \n\n\nb"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "~",
+    "a  \n\n\nb"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "nothing saved",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "What is 2 + 2?"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "What is 2 + 2?"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "blank",
+   "messages": [
+    {
+     "role": "user",
+     "content": "  \n\n\n "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "  \n\n\n "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "content parts stay",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "a  \n\n\nb"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "a  \n\n\nb"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    [
+     {
+      "type": "text",
+      "text": "a  \n\n\nb"
+     }
+    ],
+    "a\n\nb"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "control characters",
+   "messages": [
+    {
+     "role": "user",
+     "content": "a\u0000b  \n\n\n\u0001c\f\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "a\u0000b\n\n\u0001c\f\n"
+   ],
+   "aliases": []
+  }
+ ],
+ "large": [
+  {
+   "name": "logs",
+   "pieces": [
+    [
+     "Logs:\n",
+     1
+    ],
+    [
+     "INFO worker=blasto-worker-03 path=/api/nodes/ai-chat status=ok  \n",
+     1500
+    ],
+    [
+     "😀 é\n\n\n",
+     300
+    ]
+   ],
+   "changed": true,
+   "aliases": [
+    "/api/nodes/ai-chat",
+    "blasto-worker-03"
+   ],
+   "length": 54088,
+   "sha256": "1ba89ba74cd5e23fc9af49141993c34fa3e3dd621c56435870ce7ad9e8a101d6"
+  },
+  {
+   "name": "worktree",
+   "pieces": [
+    [
+     "Worktree:\n{\"a\": \"",
+     1
+    ],
+    [
+     "x  = 1\\n",
+     9000
+    ],
+    [
+     "\", \"b\": [1, 2]}",
+     1
+    ]
+   ],
+   "changed": true,
+   "aliases": [],
+   "length": 72028,
+   "sha256": "c56a06e2337fa1f7d5fc51236e0f42f194f02c88f73b7c883576492669caaa12"
+  },
+  {
+   "name": "at the limit",
+   "pieces": [
+    [
+     "a  \n",
+     39000
+    ]
+   ],
+   "changed": true,
+   "aliases": [],
+   "length": 78000,
+   "sha256": "eeb42f054738bf57800bd1f316fde346cda6638dd6b06c7525551e5286e3dba5"
+  },
+  {
+   "name": "over the limit",
+   "pieces": [
+    [
+     "a  \n",
+     60000
+    ]
+   ],
+   "changed": false,
+   "aliases": [],
+   "length": 240000,
+   "sha256": "180db6abb00aaf3eedeb21b6a069bb55de58e220ef1c9347fe268caeaf8f6640"
+  }
+ ],
+ "replies": [
+  {
+   "text": "Use ~1~ on ~2~.",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "Use blasto-worker-03 on /api/nodes/ai-chat."
+  },
+  {
+   "text": "~1~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "blasto-worker-03"
+  },
+  {
+   "text": "~1~~2~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "blasto-worker-03/api/nodes/ai-chat"
+  },
+  {
+   "text": "~2~1~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "/api/nodes/ai-chat1~"
+  },
+  {
+   "text": "~~1~~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "~blasto-worker-03~"
+  },
+  {
+   "text": "~11~ ~12~ ~0~ ~01~ ~99",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "name-11 ~12~ ~0~ ~01~ ~99"
+  },
+  {
+   "text": "a ~ b ~x~ ~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "a ~ b ~x~ ~"
+  },
+  {
+   "text": "😀~1~😀é~2~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "😀blasto-worker-03😀é/api/nodes/ai-chat"
+  },
+  {
+   "text": "",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": ""
+  },
+  {
+   "text": "no markers",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "no markers"
+  },
+  {
+   "text": "{\"files\":{\"~2~\":\"~10~\\n\"}}",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "{\"files\":{\"/api/nodes/ai-chat\":\"name-10\\n\"}}"
+  }
+ ]
+}

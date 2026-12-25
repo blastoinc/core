@@ -1,5 +1,6 @@
-// The model context ceiling and attachment paths. src/context_limit.ts counts the characters
-// of a prompt and never sends the prompt itself.
+// The model context ceiling, attachment paths and prompt compression. src/context_limit.ts counts
+// the characters of a prompt and never sends the prompt itself. src/prompt_compression.ts sends
+// the copy that is about to go to a provider.
 import { parsed, text, amount, isNumber } from "./facts.blasto";
 
 export function digitAt(value: string, at: i64): boolean {
@@ -87,4 +88,379 @@ export function safePaths(value: string): string {
     let out = "";
     for (const path of paths) { out += relative(path) ? "1" : "0"; }
     return out;
+}
+
+// Prompt compression. Keep in sync with blasto_node/prompt_compression.py.
+// A program run gets 1,000,000 loop turns and a list or map 1,024 items. The byte limits below
+// keep the worst input inside them, so both runtimes make the same choice.
+
+/// The length of the code fence that is open after this line, or 0.
+export function fenceAfter(fence: i64, line: string): i64 {
+    const bare = line.trim();
+    if (!bare.startsWith("```")) { return fence; }
+    const rest = bare.replaceAll("`", "").chars();
+    const ticks = bare.chars() - rest;
+    if (fence > 0) { return rest === 0 && ticks >= fence ? 0 : fence; }
+    return bare.startsWith("`".repeat(ticks)) ? ticks : 0;
+}
+
+/// Whether inline code is still open after this line. A blank line ends it.
+export function codeAfter(open: boolean, line: string): boolean {
+    if (line.trim() === "") { return false; }
+    const ticks = line.chars() - line.replaceAll("`", "").chars();
+    return ticks % 2 === 1 ? !open : open;
+}
+
+/// true, false, null or a number.
+export function jsonAtom(atom: string): boolean {
+    if (atom === "true" || atom === "false" || atom === "null") { return true; }
+    let part = "start";
+    for (let i = 0; i < atom.length; i++) {
+        const c = atom.charAt(i);
+        if (c >= "0" && c <= "9") {
+            if (part === "zero") { return false; }
+            if (part === "start" || part === "minus") { part = c === "0" ? "zero" : "whole"; }
+            else if (part === "point") { part = "fraction"; }
+            else if (part === "e" || part === "sign") { part = "exponent"; }
+        }
+        else if (c === "-" && part === "start") { part = "minus"; }
+        else if (c === "." && (part === "zero" || part === "whole")) { part = "point"; }
+        else if ((c === "e" || c === "E") && (part === "zero" || part === "whole" || part === "fraction")) { part = "e"; }
+        else if ((c === "+" || c === "-") && part === "e") { part = "sign"; }
+        else { return false; }
+    }
+    return part === "zero" || part === "whole" || part === "fraction" || part === "exponent";
+}
+
+/// Read one line of a JSON value and drop the spaces outside its strings. The state is what may
+/// come next, then the open brackets: v value, e value or ], k key, f key or }, d done, : or ,
+/// Gives the new state, a line break and the shorter line, or nothing when this is not JSON.
+export function jsonLine(state: string, line: string): string {
+    let want = state.slice(0, 1);
+    let stack = state.slice(1, 200);
+    let out = "";
+    let atom = "";
+    let quoted = false;
+    let escaped = false;
+    const text = line + "\n";
+    const size = text.chars();
+    for (let at: i64 = 0; at < size; at += 8192) {
+        const page = text.slice(at, at + 8192);
+        for (let start: i64 = 0; start < page.chars(); start += 64) {
+            const block = page.slice(start, start + 64);
+            for (let i = 0; i < block.length; i++) {
+                const c = block.charAt(i);
+                if (quoted) {
+                    if (c < " ") { return ""; }
+                    out += c;
+                    if (escaped) { escaped = false; }
+                    else if (c === "\\") { escaped = true; }
+                    else if (c === "\"") { quoted = false; }
+                    continue;
+                }
+                const space = " \t\r\n".includes(c);
+                if (!space && !"\"{}[]:,".includes(c)) {
+                    if (atom.length >= 64) { return ""; }
+                    atom += c;
+                    continue;
+                }
+                const value = want === "v" || want === "e";
+                if (atom !== "") {
+                    if (!value || !jsonAtom(atom)) { return ""; }
+                    out += atom;
+                    atom = "";
+                    want = ",";
+                }
+                if (space) { continue; }
+                const ready = want === "v" || want === "e";
+                if (c === "\"") {
+                    if (want === "k" || want === "f") { want = ":"; }
+                    else if (ready) { want = ","; }
+                    else { return ""; }
+                    quoted = true;
+                }
+                else if (c === "{" || c === "[") {
+                    if (!ready || stack.length >= 100) { return ""; }
+                    stack += c;
+                    want = c === "{" ? "f" : "e";
+                }
+                else if (c === "}" || c === "]") {
+                    const pair = c === "}" ? "{" : "[";
+                    if (!stack.endsWith(pair) || (want !== "," && want !== (c === "}" ? "f" : "e"))) { return ""; }
+                    stack = stack.stripSuffix(pair);
+                    want = stack === "" ? "d" : ",";
+                }
+                else if (c === ":") {
+                    if (want !== ":") { return ""; }
+                    want = "v";
+                }
+                else {
+                    if (want !== ",") { return ""; }
+                    want = stack.endsWith("{") ? "k" : "v";
+                }
+                out += c;
+            }
+        }
+    }
+    return want + stack + "\n" + out;
+}
+
+/// Drop trailing spaces, extra blank lines and the spaces of whole-line JSON values. Code, diffs
+/// and JSON strings stay as they are, and so does every line with text.
+export function squeezeText(text: string): string {
+    let out = "";
+    let state = "";  // Of the JSON value being read
+    let packed = ""; // Its shorter form
+    let tried = "";  // The same lines as ordinary text, for a value that turns out not to be JSON
+    let fence: i64 = 0;
+    let open = false;
+    let blank = false;
+    let diff = false;
+    let line = "";
+    const all = text + "\n";
+    const size = all.chars();
+    for (let at: i64 = 0; at < size; at += 32000) {
+        const page = all.slice(at, at + 32000);
+        for (let start: i64 = 0; start < page.chars(); start += 1000) {
+            const parts: string[] = page.slice(start, start + 1000).split("\n");
+            for (let i: u32 = 0; i < parts.length; i++) {
+                line += parts[i];
+                if (i + 1 === parts.length) { break; }
+                const bare = line.trim();
+                if (state === "" && fence === 0 && !open && !diff && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
+                let plain = "\n" + line;
+                const within = fence > 0;
+                if (!diff) { fence = fenceAfter(fence, line); }
+                if (diff || within || fence > 0) {
+                    blank = false;
+                    open = false;
+                }
+                else if (line.startsWith("diff --git ")) { diff = true; }
+                else if (bare === "") {
+                    plain = blank ? "" : "\n";
+                    blank = true;
+                    open = false;
+                }
+                else {
+                    const code = open;
+                    open = codeAfter(open, line);
+                    blank = false;
+                    if (!code && !open) { plain = "\n" + line.trimEnd(); }
+                }
+                if (state === "") { out += plain; }
+                else {
+                    tried += plain;
+                    const next = jsonLine(state, line);
+                    const cut = i64(next.indexOf("\n") ?? 0);
+                    state = next.slice(0, cut);
+                    packed += next.slice(cut + 1, next.chars());
+                    if (state === "" || state === "d") {
+                        if (state === "d") {
+                            out += "\n" + packed;
+                            open = false;
+                            blank = false;
+                        }
+                        else { out += tried; }
+                        state = "";
+                        packed = "";
+                        tried = "";
+                    }
+                }
+                line = "";
+            }
+        }
+    }
+    const result = (out + tried).stripPrefix("\n");
+    return result.trim() === "" ? text : result;
+}
+
+export function aliasChar(c: string): boolean {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || "_./:@-".includes(c);
+}
+
+/// A name, path or link in one line. With no aliases yet, list the names worth counting. Otherwise
+/// give the text with its aliases. A name alone on its line stays: whole lines are never aliased.
+export function aliasLine(line: string, aliases: Map<string,string>): string {
+    const listing = aliases.size === 0;
+    const whole = line.chars() <= 200 ? line.trim() : "";
+    let out = "";
+    let token = "";
+    let size: i64 = 0;
+    let letters = false;
+    let link = false;
+    let escape = false;
+    let skip = 0; // The digits of a \u escape
+    const text = line + "\n";
+    const length = text.chars();
+    for (let at: i64 = 0; at < length; at += 8192) {
+        const page = text.slice(at, at + 8192);
+        for (let start: i64 = 0; start < page.chars(); start += 64) {
+            const block = page.slice(start, start + 64);
+            for (let i = 0; i < block.length; i++) {
+                const c = block.charAt(i);
+                if (escape || skip > 0) {
+                    if (escape) { skip = c === "u" ? 4 : 0; }
+                    else { skip -= 1; }
+                    escape = false;
+                    if (!listing) { out += c; }
+                    continue;
+                }
+                if (aliasChar(c) || (link && "?=&%#+".includes(c))) {
+                    token += c;
+                    size += 1;
+                    if (c.toLowerCase() >= "a" && c.toLowerCase() <= "z") { letters = true; }
+                    if (size <= 8 && (token === "http://" || token === "https://")) { link = true; }
+                    continue;
+                }
+                if (size > 0) {
+                    const name = token.stripSuffix(":").stripSuffix(".");
+                    const count = name.chars();
+                    const fits = letters && count >= 12 && size <= 200 && token !== whole;
+                    if (listing) { if (fits) { out += name + " "; } }
+                    else if (fits) { out += (aliases.get(name) ?? name) + token.slice(count, size); }
+                    else { out += token; }
+                    token = "";
+                    size = 0;
+                    letters = false;
+                    link = false;
+                }
+                escape = c === "\\";
+                if (!listing) { out += c; }
+            }
+        }
+    }
+    return out.stripSuffix("\n");
+}
+
+/// aliasLine for every line without code.
+export function aliasText(text: string, aliases: Map<string,string>): string {
+    const listing = aliases.size === 0;
+    let out = "";
+    let fence: i64 = 0;
+    let open = false;
+    let line = "";
+    const all = text + "\n";
+    const size = all.chars();
+    for (let at: i64 = 0; at < size; at += 32000) {
+        const page = all.slice(at, at + 32000);
+        for (let start: i64 = 0; start < page.chars(); start += 1000) {
+            const parts: string[] = page.slice(start, start + 1000).split("\n");
+            for (let i: u32 = 0; i < parts.length; i++) {
+                line += parts[i];
+                if (i + 1 === parts.length) { break; }
+                const within = fence > 0;
+                const code = open;
+                fence = fenceAfter(fence, line);
+                open = !within && fence === 0 && codeAfter(open, line);
+                const kept = within || fence > 0 || code || line.includes("`") || line.chars() < 12;
+                if (!listing) { out += "\n"; }
+                if (!kept) { out += aliasLine(line, aliases); }
+                else if (!listing) { out += line; }
+                line = "";
+            }
+        }
+    }
+    return out.stripPrefix("\n");
+}
+
+/// Shorten the provider's copy of a chat. The input lists each role and its text. The answer holds
+/// the aliased names, then the texts, separated by ~0~, which no text can contain. It is empty
+/// when the messages should go out as they are. System texts never change, so provider prompt
+/// caches keep matching, and the one legend goes into the first user message after them.
+export function compressPrompt(value: string): string {
+    if (value.bytes() > 200000 || value.includes("~")) { return ""; }
+    const items: string[] = JSON.parse(value);
+    const none = new Map<string,string>();
+    let texts: string[] = [];
+    let words = "";
+    let before: i64 = 0;
+    let user: i64 = -1;
+    for (let i: u32 = 0; i + 1 < items.length; i += 2) {
+        const role = items[i];
+        const text = items[i + 1];
+        before += text.chars();
+        if (role === "system" || role === "developer") { texts.push(text); continue; }
+        if (role === "user" && user < 0) { user = i64(texts.length); }
+        const next = squeezeText(text);
+        words += aliasText(next, none);
+        texts.push(next);
+    }
+    const counts = new Map<string,i64>();
+    let word = "";
+    for (let at: i64 = 0; at < words.chars(); at += 1000) {
+        const parts: string[] = words.slice(at, at + 1000).split(" ");
+        for (let i: u32 = 0; i < parts.length; i++) {
+            word += parts[i];
+            if (i + 1 === parts.length) { break; }
+            if (counts.has(word) || counts.size < 1000) { counts.set(word, (counts.get(word) ?? 0) + 1); }
+            word = "";
+        }
+    }
+    // Four characters count as one token and a marker as three. The legend repeats each name once.
+    let ranked: string[] = [];
+    for (const [name, count] of counts) {
+        const cost = (name.chars() + 3) / 4;
+        const gain = count * (cost - 3) - (cost + 5);
+        if (gain > 0) { ranked.push((1000000 - gain).toString().padStart(7, "0") + name); }
+    }
+    let gained: i64 = 0;
+    let names: string[] = [];
+    let legend = "Aliases, use the full text in replies:";
+    const aliases = new Map<string,string>();
+    for (const entry of ranked.sort().slice(0, 24)) {
+        const name = entry.slice(7, entry.chars());
+        gained += 1000000 - i64(entry.slice(0, 7));
+        names.push(name);
+        aliases.set(name, `~${names.length}~`);
+        legend += ` ~${names.length}~=${name}`;
+    }
+    const aliased = user >= 0 && gained > 10;
+    let after: i64 = 0;
+    let result = aliased ? names.join(" ") : "";
+    for (let i: u32 = 0; i < texts.length; i++) {
+        const role = items[i * 2];
+        let text = texts[i];
+        if (aliased && role !== "system" && role !== "developer") { text = aliasText(text, aliases); }
+        if (aliased && i64(i) === user) { text = legend + "\n" + text; }
+        after += text.chars();
+        result += "~0~" + text;
+    }
+    return after < before ? result : "";
+}
+
+/// Put the full text back for each alias in a reply. The input lists "all" or "part", the text and
+/// the aliased names. The answer is what to hold back until the next part arrives, a line break
+/// and the text. It is empty when the reply is too large and should stay as it is.
+export function expandReply(value: string): string {
+    if (value.bytes() > 900000) { return ""; }
+    const items: string[] = JSON.parse(value);
+    const names = new Map<string,string>();
+    for (let i: u32 = 2; i < items.length; i++) { names.set((i - 1).toString(), items[i]); }
+    const text = items[1];
+    let out = "";
+    let size: i64 = 0;
+    let part = "";
+    let marked = false; // A marker sign is waiting for its other half
+    const length = text.chars();
+    for (let at: i64 = 0; at < length; at += 32000) {
+        const page = text.slice(at, at + 32000);
+        for (let start: i64 = 0; start < page.chars(); start += 1000) {
+            const parts: string[] = page.slice(start, start + 1000).split("~");
+            for (let i: u32 = 0; i < parts.length; i++) {
+                part += parts[i];
+                if (i + 1 === parts.length) { break; }
+                const full = marked ? names.get(part) ?? "" : "";
+                const next = full !== "" ? full : (marked ? "~" : "") + part;
+                marked = full === "";
+                size += next.bytes();
+                if (size > 900000) { return ""; }
+                out += next;
+                part = "";
+            }
+        }
+    }
+    const tail = (marked ? "~" : "") + part;
+    let digits = marked && part.length <= 2;
+    if (digits) { for (let i = 0; i < part.length; i++) { digits = digits && digitAt(part, i64(i)); } }
+    return items[0] === "part" && digits ? tail + "\n" + out : "\n" + out + tail;
 }

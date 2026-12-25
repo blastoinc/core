@@ -47,7 +47,7 @@ from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_
 from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
-from . import ai_keys, context_limit, environment, intake, remote_desktop, schedules, trust
+from . import ai_keys, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -465,8 +465,10 @@ def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=
     """Make a fixed-destination request outside the fleet lock. Never relay upstream errors."""
     try:
         options = {"speed_mode": mode} if mode in ("fast", "speed") else {}
-        reply = request_json(url, token, payload, timeout=120, **options)
-        message = reply["choices"][0]["message"]
+        # Only the provider's copy is shorter. Usage, audit and limits see the original messages.
+        messages, aliases = prompt_compression.compress_messages(payload["messages"])
+        reply = request_json(url, token, dict(payload, messages=messages), timeout=120, **options)
+        message = prompt_compression.expand_message(reply["choices"][0]["message"], aliases)
         if isinstance(message["content"], str) and json.dumps(token)[1:-1] not in json.dumps(message):
             message = scrub(message)
             if observe:
