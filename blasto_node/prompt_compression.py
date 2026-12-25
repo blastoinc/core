@@ -13,6 +13,7 @@ MAX_ITEMS = 1024
 MAX_NAMES = 1000
 MAX_ALIASES = 24
 MAX_LEVELS = 100  # Of lists and quotes around a code fence
+MAX_MARKERS = 4  # Of list items that one line opens. More would only make the Worker's program slow
 LEGEND = "Aliases, use the full text in replies:"
 
 _SPACE = " \t\n\r\0\v"
@@ -51,19 +52,88 @@ def _column_after(column, text):
     return column
 
 
-def _fence_after(fence, line):
-    """Return the code fence that is open after this line, or None.
+def _dedented(quotes, line):
+    """Return 1 for text behind this many > markers that is indented by less than four columns, 2 for text
+    behind fewer markers, and 0 for any other line."""
+    text = line.lstrip(_SPACE + ">")
+    lead = line[:len(line) - len(text)]
+    at = lead.rfind(">") + 1
+    column, space = _column_after(0, lead[:at]), lead[at:]
+    start = column + (at > 0 and space.startswith((" ", "\t")))
+    if not text or lead.count(">") > quotes:
+        return 0
+    return 2 if lead.count(">") < quotes else int(_column_after(column, space) - start < 4)
 
-    A fence is (backticks, quotes, low, high) and can follow list and quote markers. Only a line of at
-    least as many backticks closes it, behind as many > markers, from column low and before column high.
-    In a list item, low is the column of the item's text. A fence indented by four columns outside a list
-    item closes at any column. A fence line that leaves the quote or list item could close the block or
-    open another, so nothing closes after it. Columns count from the text of the quote.
+
+def _lists_after(lists, line, within):
+    """Return the list items that are open after this line, which is within a code fence or not.
+
+    Lists are (quote, columns, blank): the text up to the last > marker with spaces for list markers, a # at
+    the column of each open item's text, counted from the text of the quote, and whether the line is blank.
+    Any other quote ends the items, and so does text left of theirs. When it is unclear whether a marker
+    starts an item, it starts none, which keeps more text as it is.
+    """
+    quote, items, blank = lists
+    rest, prefix, column, start, end = line, "", 0, 0, 0  # end: the column after the last marker
+    for level in range(MAX_MARKERS):
+        text = rest.lstrip(_SPACE + ">")
+        lead = rest[:len(rest) - len(text)]
+        at = lead.rfind(">") + 1
+        if at or not level:
+            if prefix + lead[:at] != quote:
+                quote, items = prefix + lead[:at], ""
+            column = _column_after(column, lead[:at])
+            start = column + (at > 0 and lead[at:].startswith((" ", "\t")))
+        if not text:
+            return quote, items, not level
+        column = _column_after(column, lead[at:])
+        depth = column - start
+        if level and not at:
+            if column - end > 4:  # Indented code in the item
+                break
+            items = items[:depth].ljust(depth) + "#"
+        ended, items = "#" in items[depth + 1:], items[:depth + 1]
+        marker = _LIST_MARKER.match(text)
+        if (within or not marker or "    " in quote or "\t" in quote
+                or depth >= 4 and "#" not in items[depth - 3:]):
+            break
+        # Only some markers start a list right after text. A line like * * * is a rule.
+        bare = text.replace(" ", "").replace("\t", "").strip(_SPACE)
+        if (not (level or blank or ended or marker[0] in ("-", "+", "*", "1.", "1)"))
+                or len(bare) > 2 and not bare.replace(marker[0], "")):
+            break
+        prefix += lead + " " * marker.end()
+        column += marker.end()
+        rest, end = text[marker.end():], column
+    return quote, items, False
+
+
+def _fence_after(fence, line, items):
+    """Return the code fence that is open after this line, or None. Items are the columns from _lists_after.
+
+    A fence is (backticks, quotes, low, high, fresh) and can follow list and quote markers. Only a line of
+    at least as many backticks closes it, behind as many > markers, from column low and before column high.
+    In a list item, low is the column of the item's text. A fence line that leaves the quote or list item
+    could close the block or open another, so nothing closes after it. Columns count from the text of the
+    quote.
+
+    A fence indented by four columns without a marker is in an item above or is only text in indented code.
+    In an item, dedented text on the next line, while it is fresh, shows a block that closes at any column.
+    Otherwise low is four. Outside an item, low is the column of the fence. Later dedented text can start
+    an item with a fence of its own. Only a quote hides that its code is indented, so nothing closes there.
     """
     rest, found, bare = line.partition("```")
+    if fence and fence[2] >= 4:
+        ticks, quotes, low, high, fresh = fence
+        dedented = _dedented(quotes, line)
+        if fresh and dedented == 1 and not found:
+            fence = ticks, quotes, 0, high, False
+        else:
+            fence = (ticks, 0, 0, 0, False) if quotes and dedented else (ticks, quotes, low, high, False)
     if not found:
         return fence
     quotes, start, column, first = 0, 0, 0, None  # first: the column of the first list marker
+    left = False  # Whether a new list item starts left of the open fence
     for _ in range(MAX_LEVELS):
         text = rest.lstrip(_SPACE + ">")
         lead = rest[:len(rest) - len(text)]
@@ -81,6 +151,7 @@ def _fence_after(fence, line):
         first = column - start if first is None else first
         if not marker or fence and first >= fence[2]:
             return fence
+        left = True
         column, rest = column + marker.end(), text[marker.end():]
     else:
         return fence
@@ -91,10 +162,13 @@ def _fence_after(fence, line):
     column -= start
     if not fence:
         if first is not None:
-            return ticks, quotes, column, column + 4
-        return ticks, quotes, 0, 4 if column < 4 else 1_000_000
-    if quotes < fence[1] or (column if first is None else first) < fence[2]:
-        return ticks, 0, 0, 0
+            return ticks, quotes, column, column + 4, False
+        if column < 4:
+            return ticks, quotes, 0, 4, False
+        listed = "#" in items[column - 3:]
+        return ticks, quotes, 4 if listed else column, 1_000_000, listed
+    if left or quotes < fence[1] or column < fence[2]:
+        return ticks, 0, 0, 0, False
     return None if ticks == len(bare) and ticks >= fence[0] and column < fence[3] else fence
 
 
@@ -174,7 +248,7 @@ def _squeeze(text):
     Code, diffs and JSON strings stay as they are, and so does every line with text.
     """
     out, state, packed, tried = [], None, [], []
-    fence, code, blank, diff, indent = None, 0, False, False, 1
+    fence, lists, code, blank, diff, indent = None, ("", "", True), 0, False, False, 1
     gap = []  # Blank lines that stay when more indented code follows
     for line in text.split("\n"):
         bare, within = line.strip(_SPACE), fence
@@ -186,7 +260,8 @@ def _squeeze(text):
             state = "v", ""
         plain = [line]
         if not diff:
-            fence = _fence_after(fence, line)
+            lists = _lists_after(lists, line, within)
+            fence = _fence_after(fence, line, lists[1])
         if diff or within or fence:
             blank, code = False, 0
             indent = 2
@@ -249,11 +324,12 @@ def _names(line):
 
 def _lines(text):
     """Yield (line, whether it has code or is in a diff) for each line. Diffs start and end as in _squeeze."""
-    fence, code, diff, indent = None, 0, False, 1
+    fence, lists, code, diff, indent = None, ("", "", True), 0, False, 1
     for line in text.split("\n"):
         within, before = fence, code
         if not diff:
-            fence = _fence_after(fence, line)
+            lists = _lists_after(lists, line, within)
+            fence = _fence_after(fence, line, lists[1])
             diff = not within and not fence and line.startswith("diff --git ")
         indent = 2 if within or fence else _indent_after(indent, line)
         code = 0 if indent == 2 else _code_after(code, line)

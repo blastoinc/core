@@ -1211,6 +1211,330 @@
     "> -\t```\n>   x  \n\n\n>   ```\ny"
    ],
    "aliases": []
+  },
+  {
+   "name": "a fence in indented code does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names in a fence after one in indented code stay",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code before text does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence with a language after one in indented code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n```python\ndoc = \"\"\"\n    ```\nx  \n\n\ny\n    ```\n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n```python\ndoc = \"\"\"\n    ```\nx  \n\n\ny\n    ```\n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in a list item after one in indented code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n- ```\n  doc = \"\"\"\n      ```\n  x  \n\n\n  y\n  \"\"\"\n  ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n- ```\n  doc = \"\"\"\n      ```\n  x  \n\n\n  y\n  \"\"\"\n  ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in quoted indented code does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n>     example\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n>     example\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence and a blank line in indented code do not hide the next fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "an indented fence still closes in indented code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    x  \n\n\n    ```\n\n\n\n```\ny  \n```\nz  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "    ```\n    x  \n\n\n    ```\n\n```\ny  \n```\nz"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "dedented text in a list fence closes at a fence without indentation",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "dedented text in a quoted list fence closes at a fence without indentation",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> 1.  Run:\n>\n>     ```\n> use x  \n> ```\n\n\n\nafter  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "> 1.  Run:\n>\n>     ```\n> use x  \n> ```\n\nafter\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a quote in a new list item does not close an indented fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n>     example\n- > \t ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\""
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n>     example\n- > \t ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\""
+   ],
+   "aliases": []
+  },
+  {
+   "name": "text after a fence in indented code does not hide the next fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "text after a fence in quoted indented code does not hide the next fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names in a fence after text and a fence in indented code stay",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\nThen run:\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\nThen run:\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code in a list item does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "- Note:\n\n      ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "- Note:\n\n      ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in deeper indented code in a list item does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Note:\n\n        ```\n    Then run:\n\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1.  Note:\n\n        ```\n    Then run:\n\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code after a list does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Note\n\nNext:\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1.  Note\n\nNext:\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code after a rule does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "* * *\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "* * *\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a number that starts a line of text opens no list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "It is due in\n14.  May\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "It is due in\n14.  May\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a list item in another quote does not hide a fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> 1.  Note\n\n>     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "> 1.  Note\n\n>     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in quoted indented code does not hide one in a later list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n>     example\n>\n> 1.  Run:\n>\n>     ```\n>     first  \n>\n>\n>     second  \n>     ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n>     example\n>\n> 1.  Run:\n>\n>     ```\n>     first  \n>\n>\n>     second  \n>     ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a list fence after a nested list item closes at a fence without indentation",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n    - a\n\n    ```\nuse x  \n```\n\n\nafter  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "1.  Run:\n    - a\n\n    ```\nuse x  \n```\n\nafter\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "fences without indentation close in each list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n\n    ```\nuse x  \n```\n\n2.  Run:\n\n    ```\nuse y  \n```\n\n\nafter  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "1.  Run:\n\n    ```\nuse x  \n```\n\n2.  Run:\n\n    ```\nuse y  \n```\n\nafter\n"
+   ],
+   "aliases": []
   }
  ],
  "large": [

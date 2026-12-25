@@ -436,6 +436,13 @@ test(compressPrompt("[\"user\",\"- ```\\n  first\\n ```\\nvalue = \\\"\\\"\\\"fi
 test(compressPrompt("[\"user\",\"1. ```\\n   first\\n  ```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n  ``` \"]") === "");
 test(compressPrompt("[\"user\",\"> - ```\\n>   first\\n>  ```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n>  ``` \"]") === "");
 test(compressPrompt("[\"user\",\"-\\t```\\n    x  \\n\\n\\n    ```\\ny  \"]") === "~0~-\t```\n    x  \n\n\n    ```\ny");
+test(compressPrompt("[\"user\",\"    ```\\n    example\\n\\n```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n```\"]") === "");
+test(compressPrompt("[\"user\",\">     ```\\n>     example\\n>\\n> ```\\n> first  \\n>\\n>\\n> second  \\n> ```\"]") === "");
+test(compressPrompt("[\"user\",\"    ```\\nThen run:\\n\\n```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n```\"]") === "");
+test(compressPrompt("[\"user\",\">     ```\\n> Then run:\\n>\\n> ```\\n> value = \\\"\\\"\\\"first  \\n>\\n>\\n> second  \\n> \\\"\\\"\\\"\\n> ```\"]") === "");
+test(compressPrompt("[\"user\",\"- Note:\\n\\n      ```\\nThen run:\\n\\n```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n```\"]") === "");
+test(compressPrompt("[\"user\",\">     ```\\n>     example\\n>\\n> 1.  Run:\\n>\\n>     ```\\n>     first  \\n>\\n>\\n>     second  \\n>     ```\"]") === "");
+test(compressPrompt("[\"user\",\"1.  Run:\\n\\n    ```\\nuse x  \\n```\\n\\n\\nafter  \\n\"]") === "~0~1.  Run:\n\n    ```\nuse x  \n```\n\nafter\n");
 test(compressPrompt("[\"user\",\"`a  \\nb  `\\n\\nc  \"]") === "~0~`a  \nb  `\n\nc");
 test(compressPrompt("[\"user\",\"diff --git a/x b/x\\n \\n \\n+y  \"]") === "");
 test(compressPrompt("[\"user\",\"diff --git a/x b/x\\n-open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\\n+open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\\n-open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\\n+open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\"]") === "");

@@ -108,8 +108,8 @@ export function deepLine(line: string): boolean {
 }
 
 /// A code fence: its backticks, or 0 when none is open, the > markers before it, and the columns from
-/// low and before high where a line can close it.
-export interface Fence { ticks: i64; quotes: i64; low: i64; high: i64; }
+/// low and before high where a line can close it. It is fresh when the next line can still change low.
+export interface Fence { ticks: i64; quotes: i64; low: i64; high: i64; fresh: boolean; }
 
 /// The length of the list item marker that starts this text, or 0. It uses no loop turns.
 export function listMarker(text: string): i64 {
@@ -133,19 +133,101 @@ export function columnAfter(column: i64, text: string): i64 {
     return column - past + full.chars();
 }
 
-/// The code fence that is open after this line. It can follow list and quote markers. Only a line of
+/// 1 for text behind this many > markers that is indented by less than four columns, 2 for text behind
+/// fewer markers, and 0 for any other line.
+export function dedented(quotes: i64, line: string): i64 {
+    const text = line.replaceAll(">", " ").trimStart();
+    const lead = line.slice(0, line.chars() - text.chars());
+    const at = lead.includes(">") ? lead.trimEnd().chars() : 0;
+    const column = columnAfter(0, lead.slice(0, at));
+    const space = lead.slice(at, lead.chars());
+    const start = at > 0 && (space.startsWith(" ") || space.startsWith("\t")) ? column + 1 : column;
+    const marks = lead.chars() - lead.replaceAll(">", "").chars();
+    if (text === "" || marks > quotes) { return 0; }
+    if (marks < quotes) { return 2; }
+    return columnAfter(column, space) - start < 4 ? 1 : 0;
+}
+
+/// The open list items: the text up to the last > marker with spaces for list markers, a # at the column
+/// of each item's text, counted from the text of the quote, and whether the line before is blank.
+export interface Lists { quote: string; items: string; blank: boolean; }
+
+/// The list items that are open after this line, which is within a code fence or not. Any other quote ends
+/// the items, and so does text left of theirs. When it is unclear whether a marker starts an item, it
+/// starts none, which keeps more text as it is.
+export function listsAfter(lists: Lists, line: string, within: boolean): Lists {
+    let quote = lists.quote;
+    let items = lists.items;
+    let rest = line;
+    let prefix = "";
+    let column: i64 = 0;
+    let start: i64 = 0;
+    let end: i64 = 0; // The column after the last marker
+    for (let level = 0; level < 4; level++) { // More would only make the program slow
+        const text = rest.replaceAll(">", " ").trimStart();
+        const lead = rest.slice(0, rest.chars() - text.chars());
+        const at = lead.includes(">") ? lead.trimEnd().chars() : 0;
+        const space = lead.slice(at, lead.chars());
+        if (at > 0 || level === 0) {
+            const next = prefix + lead.slice(0, at);
+            if (next !== quote) {
+                quote = next;
+                items = "";
+            }
+            column = columnAfter(column, lead.slice(0, at));
+            start = at > 0 && (space.startsWith(" ") || space.startsWith("\t")) ? column + 1 : column;
+        }
+        if (text === "") { return { quote: quote, items: items, blank: level === 0 }; }
+        column = columnAfter(column, space);
+        const depth = column - start;
+        if (level > 0 && at === 0) {
+            if (column - end > 4) { break; } // Indented code in the item
+            items = items.slice(0, depth).padEnd(depth) + "#";
+        }
+        const ended = items.slice(depth + 1, items.chars()).includes("#");
+        items = items.slice(0, depth + 1);
+        rest = rest.slice(lead.chars(), rest.chars());
+        const size = listMarker(rest);
+        if (within || size === 0 || quote.includes("    ") || quote.includes("\t")) { break; }
+        if (depth >= 4 && !items.slice(depth - 3, items.chars()).includes("#")) { break; }
+        // Only some markers start a list right after text. A line like * * * is a rule.
+        const marker = rest.slice(0, size);
+        const bare = rest.replaceAll(" ", "").replaceAll("\t", "").trim();
+        if (level === 0 && !lists.blank && !ended && size > 1 && marker !== "1." && marker !== "1)") { break; }
+        if (bare.chars() > 2 && bare.replaceAll(marker, "") === "") { break; }
+        prefix += lead + " ".repeat(size);
+        column += size;
+        end = column;
+        rest = rest.slice(size, rest.chars());
+    }
+    return { quote: quote, items: items, blank: false };
+}
+
+/// The code fence that is open after this line, given the items from listsAfter. It can follow list and quote markers. Only a line of
 /// at least as many backticks closes it, behind as many > markers and in its columns. In a list item,
-/// low is the column of the item's text. A fence indented by four columns outside a list item closes at
-/// any column. A fence line that leaves the quote or list item could close the block or open another,
-/// so nothing closes after it. Columns count from the text of the quote.
-export function fenceAfter(fence: Fence, line: string): Fence {
-    if (!line.includes("```")) { return fence; }
+/// low is the column of the item's text. A fence line that leaves the quote or list item could close the
+/// block or open another, so nothing closes after it. Columns count from the text of the quote.
+/// A fence indented by four columns without a marker is in an item above or is only text in indented
+/// code. In an item, dedented text on the next line, while it is fresh, shows a block that closes at any
+/// column. Otherwise low is four. Outside an item, low is the column of the fence. Later dedented text can
+/// start an item with a fence of its own. Only a quote hides that its code is indented, so nothing closes there.
+export function fenceAfter(before: Fence, line: string, items: string): Fence {
+    let fence = before;
+    const ticked = line.includes("```");
+    if (fence.ticks > 0 && fence.low >= 4) {
+        const left = dedented(fence.quotes, line);
+        const closes = fence.fresh && left === 1 && !ticked;
+        if (!closes && fence.quotes > 0 && left > 0) { fence = { ticks: fence.ticks, quotes: 0, low: 0, high: 0, fresh: false }; }
+        else { fence = { ticks: fence.ticks, quotes: fence.quotes, low: closes ? 0 : fence.low, high: fence.high, fresh: false }; }
+    }
+    if (!ticked) { return fence; }
     const head = i64(line.indexOf("```") ?? 0);
     let rest = line.slice(0, head);
     let quotes: i64 = 0;
     let start: i64 = 0;
     let column: i64 = 0;
     let first: i64 = -1; // The column of the first list marker
+    let left = false;    // Whether a new list item starts left of the open fence
     let found = false;
     for (let level = 0; level < 100; level++) {
         const text = rest.replaceAll(">", " ").trimStart();
@@ -170,6 +252,7 @@ export function fenceAfter(fence: Fence, line: string): Fence {
         const size = listMarker(rest);
         if (first < 0) { first = column - start; }
         if (size === 0 || (fence.ticks > 0 && first >= fence.low)) { return fence; }
+        left = true;
         column += size;
         rest = rest.slice(size, rest.chars());
     }
@@ -180,12 +263,14 @@ export function fenceAfter(fence: Fence, line: string): Fence {
     if (!bare.startsWith("`".repeat(ticks))) { return fence; }
     column -= start;
     if (fence.ticks === 0) {
-        if (first >= 0) { return { ticks: ticks, quotes: quotes, low: column, high: column + 4 }; }
-        return { ticks: ticks, quotes: quotes, low: 0, high: column < 4 ? 4 : 1000000 };
+        if (first >= 0) { return { ticks: ticks, quotes: quotes, low: column, high: column + 4, fresh: false }; }
+        if (column < 4) { return { ticks: ticks, quotes: quotes, low: 0, high: 4, fresh: false }; }
+        const listed = items.slice(column - 3, items.chars()).includes("#");
+        return { ticks: ticks, quotes: quotes, low: listed ? 4 : column, high: 1000000, fresh: listed };
     }
-    if (quotes < fence.quotes || (first < 0 ? column : first) < fence.low) { return { ticks: ticks, quotes: 0, low: 0, high: 0 }; }
+    if (left || quotes < fence.quotes || column < fence.low) { return { ticks: ticks, quotes: 0, low: 0, high: 0, fresh: false }; }
     if (other > 0 || ticks < fence.ticks || column >= fence.high) { return fence; }
-    return { ticks: 0, quotes: 0, low: 0, high: 0 };
+    return { ticks: 0, quotes: 0, low: 0, high: 0, fresh: false };
 }
 
 /// The number of backticks around the inline code that is open after this line, or 0. Only a run of
@@ -328,7 +413,8 @@ export function squeezeText(text: string): string {
     let state = "";  // Of the JSON value being read
     let packed = ""; // Its shorter form
     let tried = "";  // The same lines as ordinary text, for a value that turns out not to be JSON
-    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0 };
+    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0, fresh: false };
+    let lists: Lists = { quote: "", items: "", blank: true };
     let open: i64 = 0;
     let blank = false;
     let diff = false;
@@ -355,7 +441,10 @@ export function squeezeText(text: string): string {
                 }
                 if (state === "" && indent !== 2 && open === 0 && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
                 let plain = "\n" + line;
-                if (!diff) { fence = fenceAfter(fence, line); }
+                if (!diff) {
+                    lists = listsAfter(lists, line, within);
+                    fence = fenceAfter(fence, line, lists.items);
+                }
                 if (diff || within || fence.ticks > 0) {
                     blank = false;
                     open = 0;
@@ -476,7 +565,8 @@ export function aliasLine(line: string, aliases: Map<string,string>): string {
 export function aliasText(text: string, aliases: Map<string,string>): string {
     const listing = aliases.size === 0;
     let out = "";
-    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0 };
+    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0, fresh: false };
+    let lists: Lists = { quote: "", items: "", blank: true };
     let open: i64 = 0;
     let diff = false;
     let indent: i64 = 1;
@@ -493,7 +583,8 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
                 const within = fence.ticks > 0;
                 const code = open;
                 if (!diff) {
-                    fence = fenceAfter(fence, line);
+                    lists = listsAfter(lists, line, within);
+                    fence = fenceAfter(fence, line, lists.items);
                     diff = !within && fence.ticks === 0 && line.startsWith("diff --git ");
                 }
                 indent = within || fence.ticks > 0 ? 2 : indentAfter(indent, line);
