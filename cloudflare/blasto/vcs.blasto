@@ -1,6 +1,7 @@
 // Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
 import {
-    parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted
+    parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted,
+    unset, optionalText, isFlag, hasControl, trimmed
 } from "./facts.blasto";
 
 /// The host of a clone URL, or nothing for a plain owner/name.
@@ -138,4 +139,66 @@ export function vcsMergeable(value: string): string {
 export function vcsEndpoint(value: string): boolean {
     const m = parsed(value);
     return text(m, "/root").startsWith("https://") && yes(m, "/token");
+}
+
+/// GitHub repository names: 1 to 100 letters, digits, dots, underscores or hyphens.
+export function githubRepoName(name: string): boolean {
+    return name.chars() >= 1 && name.chars() <= 100 && name !== "." && name !== ".." && alnum(name, "_.-");
+}
+
+/// Optional GitHub organization login. Empty means the authenticated user.
+export function githubOrg(org: string): boolean {
+    if (org === "") { return true; }
+    if (org.chars() < 1 || org.chars() > 39 || org.startsWith("-") || org.endsWith("-")) { return false; }
+    return alnum(org, "-");
+}
+
+/// Search text for listing repositories. Empty is allowed.
+export function githubQuery(q: string): boolean {
+    return q.chars() <= 256 && !hasControl(q);
+}
+
+/// True when full_name contains q, ignoring case. Empty q matches every name.
+export function githubMatch(value: string): boolean {
+    const m = parsed(value);
+    const q = text(m, "/q").toLowerCase();
+    return q === "" || text(m, "/full_name").toLowerCase().includes(q);
+}
+
+/// The GitHub account action for a method and path suffix, or nothing.
+export function githubRoute(value: string): string {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    const action = text(m, "/action");
+    if (action === "status" && method === "GET") { return "status"; }
+    if (action === "repos" && method === "GET") { return "list"; }
+    if (action === "repos" && method === "POST") { return "create"; }
+    if (action === "pulls" && method === "GET") { return "pulls"; }
+    if (action === "pulls/merge" && method === "POST") { return "merge"; }
+    if (action === "pulls/link" && method === "POST") { return "link"; }
+    return "";
+}
+
+export function githubCreateFault(field: string): string {
+    return "{\"ok\":false,\"error\":" + quoted(field) + "}";
+}
+
+/// Normalized create request, or {"ok":false,"error":"name"|"org"|"description"|"private"|"auto_init"}.
+export function githubCreate(value: string): string {
+    const m = parsed(value);
+    if (!filled(m, "/name") || !githubRepoName(trimmed(text(m, "/name")))) { return githubCreateFault("name"); }
+    if (!unset(m, "/org") && (!isText(m, "/org") || !githubOrg(trimmed(text(m, "/org"))))) { return githubCreateFault("org"); }
+    if (!optionalText(m, "/description")) { return githubCreateFault("description"); }
+    if (given(m, "/description") && (units(m, "/description") > 350 || hasControl(text(m, "/description")))) {
+        return githubCreateFault("description");
+    }
+    if (!unset(m, "/private") && !isFlag(m, "/private")) { return githubCreateFault("private"); }
+    if (!unset(m, "/auto_init") && !isFlag(m, "/auto_init")) { return githubCreateFault("auto_init"); }
+    const name = trimmed(text(m, "/name"));
+    const org = unset(m, "/org") ? "" : trimmed(text(m, "/org"));
+    const description = unset(m, "/description") ? "" : text(m, "/description");
+    const privately = unset(m, "/private") || yes(m, "/private");
+    const autoInit = unset(m, "/auto_init") || yes(m, "/auto_init");
+    return "{\"ok\":true,\"name\":" + quoted(name) + ",\"org\":" + quoted(org) + ",\"description\":" + quoted(description) +
+        ",\"private\":" + privately.toString() + ",\"auto_init\":" + autoInit.toString() + "}";
 }

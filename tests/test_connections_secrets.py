@@ -191,6 +191,31 @@ class ConnectionsTests(RepoTestCase):
             self.api("connections/" + other["id"], {"is_default": True}, method="PATCH")
             self.api("github/repos")
             self.assertEqual(upstream.call_args.args[1], second)
+        listed = [
+            {"full_name": "blastoinc/core", "name": "core", "private": True,
+             "html_url": "https://github.com/blastoinc/core", "default_branch": "main",
+             "owner": {"login": "blastoinc"}},
+            {"full_name": "blastoinc/vibe", "name": "vibe", "private": False,
+             "html_url": "https://github.com/blastoinc/vibe", "default_branch": "main",
+             "owner": {"login": "blastoinc"}},
+        ]
+        created = {"full_name": "blastoinc/fresh", "name": "fresh", "private": True,
+                   "html_url": "https://github.com/blastoinc/fresh", "default_branch": "main",
+                   "owner": {"login": "blastoinc"}}
+        with patch("blasto_node.fleet.request_json", side_effect=lambda url, token, data=None, method=None: (
+                created if method == "POST" else listed if "page=1" in url else [])) as upstream:
+            repos = self.api("github/repos?q=CORE")
+            self.assertEqual([item["full_name"] for item in repos], ["blastoinc/core"])
+            self.assertEqual(repos[0]["default_branch"], "main")
+            self.rejected(400, "github/repos", {"name": "bad name"})
+            self.rejected(400, "github/repos", {"name": "fresh", "org": "-bad"})
+            body = self.api("github/repos", {"name": "fresh", "org": "blastoinc", "private": True})
+            self.assertEqual(body["full_name"], "blastoinc/fresh")
+            self.assertEqual(body["repo"]["owner"], "blastoinc")
+            self.assertEqual(body["repo"]["default_branch"], "main")
+            self.assertEqual(upstream.call_args.args[0], "https://api.github.com/orgs/blastoinc/repos")
+            self.assertEqual(upstream.call_args.args[2]["auto_init"], True)
+            self.assertEqual(upstream.call_args.args[3], "POST")
         state = (self.root / "fleet.json").read_text()
         for value in (primary, second):
             self.assertNotIn(value, state)

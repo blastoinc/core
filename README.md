@@ -328,7 +328,7 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 ### Source control across products
 
-In **Connections & Secrets**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, paste a repository URL or select a provider and enter `blastoinc/core`. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
+In **Connections & Secrets**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
 
 Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
 
@@ -354,7 +354,7 @@ Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cur
 
 ### GitHub and the dashboard
 
-Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. Without it, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches, then machines without a GitHub checkout, which clone it. Workers prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `POST /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. `GET /api/github/repos` also accepts optional `q` to filter `full_name`. `POST /api/github/repos` creates a repository with `name` and optional `org`, `description`, `private` and `auto_init`. Without `account_id`, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches, then machines without a GitHub checkout, which clone it. Workers prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
 
 ### Automatic pull requests for fleet workers
 

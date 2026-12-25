@@ -39,6 +39,10 @@ pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid 
 #helpPanel p{white-space:pre-wrap;margin:8px 0}
 #helpLog article{padding:10px 14px;margin:6px 0}
 #helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
+.repoPick{position:relative;display:block;width:100%}
+#vRepoList{position:absolute;z-index:6;left:0;right:0;top:100%;max-height:240px;overflow:auto;background:var(--blasto-surface-raised);border:1px solid var(--blasto-line-strong);border-radius:9px;padding:6px}
+#vRepoList .btn{display:block;width:100%;text-align:left;margin:2px 0}
+#vRepoCreate{margin-top:8px}
 #helpLog .btn{border-radius:24px;font-size:13px;margin:3px}
 dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}dialog input:not([type=checkbox]),dialog select{width:100%}
 #vault h2,.head h2{margin:0 auto 0 0}#vaultFilters{margin:16px 0}#connectionSearch{flex:3 1 260px}#category{flex:1 1 180px}
@@ -243,8 +247,13 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <div class="row">
 <label>[[product]] <select id="vProduct"><option value="core">[[core]]</option><option value="vibe">[[vibe]]</option><option value="bots">[[bots]]</option><option value="blasto">[[blasto]]</option></select></label>
 <label>[[provider]] <select id="vProvider"><option value="">[[auto_label]]</option><option value="github">[[github]]</option><option value="bitbucket">[[bitbucket]]</option><option value="origin">[[origin_cursor_grok]]</option></select></label>
-<label>[[repository]] <input id="vRepo" placeholder="[[url_or_blastoinc_core]]"></label>
+<label>[[repository]] <span class="repoPick"><input id="vRepo" placeholder="[[url_or_blastoinc_core]]" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vRepoList" aria-label="[[search_repositories]]"><span id="vRepoList" role="listbox" hidden></span></span></label>
 <button class="btn btn-secondary" id="vBind">[[save_binding]]</button><button class="btn btn-secondary" id="vClear">[[unbind]]</button></div>
+<div class="row" id="vRepoCreate" hidden>
+<label>[[repository_name]] <input id="vRepoName" autocomplete="off"></label>
+<label>[[github_organization]] <input id="vRepoOrg" autocomplete="off" placeholder="[[optional_label]]"></label>
+<label><input type="checkbox" id="vRepoPrivate" checked> [[private_repository]]</label>
+<button class="btn btn-secondary" type="button" id="vRepoCreateBtn">[[create_repository]]</button></div>
 <small id="vBound">[[leave_repository_blank_to_use_the]]</small>
 <div class="row"><button class="btn btn-secondary" id="vPrs">[[pull_requests]]</button><button class="btn btn-secondary" id="vCreate">[[open_pr]]</button>
 <button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button><button class="btn btn-secondary" id="vTrigger">[[trigger_run]]</button></div>
@@ -628,7 +637,10 @@ async function api(path,data,method=data?'POST':'GET'){
   }
   if(r.status===409&&path==='update')throw Object.assign(Error(t('already_up_to_date_or')),{status:r.status})
   if(r.status===409)throw Object.assign(Error(t('not_saved_conflict')),{status:r.status})
-  if(!r.ok)throw Object.assign(Error(t('request_failed',{status:r.status})),{status:r.status})
+  if(!r.ok){
+    const body=await r.json().catch(()=>({}))
+    throw Object.assign(Error(body.error||t('request_failed',{status:r.status})),{status:r.status})
+  }
   $('error').textContent=''
   return r.json()
 }
@@ -2479,7 +2491,70 @@ function sourceControl(){
     reset()
     bound(saved)
   }
-  $('vRepo').oninput=$('vProvider').onchange=reset
+  let repos=null
+  const repoList=$('vRepoList'), repoCreate=$('vRepoCreate')
+  function hideRepos(){
+    if(!repoList)return
+    repoList.hidden=true
+    $('vRepo').setAttribute('aria-expanded','false')
+  }
+  function showRepos(){
+    if(!repos||!repoList)return
+    const q=$('vRepo').value.trim().toLowerCase()
+    repoList.replaceChildren()
+    const matches=repos.filter(item=>!q||String(item.full_name||'').toLowerCase().includes(q)).slice(0,50)
+    for(const item of matches){
+      const option=add(repoList,'button',item.full_name)
+      option.type='button'
+      option.setAttribute('role','option')
+      option.onclick=()=>{$('vRepo').value=item.full_name;hideRepos();reset()}
+    }
+    const create=add(repoList,'button',t('create_new_repository'))
+    create.type='button'
+    create.onclick=()=>{
+      hideRepos()
+      if(repoCreate)repoCreate.hidden=false
+      const typed=$('vRepo').value.trim(), parts=typed.split('/')
+      if($('vRepoName'))$('vRepoName').value=parts.length>1?parts.at(-1):typed
+      if($('vRepoOrg'))$('vRepoOrg').value=parts.length>1?parts[0]:''
+    }
+    if(!matches.length)add(repoList,'p',t('no_results'))
+    repoList.hidden=false
+    $('vRepo').setAttribute('aria-expanded','true')
+  }
+  async function loadRepos(){
+    if(repos)return repos
+    try{
+      const listed=await api('github/repos')
+      repos=Array.isArray(listed)?listed:[]
+    }catch{
+      repos=null
+      hideRepos()
+      if(repoCreate)repoCreate.hidden=true
+    }
+    return repos
+  }
+  $('vRepo').onfocus=async()=>{
+    await loadRepos()
+    if(repos)showRepos()
+  }
+  $('vRepo').oninput=()=>{
+    reset()
+    if(repos)showRepos()
+    else loadRepos().then(()=>{if(repos)showRepos()})
+  }
+  $('vRepo').onblur=()=>setTimeout(hideRepos,150)
+  $('vProvider').onchange=reset
+  if($('vRepoCreateBtn'))action($('vRepoCreateBtn'),async()=>{
+    const name=($('vRepoName')?.value||'').trim(), org=($('vRepoOrg')?.value||'').trim()
+    const created=await api('github/repos',{name,org:org||undefined,private:!!$('vRepoPrivate')?.checked,auto_init:true})
+    $('vRepo').value=created.full_name||created.repo?.full_name||''
+    repos=null
+    if(repoCreate)repoCreate.hidden=true
+    hideRepos()
+    reset()
+    return created
+  })
   action($('vBind'),async()=>{
     if(!$('vRepo').value.trim())throw Error(t('enter_a_repository_first'))
     reset()

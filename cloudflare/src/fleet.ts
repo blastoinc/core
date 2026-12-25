@@ -1,6 +1,6 @@
 import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
-import { hasPermission, type User } from "./rbac"
+import { hasPermission, Refused, type User } from "./rbac"
 import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
@@ -17,7 +17,7 @@ import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
 import { heartbeat, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
-import { allows, decide } from "./blasto-policy"
+import { allows, decide, holds, verdict } from "./blasto-policy"
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
@@ -358,14 +358,42 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
   return json({ server: { node_id, endpoint_url, backend }, reservation_id })
 }
 
-async function githubApi(path: string, token: string, body?: Data) {
+async function githubApi(path: string, token: string, body?: Data, method?: string) {
   const result = await fetch("https://api.github.com/" + path, {
-    method: body ? "PUT" : "GET", redirect: "manual",
-    headers: { Authorization: "Bearer " + token, "User-Agent": "blasto-node", "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    method: method ?? (body ? "PUT" : "GET"), redirect: "manual",
+    headers: { Authorization: "Bearer " + token, Accept: "application/json",
+      "User-Agent": "blasto-node", "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
   })
   valid(result.ok)
   return result.json<Data>()
+}
+
+function githubRepoView(repo: Data) {
+  const owner = typeof repo.owner === "string" ? repo.owner : repo.owner?.login ?? ""
+  return {
+    full_name: repo.full_name, name: repo.name, owner, private: repo.private,
+    html_url: repo.html_url, default_branch: repo.default_branch ?? null,
+  }
+}
+
+async function githubCreateRepo(token: string, payload: Data, lang: Language) {
+  const path = payload.org ? "orgs/" + encodeURIComponent(payload.org) + "/repos" : "user/repos"
+  const body: Data = { name: payload.name, private: payload.private, auto_init: payload.auto_init }
+  if (payload.description) body.description = payload.description
+  const result = await fetch("https://api.github.com/" + path, {
+    method: "POST", redirect: "manual",
+    headers: { Authorization: "Bearer " + token, Accept: "application/json",
+      "User-Agent": "blasto-node", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  const data = await result.json<Data>().catch(() => ({} as Data))
+  if (!result.ok) {
+    const detail = typeof data.message === "string" && data.message ? data.message : t("github_create_failed", lang)
+    const status = [400, 401, 403, 422].includes(result.status) ? result.status : 400
+    throw new Refused(detail, status)
+  }
+  return data
 }
 
 export class Fleet {
@@ -823,7 +851,7 @@ export class Fleet {
       }
       return fail(403)
     }
-    valid(method === (action === "pulls/merge" || action === "pulls/link" ? "POST" : "GET"))
+    valid(decide("githubRoute", { method, action }))
     const pid = url.searchParams.get("project") || d.project || "default"
     const { s } = this.read()
     const p = s.projects[pid]
@@ -851,17 +879,40 @@ export class Fleet {
         return json({ ok: true })
       }
     }
-    if (!account) return fail(403)
+    if (!account) {
+      if (method === "POST" && action === "repos") throw new Refused(t("github_not_connected", lang), 403)
+      return fail(403)
+    }
     const token = account.env.GITHUB_TOKEN
-    if (action === "repos") {
+    if (action === "repos" && method === "GET") {
+      const q = url.searchParams.get("q") ?? ""
+      if (!holds("githubQuery", q)) throw new Refused(t("github_invalid_query", lang), 400)
       const repos = []
       for (let page = 1; page <= 100; page++) {
         const batch = await githubApi("user/repos?per_page=100&page=" + page, token)
-        for (const r of batch as any[])
-          repos.push({ full_name: r.full_name, private: r.private, html_url: r.html_url })
+        for (const r of batch as any[]) {
+          if (!allows("githubMatch", { full_name: r.full_name ?? "", q })) continue
+          repos.push({
+            full_name: r.full_name, private: r.private, html_url: r.html_url,
+            name: r.name, owner: typeof r.owner === "string" ? r.owner : r.owner?.login, default_branch: r.default_branch,
+          })
+        }
         if (batch.length < 100) break
       }
       return json(vault.redact(repos))
+    }
+    if (action === "repos" && method === "POST") {
+      const plan = verdict<{ ok: boolean, error?: string, name: string, org: string, description: string,
+        private: boolean, auto_init: boolean }>("githubCreate", d)
+      if (!plan.ok) {
+        const key = plan.error === "org" ? "github_invalid_org" : plan.error === "description" ? "github_invalid_description"
+          : plan.error === "private" || plan.error === "auto_init" ? "invalid_request" : "github_invalid_name"
+        throw new Refused(t(key, lang), 400)
+      }
+      const created = vault.redact(await githubCreateRepo(token, plan, lang))
+      const repo = githubRepoView(created)
+      return Response.json({ repo, full_name: repo.full_name, private: repo.private, html_url: repo.html_url },
+        { status: 201, headers: { "Cache-Control": "no-store" } })
     }
     const repo = d.repo ?? url.searchParams.get("repo")
     const allowedRepo = (p: Data) => !p.repos.length || p.repos.includes(repo)

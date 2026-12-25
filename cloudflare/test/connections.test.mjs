@@ -231,3 +231,44 @@ test("published PRs keep their merge status and stay unlinked after reload", asy
   await api("/api/github/pulls/link", link)
   assert.equal((await job()).pr_head, "head")
 })
+
+test("GitHub repository listing filters by name and creates a repository", async t => {
+  const calls = []
+  const request = worker(t, {}, async req => {
+    calls.push([req.method, req.url, req.headers.get("authorization")])
+    if (req.method === "POST" && req.url.endsWith("/user/repos")) {
+      const body = await req.json()
+      assert.equal(body.name, "fresh")
+      assert.equal(body.private, true)
+      assert.equal(body.auto_init, true)
+      return Response.json({
+        full_name: "tester/fresh", name: "fresh", private: true, default_branch: "main",
+        html_url: "https://github.com/tester/fresh", owner: { login: "tester" },
+      }, { status: 201 })
+    }
+    if (req.method === "POST" && req.url.endsWith("/orgs/blastoinc/repos")) {
+      return Response.json({ message: "Repository creation failed.", errors: [{ message: "name already exists" }] }, { status: 422 })
+    }
+    return Response.json([
+      { full_name: "blastoinc/core", name: "core", private: true, html_url: "https://github.com/blastoinc/core",
+        default_branch: "main", owner: { login: "blastoinc" } },
+      { full_name: "blastoinc/vibe", name: "vibe", private: false, html_url: "https://github.com/blastoinc/vibe",
+        default_branch: "main", owner: { login: "blastoinc" } },
+    ])
+  })
+  await request("/api/connections", { provider: "github", account_label: "Work", token: "gh-token" })
+  const listed = await (await request("/api/github/repos?q=CORE")).json()
+  assert.deepEqual(listed.map(item => item.full_name), ["blastoinc/core"])
+  assert.equal(listed[0].default_branch, "main")
+  assert.equal(listed[0].owner, "blastoinc")
+  assert.equal(listed[0].name, "core")
+  await request("/api/github/repos", { name: "bad name" }, { status: 400 })
+  const created = await (await request("/api/github/repos", { name: "fresh" }, { status: 201 })).json()
+  assert.equal(created.full_name, "tester/fresh")
+  assert.equal(created.repo.owner, "tester")
+  assert.equal(created.repo.default_branch, "main")
+  assert.equal(created.private, true)
+  const failed = await request("/api/github/repos", { name: "core", org: "blastoinc" }, { status: 422 })
+  assert.match((await failed.json()).error, /Repository creation failed/)
+  await request("/api/github/repos", { name: "fresh" }, { token: "", status: 401 })
+})
