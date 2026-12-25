@@ -1,4 +1,4 @@
-import { allows, ask, holds, textKinds, urlFacts } from "./blasto-policy"
+import { allows, ask, decide, holds, textKinds, urlFacts, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { userKey } from "./tenants"
 import { t } from "./i18n"
@@ -42,6 +42,14 @@ const json = (data: Data, status = 200) =>
 function check(ok: any): asserts ok {
   if (!ok) throw Error()
 }
+type MessageKey = Parameters<typeof t>[0]
+/** A failure the user can fix. The key names its message in the catalogs. */
+class ConnectorError extends Error {
+  constructor(readonly key: MessageKey) {
+    super(key)
+  }
+}
+const categoryOf = (provider: string) => catalog.find((x) => x.provider === provider)?.category || "Custom"
 function clean(data: any, credentials: Data): any {
   const secrets: string[] = []
   function collect(x: any) {
@@ -67,7 +75,10 @@ function clean(data: any, credentials: Data): any {
 function metadata(a: Account) {
   const keys =
     "id provider account_label email scopes status auth_mode last_sync_at health category type".split(" ")
-  return clean(Object.fromEntries(keys.map((k) => [k, a[k]])), a.credentials)
+  const row: Data = Object.fromEntries(keys.map((k) => [k, a[k]]))
+  row.category = categoryOf(a.provider)
+  if (a.account_id) row.provider_account_id = a.account_id
+  return clean(row, a.credentials)
 }
 export function validateUrl(value: string, local = false) {
   check(allows("publicUrl", { address: value, url: urlFacts(value), local }))
@@ -181,11 +192,45 @@ async function custom(a: Account, test: boolean, d: Data, local: boolean) {
     h["X-Blasto-Signature"] = await signature(c.hmac_secret || c.secret, body || "")
   return clean(await http(url, method, h, body), { ...c, headers: h })
 }
+/** Count the errors in a reply instead of sending their text to the policy. */
+function replied(result: Data, provider: string) {
+  const { ok, success, errors } = result
+  return allows("connectorReply", {
+    ok: typeof ok === "boolean" ? ok : null,
+    success: typeof success === "boolean" ? success : null,
+    errors: errors && typeof errors === "object" ? Object.keys(errors).length : errors ? 1 : 0,
+    listed: Array.isArray(errors),
+    cloudflare: provider === "cloudflare",
+  })
+}
+async function verifyCloudflare(a: Account, token: string) {
+  const { paths, advice } = verdict<{ paths: string[]; advice: MessageKey }>("cloudflareChecks", {
+    account_id: a.account_id,
+    account_token: token.startsWith("cfat_"),
+  })
+  for (const path of paths) {
+    const reply: Data | null = await http("https://api.cloudflare.com/client/v4/" + path, "GET", {
+      Authorization: "Bearer " + token,
+      "User-Agent": "Blasto Core",
+    }).catch(() => null)
+    const status = reply?.result?.status
+    const outcome = decide("cloudflareCheck", {
+      path,
+      ok: !!reply && replied(reply, a.provider),
+      status: typeof status === "string" ? status : null,
+      entries: Array.isArray(reply?.result) ? reply.result.length : 0,
+    })
+    if (outcome === "pass") return {}
+    if (outcome === "stop") break
+  }
+  throw new ConnectorError(advice)
+}
 async function operation(a: Account, route: string, method: string, d: Data) {
   const p = a.provider,
     c = a.credentials,
     token = c.access_token || c.token || c.api_key
   check(token)
+  if (allows("cloudflareVerifies", { provider: p, route, auth_mode: a.auth_mode })) return verifyCloudflare(a, token)
   const ops: Data = catalog.find((x) => x.provider === p)?.operations || {}
   let url: string,
     body = d.input || {}
@@ -304,7 +349,7 @@ async function operation(a: Account, route: string, method: string, d: Data) {
   if (p === "linear" && a.auth_mode === "api_key") headers.Authorization = token
   if (p === "shopify") headers["X-Shopify-Access-Token"] = token
   const result = await http(url, method, headers, method === "GET" ? undefined : JSON.stringify(body))
-  check(result.ok !== false && !result.errors)
+  check(replied(result, p))
   return clean(result, c)
 }
 function normalize(r: Data) {
@@ -342,7 +387,7 @@ export class Hub {
         .catch((e) => {
           // A policy runtime failure is a service failure, not a connector failure.
           if (isBlastoRuntimeError(e)) throw e
-          return json({ error: t("hub_failure", lang) }, 400)
+          return json({ error: t(e instanceof ConnectorError ? e.key : "hub_failure", lang) }, 400)
         })
     })
     this.queue = task.then(() => {}, () => {})
@@ -368,11 +413,10 @@ export class Hub {
     const client = (p: string) => oauthClient(env, url.origin, p, this.fleet.githubApp())
     if (path === "providers" && m === "GET") {
       const broker_url = (env.BLASTO_OAUTH_BROKER_URL || "https://oauth.blasto.dev").replace(/\/+$/, "")
-      const providers = catalog.map(({ legacy_auth_modes, operations, group, oauth, ...item }) => {
+      const providers = catalog.map(({ legacy_auth_modes, operations, oauth, ...item }) => {
         const c = client(item.provider)
         return {
           ...item,
-          category: group || item.category,
           oauth_mode: c ? (c.broker ? "broker" : "direct") : "unconfigured",
           oauth_available: !!c,
           broker_url,
@@ -612,7 +656,7 @@ export class Hub {
     const a: Account = old || {
       id: crypto.randomUUID(),
       provider: p,
-      category: spec?.group || spec?.category || "Custom Connections",
+      category: categoryOf(p),
       account_label: spec?.display_name || p,
       email: "",
       auth_mode: p === "apple" ? "app_password" : spec?.auth_modes.at(-1) || "none",
@@ -634,6 +678,14 @@ export class Hub {
     a.credentials = { ...a.credentials, ...d.credentials }
     for (const k of "token api_key access_token password app_password headers hmac_secret".split(" "))
       if (k in d) a.credentials[k] = d[k]
+    const idFields: string[] = JSON.parse(ask("accountIdFields", p))
+    const ids = [a.credentials, d].flatMap((source) => idFields.filter((k) => k in source).map((k) => source[k]))
+    for (const k of idFields) delete a.credentials[k]
+    if (ids.length) {
+      const { account_id, advice } = verdict<{ account_id: string; advice: MessageKey | "" }>("accountIdChoice", ids)
+      if (advice) throw new ConnectorError(advice)
+      a.account_id = account_id || undefined
+    }
     const local = this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1"
     if (kind === "custom") {
       check(allows("connectorAuth", a.auth_mode))

@@ -1,7 +1,7 @@
 // Connected accounts and custom connections. src/connectors.ts and src/connections.ts keep the sealed credentials.
 import {
     parsed, text, yes, isText, isFlag, isList, isRecord, given, units, choice, item, alnum, numeric, plainId, hasControl,
-    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind
+    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole, trimmed, truthy
 } from "./facts.blasto";
 
 export function smallNumber(value: string): i64 {
@@ -107,6 +107,75 @@ export function connectorMessage(value: string): boolean {
 
 export function connectorVerb(method: string): boolean {
     return ["POST", "GET", "PATCH", "PUT", "DELETE"].includes(method);
+}
+
+/// Whether a provider reply reports success. Evidence holds the "ok" and "success" flags, the number of errors and
+/// whether "errors" is a list. Cloudflare sends an empty list with every success, so only a reported error fails.
+export function connectorReply(value: string): boolean {
+    const m = parsed(value);
+    if (!isRecord(m, "") || !isWhole(m, "/errors") || whole(m, "/errors", 1) > 0 || factKind(m, "/ok") === "f") { return false; }
+    return factKind(m, "/success") !== "f" || !(yes(m, "/listed") || yes(m, "/cloudflare"));
+}
+
+/// Cloudflare account IDs are 32 hexadecimal characters. Nothing else may enter a URL path.
+export function cloudflareAccount(value: string): boolean {
+    return value.chars() === 32 && madeOf(value, "0123456789abcdefABCDEF");
+}
+
+/// The fields that may carry a provider account ID, in order. Other providers have none.
+export function accountIdFields(provider: string): string {
+    return provider === "cloudflare" ? "[\"CLOUDFLARE_ACCOUNT_ID\",\"account_id\"]" : "[]";
+}
+
+/// The account ID to keep from the values given, or the message that refuses them. The last value wins and an empty
+/// one removes the ID, but every value must be valid. Text too long to inspect is refused.
+export function accountIdChoice(value: string): string {
+    const m = parsed(value);
+    let id = "";
+    let valid = isList(m, "") && units(m, "") > 0;
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const key = item("", i);
+        id = trimmed(text(m, key));
+        const empty = id === "" && factKind(m, key) !== "l" && (isText(m, key) || !truthy(m, key));
+        if (!empty && !cloudflareAccount(id)) { valid = false; }
+    }
+    return valid ? "{\"account_id\":" + quoted(id) + ",\"advice\":\"\"}" : "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}";
+}
+
+/// Whether an operation runs the Cloudflare token checks instead of the provider request.
+/// OAuth grants keep the plain profile request. Pasted tokens can lack access to it and still be valid.
+export function cloudflareVerifies(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/provider") === "cloudflare" && text(m, "/route") === "test" && text(m, "/auth_mode") !== "oauth";
+}
+
+/// The Cloudflare API paths that can verify a token, in order, and the message when none does.
+/// Account tokens (cfat_) belong to an account, so the user endpoint never accepts them.
+export function cloudflareChecks(value: string): string {
+    const m = parsed(value);
+    const account = text(m, "/account_id");
+    const owned = yes(m, "/account_token");
+    if (!unset(m, "/account_id") && !cloudflareAccount(account)) { return "{\"paths\":[],\"advice\":\"hub_account_id_invalid\"}"; }
+    if (account !== "") {
+        const base = "accounts/" + account;
+        return "{\"paths\":[" + quoted(base + "/tokens/verify") + "," + quoted(base) + (owned ? "" : "," + quoted("user/tokens/verify")) +
+            "],\"advice\":\"hub_cloudflare_rejected\"}";
+    }
+    if (owned) { return "{\"paths\":[\"accounts\"],\"advice\":\"hub_account_id_needed\"}"; }
+    return "{\"paths\":[" + quoted("user/tokens/verify") + ",\"accounts\"],\"advice\":\"hub_cloudflare_rejected\"}";
+}
+
+/// "pass", "next" to try the following path, or "stop" when Cloudflare says the token is disabled or expired.
+export function cloudflareCheck(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/ok")) { return "next"; }
+    const path = text(m, "/path");
+    if (path.endsWith("/tokens/verify")) {
+        if (text(m, "/status") === "active") { return "pass"; }
+        return choice(m, "/status", "disabled expired") ? "stop" : "next";
+    }
+    if (path === "accounts") { return whole(m, "/entries", 0) > 0 ? "pass" : "next"; }
+    return path.startsWith("accounts/") ? "pass" : "next";
 }
 
 /// Projects that may use an account: "*" on its own, or project IDs.

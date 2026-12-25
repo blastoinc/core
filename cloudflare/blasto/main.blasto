@@ -25,7 +25,7 @@ import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, works
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1003,6 +1003,76 @@ test(connectorHeaders("{\"\":\"a2\",\"/0\":\"s12:Content-Type\",\"/1\":\"s0:\"}"
 test(connectorHeaders("{\"\":\"a2\",\"/0\":\"s12:Content-Type\",\"/1\":\"s50:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\"}") === true);
 test(connectorVerb("GET") === true);
 test(connectorVerb("TRACE") === false);
+test(connectorReply("{\"\":\"o3\",\"/errors\":\"i0\",\"/listed\":\"f\",\"/cloudflare\":\"f\"}") === true);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i0\",\"/listed\":\"t\",\"/cloudflare\":\"t\",\"/success\":\"t\"}") === true);
+test(connectorReply("{\"\":\"o3\",\"/errors\":\"i0\",\"/listed\":\"t\",\"/cloudflare\":\"f\"}") === true);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i1\",\"/listed\":\"t\",\"/cloudflare\":\"f\",\"/success\":\"t\"}") === false);
+test(connectorReply("{\"\":\"o3\",\"/errors\":\"i1\",\"/listed\":\"f\",\"/cloudflare\":\"f\"}") === false);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i0\",\"/listed\":\"f\",\"/cloudflare\":\"f\",\"/ok\":\"f\"}") === false);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i0\",\"/listed\":\"f\",\"/cloudflare\":\"f\",\"/ok\":\"t\"}") === true);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i0\",\"/listed\":\"f\",\"/cloudflare\":\"t\",\"/success\":\"f\"}") === false);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i0\",\"/listed\":\"t\",\"/cloudflare\":\"f\",\"/success\":\"f\"}") === false);
+test(connectorReply("{\"\":\"o4\",\"/errors\":\"i0\",\"/listed\":\"f\",\"/cloudflare\":\"f\",\"/success\":\"f\"}") === true);
+test(connectorReply("{\"\":\"o1\",\"/listed\":\"f\"}") === false);
+test(connectorReply("{\"\":\"z\"}") === false);
+test(cloudflareAccount("023e105f4ecef8ad9ca31a8372d0c353") === true);
+test(cloudflareAccount("023E105F4ECEF8AD9CA31A8372D0C353") === true);
+test(cloudflareAccount("023e105f4ecef8ad9ca31a8372d0c35") === false);
+test(cloudflareAccount("023e105f4ecef8ad9ca31a8372d0c3530") === false);
+test(cloudflareAccount("") === false);
+test(cloudflareAccount("g23e105f4ecef8ad9ca31a8372d0c353") === false);
+test(cloudflareAccount("../e105f4ecef8ad9ca31a8372d0c353") === false);
+test(accountIdFields("cloudflare") === "[\"CLOUDFLARE_ACCOUNT_ID\",\"account_id\"]");
+test(accountIdFields("github") === "[]");
+test(accountIdFields("Cloudflare") === "[]");
+test(accountIdFields("") === "[]");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\"}") === "{\"account_id\":\"023e105f4ecef8ad9ca31a8372d0c353\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"s34: 023e105f4ecef8ad9ca31a8372d0c353 \"}") === "{\"account_id\":\"023e105f4ecef8ad9ca31a8372d0c353\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a2\",\"/0\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\",\"/1\":\"s32:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}") === "{\"account_id\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a2\",\"/0\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\",\"/1\":\"s0:\"}") === "{\"account_id\":\"\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a2\",\"/0\":\"s0:\",\"/1\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\"}") === "{\"account_id\":\"023e105f4ecef8ad9ca31a8372d0c353\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"s2:  \"}") === "{\"account_id\":\"\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"z\"}") === "{\"account_id\":\"\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"f\"}") === "{\"account_id\":\"\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"i0\"}") === "{\"account_id\":\"\",\"advice\":\"\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"s10:../../user\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"s31:23e105f4ecef8ad9ca31a8372d0c353\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"s35:023e105f4ecef8ad9ca31a8372d0c353/..\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"i42\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"t\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"a0\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"o0\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a2\",\"/0\":\"s2:no\",\"/1\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a2\",\"/0\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\",\"/1\":\"s2:no\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a1\",\"/0\":\"l20001:\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"a0\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(accountIdChoice("{\"\":\"z\"}") === "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}");
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s4:test\",\"/auth_mode\":\"s7:api_key\"}") === true);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s4:test\",\"/auth_mode\":\"s6:bearer\"}") === true);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s4:test\",\"/auth_mode\":\"s0:\"}") === true);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s4:test\",\"/auth_mode\":\"z\"}") === true);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s4:test\",\"/auth_mode\":\"s5:oauth\"}") === false);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s14:actions/invoke\",\"/auth_mode\":\"s7:api_key\"}") === false);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s0:\",\"/auth_mode\":\"s7:api_key\"}") === false);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s6:github\",\"/route\":\"s4:test\",\"/auth_mode\":\"s7:api_key\"}") === false);
+test(cloudflareVerifies("{\"\":\"o3\",\"/provider\":\"s0:\",\"/route\":\"s4:test\",\"/auth_mode\":\"s7:api_key\"}") === false);
+test(cloudflareVerifies("{\"\":\"o2\",\"/provider\":\"s10:cloudflare\",\"/route\":\"s4:test\"}") === true);
+test(cloudflareVerifies("{\"\":\"z\"}") === false);
+test(cloudflareChecks("{\"\":\"o2\",\"/account_id\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\",\"/account_token\":\"t\"}") === "{\"paths\":[\"accounts\\/023e105f4ecef8ad9ca31a8372d0c353\\/tokens\\/verify\",\"accounts\\/023e105f4ecef8ad9ca31a8372d0c353\"],\"advice\":\"hub_cloudflare_rejected\"}");
+test(cloudflareChecks("{\"\":\"o2\",\"/account_id\":\"s32:023e105f4ecef8ad9ca31a8372d0c353\",\"/account_token\":\"f\"}") === "{\"paths\":[\"accounts\\/023e105f4ecef8ad9ca31a8372d0c353\\/tokens\\/verify\",\"accounts\\/023e105f4ecef8ad9ca31a8372d0c353\",\"user\\/tokens\\/verify\"],\"advice\":\"hub_cloudflare_rejected\"}");
+test(cloudflareChecks("{\"\":\"o1\",\"/account_token\":\"t\"}") === "{\"paths\":[\"accounts\"],\"advice\":\"hub_account_id_needed\"}");
+test(cloudflareChecks("{\"\":\"o1\",\"/account_token\":\"f\"}") === "{\"paths\":[\"user\\/tokens\\/verify\",\"accounts\"],\"advice\":\"hub_cloudflare_rejected\"}");
+test(cloudflareChecks("{\"\":\"o2\",\"/account_id\":\"s7:../user\",\"/account_token\":\"t\"}") === "{\"paths\":[],\"advice\":\"hub_account_id_invalid\"}");
+test(cloudflareCheck("{\"\":\"o4\",\"/path\":\"s18:user/tokens/verify\",\"/ok\":\"t\",\"/entries\":\"i0\",\"/status\":\"s6:active\"}") === "pass");
+test(cloudflareCheck("{\"\":\"o4\",\"/path\":\"s55:accounts/023e105f4ecef8ad9ca31a8372d0c353/tokens/verify\",\"/ok\":\"t\",\"/entries\":\"i0\",\"/status\":\"s6:active\"}") === "pass");
+test(cloudflareCheck("{\"\":\"o4\",\"/path\":\"s55:accounts/023e105f4ecef8ad9ca31a8372d0c353/tokens/verify\",\"/ok\":\"t\",\"/entries\":\"i0\",\"/status\":\"s8:disabled\"}") === "stop");
+test(cloudflareCheck("{\"\":\"o4\",\"/path\":\"s18:user/tokens/verify\",\"/ok\":\"t\",\"/entries\":\"i0\",\"/status\":\"s7:expired\"}") === "stop");
+test(cloudflareCheck("{\"\":\"o3\",\"/path\":\"s18:user/tokens/verify\",\"/ok\":\"t\",\"/entries\":\"i0\"}") === "next");
+test(cloudflareCheck("{\"\":\"o4\",\"/path\":\"s18:user/tokens/verify\",\"/ok\":\"f\",\"/entries\":\"i0\",\"/status\":\"s6:active\"}") === "next");
+test(cloudflareCheck("{\"\":\"o3\",\"/path\":\"s8:accounts\",\"/ok\":\"t\",\"/entries\":\"i1\"}") === "pass");
+test(cloudflareCheck("{\"\":\"o3\",\"/path\":\"s8:accounts\",\"/ok\":\"t\",\"/entries\":\"i0\"}") === "next");
+test(cloudflareCheck("{\"\":\"o3\",\"/path\":\"s41:accounts/023e105f4ecef8ad9ca31a8372d0c353\",\"/ok\":\"t\",\"/entries\":\"i0\"}") === "pass");
+test(cloudflareCheck("{\"\":\"o3\",\"/path\":\"s5:other\",\"/ok\":\"t\",\"/entries\":\"i0\"}") === "next");
 test(trustContext("{\"\":\"o1\",\"/bot_id\":\"s1:a\"}") === true);
 test(trustContext("{\"\":\"o1\",\"/bot_id\":\"z\"}") === false);
 test(trustContext("{\"\":\"o1\",\"/store_id\":\"s128:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}") === true);
@@ -1294,6 +1364,12 @@ function main(op: string, value: string): void {
     if (op === "connectorFields") { console.log(connectorFields(value)); }
     if (op === "connectorMessage") { console.log(connectorMessage(value)); }
     if (op === "connectorVerb") { console.log(connectorVerb(value)); }
+    if (op === "connectorReply") { console.log(connectorReply(value)); }
+    if (op === "accountIdFields") { console.log(accountIdFields(value)); }
+    if (op === "accountIdChoice") { console.log(accountIdChoice(value)); }
+    if (op === "cloudflareVerifies") { console.log(cloudflareVerifies(value)); }
+    if (op === "cloudflareChecks") { console.log(cloudflareChecks(value)); }
+    if (op === "cloudflareCheck") { console.log(cloudflareCheck(value)); }
     if (op === "connectionProjects") { console.log(connectionProjects(value)); }
     if (op === "connectionLabel") { console.log(connectionLabel(value)); }
     if (op === "connectionName") { console.log(connectionName(value)); }

@@ -52,9 +52,21 @@ ROUTES = {
 }
 
 
+class ConnectorError(ValueError):
+    """A failure the user can fix. The key names its message in the catalogs."""
+
+    def __init__(self, key):
+        super().__init__(key)
+        self.key = key
+
+
 def check(ok):
     if not ok:
         raise ValueError()
+
+
+def category_of(provider):
+    return CATALOG.get(provider, {}).get("category", "Custom")
 
 
 def verify_webhook(secret, body, signature):
@@ -163,10 +175,9 @@ def providers(app=None):
             {
                 k: v
                 for k, v in item.items()
-                if k not in ("legacy_auth_modes", "operations", "group", "oauth")
+                if k not in ("legacy_auth_modes", "operations", "oauth")
             }
             | dict(
-                category=item.get("group", item["category"]),
                 oauth_mode=mode,
                 oauth_available=mode != "unconfigured",
                 broker_url=broker_url(),
@@ -346,6 +357,55 @@ def custom(a, test, d, http):
     return redact(http(method, url, h, body), list(values(h)))
 
 
+def replied(result, provider):
+    """Whether a provider reply reports success. Cloudflare sends "errors": [] with every success."""
+    if result.get("ok") is False or result.get("errors"):
+        return False
+    return result.get("success") is not False or not (
+        provider == "cloudflare" or isinstance(result.get("errors"), list)
+    )
+
+
+def cloudflare_account(value):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-fA-F]{32}", value))
+
+
+def cloudflare_checks(account_id, account_token):
+    """The API paths that can verify a token, in order, and the message when none does."""
+    if account_id:
+        if not cloudflare_account(account_id):
+            return [], "hub_account_id_invalid"
+        base = "accounts/" + account_id
+        paths = [base + "/tokens/verify", base]
+        # Account tokens belong to an account, so the user endpoint never accepts them.
+        return paths + ([] if account_token else ["user/tokens/verify"]), "hub_cloudflare_rejected"
+    if account_token:
+        return ["accounts"], "hub_account_id_needed"
+    return ["user/tokens/verify", "accounts"], "hub_cloudflare_rejected"
+
+
+def verify_cloudflare(a, token, http):
+    paths, advice = cloudflare_checks(a.get("account_id"), token.startswith("cfat_"))
+    headers = {"Authorization": "Bearer " + token, "User-Agent": "Blasto Core"}
+    for path in paths:
+        try:
+            reply = http("GET", "https://api.cloudflare.com/client/v4/" + path, headers, None)
+        except Exception:
+            continue  # Refused here. Try the next check.
+        if not isinstance(reply, dict) or not replied(reply, "cloudflare"):
+            continue
+        result = reply.get("result")
+        if path.endswith("/tokens/verify"):
+            status = result.get("status") if isinstance(result, dict) else None
+            if status == "active":
+                return {}
+            if status in ("disabled", "expired"):
+                break
+        elif path != "accounts" or isinstance(result, list) and result:
+            return {}
+    raise ConnectorError(advice)
+
+
 def operation(a, route, method, d, http):
     p = a["provider"]
     c = a["credentials"]
@@ -355,6 +415,9 @@ def operation(a, route, method, d, http):
         return mail(a, route, method, d, http)
     token = c.get("access_token") or c.get("token") or c.get("api_key")
     check(token)
+    # OAuth grants keep the plain profile request. Pasted tokens can lack access to it and still be valid.
+    if p == "cloudflare" and route == "test" and a["auth_mode"] != "oauth":
+        return verify_cloudflare(a, token, http)
     h = {
         "Authorization": "Bearer " + token,
         "Content-Type": "application/json",
@@ -507,7 +570,7 @@ def operation(a, route, method, d, http):
         method, url, h, json.dumps(body).encode() if method != "GET" else None
     )
     if isinstance(result, dict):
-        check(result.get("ok") is not False and not result.get("errors"))
+        check(replied(result, p))
     return result
 
 
@@ -586,8 +649,11 @@ class Hub:
         os.replace(f.name, self.path)
 
     def public(self, a):
+        row = {k: a[k] for k in FIELDS if k in a} | dict(category=category_of(a["provider"]))
+        if a.get("account_id"):
+            row["provider_account_id"] = a["account_id"]
         return redact(
-            {k: a[k] for k in FIELDS if k in a},
+            row,
             list(values(a["credentials"])),
             keys=False,
         )
@@ -607,10 +673,11 @@ class Hub:
             if isinstance(result, tuple):
                 return result
             return META | result
-        except Exception:
+        except Exception as exc:
+            key = exc.key if isinstance(exc, ConnectorError) else "hub_failure"
             return (
                 400,
-                META | dict(error=t("hub_failure", lang)),
+                META | dict(error=t(key, lang)),
                 "",
             )
 
@@ -643,9 +710,7 @@ class Hub:
                     id=secrets.token_hex(16),
                     owner_user_id=self.owner_user_id,
                     provider=p,
-                    category=spec.get(
-                        "group", spec.get("category", "Custom Connections")
-                    ),
+                    category=category_of(p),
                     account_label=spec.get("display_name", p),
                     email="",
                     auth_mode=(
@@ -731,6 +796,17 @@ class Hub:
             ) in "token api_key access_token password app_password headers hmac_secret".split():
                 if k in d:
                     a["credentials"][k] = d[k]
+            if a["provider"] == "cloudflare":
+                for source in (a["credentials"], d):
+                    for k in ("CLOUDFLARE_ACCOUNT_ID", "account_id"):
+                        if k not in source:
+                            continue
+                        value = source[k].strip() if isinstance(source[k], str) else source[k]
+                        if source is not d:
+                            del source[k]
+                        if value and not cloudflare_account(value):
+                            raise ConnectorError("hub_account_id_invalid")
+                        a["account_id"] = value or None
             if kind == "custom":
                 check(
                     a["auth_mode"]

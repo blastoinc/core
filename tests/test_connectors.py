@@ -10,8 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from blasto_node.auth import challenge
 from blasto_node.connections import CATALOG
-from blasto_node.connectors import validate_url, verify_webhook
+from blasto_node.connectors import replied, validate_url, verify_webhook
 from blasto_node.fleet import Fleet
+from blasto_node.i18n import t as translate
 
 
 class Connectors(unittest.TestCase):
@@ -275,3 +276,121 @@ class Connectors(unittest.TestCase):
             dict(provider="imap_smtp", preset="proton_bridge", password="private-test"),
             status=400,
         )
+
+    def cloudflare(self, replies, token="cfut_test_token_123", **fields):
+        """Save a connection, test it against scripted replies and return the paths Core asked for."""
+        base = "https://api.cloudflare.com/client/v4/"
+        paths = []
+
+        def send(method, url, headers, body=None):
+            self.assertEqual((method, body), ("GET", None))
+            self.assertEqual(headers["Authorization"], "Bearer " + token)
+            self.assertTrue(url.startswith(base))
+            paths.append(url.removeprefix(base))
+            reply = replies.get(paths[-1])
+            if reply is None:
+                raise ValueError()  # What request() does with a 4xx.
+            return reply
+
+        saved = self.api("accounts", dict(provider="cloudflare", token=token, **fields))["account"]
+        with patch("blasto_node.connectors.request", side_effect=send):
+            code, body, _ = self.check_account(saved["id"])
+        self.assertNotIn(token, json.dumps(body))
+        return code, body, paths, saved
+
+    def check_account(self, ident):
+        result = self.fleet.handle(
+            "POST", "/api/connectors/accounts/" + ident + "/test", {}, "Bearer admin", "https://core.blasto.dev"
+        )
+        return result if isinstance(result, tuple) else (200, result, "")
+
+    def test_cloudflare_tokens(self):
+        account = "023e105f4ecef8ad9ca31a8372d0c353"
+        verify = f"accounts/{account}/tokens/verify"
+
+        def ok(result):
+            return dict(success=True, errors=[], messages=[], result=result)
+
+        active, owned = ok(dict(status="active")), "cfat_test_token_123"
+        denied = dict(success=False, errors=[dict(code=1000, message="Invalid API Token")], result=None)
+        for replies, token, fields, asked in (
+            ({"user/tokens/verify": active}, "cfut_test_token_123", {}, ["user/tokens/verify"]),
+            ({"accounts": ok([dict(id=account)])}, "legacy_test_token", {}, ["user/tokens/verify", "accounts"]),
+            ({verify: active}, owned, dict(account_id=account), [verify]),
+            ({verify: active}, owned, dict(CLOUDFLARE_ACCOUNT_ID=f" {account} "), [verify]),
+            ({verify: active}, owned, dict(credentials=dict(account_id=account)), [verify]),
+            ({f"accounts/{account}": ok(dict(id=account))}, owned, dict(account_id=account),
+             [verify, f"accounts/{account}"]),
+            ({verify: denied, "user/tokens/verify": active}, "cfut_test_token_123", dict(account_id=account),
+             [verify, f"accounts/{account}", "user/tokens/verify"]),
+            ({"accounts": ok([dict(id=account)])}, owned, {}, ["accounts"]),
+        ):
+            with self.subTest(asked=asked, fields=fields):
+                code, body, paths, saved = self.cloudflare(replies, token, **fields)
+                self.assertEqual((code, paths), (200, asked))
+                self.assertEqual(body["account"]["health"], "ok")
+                self.assertEqual(saved.get("provider_account_id"), account if fields else None)
+        for replies, token, fields, key in (
+            ({}, owned, {}, "hub_account_id_needed"),
+            ({"accounts": ok([])}, owned, {}, "hub_account_id_needed"),
+            ({}, "cfut_test_token_123", {}, "hub_cloudflare_rejected"),
+            ({"user/tokens/verify": denied, "accounts": denied}, "cfut_test_token_123", {}, "hub_cloudflare_rejected"),
+            ({"user/tokens/verify": dict(active, success=False)}, "cfut_test_token_123", {}, "hub_cloudflare_rejected"),
+            ({verify: ok(dict(status="disabled")), f"accounts/{account}": ok({})}, owned, dict(account_id=account),
+             "hub_cloudflare_rejected"),
+        ):
+            with self.subTest(key=key, replies=replies):
+                code, body, paths, _ = self.cloudflare(replies, token, **fields)
+                self.assertEqual((code, body["error"]), (400, translate(key, "en")))
+                self.assertNotIn("Invalid API Token", json.dumps(body))
+
+    def test_cloudflare_account_id(self):
+        account = "023e105f4ecef8ad9ca31a8372d0c353"
+        token = "cfat_test_token_123"
+        for value in ("../../user", account[:-1], account + "0", "g" + account[1:], account + "/..", 42):
+            body = self.api("accounts", dict(provider="cloudflare", token=token, account_id=value), status=400)
+            self.assertEqual(body["error"], translate("hub_account_id_invalid", "en"))
+        self.assertEqual(self.api("accounts")["accounts"], [])
+        # An account ID is not a credential on its own.
+        self.api("accounts", dict(provider="cloudflare", credentials=dict(account_id=account)), status=400)
+        ident = self.api("accounts", dict(provider="cloudflare", token=token))["account"]["id"]
+        row = self.api("accounts/" + ident, dict(account_id=account), "PATCH")["account"]
+        self.assertEqual(row["provider_account_id"], account)
+        row = self.api("accounts/" + ident, dict(account_label="Work"), "PATCH")["account"]
+        self.assertEqual((row["account_label"], row["provider_account_id"]), ("Work", account))
+        row = self.api("accounts/" + ident, dict(account_id=""), "PATCH")["account"]
+        self.assertNotIn("provider_account_id", row)
+        # The list action still works with the empty error list that Cloudflare always sends.
+        self.http.return_value = dict(success=True, errors=[], result=[dict(id=account)])
+        self.api("actions/invoke", dict(account_id=ident, action="profile"))
+        for reply in (dict(success=True, errors=[dict(message="No access")]), dict(success=False, errors=[])):
+            self.http.return_value = reply
+            self.api("actions/invoke", dict(account_id=ident, action="profile"), status=400)
+
+    def test_provider_errors(self):
+        for reply in ({}, dict(errors=[]), dict(errors={}), dict(errors=None), dict(errors=""), dict(ok=True),
+                      dict(success=True, errors=[]), dict(success=False)):
+            self.assertTrue(replied(reply, "github"), reply)
+        for reply in (dict(ok=False), dict(errors=[dict(message="No")]), dict(errors="Invalid API key"),
+                      dict(errors=dict(base=["No"])), dict(success=False, errors=[])):
+            self.assertFalse(replied(reply, "github"), reply)
+        self.assertFalse(replied(dict(success=False), "cloudflare"))
+
+    def test_categories(self):
+        body = self.api("providers")
+        groups = {}
+        for p in body["providers"]:
+            groups.setdefault(p["category"], set()).add(p["provider"])
+        self.assertEqual(set(groups), {
+            "Hosting & Cloud", "Code & Ops", "Email & Calendar", "Chat & Messaging", "Projects & Docs",
+            "Business & Billing", "AI & Voice", "Files & Design", "Custom"})
+        self.assertEqual(set(body["categories"]), set(groups))
+        self.assertLessEqual({"cloudflare", "vercel"}, groups["Hosting & Cloud"])
+        self.assertLessEqual({"github", "gitlab", "bitbucket", "codemagic", "sentry", "datadog", "pagerduty",
+                              "newrelic"}, groups["Code & Ops"])
+        legacy = self.fleet.handle("GET", "/api/connections/catalog", {}, "Bearer admin", "https://core.blasto.dev")
+        for item in legacy["catalog"]:
+            self.assertIn(item["provider"], groups[item["category"]])
+        self.assertEqual(
+            self.api("accounts", dict(provider="vercel", token="private-test"))["account"]["category"],
+            "Hosting & Cloud")

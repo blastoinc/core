@@ -167,3 +167,87 @@ test("refresh applies scope changes, retries after transient failure and ignores
   assert.equal(get("#appJump"), null)
   assert.equal(key("k", { ctrlKey: true }), true)
 })
+
+async function connections(t, lang = "en") {
+  const messages = JSON.parse(read("../blasto_node/locales/" + lang + ".json"))
+  const markup = source.match(/<article id="blastoHub">[\s\S]*?<\/dialog>\n<\/article>/)[0].replace(/\[\[(\w+)\]\]/g, (_, key) => messages[key])
+  const { window } = new JSDOM(markup, { url: "https://core.test", runScripts: "outside-only" })
+  t.after(() => window.close())
+  const calls = []
+  const provider = (provider, display_name, category, more) => ({ provider, display_name, category, auth_modes: ["oauth", "api_key"],
+    env_vars: [], oauth_available: false, ...more })
+  const replies = {
+    providers: { categories: ["Hosting & Cloud", "Code & Ops"], providers: [
+      provider("github", "GitHub", "Code & Ops", { oauth_available: true }),
+      provider("cloudflare", "Cloudflare", "Hosting & Cloud", { env_vars: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"] }),
+      provider("vercel", "Vercel", "Hosting & Cloud")] },
+    accounts: { accounts: [{ id: "cf", provider: "cloudflare", account_label: "Work", auth_mode: "api_key", health: "unknown" }] },
+    custom: { custom: [] },
+  }
+  Object.assign(window, { messages, locale: lang, calls, t: key => messages[key] ?? key, notice() {}, $: id => window.document.getElementById(id),
+    api: async (path, body, method) => { calls.push([path, body, method]); return replies[path.replace("connectors/", "")] ?? {} } })
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  const helper = name => source.match(new RegExp("\\nfunction " + name + "\\([\\s\\S]*?\\n}"))[0]
+  const hub = source.match(/const categoryNames=[\s\S]*?(?=async function recoveryPanel)/)[0]
+  window.eval([helper("add"), helper("rowAction"),
+    "function onAction(button,work){button.onclick=work}",
+    "function onSave(form,task){form.onsubmit=event=>{event.preventDefault();return task()}}",
+    hub, "window.ready=loadHub()"].join("\n"))
+  await window.ready
+  return { window, document: window.document, calls, messages }
+}
+
+test("each service is its own card with grouped buttons", async t => {
+  for (const lang of ["en", "es"]) {
+    const { document, messages } = await connections(t, lang)
+    const cards = [...document.querySelectorAll("#hubProviders .provider")]
+    assert.deepEqual(cards.map(card => card.querySelector("b").textContent), ["Cloudflare", "Vercel", "GitHub"])
+    for (const card of cards) {
+      assert.equal(card.querySelectorAll(".action-group").length, 1)
+      assert.equal(card.querySelectorAll("button").length, card.querySelectorAll(".action-group button").length)
+    }
+    const labels = card => [...card.querySelectorAll("button")].map(button => button.textContent)
+    assert.deepEqual(labels(cards[0]), [messages.hub_manual])
+    assert.deepEqual(labels(cards[2]), [messages.hub_oauth, messages.hub_manual])
+    const groups = [...document.querySelectorAll("#hubProviders details")]
+    assert.deepEqual(groups.map(group => group.querySelector("summary").textContent.split(" · ")[0]),
+      [messages.category_hosting, messages.category_code])
+    assert.deepEqual(groups.map(group => group.open), [true, false])
+  }
+})
+
+test("only Cloudflare asks for an Account ID, and it can be added later", async t => {
+  const { window, document, calls } = await connections(t)
+  const field = id => document.getElementById(id)
+  const [cloudflare, vercel] = document.querySelectorAll("#hubProviders .provider")
+  const submit = () => field("hubForm").onsubmit(new window.Event("submit"))
+  vercel.querySelector("button").click()
+  assert.equal(field("hubAccountRow").hidden, true)
+  field("hubPassword").value = "test_token_123"
+  await submit()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([, body]) => body)[1])),
+    { account_label: "Vercel", provider: "vercel", credentials: { token: "test_token_123" } })
+  calls.length = 0
+  cloudflare.querySelector("button").click()
+  assert.equal(field("hubAccountRow").hidden, false)
+  assert.equal(field("hubPassword").required, true)
+  field("hubPassword").value = "cfat_test_token_123"
+  field("hubAccountId").value = " 023e105f4ecef8ad9ca31a8372d0c353 "
+  await submit()
+  assert.equal(calls[0][0], "connectors/accounts")
+  assert.equal(calls[0][1].account_id, "023e105f4ecef8ad9ca31a8372d0c353")
+  calls.length = 0
+  const edit = [...document.querySelectorAll("#hubAccounts button")].find(button => button.textContent === "Edit")
+  edit.click()
+  assert.equal(field("hubPassword").required, false)
+  assert.equal(field("hubName").value, "Work")
+  field("hubAccountId").value = "023e105f4ecef8ad9ca31a8372d0c353"
+  await submit()
+  assert.deepEqual([calls[0][0], calls[0][2], "credentials" in calls[0][1]], ["connectors/accounts/cf", "PATCH", false])
+  field("hubNew").click()
+  assert.equal(field("hubAccountRow").hidden, true)
+  field("hubType").value = "webhook"
+  field("hubType").onchange()
+  assert.equal(field("hubPassword").placeholder, "Signing secret")
+})
