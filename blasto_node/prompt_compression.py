@@ -184,14 +184,16 @@ def _names(line):
 
 
 def _lines(text):
-    """Yield (line, whether it has code) for each line."""
-    fence, code, indent = 0, False, 1
+    """Yield (line, whether it has code or is in a diff) for each line. Diffs start and end as in _squeeze."""
+    fence, code, diff, indent = 0, False, False, 1
     for line in text.split("\n"):
         within, before = fence, code
-        fence = _fence_after(fence, line)
+        if not diff:
+            fence = _fence_after(fence, line)
+            diff = not within and not fence and line.startswith("diff --git ")
         indent = 2 if within or fence else _indent_after(indent, line)
         code = indent != 2 and _code_after(code, line)
-        yield line, indent == 2 or before or "`" in line
+        yield line, diff or indent == 2 or before or "`" in line
 
 
 def _alias(text, aliases):

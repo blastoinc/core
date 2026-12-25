@@ -618,6 +618,73 @@
    "aliases": [
     "3f2a9c1e-1111-4e5e-8888-123456789abc"
    ]
+  },
+  {
+   "name": "diff names are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Review:\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Review:\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names before a diff are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "call function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a diff ends with its message",
+   "messages": [
+    {
+     "role": "user",
+     "content": "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n ```\n text\n ```\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+    },
+    {
+     "role": "user",
+     "content": "call function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n ```\n text\n ```\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n",
+    "call ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "names after a fenced diff are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```diff\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n```\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n```diff\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n```\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
   }
  ],
  "large": [

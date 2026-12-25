@@ -372,12 +372,13 @@ export function aliasLine(line: string, aliases: Map<string,string>): string {
     return out.stripSuffix("\n");
 }
 
-/// aliasLine for every line without code.
+/// aliasLine for every line without code or a diff. Diffs start and end as in squeezeText.
 export function aliasText(text: string, aliases: Map<string,string>): string {
     const listing = aliases.size === 0;
     let out = "";
     let fence: i64 = 0;
     let open = false;
+    let diff = false;
     let indent: i64 = 1;
     let line = "";
     const all = text + "\n";
@@ -391,10 +392,13 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
                 if (i + 1 === parts.length) { break; }
                 const within = fence > 0;
                 const code = open;
-                fence = fenceAfter(fence, line);
+                if (!diff) {
+                    fence = fenceAfter(fence, line);
+                    diff = !within && fence === 0 && line.startsWith("diff --git ");
+                }
                 indent = within || fence > 0 ? 2 : indentAfter(indent, line);
                 open = indent !== 2 && codeAfter(open, line);
-                const kept = indent === 2 || code || line.includes("`") || line.chars() < 12;
+                const kept = diff || indent === 2 || code || line.includes("`") || line.chars() < 12;
                 if (!listing) { out += "\n"; }
                 if (!kept) { out += aliasLine(line, aliases); }
                 else if (!listing) { out += line; }
