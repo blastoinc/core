@@ -399,6 +399,225 @@
     "a\u0000b\n\n\u0001c\f\n"
    ],
    "aliases": []
+  },
+  {
+   "name": "marker sign in a tool call",
+   "messages": [
+    {
+     "role": "user",
+     "content": "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n"
+    },
+    {
+     "role": "assistant",
+     "content": "Reading.",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "read",
+        "arguments": "{\"path\":\"~1~\"}"
+       }
+      }
+     ]
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n",
+    "Reading."
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign in a name",
+   "messages": [
+    {
+     "role": "user",
+     "content": "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n",
+     "name": "ops~1~"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "tool calls without a marker sign",
+   "messages": [
+    {
+     "role": "user",
+     "content": "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n"
+    },
+    {
+     "role": "assistant",
+     "content": "Reading.",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "read",
+        "arguments": "{\"path\":\"a  b\"}"
+       }
+      }
+     ]
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=cloudflare/src/prompt_compression.ts\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\n",
+    "Reading."
+   ],
+   "aliases": [
+    "cloudflare/src/prompt_compression.ts"
+   ]
+  },
+  {
+   "name": "indented code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Explain this:  \n\n\n    def f():  \n        value = \"\"\"first  \n    second\"\"\"\n\n  \n\n\tlast = `1  \n\n\n\nDone.  \n    Not code  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Explain this:\n\n    def f():  \n        value = \"\"\"first  \n    second\"\"\"\n\n  \n\n\tlast = `1  \n\nDone.\n    Not code\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented code at the start stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    a = 1  \n\n\n    b = 2  \nText  \n   \tmore text  \n\n   \tcode  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "    a = 1  \n\n\n    b = 2  \nText\n   \tmore text\n\n   \tcode  "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented JSON stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Data:\n\n    { \"a\": 1 }  \n\n{ \"a\": 1 }\n    { \"a\": 1 }"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Data:\n\n    { \"a\": 1 }  \n\n{\"a\":1}\n{\"a\":1}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented code after a fence stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```\na  \n```\n    b  \n\n\n    c  \n\n\nd  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "```\na  \n```\n    b  \n\n\n    c  \n\nd"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "JSON with blank lines is not indented code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{\n\n    \"a\": [ 1,\n\n    2 ]\n}\n    x  \n\n\n\n[ 1,\n\n\n    x  \n\n\n    y  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "{\"a\":[1,2]}\n    x\n\n[ 1,\n\n    x  \n\n\n    y  "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented code names are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Run:\n\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Run:\n\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names outside indented code are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? \n\n    start cloudflare/src/prompt_compression.ts now\n    stop cloudflare/src/prompt_compression.ts now\n\nAsk cloudflare/src/prompt_compression.ts again."
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=cloudflare/src/prompt_compression.ts\nIs ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up?\n\n    start cloudflare/src/prompt_compression.ts now\n    stop cloudflare/src/prompt_compression.ts now\n\nAsk ~1~ again."
+   ],
+   "aliases": [
+    "cloudflare/src/prompt_compression.ts"
+   ]
+  },
+  {
+   "name": "scientific notation in JSON stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Data:\n{\n  \"samples\": [\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20\n  ]\n}"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Data:\n{\"samples\":[1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20]}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "number spellings are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5,"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5,"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names that start with a digit are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "[{\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}]"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=3f2a9c1e-1111-4e5e-8888-123456789abc\n[{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20}]"
+   ],
+   "aliases": [
+    "3f2a9c1e-1111-4e5e-8888-123456789abc"
+   ]
   }
  ],
  "large": [

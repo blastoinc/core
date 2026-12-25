@@ -92,7 +92,15 @@ export function safePaths(value: string): string {
 
 // Prompt compression. Keep in sync with blasto_node/prompt_compression.py.
 // A program run gets 1,000,000 loop turns and a list or map 1,024 items. The byte limits below
-// keep the worst input inside them, so both runtimes make the same choice.
+// keep the worst input inside them, so both runtimes make the same choice. Text that cannot get
+// shorter gives an empty answer. Only a broken program fails, and that fails the request.
+
+/// Whether JSON.parse can read this list of strings: no half of a surrogate pair, which the bridge
+/// sends as an escape, and at most 1,024 items.
+export function readable(value: string): boolean {
+    const bare = value.replaceAll("\\\\", "").replaceAll("\\\"", "");
+    return !bare.includes("\\ud") && bare.chars() - bare.replaceAll("\"", "").chars() <= 2048;
+}
 
 /// The length of the code fence that is open after this line, or 0.
 export function fenceAfter(fence: i64, line: string): i64 {
@@ -109,6 +117,14 @@ export function codeAfter(open: boolean, line: string): boolean {
     if (line.trim() === "") { return false; }
     const ticks = line.chars() - line.replaceAll("`", "").chars();
     return ticks % 2 === 1 ? !open : open;
+}
+
+/// Markdown code indented by four columns. Gives 2 when this line is such code or a blank line after
+/// it, 1 when the next line can start some, and 0 after other text, which an indented line continues.
+export function indentAfter(indent: i64, line: string): i64 {
+    if (line.trim() === "") { return indent === 2 ? 2 : 1; }
+    const deep = line.startsWith("    ") || line.startsWith("\t") || line.startsWith(" \t") || line.startsWith("  \t") || line.startsWith("   \t");
+    return indent > 0 && deep ? 2 : 0;
 }
 
 /// true, false, null or a number.
@@ -216,6 +232,8 @@ export function squeezeText(text: string): string {
     let open = false;
     let blank = false;
     let diff = false;
+    let indent: i64 = 1;
+    let gap = "";    // Blank lines that stay when more indented code follows
     let line = "";
     const all = text + "\n";
     const size = all.chars();
@@ -227,15 +245,31 @@ export function squeezeText(text: string): string {
                 line += parts[i];
                 if (i + 1 === parts.length) { break; }
                 const bare = line.trim();
-                if (state === "" && fence === 0 && !open && !diff && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
-                let plain = "\n" + line;
                 const within = fence > 0;
+                indent = diff || within ? 2 : indentAfter(indent, line);
+                if (gap !== "" && bare !== "") {
+                    if (indent !== 2) { gap = "\n"; }
+                    if (state === "") { out += gap; }
+                    else { tried += gap; }
+                    gap = "";
+                }
+                if (state === "" && indent !== 2 && !open && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
+                let plain = "\n" + line;
                 if (!diff) { fence = fenceAfter(fence, line); }
                 if (diff || within || fence > 0) {
                     blank = false;
                     open = false;
+                    indent = 2;
                 }
                 else if (line.startsWith("diff --git ")) { diff = true; }
+                else if (indent === 2) {
+                    if (bare === "") {
+                        gap += plain;
+                        plain = "";
+                    }
+                    blank = false;
+                    open = false;
+                }
                 else if (bare === "") {
                     plain = blank ? "" : "\n";
                     blank = true;
@@ -259,6 +293,7 @@ export function squeezeText(text: string): string {
                             out += "\n" + packed;
                             open = false;
                             blank = false;
+                            indent = 0;
                         }
                         else { out += tried; }
                         state = "";
@@ -270,12 +305,20 @@ export function squeezeText(text: string): string {
             }
         }
     }
-    const result = (out + tried).stripPrefix("\n");
+    if (gap !== "") { gap = "\n"; }
+    const result = (out + tried + gap).stripPrefix("\n");
     return result.trim() === "" ? text : result;
 }
 
 export function aliasChar(c: string): boolean {
     return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || "_./:@-".includes(c);
+}
+
+/// Whether a token is only a number: digits with signs, points and exponents, or hex, binary or octal.
+/// A + ends a token, so 1.5E of 1.5E+10 counts too. In JSON a number has no quotes to hold an alias.
+export function numberToken(token: string): boolean {
+    const bare = token.toLowerCase().stripPrefix(":").stripPrefix("-").stripPrefix("0b").stripPrefix("0o").replaceAll("e", "");
+    return bare.startsWith("0x") || bare === bare.toUpperCase();
 }
 
 /// A name, path or link in one line. With no aliases yet, list the names worth counting. Otherwise
@@ -286,7 +329,6 @@ export function aliasLine(line: string, aliases: Map<string,string>): string {
     let out = "";
     let token = "";
     let size: i64 = 0;
-    let letters = false;
     let link = false;
     let escape = false;
     let skip = 0; // The digits of a \u escape
@@ -308,20 +350,18 @@ export function aliasLine(line: string, aliases: Map<string,string>): string {
                 if (aliasChar(c) || (link && "?=&%#+".includes(c))) {
                     token += c;
                     size += 1;
-                    if (c.toLowerCase() >= "a" && c.toLowerCase() <= "z") { letters = true; }
                     if (size <= 8 && (token === "http://" || token === "https://")) { link = true; }
                     continue;
                 }
                 if (size > 0) {
                     const name = token.stripSuffix(":").stripSuffix(".");
                     const count = name.chars();
-                    const fits = letters && count >= 12 && size <= 200 && token !== whole;
+                    const fits = count >= 12 && size <= 200 && token !== whole && !numberToken(token);
                     if (listing) { if (fits) { out += name + " "; } }
                     else if (fits) { out += (aliases.get(name) ?? name) + token.slice(count, size); }
                     else { out += token; }
                     token = "";
                     size = 0;
-                    letters = false;
                     link = false;
                 }
                 escape = c === "\\";
@@ -338,6 +378,7 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
     let out = "";
     let fence: i64 = 0;
     let open = false;
+    let indent: i64 = 1;
     let line = "";
     const all = text + "\n";
     const size = all.chars();
@@ -351,8 +392,9 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
                 const within = fence > 0;
                 const code = open;
                 fence = fenceAfter(fence, line);
-                open = !within && fence === 0 && codeAfter(open, line);
-                const kept = within || fence > 0 || code || line.includes("`") || line.chars() < 12;
+                indent = within || fence > 0 ? 2 : indentAfter(indent, line);
+                open = indent !== 2 && codeAfter(open, line);
+                const kept = indent === 2 || code || line.includes("`") || line.chars() < 12;
                 if (!listing) { out += "\n"; }
                 if (!kept) { out += aliasLine(line, aliases); }
                 else if (!listing) { out += line; }
@@ -363,12 +405,13 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
     return out.stripPrefix("\n");
 }
 
-/// Shorten the provider's copy of a chat. The input lists each role and its text. The answer holds
-/// the aliased names, then the texts, separated by ~0~, which no text can contain. It is empty
-/// when the messages should go out as they are. System texts never change, so provider prompt
-/// caches keep matching, and the one legend goes into the first user message after them.
+/// Shorten the provider's copy of a chat. The input lists each role and its text, then a ~ when any
+/// part of the messages contains one, such as a tool call. The answer holds the aliased names, then
+/// the texts, separated by ~0~, which no text can contain. It is empty when the messages should go
+/// out as they are. System texts never change, so provider prompt caches keep matching, and the one
+/// legend goes into the first user message after them.
 export function compressPrompt(value: string): string {
-    if (value.bytes() > 200000 || value.includes("~")) { return ""; }
+    if (value.bytes() > 200000 || value.includes("~") || !readable(value)) { return ""; }
     const items: string[] = JSON.parse(value);
     const none = new Map<string,string>();
     let texts: string[] = [];
@@ -430,9 +473,9 @@ export function compressPrompt(value: string): string {
 
 /// Put the full text back for each alias in a reply. The input lists "all" or "part", the text and
 /// the aliased names. The answer is what to hold back until the next part arrives, a line break
-/// and the text. It is empty when the reply is too large and should stay as it is.
+/// and the text. It is empty when the reply is too large or unreadable and should stay as it is.
 export function expandReply(value: string): string {
-    if (value.bytes() > 900000) { return ""; }
+    if (value.bytes() > 900000 || !readable(value)) { return ""; }
     const items: string[] = JSON.parse(value);
     const names = new Map<string,string>();
     for (let i: u32 = 2; i < items.length; i++) { names.set((i - 1).toString(), items[i]); }
@@ -460,6 +503,7 @@ export function expandReply(value: string): string {
         }
     }
     const tail = (marked ? "~" : "") + part;
+    if (size + tail.bytes() > 900000) { return ""; }
     let digits = marked && part.length <= 2;
     if (digits) { for (let i = 0; i < part.length; i++) { digits = digits && digitAt(part, i64(i)); } }
     return items[0] === "part" && digits ? tail + "\n" + out : "\n" + out + tail;

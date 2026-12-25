@@ -109,9 +109,10 @@ export function invoke(op: string, input = "", maxBytes = 65536) {
   }
 }
 
+// A Durable Object can pass its error on as a plain Error with the name in the message.
 export function isBlastoRuntimeError(error: unknown): error is BlastoRuntimeError {
-  return error instanceof BlastoRuntimeError ||
-    (error instanceof Error && error.name === "BlastoRuntimeError");
+  return error instanceof BlastoRuntimeError || (error instanceof Error &&
+    (error.name === "BlastoRuntimeError" || error.message.startsWith("BlastoRuntimeError: ")));
 }
 
 export function logBlastoRuntimeError(error: unknown) {

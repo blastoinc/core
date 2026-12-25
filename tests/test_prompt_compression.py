@@ -64,6 +64,10 @@ class CompressionTests(unittest.TestCase):
             self.assertEqual(sent[0]["content"], "Data:\n" + json.dumps(values, separators=(",", ":")))
         for text in ("[1 2]", "[1,]", '{"a"}', '{"a": 1]', "{'a': 1}", "[+1]", "[1.]", '["a\tb" ]', "[ " * 101 + "]" * 101):
             self.assertEqual(compress_messages([user(text)]), ([user(text)], []))
+        # Repeated numbers never become aliases, which would leave invalid JSON.
+        samples = {"samples": [1.2345678901234567e-20] * 12}
+        sent, aliases = compress_messages([user(json.dumps(samples))])
+        self.assertEqual((json.loads(sent[0]["content"]), aliases), (samples, []))
         # Repeated keys and number spellings are not rewritten.
         self.assertEqual(compress_messages([user('{ "a": 1.00, "a": 1E2 }')])[0], [user('{"a":1.00,"a":1E2}')])
 
@@ -82,15 +86,19 @@ class CompressionTests(unittest.TestCase):
         for name in ("_squeeze", "_json", "_alias"):
             with self.subTest(name), patch.object(prompt_compression, name, side_effect=RuntimeError):
                 self.assertEqual(compress_messages(messages), (messages, []))
-        for odd in ([user("a  \n\n\n\ud800")], [None], ["x"], [{}], [user(None)], None, [user("a  \n\n\nb")] * 600):
+        for odd in ([user("a  \n\n\n\ud800")], [None], ["x"], [{}], [user(None)], None, [], [user("a  \n\n\nb")] * 513):
             self.assertEqual(compress_messages(odd), (odd, []))
+        parts = user([{"type": "text", "text": "\ud800"}])
+        self.assertEqual(compress_messages([parts, user("a  ")])[0], [parts, user("a")])
         reply = {"content": "~1~"}
         with patch.object(prompt_compression, "_expand", side_effect=RuntimeError):
             self.assertEqual(expand_text("~1~", [NAME]), "~1~")
             self.assertEqual(expand_message(reply, [NAME]), reply)
             stream = StreamExpander([NAME])
             self.assertEqual(stream.feed("~1") + stream.feed("~") + stream.flush(), "~1~")
-        self.assertEqual(expand_text("~1~" + "x" * 900_000, [NAME])[:3], "~1~")
+        for same in ("~1~" + "x" * 900_000, "~1~" * 5000 + "x" * 880_000, "~1~\ud800"):
+            self.assertEqual(expand_text(same, ["n" * 200]), same)
+        self.assertEqual(expand_message({"content": "~1~\ud800"}, [NAME]), {"content": NAME + "\ud800"})
 
 
 class RouteTests(unittest.TestCase):
@@ -116,6 +124,12 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(sent, compress_messages(original)[0])
             self.assertEqual(sent[0], SYSTEM)
             self.assertTrue(sent[1]["content"].startswith(f"{LEGEND} ~1~={ROUTE} ~2~={NAME}\nINFO worker=~2~"))
+            # A marker sign only in a tool call counts too, because the provider could repeat it.
+            tool = {"role": "assistant", "content": "Reading.", "tool_calls": [
+                {"id": "call", "type": "function", "function": {"name": "read", "arguments": '{"path":"~1~"}'}}]}
+            marked = dict(request, messages=[*original, tool])
+            self.assertEqual(self.api(path, marked, token=token)["choices"][0]["message"], message)
+            self.assertEqual(send.call_args.args[2]["messages"], [*original, tool])
             with patch.object(prompt_compression, "_compress", side_effect=RuntimeError):
                 self.assertEqual(self.api(path, request, token=token)["choices"][0]["message"], message)
             self.assertEqual(send.call_args.args[2]["messages"], original)

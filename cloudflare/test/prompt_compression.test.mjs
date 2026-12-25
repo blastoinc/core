@@ -19,12 +19,6 @@ const LEGEND = "Aliases, use the full text in replies:", NAME = "blasto-worker-0
 const system = { role: "system", content: `Answer  briefly about ${NAME}.  \n\n\n` }
 const log = `INFO worker=${NAME} path=${ROUTE} status=ok  \n`.repeat(12)
 const user = content => ({ role: "user", content })
-const quietly = async run => {
-  const original = console.error
-  const errors = []
-  console.error = (...args) => errors.push(args.join(" "))
-  try { await run(errors) } finally { console.error = original }
-}
 
 test("the Worker program and the Python runtime compress alike", () => {
   for (const { name, messages, sent, aliases, changed } of cases.prompts) {
@@ -70,31 +64,36 @@ test("replies split anywhere expand", () => {
   assert.deepEqual(["on ~", "1", "~ now", " ~x"].map(c => stream.feed(c)), ["on ", "", NAME + " now", " ~x"])
 })
 
-test("large replies expand and failures keep the original", async () => {
+test("large replies expand and text that cannot change stays", () => {
   const text = "é ~1~\n".repeat(20_000)
   assert.equal(expandText(text, [NAME]), text.replaceAll("~1~", NAME))
-  const messages = [system, user(log)], reply = { content: "~1~", tool_calls: [{ id: "~1~" }] }
-  assert.deepEqual(expandMessage(reply, [NAME]), { content: NAME, tool_calls: [{ id: NAME }] })
-  await quietly(errors => {
-    const restore = faultBlastoOps(["compressPrompt", "expandReply"])
-    try {
-      assert.deepEqual(compressMessages(messages), { messages, aliases: [] })
-      assert.equal(expandText("~1~", [NAME]), "~1~")
-      assert.deepEqual(expandMessage(reply, [NAME]), reply)
-      const stream = new StreamExpander([NAME])
-      assert.equal(stream.feed("~1") + stream.feed("~") + stream.flush(), "~1~")
-    } finally { restore() }
-    for (const odd of [[user("a  \n\n\n\ud800")], Array(600).fill(user("a  \n\n\nb")), [user(null)], [null]])
-      assert.deepEqual(compressMessages(odd), { messages: odd, aliases: [] })
-    assert.ok(errors.length && !errors.join().includes(NAME))
-  })
-  const large = "~1~" + "x".repeat(900_000)
-  assert.equal(expandText(large, [NAME]), large)
+  // None of these may reach a program limit, because a program failure fails the request.
+  for (const odd of [[user("a  \n\n\n\ud800")], Array(513).fill(user("a  \n\n\nb")), [user(null)], [null], []])
+    assert.deepEqual(compressMessages(odd), { messages: odd, aliases: [] })
+  const parts = { role: "user", content: [{ type: "text", text: "\ud800" }] }
+  assert.deepEqual(compressMessages([parts, user("a  ")]).messages, [parts, user("a")])
+  for (const same of ["~1~" + "x".repeat(900_000), "~1~".repeat(5000) + "x".repeat(880_000), "~1~\ud800"])
+    assert.equal(expandText(same, ["n".repeat(200)]), same)
+  assert.deepEqual(expandMessage({ content: "~1~\ud800" }, [NAME]), { content: NAME + "\ud800" })
 })
 
-function server(t, reply, bindings = {}) {
+test("a program failure is never taken for text that stays", () => {
+  const failure = { name: "BlastoRuntimeError" }, reply = { content: "~1~", tool_calls: [{ id: "~1~" }] }
+  assert.deepEqual(expandMessage(reply, [NAME]), { content: NAME, tool_calls: [{ id: NAME }] })
+  const restore = faultBlastoOps(["compressPrompt", "expandReply"])
+  try {
+    assert.throws(() => compressMessages([system, user(log)]), failure)
+    assert.throws(() => expandText("~1~", [NAME]), failure)
+    assert.throws(() => expandMessage(reply, [NAME]), failure)
+    assert.throws(() => new StreamExpander([NAME]).feed("~1~"), failure)
+    // Nothing to expand needs no program.
+    assert.deepEqual([expandText("~1~", []), expandText("a", [NAME]), expandMessage(reply, [])], ["~1~", "a", reply])
+  } finally { restore() }
+})
+
+function server(t, reply, bindings = {}, faults = []) {
   const calls = []
-  const mf = new Miniflare({ script: build("src/index.ts"), modules: true, compatibilityDate: "2026-01-01",
+  const mf = new Miniflare({ script: `(${faultBlastoOps})(${JSON.stringify(faults)});\n` + build("src/index.ts"), modules: true, compatibilityDate: "2026-01-01",
     bindings: { CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption", ...bindings },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     outboundService: async request => {
@@ -125,6 +124,11 @@ async function chat({ api, calls }, path, request, token) {
   const marked = [system, user(log + "~")]
   assert.equal((await api(path, { ...request, messages: marked }, { token })).choices[0].message.content, "~1~ and ~2~ or ~3~")
   assert.deepEqual(calls.at(-1).messages, marked)
+  // So does one with the marker sign only in a tool call, which the provider could repeat.
+  const tool = [system, user(log), { role: "assistant", content: "Reading.",
+    tool_calls: [{ id: "call", type: "function", function: { name: "read", arguments: '{"path":"~1~"}' } }] }]
+  assert.equal((await api(path, { ...request, messages: tool }, { token })).choices[0].message.content, "~1~ and ~2~ or ~3~")
+  assert.deepEqual(calls.at(-1).messages, tool)
   const audit = JSON.stringify(await api("trust/audit"))
   assert.ok(!audit.includes(LEGEND))
   assert.ok(audit.includes(`${ROUTE} and ${NAME} or ~3~`))
@@ -160,6 +164,25 @@ test("workers-ai sends the shorter copy and refuses an expanded credential", asy
   assert.match(core.calls.at(-1).messages[0].content, /~1~=cloudflare-secret-token-1234/)
 })
 
+for (const [op, sent] of [["compressPrompt", 0], ["expandReply", 1]]) test(`a failure in ${op} gives 503`, async t => {
+  const { api, calls } = server(t, aliased, {}, [op]), model = "gpt-6.3-astra", messages = [system, user(log)]
+  const unavailable = { error: "Blasto runtime unavailable" }
+  await api("ai/keys/global/openai", { api_key: "shared-2000" }, { method: "PUT" })
+  await api("workers-ai/connect", { account_id: "demo", token: "cloudflare-token" })
+  await api("config", { allow_paid_fallback: true, providers: { workers_ai: { model: "@cf/test" },
+    chat: { type: "openai_compatible", model,
+      options: { base_url: "https://api.openai.com/v1", api_key_env: "OPENAI_API_KEY" } } } }, { method: "PUT" })
+  await api("tasks/submit", { id: "job", prompt: "Go", provider: "chat", model })
+  const { token } = await api("nodes/tokens", {})
+  await api("nodes/register", { node_id: "cpu", providers: ["chat", "workers_ai"], ai_proxy: true,
+    requires_env: { chat: "OPENAI_API_KEY" } }, { token })
+  const { lease_id } = await api("nodes/cpu/claim", {}, { token })
+  assert.deepEqual(await api("nodes/ai-chat", { provider: "chat", model, lease_id, messages }, { token, status: 503 }), unavailable)
+  assert.equal(calls.length, sent)
+  assert.deepEqual(await api("nodes/workers-ai", { model: "@cf/test", messages }, { token, status: 503 }), unavailable)
+  assert.equal(calls.length, 2 * sent)
+})
+
 const scope = "service:owner", secret = "BLASTO_AI_" + Buffer.from(scope).toString("hex")
 const provider = { [secret]: JSON.stringify({ provider: "openai", api_key: "private", model: "gpt-6.3-astra" }) }
 const docs = [{ id: "report", title: "Reports", body: `Choose  Export on ${NAME}.  \n\n\n\nDone.` }]
@@ -190,21 +213,21 @@ test("help gives excerpts when the expanded answer is too long, as it does witho
   assert.ok(answer.length <= 4000)
 })
 
-test("help still answers when compression fails", async () => {
-  const original = globalThis.fetch, sent = []
-  globalThis.fetch = async (url, init) => {
-    sent.push(JSON.parse(init.body))
+test("help fails instead of answering when the program fails", async () => {
+  const original = globalThis.fetch
+  let sent = 0
+  globalThis.fetch = async () => {
+    sent++
     return Response.json({ choices: [{ message: { content: "Export ~2~ [report]" } }] })
   }
-  const restore = faultBlastoOps(["compressPrompt"])
   try {
-    await quietly(async () => {
-      const result = await help.ask(provider, scope, "en", { product: "bots", messages: turns, docs })
-      assert.deepEqual([result.ai_configured, result.answer], [true, "Export ~2~ [report]"])
-    })
-    assert.equal(sent[0].messages[1].content, prefix + JSON.stringify(turns) + "}")
-  } finally {
-    restore()
-    globalThis.fetch = original
-  }
+    for (const [op, count] of [["compressPrompt", 0], ["expandReply", 1]]) {
+      const restore = faultBlastoOps([op])
+      try {
+        await assert.rejects(help.ask(provider, scope, "en", { product: "bots", messages: turns, docs }),
+          { name: "BlastoRuntimeError" })
+      } finally { restore() }
+      assert.equal(sent, count)
+    }
+  } finally { globalThis.fetch = original }
 })
