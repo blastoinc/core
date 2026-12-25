@@ -93,11 +93,12 @@ function add(box: Outbox, pending: unknown[], events: unknown[]) {
 export async function deliver(env: Env, policy: Policy, box = outbox) {
   const poll = box !== outbox
   const started = Date.now()
+  let progress = started
   let own = poll
   try {
     while (box.events.length || box.signals.length) {
       const move = ask<{ action: string; wait_ms: number; next_at: number; lease: number }>("turn",
-        { now: Date.now(), started, next_at: gate.next_at, lease: gate.lease, own })
+        { now: Date.now(), started, progress, next_at: gate.next_at, lease: gate.lease, own, poll })
       if (move.action === "leave") {
         if (poll) throw new Error("CORE_BUSY")
         return
@@ -124,7 +125,10 @@ export async function deliver(env: Env, policy: Policy, box = outbox) {
       }
       if (!batch) box.signals.shift()
       else if (action === "next") box.signals = batch.signals
-      if (action === "next") continue
+      if (action === "next") {
+        progress = Date.now()
+        continue
+      }
       if (poll) throw new Error(batch ? "INTAKE_FAILED" : "SIGNAL_FAILED")
       console.warn("TELEMETRY_TAIL_FAILED")
     }

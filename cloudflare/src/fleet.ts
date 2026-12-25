@@ -15,7 +15,7 @@ import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
-import { heartbeat, recoverOfflineWorkers } from "./health"
+import { heartbeat, recoverLeases, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
 import { allows, decide, holds, verdict } from "./blasto-policy"
 import { checkpointKey, scopeId } from "./state_sync"
@@ -251,9 +251,10 @@ function release(j: Data) {
 }
 // Remember a lease that ran out on its own, so that the worker can still deliver a finished result.
 function expire(j: Data, now: number) {
-  const lost = j.status === "running" && j.lease_id && { lease_id: j.lease_id, node_id: j.node_id, at: Math.min(now, j.lease_expires_at ?? now) }
+  const { status, lease_id, node_id, lease_expires_at: expires } = j
+  const { keep, at } = verdict<{ keep: boolean, at: number }>("lostLease", { status, lease_id, expires, now })
   release(j)
-  if (lost) j.lost_lease = lost
+  if (keep) j.lost_lease = { lease_id, node_id, at }
 }
 const acceptsLate = (j: Data, node: string, d: Data, now: number) => !!j.lost_lease && allows("lateCompletion", {
   status: j.status, current: j.lease_id, lost: j.lost_lease, lease_id: d.lease_id, node_id: node, now,
@@ -1741,7 +1742,7 @@ export class Fleet {
           if (r.worker === id || r.server === id) delete s.reservations[k]
         for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
         if (s.file_secrets) delete s.file_secrets[id]
-        for (const j of running) if (j.node_id === id) release(j)
+        recoverLeases("manual", id, all, now, expire, release)
         return json({ ok: true })
       }
       nodes[id].paused = decision.paused === true
@@ -1875,7 +1876,7 @@ export class Fleet {
         if (r.worker === id || r.server === id) delete s.reservations[k]
       for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
       if (s.file_secrets) delete s.file_secrets[id]
-      for (const j of running) if (j.node_id === id) release(j)
+      recoverLeases("manual", id, all, now, expire, release)
       return json({ ok: true })
     }
     if (worker || register) {

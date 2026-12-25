@@ -26,7 +26,7 @@ interface Merge { pending: Event[]; events: Event[]; }
 interface Queue { events: Event[]; dropped: i64; }
 interface Take { policy: Policy; events: Event[]; }
 interface Batch { events: Event[]; signals: Signal[]; rest: Event[]; }
-interface Turn { now: i64; started: i64; next_at: i64; lease: i64; own: boolean; }
+interface Turn { now: i64; started: i64; progress: i64; next_at: i64; lease: i64; own: boolean; poll: boolean; }
 interface Move { action: string; wait_ms: i64; next_at: i64; lease: i64; }
 interface Reply { kind: string; status: u32; retry_after: i64; failures: i64; jitter: i64; }
 interface Pace { action: string; wait_ms: i64; failures: i64; }
@@ -209,7 +209,8 @@ function combine(pending: Event[], events: Event[], room: u32): Queue {
     return queue;
 }
 
-/// The next upload, and one breaker signal per service and kind of failure in it.
+/// The next upload, and its breaker signals per service and kind of failure. Core counts up to 1,000
+/// failures per signal, so a larger total takes several.
 function take(input: Take): Batch {
     const events = input.events.slice(0, input.policy.max_batch);
     let signals: Signal[] = [];
@@ -217,23 +218,32 @@ function take(input: Take): Batch {
         const signal = breaker_signal(e.attributes.kind, e.attributes.outcome);
         if (signal === "none") { continue; }
         let at: u32 = 0;
-        while (at < signals.length && (signals[at].service !== e.service || signals[at].signal !== signal)) { at++; }
+        while (at < signals.length && (signals[at].service !== e.service || signals[at].signal !== signal ||
+            signals[at].count >= 1000)) { at++; }
         const earlier: i64 = at < signals.length ? signals[at].count : 0;
-        const hit: Signal = { bot_id: e.service, service: e.service, source: "pulse", signal: signal,
-            count: Math.min(1000, earlier + e.occurrences) };
-        if (at < signals.length) { signals[at] = hit; } else { signals.push(hit); }
+        let left: i64 = earlier + e.occurrences;
+        while (left > 0) {
+            const hit: Signal = { bot_id: e.service, service: e.service, source: "pulse", signal: signal,
+                count: Math.min(1000, left) };
+            if (at < signals.length) { signals[at] = hit; } else { signals.push(hit); }
+            at = signals.length;
+            left -= hit.count;
+        }
     }
     const batch: Batch = { events: events, signals: signals, rest: input.events.slice(events.length, input.events.length) };
     return batch;
 }
 
 /// Decide whether to send now, wait or leave the rest for a later run. One tail run delivers at a time,
-/// for up to 25 seconds. A request reserves the next 11 seconds, so no isolate has two open, and the
-/// reservation ends by itself when a run is cut off.
+/// for up to 25 seconds, and leaves the rest in the shared outbox. Nothing keeps the rest of a poll, so a
+/// poll goes on while Core accepts its requests, and gives up 25 seconds after the last one. A request
+/// reserves the next 11 seconds, so no isolate has two open, and the reservation ends by itself when a
+/// run is cut off.
 function turn(t: Turn): Move {
     const wait = Math.max(0, t.next_at - t.now);
     let action = wait > 0 ? "wait" : "send";
-    if (t.now + wait > t.started + 25000 || (!t.own && t.lease > t.now)) { action = "leave"; }
+    const since = t.poll ? t.progress : t.started;
+    if (t.now + wait > since + 25000 || (!t.own && t.lease > t.now)) { action = "leave"; }
     const move: Move = { action: action, wait_ms: wait, next_at: action === "send" ? t.now + 11000 : t.next_at,
         lease: t.now + wait + 12000 };
     return move;
@@ -365,9 +375,27 @@ function sampleDelivery(kind: string, status: u32): boolean {
     return delivered(d);
 }
 function sampleTurn(now: i64, next_at: i64, lease: i64, own: boolean): string {
-    const t: Turn = { now: now, started: 100000, next_at: next_at, lease: lease, own: own };
+    const t: Turn = { now: now, started: 100000, progress: now, next_at: next_at, lease: lease, own: own, poll: false };
     const m = turn(t);
     return [m.action, m.wait_ms.toString(), m.next_at.toString(), m.lease.toString()].join(" ");
+}
+function samplePollTurn(now: i64, progress: i64, next_at: i64): string {
+    const t: Turn = { now: now, started: 100000, progress: progress, next_at: next_at, lease: 0, own: true, poll: true };
+    const m = turn(t);
+    return m.action + " " + m.wait_ms.toString();
+}
+function sampleSignals(counts: i64[]): string {
+    let events: Event[] = [];
+    for (const n of counts) {
+        const event: Event = { service: "w", severity_hint: "high", route: "", status_code: 500, duration_ms: 0,
+            cpu_time_ms: 0, message: "", exception_class: "", logs: "", occurrences: n,
+            attributes: { outcome: "ok", errors: 0, requests: 1, source: "cf_tail", kind: "http_5xx",
+                fingerprint: "cf_" + n.toString(), timestamp: "" } };
+        events.push(event);
+    }
+    const env: Map<string,string> = new Map();
+    const input: Take = { policy: policy(env), events: events };
+    return take(input).signals.map(s => s.count.toString()).join(" ");
 }
 function samplePace(kind: string, status: u32, retry_after: i64, failures: i64): string {
     const r: Reply = { kind: kind, status: status, retry_after: retry_after, failures: failures, jitter: 7 };
@@ -382,6 +410,15 @@ test(sampleTurn(100000, 0, 100000, false) === "send 0 111000 112000");
 test(sampleTurn(110000, 125000, 0, true) === "wait 15000 125000 137000");
 test(sampleTurn(110000, 125001, 0, true) === "leave 15001 125001 137001");
 test(sampleTurn(125001, 0, 0, true) === "leave 0 0 137001");
+test(samplePollTurn(125001, 124001, 0) === "send 0");
+test(samplePollTurn(200000, 199000, 200500) === "wait 500");
+test(samplePollTurn(200000, 180000, 205000) === "wait 5000");
+test(samplePollTurn(200000, 180000, 205001) === "leave 5001");
+test(samplePollTurn(125001, 100000, 0) === "leave 0");
+test(sampleSignals([600, 400]) === "1000");
+test(sampleSignals([600, 600]) === "1000 200");
+test(sampleSignals([1000, 1000, 1000]) === "1000 1000 1000");
+test(sampleSignals([600, 600, 900]) === "1000 1000 100");
 test(samplePace("events", 200, 0, 4) === "next 1000 0");
 test(samplePace("signal", 404, 0, 0) === "next 1000 0");
 test(samplePace("events", 429, 9, 0) === "retry 9007 1");

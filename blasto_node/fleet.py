@@ -38,7 +38,7 @@ from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
 from .presets import MODEL_ALIASES, SPEED_MODES, canonical_pick, migrate_config
 from .contract import DATABASE_OPTIONS, metadata
-from .health import claimable, heartbeat, recover_offline_workers, worker_metrics
+from .health import claimable, heartbeat, recover_leases, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
@@ -778,7 +778,8 @@ def release(job):
 
 
 def expire(job, now):
-    """Release a lease that ran out on its own. Remember it, so the worker can still deliver a finished result."""
+    """Release a lease that ran out on its own. Remember it, so the worker can still deliver a finished result.
+    Keep in sync with lostLease in cloudflare/blasto/fleet.blasto."""
     lost = {"lease_id": job["lease_id"], "node_id": job.get("node_id"), "at": min(now, job.get("lease_expires_at", now))} if (
         job["status"] == "running" and job.get("lease_id")) else None
     release(job)
@@ -2006,9 +2007,7 @@ class Fleet:
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
             s.get("file_secrets", {}).pop(name, None)
-            for j in running:
-                if j["node_id"] == name:
-                    release(j)
+            recover_leases("manual", name, all_jobs, now, expire, release)
             return {"ok": True}
         if method != "POST":
             return None
@@ -2144,9 +2143,7 @@ class Fleet:
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
             s.get("file_secrets", {}).pop(name, None)
-            for j in running:
-                if j["node_id"] == name:
-                    release(j)
+            recover_leases("manual", name, all_jobs, now, expire, release)
             return {"ok": True}
         if worker or path == "/api/nodes/register":
             for name, metric in data.get("provider_metrics", {}).items():

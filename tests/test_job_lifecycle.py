@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from test_fleet import FleetTests as Base
 from test_intake import FEATURE
 
-from blasto_node import fleet, intake
+from blasto_node import fleet, health, intake
 from blasto_node.fleet import Fleet
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +119,58 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(self.api("jobs/job")["status"], "waiting")
             change()
             self.finish(lease, 409)
+
+    def test_an_automatic_recovery_of_an_offline_worker_still_accepts_its_late_result(self):
+        lease = self.running()
+        self.clock.return_value += 121
+        self.fleet.expire_stale_leases()
+        state = self.fleet.peek()
+        job = state["queues"]["default"]["job"]
+        self.assertEqual((state["nodes"]["one"]["drained"], job["status"], job.get("node_id")), (True, "waiting", None))
+        self.assertTrue(fleet.accepts_late(job, "one", lease["lease_id"], self.clock.return_value))
+        self.finish(lease)
+
+    def test_a_manual_recovery_or_revocation_refuses_a_late_result(self):
+        def revoked():
+            self.api("nodes/one/revoke", {})
+
+        def enrolled_again():
+            self.token = self.api("nodes/tokens", {})["token"]
+            self.api("nodes/register", dict(node_id="one", providers=["codex"]), self.token)
+
+        def recovered():
+            self.api("workers/one/recover", {})
+            event = self.fleet.peek()["recoveries"][-1]
+            self.assertEqual((event["node_id"], event["reason"], event["scopes"]), ("one", "manual", ["default:job"]))
+
+        lease = self.running()
+        for steps in ((recovered,), (revoked, enrolled_again), (recovered, revoked, enrolled_again)):
+            self.clock.return_value += 121
+            self.fleet.expire_stale_leases()
+            late = lambda: fleet.accepts_late(self.fleet.peek()["queues"]["default"]["job"], "one",
+                                              lease["lease_id"], self.clock.return_value)
+            self.api("workers/two/recover", {})  # another worker's recovery changes nothing
+            self.assertTrue(late())
+            for step in steps:
+                step()
+            self.assertFalse(late())
+            self.finish(lease, 409)
+            self.api("jobs/job/delete", {})
+            self.api("nodes/one/heartbeat", {}, self.token)
+            self.api("tasks/submit", dict(id="job", prompt="work"))
+            lease = self.api("nodes/one/claim", {}, self.token)
+
+    def test_a_manual_recovery_reaches_a_revoked_worker(self):
+        node = dict(node_id="one", revoked=True, drained=True, last_heartbeat=0)
+        lost = dict(lease_id="a", node_id="one", at=0)
+        jobs = [dict(task_id="job", status="waiting", lost_lease=lost), dict(task_id="other", status="waiting",
+                                                                         lost_lease=dict(lost, node_id="two"))]
+        state = dict(nodes=dict(one=node))
+        health.recover_offline_workers(state, jobs, 10, 120, fleet.expire, fleet.release)
+        self.assertTrue(fleet.accepts_late(jobs[0], "one", "a", 10))
+        health.recover_offline_workers(state, jobs, 10, 120, fleet.expire, fleet.release, "one")
+        self.assertFalse(fleet.accepts_late(jobs[0], "one", "a", 10))
+        self.assertTrue(fleet.accepts_late(jobs[1], "two", "a", 10))
 
     def test_grouped_telemetry_and_signals_count_every_occurrence(self):
         event = dict(service="orders", message="Failed", status_code=500)

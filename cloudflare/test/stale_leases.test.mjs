@@ -19,6 +19,19 @@ const script = buildSync({
           this.fleet.expireStaleLeases()
           return Response.json({ status: s.queues.default[id].status })
         }
+        if (path === "/away") {
+          const { id, node } = await request.json()
+          const { s } = this.fleet.read()
+          s.nodes[node].last_heartbeat -= 1000
+          this.fleet.write(JSON.stringify(s))
+          this.fleet.expireStaleLeases()
+          const after = this.fleet.read().s
+          return Response.json({ drained: after.nodes[node].drained, lost: after.queues.default[id].lost_lease?.node_id })
+        }
+        if (path === "/lost") {
+          const { id } = await request.json()
+          return Response.json({ lost: this.fleet.read().s.queues.default[id].lost_lease?.node_id })
+        }
         if (path === "/age") {
           const { id, key, value } = await request.json()
           const { s } = this.fleet.read()
@@ -137,6 +150,50 @@ for (const [name, change] of [
   await change(api)
   await finish(409)
   assert.equal((await api("jobs/job")).status, "waiting")
+})
+
+test("an automatic recovery of an offline worker still accepts its late result", async t => {
+  const { api, fixture, finish } = await running(t)
+  assert.equal((await fixture("/away", { id: "job", node: "one" })).lost, "one")
+  const { events } = await api("health/fleet")
+  assert.deepEqual(events.map(e => [e.node_id, e.reason, e.scopes]), [["one", "offline", ["default:job"]]])
+  await finish(200)
+  assert.equal((await api("jobs/job")).status, "review")
+})
+
+for (const [name, change] of [
+  ["a manual recovery of the drained worker", api => api("workers/one/recover", {})],
+  ["a manual recovery of the revoked worker", async (api, reenroll) => {
+    await api("nodes/one/revoke", {})
+    await api("workers/one/recover", {})
+    return reenroll()
+  }],
+  ["the worker was revoked and enrolled again", async (api, reenroll) => {
+    await api("nodes/one/revoke", {})
+    return reenroll()
+  }],
+]) test("a late result is refused after " + name, async t => {
+  const { api, fixture, token, finish } = await running(t)
+  await fixture("/away", { id: "job", node: "one" })
+  const fresh = await change(api, async () => {
+    const { token } = await api("nodes/tokens", {})
+    await api("nodes/register", { node_id: "one", providers: ["codex"] }, { token })
+    return token
+  })
+  assert.equal((await fixture("/lost", { id: "job" })).lost, undefined)
+  await finish(409, {}, typeof fresh === "string" ? fresh : token)
+  assert.equal((await api("jobs/job")).status, "waiting")
+})
+
+test("a manual recovery discards a lease that expired while the worker stayed online", async t => {
+  const { api, fixture, finish } = await running(t)
+  await fixture("/expire", { id: "job" })
+  assert.equal((await fixture("/lost", { id: "job" })).lost, "one")
+  await api("workers/two/recover", {}) // another worker's recovery changes nothing
+  assert.equal((await fixture("/lost", { id: "job" })).lost, "one")
+  const { events } = await api("workers/one/recover", {})
+  assert.deepEqual([events.at(-1).reason, events.at(-1).scopes], ["manual", ["default:job"]])
+  await finish(409)
 })
 
 test("a failing component update does not delay lease recovery", async t => {

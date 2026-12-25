@@ -724,7 +724,8 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   `POST /api/workers/:id/recover` releases leases manually. A healthy worker
   matching the task requirements picks up released work on its next claim.
   A result that arrives within 24 hours after its lease expired still counts
-  while the job waits unchanged. Manual recovery discards late results.
+  while the job waits unchanged. Manually recovering or revoking the worker
+  discards its late results, even when it was already drained.
 * `POST /api/jobs/:id/delete` also cancels a running job. For ten minutes
   `GET /api/jobs/:id` returns `status: "deleted"`, `deleted: true`, `cancelled`
   and `expires_at`, so clients that poll it can stop cleanly.

@@ -1749,7 +1749,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/complete",
           "auth": "worker_token",
-          "notes": "Require the live lease, or one that expired in the last 24 hours while the job still waits unchanged. Otherwise return 409. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
+          "notes": "Require the live lease, or one that expired in the last 24 hours while the job still waits unchanged. Manual recovery or revocation of the worker ends that right. Otherwise return 409. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
         },
         {
           "method": "POST",
@@ -1851,7 +1851,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/revoke",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Revokes the node's token and releases its leases. Used by Blasto Vibe."
+          "notes": "Implemented. Revokes the node's token, releases its leases and refuses its late results. Used by Blasto Vibe."
         },
         {
           "method": "DELETE",
@@ -1881,7 +1881,7 @@
           "method": "POST",
           "path": "/api/workers/{id}/recover",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Releases a worker's active tasks for reassignment. Used by Blasto Vibe."
+          "notes": "Implemented. Releases a worker's active tasks for reassignment and refuses its late results, also for a worker that was already drained or revoked. Automatic recovery still accepts late results. Used by Blasto Vibe."
         },
         {
           "method": "GET",

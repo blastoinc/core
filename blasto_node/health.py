@@ -61,6 +61,31 @@ def evaluate_fleet_health(nodes, now, ttl=120):
     return {key: evaluate_health(node, now, ttl) for key, node in nodes.items()}
 
 
+def recovery_mode(forced, node):
+    """Keep in sync with recoveryMode in cloudflare/blasto/fleet.blasto."""
+    if forced:
+        return "manual"
+    return "none" if node.get("drained") or node.get("revoked") else "automatic"
+
+
+def recover_leases(mode, worker, jobs, now, expire, release):
+    """Take a worker's jobs back and return their scopes. Only an automatic recovery still lets late results count.
+    Keep in sync with recoverLease in cloudflare/blasto/fleet.blasto."""
+    scopes = []
+    for job in jobs:
+        if job["status"] == "running" and job.get("node_id") == worker:
+            if mode == "manual":
+                release(job)
+            else:
+                expire(job, now)
+        elif mode == "manual" and job.get("lost_lease", {}).get("node_id") == worker:
+            release(job)
+        else:
+            continue
+        scopes.append(job.get("project", "default") + ":" + job["task_id"])
+    return scopes
+
+
 def recover_offline_workers(state, jobs, now, ttl, expire, release, force=None):
     nodes = state["nodes"]
     events = state.setdefault("recoveries", [])
@@ -69,15 +94,9 @@ def recover_offline_workers(state, jobs, now, ttl, expire, release, force=None):
         if node.get("role") in ("model_server", "file_server"):
             continue
         if key == force or health in ("unhealthy", "offline"):
-            if not node.get("drained") and not node.get("revoked"):
-                scopes = []
-                for job in jobs:
-                    if job.get("node_id") == key and job["status"] == "running":
-                        scopes.append(job.get("project", "default") + ":" + job["task_id"])
-                        if key == force:
-                            release(job)
-                        else:
-                            expire(job, now)
+            mode = recovery_mode(key == force, node)
+            scopes = [] if mode == "none" else recover_leases(mode, key, jobs, now, expire, release)
+            if scopes or not (node.get("drained") or node.get("revoked")):
                 events.append(dict(node_id=key, at=now, reason="manual" if force == key else health, scopes=scopes))
                 del events[:-100]
             node["drained"] = True

@@ -40,9 +40,9 @@ const result = rows => ({ data: { viewer: { accounts: [{ workersInvocationsAdapt
 const request = (path, method, auth) => new Request("https://tail.example.test" + path, {
   method, headers: auth ? { Authorization: auth } : {},
 })
-const manual = () => finish(worker.fetch(request("/poll", "POST", "Bearer " + env.POLL_AUTH_TOKEN), env))
+const manual = (settings = env) => finish(worker.fetch(request("/poll", "POST", "Bearer " + env.POLL_AUTH_TOKEN), settings))
 const tail = (events, settings = env) => finish(worker.tail(events, settings))
-const scheduled = (controller = { scheduledTime: now }) => finish(worker.scheduled(controller, env))
+const scheduled = (controller = { scheduledTime: now }, settings = env) => finish(worker.scheduled(controller, settings))
 const failures = count => Array.from({ length: count }, (_, i) => trace(500 + i % 100, { scriptName: "w" + Math.floor(i / 100) }))
 const sent = url => calls.filter(c => c.url === url)
 const seconds = list => list.map(c => (c.at - now) / 1000)
@@ -424,6 +424,52 @@ test("a poll repeats a refused upload and fails when Core stays busy", async () 
   assert.ok(sent(intake).length <= 20 && calls.length > last)
 })
 
+for (const [name, run] of [
+  ["scheduled", settings => scheduled(undefined, settings)],
+  ["manual", async settings => assert.deepEqual(await (await manual(settings)).json(), { ok: true, accepted: 14 })],
+]) test("a " + name + " poll that takes longer than 25 seconds still sends every event", async () => {
+  const rows = Array.from({ length: 14 }, (_, i) => group({ dimensions: { scriptName: "orders", status: "success", httpResponseStatus: 500 + i } }))
+  const uploads = rows.map(row => row.dimensions.httpResponseStatus)
+  let refusals = 1
+  respond = ({ url }) => url === analytics ? Response.json(result(rows))
+    : url === breaker && refusals-- > 0 ? new Response(null, { status: 429, headers: { "Retry-After": "5" } }) : Response.json({ ok: true })
+  await run({ ...env, MAX_BATCH_SIZE: "1" })
+  assert.deepEqual(sent(intake).map(c => c.body.events.map(e => e.status_code)), uploads.map(status => [status]))
+  assert.equal(sent(breaker).length, 15) // one was refused once
+  // Still one request at a time, a second apart, and nothing before Retry-After.
+  for (const [i, call] of calls.slice(2).entries()) assert.ok(call.at - calls[i + 1].at >= (i === 1 ? 5000 : 1000))
+  assert.ok(calls.at(-1).at - calls[1].at > 25_000)
+  assert.deepEqual(warnings, [])
+})
+
+test("a tail run stops after 25 seconds and a later run sends the rest", async () => {
+  const rows = Array.from({ length: 14 }, (_, i) => trace(500 + i))
+  await tail(rows, { ...env, MAX_BATCH_SIZE: "1" })
+  assert.ok(sent(intake).length < 14)
+  assert.ok(Date.now() - now <= 25_000)
+  await tail([trace(200)], env)
+  await scheduled({ scheduledTime: now }, { ...env, MAX_BATCH_SIZE: "1" })
+  assert.deepEqual(sent(intake).map(c => c.body.events[0].status_code), rows.map((_, i) => 500 + i))
+  assert.equal(sent(breaker).length, 14)
+})
+
+test("a combined count above 1,000 becomes several signals", async () => {
+  respond = () => new Response(null, { status: 429, headers: { "Retry-After": "60" } })
+  const rows = [...Array(60).fill(trace(500)), ...Array(60).fill(trace(503))]
+  for (let i = 0; i < 10; i++) await tail(rows)
+  assert.equal(calls.length, 1)
+  clock.tick(60_000)
+  let refusals = 1
+  respond = ({ url }) => url === breaker && refusals-- > 0
+    ? new Response(null, { status: 429, headers: { "Retry-After": "2" } }) : Response.json({ ok: true })
+  await tail([trace(500, { event: null, outcome: "exceededCpu" })])
+  assert.deepEqual(sent(intake)[1].body.events.map(e => e.occurrences), [600, 600, 1])
+  // The refused signal is repeated once, and every other signal is sent once.
+  assert.deepEqual(sent(breaker).map(c => [c.body.signal, c.body.count]),
+    [["error", 1000], ["error", 1000], ["error", 200], ["invariant", 1]])
+  assert.deepEqual(warnings, [])
+})
+
 test("health requires no configuration, and other paths and methods are closed", async () => {
   const health = await worker.fetch(request("/health", "GET"), {})
   assert.equal(health.status, 200)
@@ -451,8 +497,8 @@ test("the shipped program answers every policy operation", () => {
     merge: [[{ pending: [event], events: [event, other] }, JSON.stringify({ events: [
       { ...event, occurrences: 1000, attributes: { ...event.attributes, requests: 2 } }, other], dropped: 0 })]],
     take: [[{ policy: { ...defaults, max_batch: 2 }, events: [event, other, event] },
-      JSON.stringify({ events: [event, other], signals: [signal], rest: [event] })]],
-    turn: [[{ now: 5, started: 5, next_at: 0, lease: 0, own: false }, '{"action":"send","wait_ms":0,"next_at":11005,"lease":12005}']],
+      JSON.stringify({ events: [event, other], signals: [signal, { ...signal, count: 200 }], rest: [event] })]],
+    turn: [[{ now: 5, started: 5, progress: 5, next_at: 0, lease: 0, own: false, poll: false }, '{"action":"send","wait_ms":0,"next_at":11005,"lease":12005}']],
     pace: [[{ kind: "events", status: 429, retry_after: 2, failures: 0, jitter: 5 }, '{"action":"retry","wait_ms":2005,"failures":1}']],
     health: [["", '{"ok":true,"service":"blasto-cf-telemetry-tail"}']],
     policy: [[{ TELEMETRY_SCRIPTS: "a, b", MAX_BATCH_SIZE: "99" }, JSON.stringify({ ...defaults, scripts: ["a", "b"], max_batch: 25 })]],

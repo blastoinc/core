@@ -1,5 +1,5 @@
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
@@ -1162,6 +1162,31 @@ test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:
 test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s5:other\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
 test(lateCompletion("{\"\":\"o4\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"i100\"}") === false);
 test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s0:\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s0:\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"i50\"}") === false);
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":50.5}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n1800000000.123\",\"/now\":\"n1800000121.5\"}") === "{\"keep\":true,\"at\":1800000000.123}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n150.5\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":100.5}");
+test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":100.5}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"z\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":100.5}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:stopped\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s0:\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\"}") === "{\"keep\":false,\"at\":0}");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\":\"f\"}") === "automatic");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"t\",\"/revoked\":\"f\"}") === "none");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\":\"t\"}") === "none");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"f\",\"/revoked\":\"f\"}") === "manual");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"t\",\"/revoked\":\"f\"}") === "manual");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"t\",\"/revoked\":\"t\"}") === "manual");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s9:automatic\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "expire");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "release");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s1:n\"}") === "release");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s9:automatic\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s1:n\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s5:other\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s5:other\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s6:review\",\"/node_id\":\"s1:n\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s4:none\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s0:\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s0:\"}") === "keep");
 test(telemetryAdmission("{\"\":\"o1\",\"/now\":\"i50000\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":50000,\"count\":1},\"total\":{\"start\":50000,\"count\":1}}");
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52000\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i19\",\"/total\":\"o2\",\"/total/start\":\"i49000\",\"/total/count\":\"i39\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":50000,\"count\":20},\"total\":{\"start\":49000,\"count\":40}}");
 test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52001\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i49000\",\"/total/count\":\"i20\"}") === "{\"allowed\":false,\"retry_after\":8,\"user\":{\"start\":50000,\"count\":20},\"total\":{\"start\":49000,\"count\":20}}");
@@ -1217,6 +1242,9 @@ function main(op: string, value: string): void {
     else if (op === "fillOwnerApps") { console.log(fillOwnerApps(value)); }
     else if (op === "withdrawOwnerApps") { console.log(withdrawOwnerApps(value)); }
     else if (op === "ownerRole") { console.log(ownerRole(value)); }
+    if (op === "lostLease") { console.log(lostLease(value)); }
+    if (op === "recoveryMode") { console.log(recoveryMode(value)); }
+    if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }
     if (op === "theme") { console.log(theme(value)); }
