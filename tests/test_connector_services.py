@@ -310,6 +310,21 @@ class ConnectorServices(unittest.TestCase):
         self.assertEqual(self.calls[0]["url"], "https://acme.atlassian.net/rest/api/3/search/jql")
         self.assertTrue(self.calls[0]["headers"]["Authorization"].startswith("Basic "))
 
+    def test_edit_keeps_server_address(self):
+        self.environment(BLASTO_OAUTH_SHOPIFY_TENANT="global", BLASTO_OAUTH_ZENDESK_TENANT="global")
+        for provider, name, domain in (("shopify", "domain", ".myshopify.com"), ("zendesk", "subdomain", ".zendesk.com")):
+            account = self.saved(provider=provider, token=SECRET)
+            for body, host in ((dict(account_label="Renamed", settings={}), "global"),
+                               (dict(settings={}, credentials=dict(token="test_token_new")), "global"),
+                               (dict(settings={name: "own"}), "own")):
+                with self.subTest(provider=provider, body=body):
+                    code, reply = self.api("accounts/" + account["id"], body, "PATCH")
+                    self.assertEqual((code, reply["account"]["account_label"], "settings" in reply["account"]),
+                                     (200, "Renamed", host == "own"))
+                    self.answer({})
+                    self.check(account)
+                    self.assertEqual(urlsplit(self.calls[0]["url"]).hostname, host + domain)
+
     def test_resend_sending_only(self):
         account = self.saved(provider="resend", token=SECRET)
         for status, reply in ((401, dict(name="restricted_api_key", message="This API key is restricted to only send emails")),

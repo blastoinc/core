@@ -242,6 +242,21 @@ test("a store address on the connection wins over the server setting", async t =
   }
 })
 
+test("an edit keeps the store address of the server setting", async t => {
+  for (const [provider, name, domain] of [["shopify", "domain", ".myshopify.com"], ["zendesk", "subdomain", ".zendesk.com"]]) {
+    const { api, id, check } = await saved({ provider, token: secret }, { [`BLASTO_OAUTH_${provider.toUpperCase()}_TENANT`]: "global" })
+    for (const [body, host] of [[{ account_label: "Renamed", settings: {} }, "global"],
+      [{ settings: {}, credentials: { token: "test_token_new" } }, "global"], [{ settings: { [name]: "own" } }, "own"]]) {
+      const { status, account } = await api("accounts/" + id, body, "PATCH")
+      assert.deepEqual([status, account.account_label, !!account.settings], [200, "Renamed", host === "own"])
+      const calls = answer(t, {})
+      await check()
+      assert.equal(new URL(calls[0].url).hostname, host + domain)
+      t.mock.restoreAll()
+    }
+  }
+})
+
 test("other requests use the saved site too", async t => {
   const { api, id } = await saved({ provider: "jira", token: secret, settings: { site: "acme", email: "a@example.com" } })
   const calls = answer(t, { issues: [{ id: "1", fields: { summary: "Fix" } }] })
@@ -598,5 +613,15 @@ test("editing a connection keeps the kind of credential in use", async () => {
   assert.deepEqual(edit("jira", ["token"], {}, { site, email }), { settings: { site, email } })
   assert.throws(() => edit("jira", ["token"], { site: "", email: "" }, { site, email }), missing)
   for (const names of [undefined, []]) assert.throws(() => edit("jira", names, { token: secret }, undefined), missing)
+  // A Shopify or Zendesk address set on the server stays in use while the saved connection has none.
+  for (const [provider, name] of [["shopify", "domain"], ["zendesk", "subdomain"]]) {
+    assert.deepEqual(edit(provider, ["token"], {}, undefined), { settings: {} })
+    assert.deepEqual(edit(provider, ["token"], { token: secret }, undefined), { settings: {}, credentials: { token: secret } })
+    assert.deepEqual(edit(provider, ["token"], { [name]: "own" }, undefined), { settings: { [name]: "own" } })
+    assert.deepEqual(edit(provider, ["token"], {}, { [name]: "own" }), { settings: { [name]: "own" } })
+    assert.throws(() => edit(provider, ["token"], { [name]: "" }, { [name]: "own" }), missing)
+    for (const names of [undefined, []]) assert.throws(() => edit(provider, names, { token: secret }, undefined), missing)
+  }
+  assert.deepEqual(edit("zendesk", ["token"], { email }, undefined), { settings: { email } })
   assert.deepEqual(edit("gcp", ["token"], { service_account_json: "{}" }, {}), { settings: {}, credentials: { service_account_json: "{}", token: null } })
 })

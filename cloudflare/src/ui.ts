@@ -1680,13 +1680,15 @@ async function loadHub(){
   // A saved alternative, such as an access token, stays in use until the other details are filled in. Saved ones do not count.
   const instead=!!other&&(typed(other)||other.kept&&main.some(blank)&&!main.some(changed))
   // A Jira token saved without a site and an email is an access token. It stays one until either is filled in.
-  const bare=p.provider==='jira'&&fields.some(f=>f.name==='token'&&f.kept)&&!fields.some(f=>!f.secret&&(f.initial||typed(f)))
-  const missing=!instead&&!bare&&main.find(blank)
+  const kept=fields.some(f=>f.name==='token'&&f.kept),bare=p.provider==='jira'&&kept&&!fields.some(f=>!f.secret&&(f.initial||typed(f)))
+  // A Shopify or Zendesk connection saved without an address can use the one set on the server, so it may stay blank.
+  const fallback=kept&&{shopify:'domain',zendesk:'subdomain'}[p.provider]
+  const missing=!instead&&!bare&&main.find(f=>blank(f)&&(f.name!==fallback||f.initial))
   if(missing){missing.input.focus();throw Error(t('hub_field_missing',{field:fieldLabel(p,missing.name)}))}
   const settings={},credentials={}
   for(const f of fields){
    const value=f.input.value.trim(),unused=!!other&&!f.optional&&instead!==(f===other)
-   if(!f.secret){if(!bare)settings[f.name]=value}
+   if(!f.secret){if(value||f.initial)settings[f.name]=value}
    else if(f.remove?.checked||unused&&f.kept)credentials[f.name]=null
    else if(value&&!unused)credentials[f.name]=value
   }

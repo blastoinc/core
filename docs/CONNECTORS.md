@@ -55,7 +55,7 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 ## Work apps
 
 1. Create an app in the provider's developer console. Choose a server OAuth application where available and register the callback above using the exact provider slug. Read `required_scopes` in discovery and grant only the operations needed. Empty scopes can indicate app-level permissions.
-2. Configure client credentials in Core, install the app in the target workspace and connect the account. For Shopify and Zendesk sign-in, set `BLASTO_OAUTH_SHOPIFY_TENANT` or `BLASTO_OAUTH_ZENDESK_TENANT` to the subdomain label on Core and the broker. A store or Zendesk address saved on a connection wins over this value for its requests.
+2. Configure client credentials in Core, install the app in the target workspace and connect the account. For Shopify and Zendesk sign-in, set `BLASTO_OAUTH_SHOPIFY_TENANT` or `BLASTO_OAUTH_ZENDESK_TENANT` to the subdomain label on Core and the broker. A store or Zendesk address saved on a connection wins over this value for its requests. A connection saved without one can be edited without entering it, and keeps using this value.
 3. Check the account and invoke an advertised action with `{"account_id":"…","action":"profile"}`. The profile check varies by provider. Plan restrictions and permissions can limit live operations. See [Service details](#service-details) for accounts that need more than one value. The registry lists configured adapters.
 
 | Category | Setup and verification |

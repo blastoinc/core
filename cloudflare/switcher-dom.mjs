@@ -266,7 +266,9 @@ test("services with several details get one labeled input each, in both language
         credential_fields: ["client_secret"] },
       { id: "z2", provider: "azure", account_label: "Pasted", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
         credential_fields: ["token"] },
-      { id: "j1", provider: "jira", account_label: "Tickets", auth_mode: "api_key", health: "ok", credential_fields: ["token"] }]
+      { id: "j1", provider: "jira", account_label: "Tickets", auth_mode: "api_key", health: "ok", credential_fields: ["token"] },
+      { id: "s1", provider: "shopify", account_label: "Store", auth_mode: "api_key", health: "ok", credential_fields: ["token"] },
+      { id: "d1", provider: "zendesk", account_label: "Support", auth_mode: "api_key", health: "ok", credential_fields: ["token"] }]
     const { window, document, calls, messages } = await connections(t, lang, { categories: [...new Set(several.map(item => item.category))],
       providers: several }, accounts)
     const field = id => document.getElementById(id)
@@ -335,6 +337,29 @@ test("services with several details get one labeled input each, in both language
     calls.length = 0
     await assert.rejects(submit(), error => error.message === messages.hub_field_missing)
     assert.equal(calls.length, 0)
+
+    // A store or Zendesk address set on the server stays in use until one is typed here.
+    for (const [id, provider, label, name] of [["s1", "shopify", "Store", "domain"], ["d1", "zendesk", "Support", "subdomain"]]) {
+      const edit = async (address, token) => {
+        open("#hubAccounts", label, "button:nth-child(2)")
+        const shown = Object.values(inputs())
+        assert.equal(shown[0].value, "")
+        field("hubName").value = "Renamed"
+        shown[0].value = address; shown.at(-1).value = token
+        await submit()
+        return sent()
+      }
+      const body = { account_label: "Renamed", provider, settings: {} }
+      assert.deepEqual(await edit("", ""), ["connectors/accounts/" + id, body, "PATCH"])
+      assert.deepEqual((await edit("", "test_token_123"))[1], { ...body, credentials: { token: "test_token_123" } })
+      assert.deepEqual((await edit("own", ""))[1], { ...body, settings: { [name]: "own" } })
+      // A new connection still needs the address.
+      open("#hubProviders", several.find(item => item.provider === provider).display_name, "button:last-child")
+      Object.values(inputs()).at(-1).value = "test_token_123"
+      calls.length = 0
+      await assert.rejects(submit(), error => error.message === messages.hub_field_missing)
+      assert.equal(calls.length, 0)
+    }
   }
 })
 
