@@ -1191,8 +1191,8 @@ Settings shared by all types: `type` (defaults to the provider's name), `model`,
 
 | Type | Runs | `options` |
 | --- | --- | --- |
-| `claude` | `claude -p` | `effort`, `permission_mode` (default `acceptEdits`) |
-| `codex` | `codex exec` | `reasoning_effort`, `service_tier`, `sandbox` (default `workspace-write`) |
+| `claude` | `claude -p` | `effort`, `permission_mode` (default `bypassPermissions`) |
+| `codex` | `codex exec` | `reasoning_effort`, `service_tier`, `sandbox` (default `workspace-write`), headless `approval_policy=never` |
 | `grok` | `["grok", "-p", "{prompt}"]` or your `command` | none |
 | `command` | your `command` | none |
 

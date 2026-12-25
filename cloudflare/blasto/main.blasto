@@ -1,5 +1,5 @@
 import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
-import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
@@ -85,6 +85,9 @@ test(nodeRoute("DELETE","/api/nodes/a") === "delete");
 test(nodeRoute("POST","/api/nodes/a/delete") === "delete");
 test(nodeRoute("POST","/api/nodes/a/revoke") === "");
 test(nodeRoute("GET","/api/nodes/a") === "");
+test(leaseExpiredFlag("{\"\":\"o2\",\"/expires\":\"i10\",\"/now\":\"i10\"}") === "true");
+test(leaseExpiredFlag("{\"\":\"o2\",\"/expires\":\"i11\",\"/now\":\"i10\"}") === "false");
+test(leaseExpiredFlag("{\"\":\"o1\",\"/now\":\"i10\"}") === "false");
 test(held(true) === true);
 test(held(false) === false);
 test(nodePaused(true,false) === true);
@@ -1036,6 +1039,7 @@ function main(op: string, value: string): void {
     else if (op === "nodePausedFlag") { console.log(nodePausedFlag(value)); }
     else if (op === "keepPausedFlag") { console.log(keepPausedFlag(value)); }
     else if (op === "claimableNode") { console.log(claimableNode(value)); }
+    else if (op === "leaseExpiredFlag") { console.log(leaseExpiredFlag(value)); }
     else if (op === "switcherBuild") { console.log(switcherBuild(value)); }
     else if (op === "switcherOrigin") { console.log(switcherOrigin(value)); }
     else if (op === "switcherSibling") { console.log(switcherSibling(value)); }

@@ -76,6 +76,18 @@ class ResilienceTests(unittest.TestCase):
             self.api("state/checkpoints", data, a)
         self.assertEqual(self.api("workers/c/recover", {})["events"][-1]["reason"], "manual")
 
+    def test_scheduler_releases_stale_running_jobs(self):
+        token = self.node("a")
+        self.api("tasks/submit", dict(id="stale", prompt="work"))
+        lease = self.api("nodes/a/claim", {}, token)
+        self.assertEqual("running", self.api("jobs/stale")["status"])
+        with patch("blasto_node.fleet.time.time", return_value=lease["lease_expires_at"] + 1):
+            self.fleet.expire_stale_leases()
+        state = self.fleet.peek()
+        job = (state.get("queues") or {}).get("default", state.get("jobs", {}))["stale"]
+        self.assertEqual("waiting", job["status"])
+        self.assertNotIn("lease_id", job)
+
     def test_late_heartbeat_fences_old_lease(self):
         token = self.node("a")
         self.api("tasks/submit", dict(id="late", prompt="work"))

@@ -124,6 +124,7 @@ export class ForemanState extends DurableObject<Env> {
   private scheduleAlarm(deadline: number) {
     // Serialize read/compare/write across component expiry, backup and schedule requests.
     const write = this.alarmWrite.then(async () => {
+      if (typeof this.ctx.storage.getAlarm !== "function" || typeof this.ctx.storage.setAlarm !== "function") return
       const pending = await this.ctx.storage.getAlarm()
       if (pending === null || pending > deadline) await this.ctx.storage.setAlarm(deadline)
     })
@@ -135,6 +136,8 @@ export class ForemanState extends DurableObject<Env> {
     let first = this.bundles.deadline()
     for (const record of this.fleet.schedules())
       if (record.status === "active" && record.next_run_at) first = Math.min(first, Date.parse(record.next_run_at))
+    const lease = this.fleet.nextLeaseExpiry()
+    if (Number.isFinite(lease)) first = Math.min(first, Math.ceil(lease * 1000) + 1000)
     if (Number.isFinite(first)) await this.scheduleAlarm(first)
   }
 
@@ -390,7 +393,9 @@ export class ForemanState extends DurableObject<Env> {
 
   async alarm() {
     try {
+      this.initialize()
       await this.componentUpdates().expire()
+      this.fleet.expireStaleLeases()
       for (const record of this.fleet.schedules()) {
         if (record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > Date.now()) continue
         const blocked = await this.licensing.gate()
@@ -846,12 +851,16 @@ export class ForemanState extends DurableObject<Env> {
         notify(owner, "notification", "Worker access revoked for " + path.split("/")[3] + ". Check active jobs.", "worker_health")
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/claim$/.test(path)) {
         const { task } = await res.clone().json<{ task: Job | null }>()
-        if (task) await this.fleet.refreshOAuth(url.origin, task.owner_user_id ?? "owner")
+        if (task) {
+          await this.fleet.refreshOAuth(url.origin, task.owner_user_id ?? "owner")
+          await this.wakeSchedules()
+        }
       }
       if (res?.ok && completing && claimOwner)
         notify(recipient(this.fleet, owner, claimOwner), "notification", "Open Blasto Core to review a task (" + body.status + ").",
           body.status === "needs_human" ? "human_needed" : "activity")
       if (res?.ok && post && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(path)) {
+        await this.wakeSchedules()
         const id = path.split("/")[3]
         const access = this.fleet.fileAccess()
         if (access.nodes[id]?.role === "file_server") {

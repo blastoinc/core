@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 37,
+  "revision": 38,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -211,7 +211,12 @@
     },
     {
       "id": "worker-heartbeat-resilience",
-      "rule": "A blasto-node worker retries HTTP 403 safety_blocked, HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and a 403 that is not safety_blocked remain a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop.",
+      "rule": "A blasto-node worker retries HTTP 403 safety_blocked, HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and a 403 that is not safety_blocked remain a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop. A failed job completion is retried with bounded backoff without blocking the poll loop or new claims. After the retry window the worker drops the undelivered completion so Core can expire the lease. Both runtimes expire stale running jobs on the scheduler alarm when a completion never arrives.",
+      "severity": "must"
+    },
+    {
+      "id": "headless-coding-session",
+      "rule": "Headless coding sessions run Claude with permission_mode bypassPermissions and Codex with approval_policy never unless the saved provider options override them. The worker prefers an installed Node 22 or newer runtime on PATH, including /home/box/node22/bin and standard nvm, volta, fnm and local node22 directories, and tells the session it may install missing tools needed to run tests.",
       "severity": "must"
     },
     {
@@ -1671,7 +1676,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/complete",
           "auth": "worker_token",
-          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat."
+          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat. A failed complete is retried with bounded backoff without blocking new claims. The scheduler expires a running job whose lease is stale after a completion never arrives."
         },
         {
           "method": "POST",

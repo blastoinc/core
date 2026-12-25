@@ -15,7 +15,14 @@ class CodexProvider(CodingProvider):
         if options.get("stream_json"):
             cmd.append("--json")
         # `codex exec` is read-only by default, which could never produce a patch.
-        cmd += ["--sandbox", options.get("sandbox", "workspace-write")]
+        sandbox = options.get("sandbox", "workspace-write")
+        cmd += ["--sandbox", sandbox]
+        # Headless exec cannot answer approval prompts for tests, installs or git.
+        if sandbox != "read-only" and not any(
+            arg == "approval_policy=never" or arg.startswith("approval_policy=")
+            for arg in config.extra_args
+        ):
+            cmd += ["-c", 'approval_policy="never"']
         if not self.git_workspace and "--skip-git-repo-check" not in config.extra_args:
             cmd.append("--skip-git-repo-check")
         if config.model:

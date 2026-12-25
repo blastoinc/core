@@ -12,8 +12,8 @@ class ClaudeProvider(CodingProvider):
         cmd = [*(config.command or ["claude"]), "-p"]
         if options.get("stream_json"):
             cmd += ["--output-format", "stream-json", "--verbose"]
-        # Print mode cannot ask for approval, so edits must be accepted up front.
-        cmd += ["--permission-mode", options.get("permission_mode", "acceptEdits")]
+        # Headless print mode cannot answer approval prompts, so tools and shell must run unattended.
+        cmd += ["--permission-mode", options.get("permission_mode", "bypassPermissions")]
         if config.model:
             cmd += ["--model", config.model]
         if effort := options.get("effort"):

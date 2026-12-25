@@ -9,7 +9,7 @@
     "claude": {
       "type": "claude",
       "model": "sonnet",
-      "options": {"effort": "high", "permission_mode": "acceptEdits"},
+      "options": {"effort": "high", "permission_mode": "bypassPermissions"},
       "max_concurrency": 2,
       "weight": 2
     },
