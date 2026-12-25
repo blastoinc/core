@@ -2616,6 +2616,12 @@
           "notes": "Owner only. Approves each pending id, up to 100, and emails each newly approved applicant. Returns approved, already_approved, skipped, failed, emails_sent and email_errors."
         },
         {
+          "method": "DELETE",
+          "path": "/api/waitlist/{id}",
+          "auth": "bearer_or_session",
+          "notes": "Owner only. Permanently deletes one locally recorded waitlist request in any status and returns ok and id. Unknown ids return 404. The Admin copy is unchanged. The trust gate audits the call as data.delete."
+        },
+        {
           "method": "GET",
           "path": "/api/onboarding/status",
           "auth": "bearer_or_session",

@@ -26,12 +26,14 @@ export function offlineInvite(value: string): boolean {
     return false;
 }
 
-/// "list", "bulk", "approve <id>" or nothing.
+/// "list", "bulk", "approve <id>", "delete <id>" or nothing.
 export function waitlistRoute(request: string): string {
     const path = pathOf(request);
     if (request === "GET /api/waitlist") { return "list"; }
-    if (methodOf(request) !== "POST" || !path.startsWith("/api/waitlist/")) { return ""; }
+    if (!path.startsWith("/api/waitlist/")) { return ""; }
     const rest = path.stripPrefix("/api/waitlist/");
+    if (methodOf(request) === "DELETE") { return alnum(rest, "_.-") ? "delete " + rest : ""; }
+    if (methodOf(request) !== "POST") { return ""; }
     if (rest === "bulk-approve") { return "bulk"; }
     const id = rest.stripSuffix("/approve");
     return rest.endsWith("/approve") && alnum(id, "_.-") ? "approve " + id : "";
@@ -60,6 +62,11 @@ export function waitlistApproval(value: string): string {
     if (!yes(m, "/found")) { return "missing"; }
     if (text(m, "/status") === "approved") { return "already"; }
     return text(m, "/status") === "pending" ? "approve" : "conflict";
+}
+
+/// The owner can delete a request in any status.
+export function waitlistDeletion(value: string): string {
+    return yes(parsed(value), "/found") ? "delete" : "missing";
 }
 
 export function waitlistIds(value: string): boolean {

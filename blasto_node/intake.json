@@ -340,6 +340,7 @@
         "/api/v1/waitlist",
         "/api/waitlist",
         "/api/waitlist/bulk-approve",
+        "/api/waitlist/{id}",
         "/api/waitlist/{id}/approve",
         "/auth/setup"
       ]

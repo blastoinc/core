@@ -11,6 +11,7 @@ PAGE_SIZE = 20
 MAX_PAGE = 100
 MAX_BULK = 100
 APPROVE = re.compile(r"/api/waitlist/([\w.-]+)/approve")
+ENTRY = re.compile(r"/api/waitlist/([\w.-]+)")
 
 
 def _now():
@@ -118,6 +119,15 @@ def approve(state, request_id, base):
     return dict(ok=True, request=row, email=notify(row, state, base))
 
 
+def remove(state, request_id):
+    rows = _rows(state)
+    kept = [row for row in rows if row.get("id") != request_id]
+    if len(kept) == len(rows):
+        return _fail(404)
+    state["waitlist"] = kept
+    return dict(ok=True, id=request_id)
+
+
 def bulk(state, data, base):
     ids = data.get("ids") if isinstance(data, dict) else None
     if not isinstance(ids, list) or not ids or len(ids) > MAX_BULK or any(not isinstance(item, str) or not item for item in ids):
@@ -154,4 +164,6 @@ def route(state, method, path, query, data, base):
         return bulk(state, data, base)
     if method == "POST" and (match := APPROVE.fullmatch(path)):
         return approve(state, match[1], base)
+    if method == "DELETE" and (match := ENTRY.fullmatch(path)):
+        return remove(state, match[1])
     return _fail(404)

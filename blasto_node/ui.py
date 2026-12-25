@@ -2390,6 +2390,8 @@ function syncWaitlistSelection(){
 }
 async function loadWaitlist(){
   const data=await api('waitlist?page='+waitlistPage+'&limit=20')
+  // Deleting the last entry of a page leaves that page empty.
+  if(waitlistPage>data.total_pages){waitlistPage=data.total_pages;return loadWaitlist()}
   const list=$('waitlistList'), when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
   list.replaceChildren()
   waitlistPending=data.requests.filter(row=>row.status==='pending').map(row=>row.id)
@@ -2417,6 +2419,15 @@ async function loadWaitlist(){
         await loadWaitlist()
       })
     }
+    const remove=async()=>{
+      try{await api('waitlist/'+encodeURIComponent(row.id),undefined,'DELETE')}
+      catch(error){throw error.status===404||error.status>=500?Error(t('waitlist_delete_failed')):error}
+      waitlistSelected.delete(row.id)
+      $('waitlistStatus').textContent=t('waitlist_deleted')
+      notice(t('waitlist_deleted'))
+      await loadWaitlist()
+    }
+    rowAction(card,t('delete_alt'),()=>confirm(t('waitlist_delete_confirm'))&&remove(),'btn-danger')
   }
   $('waitlistPage').textContent=t('waitlist_page',{page:data.page,pages:data.total_pages})
   $('waitlistTotal').textContent=t('waitlist_total',{count:data.total})

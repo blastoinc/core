@@ -80,6 +80,18 @@ class WaitlistUnitTests(unittest.TestCase):
         self.assertEqual(result["email"], "error")
         self.assertEqual(state["waitlist"][0]["status"], "approved")
 
+    def test_delete_any_status_and_unknown(self):
+        state = {"waitlist": [
+            self.entry("a", "ana@example.org", "2026-01-01T00:00:00Z"),
+            dict(self.entry("b", "bea@example.org", "2026-01-02T00:00:00Z"), status="approved"),
+            self.entry("c", "cy@example.org", "2026-01-03T00:00:00Z"),
+        ]}
+        for key in ("a", "b"):
+            self.assertEqual(waitlist.route(state, "DELETE", "/api/waitlist/" + key, "", {}, ""), dict(ok=True, id=key))
+        for key in ("a", "missing", "bulk-approve", "c/approve", ""):
+            self.assertEqual(waitlist.route(state, "DELETE", "/api/waitlist/" + key, "", {}, "")[0], 404)
+        self.assertEqual([row["id"] for row in state["waitlist"]], ["c"])
+
     def test_bulk_approve_summary(self):
         state = {"waitlist": [
             self.entry("a", "ana@example.org", "2026-01-01T00:00:00Z"),
@@ -107,13 +119,13 @@ class WaitlistHttpTests(RepoTestCase):
         self.local = self.runner({"fake": agent("pass")})
         self.url = serve(self, server(self.local, port=0))
 
-    def request(self, path, data=None, token="offline-test", status=200, origin=None):
+    def request(self, path, data=None, token="offline-test", status=200, origin=None, method=None):
         conn = HTTPConnection(urlsplit(self.url).netloc, timeout=5)
         self.addCleanup(conn.close)
         headers = {"Origin": origin or self.url, "Content-Type": "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
-        conn.request("POST" if data is not None else "GET", path,
+        conn.request(method or ("POST" if data is not None else "GET"), path,
                      json.dumps(data) if data is not None else None, headers)
         response = conn.getresponse()
         body = response.read().decode()
@@ -157,6 +169,22 @@ class WaitlistHttpTests(RepoTestCase):
         self.assertEqual(sent, ["bea@example.org"])
         approved = self.request("/api/waitlist?status=approved")
         self.assertEqual({row["id"] for row in approved["requests"]}, {"a", "b"})
+
+    def test_owner_only_delete_is_audited(self):
+        self.join("a", "ana@example.org")
+        self.request("/api/users", dict(id="sam", username="sam", core_role="admin"))
+        token = self.request("/api/users/sam/token", {})["token"]
+        self.request("/api/waitlist/a", token="", status=401, method="DELETE")
+        self.request("/api/waitlist/a", token=token, status=403, method="DELETE")
+        self.assertEqual(self.request("/api/waitlist")["total"], 1)
+        self.request("/api/waitlist/missing", status=404, method="DELETE")
+        self.assertEqual(self.request("/api/waitlist/a", method="DELETE"), dict(ok=True, id="a"))
+        self.assertEqual(self.request("/api/waitlist")["total"], 0)
+        self.request("/api/waitlist/a", status=404, method="DELETE")
+        entries = self.request("/api/trust/audit?action=data.delete")["entries"]
+        self.assertTrue(any(row["decision"] == "allow" and (row["inputs"] or {}).get("path") == "/api/waitlist/a"
+                            for row in entries))
+        self.assertNotIn("ana@example.org", json.dumps(entries))
 
     def test_public_join_still_works_if_local_record_fails(self):
         payload = dict(ok=True, api_version="1", data=dict(request=dict(id="z", status="pending")))

@@ -105,6 +105,14 @@ export async function approve(env: MailEnv, store: Store, id: string, origin: st
   return Response.json({ ok: true, request: row, email: await notify(env, store, row, origin) })
 }
 
+export function remove(store: Store, id: string) {
+  const list = rows(store)
+  if (decide("waitlistDeletion", { found: list.some(row => row.id === id) }) !== "delete")
+    return Response.json({ ok: false, error: "Not found" }, { status: 404 })
+  store.put("waitlist", list.filter(row => row.id !== id))
+  return Response.json({ ok: true, id })
+}
+
 export async function bulk(env: MailEnv, store: Store, data: Record<string, unknown>, origin: string) {
   const ids = data.ids
   if (!allows("waitlistIds", { ids }))
@@ -144,5 +152,6 @@ export async function route(env: MailEnv, store: Store, method: string, url: URL
   }
   if (action === "bulk") return bulk(env, store, data, url.origin)
   if (action === "approve") return approve(env, store, id, url.origin)
+  if (action === "delete") return remove(store, id)
   return Response.json({ ok: false, error: "Not found" }, { status: 404 })
 }
