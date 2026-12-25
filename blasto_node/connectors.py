@@ -92,6 +92,10 @@ def secrets_of(provider):
     return [f["name"] for f in CATALOG.get(provider, {}).get("fields", []) if f.get("secret")]
 
 
+def token_field(names):
+    return rules.token_field("api_key" in names, "token" in names)
+
+
 def label_of(provider, name):
     return next((k for k in (f"field_{provider}_{name}", "field_" + name) if k in CATALOGS["en"]), "field_token")
 
@@ -476,7 +480,7 @@ def mcp(send, h, test, name, given):
         except HttpError:
             pass  # The next request reports a server that does not answer.
     reply = send("POST", call)
-    if test and isinstance(reply, dict) and reply.get("error"):
+    if not rules.tools_reply(test, isinstance(reply, dict) and bool(reply.get("error"))):
         raise HttpError(200, step="reply")
     return reply
 
@@ -797,7 +801,9 @@ class Hub:
             row["provider_account_id"] = a["account_id"]
         if a.get("settings"):
             row["settings"] = a["settings"]
-        if saved := [k for k in secrets_of(a["provider"]) if a["credentials"].get(k)]:
+        names = secrets_of(a["provider"])
+        legacy = token_field(names) if a["credentials"].get("token") else ""
+        if saved := [k for k in names if a["credentials"].get(k) or k == legacy]:
             row["credential_fields"] = saved
         return redact(
             row,
@@ -1060,6 +1066,10 @@ class Hub:
                 isinstance(a["scopes"], list)
                 and all(isinstance(s, str) for s in a["scopes"])
             )
+            # Datadog and New Relic keep their key as api_key. Older apps saved every key as a token, and still send it as one.
+            renamed = token_field(secrets_of(a["provider"])) if kind == "accounts" else ""
+            if renamed and a["credentials"].get("token"):
+                a["credentials"].setdefault(renamed, a["credentials"].pop("token"))
             a["credentials"].update(d.get("credentials", {}))
             for (
                 k
@@ -1067,13 +1077,10 @@ class Hub:
                 if k in d:
                     a["credentials"][k] = d[k]
             if kind == "accounts":
-                named, given = secrets_of(a["provider"]), d.get("token") or d.get("credentials", {}).get("token")
-                # Datadog and New Relic keep their key as api_key. Older apps send every key as a token.
-                if "api_key" in named and "token" not in named:
-                    if given:
-                        a["credentials"]["api_key"] = given
-                    if a["credentials"].get("api_key"):
-                        a["credentials"].pop("token", None)
+                if renamed:
+                    if given := d.get("token") or d.get("credentials", {}).get("token"):
+                        a["credentials"][renamed] = given
+                    a["credentials"].pop("token", None)
                 # Pasted keys often carry spaces or a line break. An empty value removes a saved one.
                 cleaned = {k: v.strip() if isinstance(v, str) else v for k, v in a["credentials"].items()}
                 a["credentials"] = {k: v for k, v in cleaned.items() if v not in ("", None)}

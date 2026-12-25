@@ -33,7 +33,7 @@ class ConnectorRuleTests(unittest.TestCase):
         self.assertGreater(len(cases), 2)
         for given, answer in cases:
             given, answer = json.loads(given), json.loads(answer)
-            if isinstance(answer, str) and answer[:1] in "[{":
+            if isinstance(answer, str) and answer.startswith(("[", "{")):
                 answer = json.loads(answer)
             with self.subTest(op=op, given=given):
                 self.assertEqual(rule(value(json.loads(given)) if given.startswith("{") else given), answer)
@@ -47,6 +47,8 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("connectorExpiry", rules.expiry)
         self.replay("connectorProbe", lambda e: rules.probe(**e))
         self.replay("connectorHandshake", lambda e: rules.handshake(**e))
+        self.replay("connectorToolsReply", lambda e: rules.tools_reply(**e))
+        self.replay("connectorTokenField", lambda e: rules.token_field(**e))
         self.replay("callbackCompany", lambda e: rules.callback_company(**e))
 
 

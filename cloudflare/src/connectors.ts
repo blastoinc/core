@@ -77,6 +77,9 @@ const entryOf = (provider: string) => catalog.find((x) => x.provider === provide
 const categoryOf = (provider: string) => entryOf(provider)?.category || "Custom"
 const secretsOf = (provider: string) =>
   ((entryOf(provider)?.fields || []) as Field[]).filter((x) => x.secret).map((x) => x.name)
+/** The field that holds a token from an older app, such as api_key for Datadog, or "" when it stays a token. */
+const tokenField = (names: string[]) =>
+  decide("connectorTokenField", { api_key: names.includes("api_key"), token: names.includes("token") })
 function labelOf(provider: string, name: string): MessageKey {
   const own = "field_" + provider + "_" + name, shared = "field_" + name
   return isMessage(own) ? own : isMessage(shared) ? shared : "field_token"
@@ -113,7 +116,8 @@ function metadata(a: Account) {
   // The names of these details can look like secrets, so only their values are cleaned.
   if (Object.keys(a.settings || {}).length)
     out.settings = Object.fromEntries(Object.entries(a.settings).map(([k, v]) => [k, clean(v, a.credentials)]))
-  const saved = secretsOf(a.provider).filter((k) => a.credentials[k])
+  const names = secretsOf(a.provider), legacy = a.credentials.token ? tokenField(names) : ""
+  const saved = names.filter((k) => a.credentials[k] || k === legacy)
   if (saved.length) out.credential_fields = saved
   return out
 }
@@ -277,7 +281,7 @@ async function mcp(send: Send, h: Record<string, string>, test: boolean, name: s
     })
   }
   const reply = await send("POST", request)
-  if (test && reply.error) throw new HttpError(200, {}, "reply")
+  if (!allows("connectorToolsReply", { test, error: !!reply.error })) throw new HttpError(200, {}, "reply")
   return reply
 }
 /** Count the errors in a reply instead of sending their text to the policy. */
@@ -823,15 +827,20 @@ export class Hub {
     if ("label" in d) a.account_label = d.label
     check(allows("connectorFields", { email: a.email, account_label: a.account_label, auth_mode: a.auth_mode,
       scopes: textKinds(a.scopes) }))
+    // Datadog and New Relic keep their key as api_key. Older apps saved every key as a token, and still send it as one.
+    const renamed = kind === "accounts" ? tokenField(secretsOf(p)) : ""
+    if (renamed && a.credentials.token) {
+      const { token, ...others } = a.credentials
+      a.credentials = { [renamed]: token, ...others }
+    }
     a.credentials = { ...a.credentials, ...d.credentials }
     for (const k of ["token", "api_key", "access_token", "password", "app_password", "headers", "hmac_secret", ...secretsOf(p)])
       if (k in d) a.credentials[k] = d[k]
     if (kind === "accounts") {
-      const named = secretsOf(p), given = d.token || d.credentials?.token
-      // Datadog and New Relic keep their key as api_key. Older apps send every key as a token.
-      if (named.includes("api_key") && !named.includes("token")) {
-        if (given) a.credentials.api_key = given
-        if (a.credentials.api_key) delete a.credentials.token
+      if (renamed) {
+        const given = d.token || d.credentials?.token
+        if (given) a.credentials[renamed] = given
+        delete a.credentials.token
       }
       // Pasted keys often carry spaces or a line break. An empty value removes a saved one.
       for (const [k, v] of Object.entries(a.credentials)) {

@@ -243,6 +243,40 @@ class ConnectorServices(unittest.TestCase):
                 code, body = self.api("accounts", dict(provider=provider, token=SECRET, settings=settings), lang=lang)
                 self.assertEqual((code, body["error"]), (400, t("hub_detail_invalid", lang, field=t(field, lang))))
 
+    def test_legacy_token(self):
+        def legacy(provider):
+            """A connection from an older app, which saved every key as a token."""
+            account = self.saved(provider=provider, token=SECRET)
+            self.hub.db["accounts"] = {account["id"]: self.hub.db["accounts"][account["id"]] | dict(credentials=dict(token=SECRET))}
+            self.hub.save()
+            return account
+
+        def edit(account, **data):
+            code, body = self.api("accounts/" + account["id"], data, "PATCH")
+            self.assertEqual(code, 200, body)
+            return body["account"], self.hub.db["accounts"][account["id"]]["credentials"]
+
+        for provider, header in (("datadog", "DD-API-KEY"), ("newrelic", "API-Key")):
+            with self.subTest(provider):
+                account = legacy(provider)
+                listed = self.api("accounts")[1]
+                self.assertEqual(listed["accounts"][0]["credential_fields"], ["api_key"])
+                self.assertNotIn("test_", json.dumps(listed))
+                # The dashboard sends the settings with a new name, and older apps can send an empty token.
+                for data in (None, dict(account_label="Renamed", settings={}), dict(account_label="Renamed", token="")):
+                    if data:
+                        renamed, credentials = edit(account, **data)
+                        self.assertEqual((renamed["account_label"], renamed["credential_fields"]), ("Renamed", ["api_key"]))
+                        self.assertEqual(credentials, dict(api_key=SECRET))
+                    self.answer({})
+                    self.assertEqual(self.check(account)[0], 200)
+                    self.assertEqual(self.calls[0]["headers"][header], SECRET)
+        for data in (dict(token="test_other"), dict(credentials=dict(token="test_other")), dict(credentials=dict(api_key="test_other"))):
+            self.assertEqual(edit(legacy("datadog"), **data)[1], dict(api_key="test_other"))
+        # Trello has a token of its own, and it is not the API key.
+        account, credentials = edit(legacy("trello"), account_label="Renamed")
+        self.assertEqual((account["credential_fields"], credentials), (["token"], dict(token=SECRET)))
+
     def test_missing_details(self):
         self.answer({})
         for provider, given, field in (
@@ -475,6 +509,22 @@ class ConnectorServices(unittest.TestCase):
             self.answer(*replies)
             code, body = self.api(path + "/test", {})
             self.assertEqual((code, body["error"], len(self.calls)), (400, t(key, "en"), count))
+
+    def test_ai_tools_last_reply(self):
+        path = self.custom(type="mcp", token=SECRET)
+        hello = dict(result=dict(protocolVersion="2025-11-25")), "session-1"
+        refusal = dict(error=dict(code=-32603, message="Bad key " + SECRET))
+        self.answer(hello, {}, refusal)
+        code, body = self.api(path + "/test", {})
+        self.assertEqual((code, body["error"]), (400, t("hub_fail_reply", "en")))
+        self.assertNotRegex(json.dumps(body), "32603|Bad key|test_")
+        self.answer(hello, {}, dict(result=dict(tools=[])))
+        self.assertEqual(self.api(path + "/test", {})[0], 200)
+        self.assertEqual(self.api("custom")[1]["custom"][0]["health"], "ok")
+        # The caller of a tool receives its error.
+        self.answer(hello, {}, refusal)
+        code, body = self.api(path + "/invoke", dict(action="search", input={}))
+        self.assertEqual((code, body["result"]["error"]), (200, dict(code=-32603, message="Bad key [REDACTED]")))
 
     def test_event_streams(self):
         from blasto_node.connectors import streamed

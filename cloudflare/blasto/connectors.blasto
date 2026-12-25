@@ -570,6 +570,20 @@ export function connectorHandshake(value: string): string {
     return "{\"version\":\"2026-07-28\",\"stateless\":true}";
 }
 
+/// Whether the last reply of an MCP server stands. A JSON-RPC error fails a connection test. A caller who ran a tool
+/// receives the error instead. Evidence says only whether the reply has an error, never what it says.
+export function connectorToolsReply(value: string): boolean {
+    const m = parsed(value);
+    return isFlag(m, "/test") && isFlag(m, "/error") && !(yes(m, "/test") && yes(m, "/error"));
+}
+
+/// The field that holds a token saved or sent by an older app, or "" when the token keeps its name. Evidence says
+/// whether the secret fields of the service include "api_key" and "token".
+export function connectorTokenField(value: string): string {
+    const m = parsed(value);
+    return yes(m, "/api_key") && factKind(m, "/token") === "f" ? "api_key" : "";
+}
+
 /// A company ID that came back from a QuickBooks sign-in. Other providers have none.
 export function callbackCompany(value: string): boolean {
     const m = parsed(value);

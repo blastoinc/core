@@ -13,11 +13,11 @@ const secret = "test_token_123", soon = () => Date.now() / 1000 + 3600
 const say = (key, values = {}, from = messages) => from[key].replace(/\{\{(\w+)\}\}/g, (_, name) => values[name])
 
 async function saved(body, env) {
-  const { api, data } = connectorHub(env)
+  const { hub, api, data } = connectorHub(env)
   const reply = await api("accounts", body)
   assert.equal(reply.status, 200, JSON.stringify([body.provider, reply]))
   const { id } = reply.account
-  return { api, data, account: reply.account, id, check: (lang) => api("accounts/" + id + "/test", {}, "POST", lang) }
+  return { hub, api, data, account: reply.account, id, check: (lang) => api("accounts/" + id + "/test", {}, "POST", lang) }
 }
 
 test("every service sends the test request it documents", async t => {
@@ -172,6 +172,50 @@ test("details are checked, shown and editable, and secrets are not", async t => 
       const refused = await api("accounts", { provider, token: secret, settings }, "POST", lang)
       assert.deepEqual([refused.status, refused.error], [400, say("hub_detail_invalid", { field: from[field] }, from)])
     }
+})
+
+/** A connection from an older app, which saved every key as a token. */
+async function legacy(provider) {
+  const connection = await saved({ provider, token: secret }), { hub, id } = connection
+  // The hub reads its sealed records again for every request.
+  const stored = async () => { await hub.load(); return hub.db.accounts[id] }
+  ;(await stored()).credentials = { token: secret }
+  await hub.save()
+  return { ...connection, kept: async () => (await stored()).credentials }
+}
+
+test("a key saved as a token by an older app is shown and kept as api_key", async t => {
+  for (const [provider, header] of [["datadog", "DD-API-KEY"], ["newrelic", "API-Key"]]) {
+    const { api, id, check, kept } = await legacy(provider)
+    const key = async () => {
+      const calls = answer(t, {})
+      assert.equal((await check()).status, 200)
+      t.mock.restoreAll()
+      return calls[0].headers[header]
+    }
+    const listed = await api("accounts")
+    assert.deepEqual(listed.accounts[0].credential_fields, ["api_key"], provider)
+    assert.doesNotMatch(JSON.stringify(listed), /test_/)
+    assert.equal(await key(), secret)
+    const edit = async body => (await api("accounts/" + id, body, "PATCH")).account
+    // The dashboard sends the settings with a new name, and older apps can send an empty token.
+    for (const body of [{ account_label: "Renamed", settings: {} }, { account_label: "Renamed", token: "" }]) {
+      const renamed = await edit(body)
+      assert.deepEqual([renamed.account_label, renamed.credential_fields], ["Renamed", ["api_key"]])
+      assert.deepEqual(await kept(), { api_key: secret })
+      assert.equal(await key(), secret)
+    }
+  }
+  for (const body of [{ token: "test_other" }, { credentials: { token: "test_other" } }, { credentials: { api_key: "test_other" } }]) {
+    const { api, id, kept } = await legacy("datadog")
+    assert.equal((await api("accounts/" + id, body, "PATCH")).status, 200)
+    assert.deepEqual(await kept(), { api_key: "test_other" })
+  }
+  // Trello has a token of its own, and it is not the API key.
+  const { api, id, kept } = await legacy("trello")
+  assert.deepEqual((await api("accounts")).accounts[0].credential_fields, ["token"])
+  await api("accounts/" + id, { account_label: "Renamed" }, "PATCH")
+  assert.deepEqual(await kept(), { token: secret })
 })
 
 test("a test names the detail that is missing", async t => {
@@ -414,6 +458,29 @@ test("AI tools without sessions still pass, and real failures do not", async t =
   }
 })
 
+test("an error in the last reply fails a test of AI tools, and reaches the caller of a tool", async t => {
+  const hello = { result: { protocolVersion: "2025-11-25" } }, refusal = { error: { code: -32603, message: "Bad key " + secret } }
+  const { api, id, check } = await custom({ type: "mcp", token: secret })
+  answer(t, hello, [202], refusal)
+  const failed = await check()
+  assert.deepEqual([failed.status, failed.error], [400, messages.hub_fail_reply])
+  assert.doesNotMatch(JSON.stringify(failed), /32603|Bad key|test_/)
+  t.mock.restoreAll()
+  answer(t, hello, [202], { result: { tools: [] } })
+  assert.deepEqual([(await check()).status, (await api("custom")).custom[0].health], [200, "ok"])
+  t.mock.restoreAll()
+  answer(t, hello, [202], refusal)
+  const invoked = await api("custom/" + id + "/invoke", { action: "search", input: {} })
+  assert.deepEqual([invoked.status, invoked.result.error], [200, { code: -32603, message: "Bad key [REDACTED]" }])
+  t.mock.restoreAll()
+  // The policy decides, so nothing passes without it.
+  const restore = (await import("./fixtures/blasto_fault.mjs")).faultBlastoOps(["connectorToolsReply"])
+  answer(t, hello, [202], { result: { tools: [] } })
+  try {
+    await assert.rejects(check(), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+})
+
 test("a policy failure is never reported as a refused connection", async t => {
   const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
   const mcp = await custom({ type: "mcp" }), rest = await custom({ type: "rest" }), key = await saved({ provider: "github", token: secret })
@@ -456,7 +523,7 @@ test("editing a connection keeps the kind of credential in use", async () => {
   const script = fields("../src/ui.ts")
   assert.equal(script, fields("../../blasto_node/ui.py"))
   const { fieldInputs, readFields } = runInNewContext(script + ";({fieldInputs,readFields})", {
-    $: () => ({ replaceChildren() {} }), add: () => ({ value: "", focus() {}, append() {} }), t: key => key, fieldLabel: (p, name) => name, messages: {} })
+    $: () => ({ replaceChildren() {} }), add: () => ({ value: "", focus() {}, append() {} }), t: key => key, fieldLabel: (p, name) => name, messages: {}, Option: class {} })
   const ids = { tenant_id: "t", client_id: "c" }
   // Open the dialog for a saved connection, type into it and read what would be sent.
   const edit = (provider, credential_fields, typed = {}, settings = ids) => {
@@ -476,5 +543,8 @@ test("editing a connection keeps the kind of credential in use", async () => {
   assert.throws(() => edit("azure", ["client_secret"], { tenant_id: "" }), missing)
   assert.throws(() => edit("azure", undefined, ids), missing)
   assert.deepEqual(edit("gcp", ["token"], {}, {}), { settings: {} })
+  // Without the name of its saved key, a new label alone could not be sent.
+  assert.deepEqual(edit("newrelic", ["api_key"], {}, { region: "eu" }), { settings: { region: "eu" } })
+  assert.throws(() => edit("newrelic", [], {}, { region: "eu" }), missing)
   assert.deepEqual(edit("gcp", ["token"], { service_account_json: "{}" }, {}), { settings: {}, credentials: { service_account_json: "{}", token: null } })
 })

@@ -25,7 +25,7 @@ import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, works
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorToolsReply, connectorTokenField, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1229,6 +1229,14 @@ test(connectorHandshake("{\"\":\"o3\",\"/ok\":\"f\",\"/status\":\"i404\",\"/vers
 test(connectorHandshake("{\"\":\"o3\",\"/ok\":\"f\",\"/status\":\"i0\",\"/version\":\"z\"}") === "{\"version\":\"\",\"stateless\":false}");
 test(connectorHandshake("{\"\":\"o3\",\"/ok\":\"f\",\"/status\":\"i401\",\"/version\":\"z\"}") === "{\"version\":\"\",\"stateless\":false}");
 test(connectorHandshake("{\"\":\"o3\",\"/ok\":\"f\",\"/status\":\"i429\",\"/version\":\"z\"}") === "{\"version\":\"\",\"stateless\":false}");
+test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"t\",\"/error\":\"t\"}") === false);
+test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"t\",\"/error\":\"f\"}") === true);
+test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"f\",\"/error\":\"t\"}") === true);
+test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"f\",\"/error\":\"f\"}") === true);
+test(connectorTokenField("{\"\":\"o2\",\"/api_key\":\"t\",\"/token\":\"f\"}") === "api_key");
+test(connectorTokenField("{\"\":\"o2\",\"/api_key\":\"t\",\"/token\":\"t\"}") === "");
+test(connectorTokenField("{\"\":\"o2\",\"/api_key\":\"f\",\"/token\":\"t\"}") === "");
+test(connectorTokenField("{\"\":\"o2\",\"/api_key\":\"f\",\"/token\":\"f\"}") === "");
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s7:9130357\"}") === true);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s7:12/../3\"}") === false);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s0:\"}") === false);
@@ -1539,6 +1547,8 @@ function main(op: string, value: string): void {
     if (op === "connectorExpiry") { console.log(connectorExpiry(value)); }
     if (op === "connectorProbe") { console.log(connectorProbe(value)); }
     if (op === "connectorHandshake") { console.log(connectorHandshake(value)); }
+    if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
+    if (op === "connectorTokenField") { console.log(connectorTokenField(value)); }
     if (op === "callbackCompany") { console.log(callbackCompany(value)); }
     if (op === "connectionProjects") { console.log(connectionProjects(value)); }
     if (op === "connectionLabel") { console.log(connectionLabel(value)); }

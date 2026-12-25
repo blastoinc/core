@@ -333,6 +333,16 @@ def handshake(ok, status, version):
     return dict(version="2026-07-28", stateless=True)
 
 
+def tools_reply(test, error):
+    """Whether the last reply of an MCP server stands. See connectorToolsReply."""
+    return not (test and error)
+
+
+def token_field(api_key, token):
+    """The field that holds a token from an older app, or nothing when it stays a token. See connectorTokenField."""
+    return "api_key" if api_key and not token else ""
+
+
 def callback_company(provider, realm_id):
     """Whether a QuickBooks sign-in came back with a company ID."""
     return provider == "quickbooks" and isinstance(realm_id, str) and bool(re.fullmatch("[0-9]{1,32}", realm_id))
