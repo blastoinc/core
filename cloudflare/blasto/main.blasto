@@ -1,4 +1,4 @@
-import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf } from "./intake.blasto";
+import { intakePermission, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl } from "./intake.blasto";
 import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
@@ -72,10 +72,17 @@ test(origin("https://.localhost") === false);
 test(origin("http://localhost:") === false);
 
 test(intakeRoute("POST","/api/intake/telemetry") === "ingest");
+test(intakeRoute("POST","/api/intake/alerts") === "ingest");
 test(intakeRoute("GET","/api/intake/feature-requests") === "list");
 test(intakeRoute("POST","/api/intake/bugs/a/build-pr") === "build");
 test(intakeRoute("POST","/api/intake/bugs/a/deploy") === "missing");
 test(intakeRoute("GET","/api/intake/simulate-error") === "missing");
+test(intakeRoute("POST","/v1/intake/bugs") === "ingest");
+test(intakeRoute("POST","/v1/intake/features") === "ingest");
+test(intakeRoute("POST","/v1/intake/alerts") === "ingest");
+test(intakeRoute("GET","/v1/intake/settings") === "settings");
+test(safeUrl("https://cdn.example/shot.png") === true);
+test(safeUrl("javascript:alert(1)") === false);
 test(limitText("éé",3) === "é");
 test(numberOf("-1") === 0);
 

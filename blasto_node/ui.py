@@ -253,7 +253,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def route(self, data=None):
             path = self.path.split("?")[0]
             worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
-            if (self.command != "GET" or worker_action or path.startswith(intake.BASE)) and path not in (
+            if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
                     "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
                 state = license_request("CHECK", path, {})
@@ -262,7 +262,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
-                if path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_forbidden", self.language()),
                                    code="forbidden"), code=403)
                 else:
@@ -401,7 +401,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 lang = self.language(public=True) if public else None
                 if path.startswith("/api/help/"):
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
-                elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH):
+                elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH):
                     lang = self.language()
                 result = fleet.handle(
                     self.command,
@@ -485,13 +485,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 else:
                     self.send({}, code=401)
             except Refused as exc:
-                if path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
                     exc.body.update(ok=False, api_version="v1", code="forbidden", error=t("trust_forbidden", self.language()))
                 self.send(exc.body, code=exc.code)
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                if path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                    code="invalid_request"), code=400)
                     return True
@@ -554,7 +554,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     if not 0 <= size <= 16000000:
                         raise ValueError("expected file body")
                     return self.route(self.read_body(size))
-                if (path == intake.BASE + "feature-requests" and self.command == "POST" and 0 < size <= 16000000
+                if (intake.canonical(path) == intake.BASE + "feature-requests" and self.command == "POST" and 0 < size <= 16000000
                         and self.headers.get_content_type() == "multipart/form-data"):
                     return self.route(intake.multipart(self.headers["Content-Type"], self.read_body(size)))
                 if not 0 <= size <= 16000000 or (
@@ -597,7 +597,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             except human.NotQueued as exc:
                 self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
-                if self.path.startswith(("/api/trust/", intake.BASE, "/api/v1/schedules", safety_bundles.BASE)):
+                if self.path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
                     return self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                           code="invalid_request"), code=400)
                 if public:

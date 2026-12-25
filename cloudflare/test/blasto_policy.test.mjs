@@ -24,7 +24,9 @@ test("the shipped program answers every Blasto test and every operation has one"
   const node = { health: "healthy", reported: "", paused: false }, pause = { fleet_paused: false, ...node }
   const { operations, count } = replay(root, api.invoke, {
     cases: {
-      intakeRoute: [["GET /api/intake/settings", "/api/config"], ["POST /api/intake/telemetry", "/api/tasks/submit"]],
+      intakeRoute: [["GET /api/intake/settings", "/api/config"], ["POST /api/intake/telemetry", "/api/tasks/submit"],
+        ["POST /api/intake/alerts", "/api/tasks/submit"], ["POST /v1/intake/bugs", "/api/tasks/submit"],
+        ["POST /v1/intake/features", "/api/tasks/submit"], ["POST /v1/intake/alerts", "/api/tasks/submit"]],
       nodeRoute: [["POST /api/nodes/a/pause", "pause"], ["DELETE /api/nodes/a", "delete"], ["GET /api/nodes/a/pause", ""]],
       held: [["true", true], ["false", false]],
       host: [["localhost", true], ["127.0.0.1", true], ["localhost.example", false]],

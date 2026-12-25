@@ -418,6 +418,7 @@ export class ForemanState extends DurableObject<Env> {
   async fetch(request: Request) {
     const url = new URL(request.url)
     let path = url.pathname
+    if (path.startsWith("/v1/intake/")) path = "/api/intake/" + path.slice("/v1/intake/".length)
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
     const icon = get && path.match(/^\/repo-icons\/([a-z-]+)\.svg$/)
@@ -556,7 +557,8 @@ export class ForemanState extends DurableObject<Env> {
         if (intake) {
           this.access.authorize(caller, request.method, intake, "default", verified)
           if (!get && (bound || source === "carplay")) throw new Reject("carplay_forbidden")
-          const result = await this.fleet.intake(url, request.method, body, current, caller.user, !!token, lang)
+          const intakeUrl = path === url.pathname ? url : new URL(path + url.search, url)
+          const result = await this.fleet.intake(intakeUrl, request.method, body, current, caller.user, !!token, lang)
           if (!get) {
             const database = this.fleet.get("storage")?.database
             if (database && database !== "durable_object") await this.scheduleAlarm(Date.now() + 1000)

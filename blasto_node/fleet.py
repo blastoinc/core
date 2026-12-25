@@ -1276,6 +1276,9 @@ class Fleet:
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
                  user_id="", lang=None, surface="", *, scheduled=None, ip=""):
         path, _, query = url.partition("?")
+        if path.startswith(intake.ALIAS):
+            path = intake.BASE + path[len(intake.ALIAS):]
+            url = path + (("?" + query) if query else "")
         access.backfill_owner_apps(s)
         nodes, tokens = s["nodes"], s["tokens"]
         now = time.time()
@@ -1310,7 +1313,7 @@ class Fleet:
             path = "/auth/setup"
         context = path == BASE or path.startswith(BASE + "/")
         if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
-            if path.startswith(("/api/trust/", schedules.BASE, intake.BASE)):
+            if path.startswith(("/api/trust/", schedules.BASE, intake.BASE, intake.ALIAS)):
                 raise trust.Reject("forbidden")
             return 403, failure("forbidden", "Invalid origin") if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
@@ -1398,7 +1401,7 @@ class Fleet:
                 return result
             if idp.manages(path):
                 return idp.manage(s, caller, method, path, data, login)
-        if path.startswith(("/api/trust/", schedules.BASE, intake.BASE)) and not caller:
+        if (path.startswith(("/api/trust/", schedules.BASE)) or intake.handles(path)) and not caller:
             return 401, dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", lang)), ""
         if path in ("/api/help/docs", "/api/help/ask"):
             from . import help_docs
@@ -1636,7 +1639,7 @@ class Fleet:
             if result is not None:
                 return result
         projects, queues = s["projects"], s["queues"]
-        if path.startswith(intake.BASE):
+        if intake.handles(path):
             if method != "GET" and source == "carplay":
                 raise trust.Reject("carplay_forbidden")
 

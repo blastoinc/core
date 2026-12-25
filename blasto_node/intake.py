@@ -16,6 +16,7 @@ from .redaction import MASK, scrub
 from .trust import Reject, require
 
 BASE = "/api/intake/"
+ALIAS = "/v1/intake/"
 RULES = json.loads(Path(__file__).with_name("intake.json").read_text())
 PII = re.compile(RULES["pii"], re.I)
 SENSITIVE = re.compile(RULES["sensitive"], re.I)
@@ -29,6 +30,29 @@ DAY = 86_400_000
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def handles(path):
+    return path.startswith((BASE, ALIAS))
+
+
+def canonical(path):
+    if path.startswith(ALIAS):
+        path = BASE + path[len(ALIAS):]
+    if path == BASE + "features" or path.startswith(BASE + "features/"):
+        path = BASE + "feature-requests" + path[len(BASE + "features"):]
+    return path
+
+
+def safe_url(value):
+    text = str(value).strip()
+    if not text or len(text.encode()) > 2048 or not text.startswith(("http://", "https://")):
+        return False
+    rest = text.split("://", 1)[1]
+    if not rest or rest.startswith("/") or any(ch in rest for ch in " \t\r\n\\@"):
+        return False
+    host = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    return bool(host) and not host.startswith(":") and ".." not in host
 
 
 def compact(value):
@@ -118,9 +142,12 @@ def uploads(items, feature, uid, lang):
         return failure(413, "attachment_limit", lang)
     files, blobs = [], {}
     for item in items:
+        if isinstance(item, str):
+            item = dict(url=item)
         require(isinstance(item, dict))
         name = first(item, "name filename")
         mime = first(item, "content_type mime_type type")
+        url = first(item, "url")
         data = item.get("_bytes")
         encoded = next((item[k] for k in ("base64", "data_base64", "data") if k in item), None)
         if encoded is not None:
@@ -131,18 +158,24 @@ def uploads(items, feature, uid, lang):
         require(type(size) is int and size >= 0)
         if size > 5 * 1024**2:
             return failure(413, "attachment_limit", lang)
+        if url and not safe_url(url):
+            return failure(400, "invalid_attachment", lang)
         key = ""
         if feature:
-            if not data or not (mime == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n")
-                                or mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")
-                                or mime == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
-                                or mime == "application/pdf" and data.startswith(b"%PDF-")):
+            uploaded = bool(data) and (mime == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n")
+                                       or mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")
+                                       or mime == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
+                                       or mime == "application/pdf" and data.startswith(b"%PDF-"))
+            linked = bool(url) and data is None
+            if not uploaded and not linked:
                 return failure(400, "invalid_attachment", lang)
-            key = "intake/" + digest(uid) + "/" + secrets.token_hex(16)
-            blobs[key] = data
+            if uploaded:
+                key = "intake/" + digest(uid) + "/" + secrets.token_hex(16)
+                blobs[key] = data
         elif data is not None:
             return failure(400, "invalid_attachment", lang)
-        files.append(dict(name=cut(clean(name), 160), content_type=cut(clean(mime), 64), size=size, key=key))
+        files.append(dict(name=cut(clean(name), 160), content_type=cut(clean(mime), 64), size=size, key=key,
+                          url=cut(clean(url), 2048)))
     return files, blobs
 
 
@@ -217,6 +250,8 @@ def normalize(record, attrs, otlp, kind, cfg, uid, files):
     if telemetry and not error and (otlp or level or duration or cpu or status):
         return None
     description = text("description problem_statement problem", 4096)
+    if feature and not description:
+        description = text("title", 4096)
     nested = record.get("error") or record.get("body")
     message = first(nested, "message stringValue") if isinstance(nested, dict) else ""
     title = text("title message error body", 512, message or first(record, "name")
@@ -354,6 +389,7 @@ def listing(rows, feature, query, uid, lang):
 
 
 def route(state, vault, uid, caller, bearer, method, path, data, query, now, lang, submit):
+    path = canonical(path)
     parts = path.removeprefix(BASE).split("/")
     kind = parts[0]
     reply = dict(ok=True, api_version="v1")
@@ -367,7 +403,7 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
         if os.getenv("BLASTO_INTAKE_DEV") != "true" or not bearer or caller.user["core_role"] not in ("admin", "owner"):
             return failure(403, "forbidden", lang)
         data = dict(title=t("intake_synthetic", lang), status_code=500, exception_class="BlastoSimulation", route=path)
-    elif kind not in ("bugs", "feature-requests") and not (parts == ["telemetry"] and method == "POST"):
+    elif kind not in ("bugs", "feature-requests") and not (parts in (["telemetry"], ["alerts"]) and method == "POST"):
         return failure(404, "not_found", lang)
     feature = kind == "feature-requests"
     rows = db["rows"]
@@ -409,7 +445,7 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
         if len(attached) == 3:
             return attached
         files, blobs = attached
-        require(not files or kind in ("bugs", "feature-requests"))
+        require(not files or kind in ("bugs", "feature-requests", "alerts"))
         batch = list(records(data, kind == "telemetry"))
         if len(batch) > 50:
             return failure(413, "batch_limit", lang)
