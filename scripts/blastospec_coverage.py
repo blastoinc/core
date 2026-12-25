@@ -14,9 +14,15 @@ CHECKS = ["coverage_check", "require_spec", "cross_repo", "scheduled_review", "p
 LEVELS = ["off", "warn", "required"]
 SETTINGS_FILE = "blastospec.enforcement.json"
 SKIP_DIRS = {".git", "node_modules", "vendor", "target", "build", "dist", "out", "coverage", ".dart_tool", ".build", "Pods", "spec", "docs", "test", "tests", "__pycache__", ".wrangler", "examples", "verification", ".github", "benchmarks"}
-SOURCE_EXT = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".dart", ".rs", ".swift", ".kt"}
+SOURCE_EXT = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".dart", ".rs", ".swift", ".kt", ".blasto"}
 METHODS = "GET|POST|PUT|PATCH|DELETE|WS|HEAD|OPTIONS"
 QUOTE = "[\"'\x60]"
+# The Worker bridge strips these prefixes before it asks a .blasto policy for a relative route such as "GET policy".
+MOUNTS = {
+    "cloudflare/blasto/connectors.blasto": "/api/connectors/",
+    "cloudflare/blasto/rollouts.blasto": "/api/updates/",
+    "cloudflare/blasto/vault.blasto": "/api/connectors/1password/",
+}
 INTERP = r"\$(?:\w+|\{(?:[^{}]|\{[^}]*\})*\})"
 
 
@@ -90,9 +96,106 @@ def norm(p):
 
 def spec_paths(text):
     paths = {norm(m) for m in re.findall(r"/(?:api|v1)/[A-Za-z0-9_/:{}絵子$.-]*".replace("絵子", ""), text)}
-    for m in re.finditer(r"\b(?:" + METHODS + r") (/\S+)", text):
-        paths.add(norm(m.group(1).strip("\"',")))
+    for m in re.finditer(r"\b(?:" + METHODS + r") (/[^\s\"'\x60]*)", text):
+        paths.add(norm(m.group(1).rstrip(",.;)")))
+    for m in re.finditer(r'"path"\s*:\s*"(/[^"\s]*)"', text):
+        paths.add(norm(m.group(1)))
     return paths
+
+
+def documented(files):
+    """Paths listed in the specs. Keys under routes are relative to the spec's base unless they are API paths."""
+    texts = [read(f) or "" for f in files]
+    paths = spec_paths("\n".join(texts))
+    for text in texts:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("base"), str) or not isinstance(data.get("routes"), dict):
+            continue
+        for key in data["routes"]:
+            m = re.fullmatch("(?:" + METHODS + r")(?:\|(?:" + METHODS + r"))* (/\S*)", key)
+            if m and not re.match(r"/(api|v1)/", m.group(1)):
+                paths.add(norm(data["base"].rstrip("/") + m.group(1)))
+    return paths
+
+
+def blasto_code(text):
+    """Drop comments and top-level test(...) assertions, which also name routes that must not exist."""
+    string = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\x60(?:\\.|[^\x60\\])*\x60'
+    text = re.sub(string + r"|//[^\n]*|/\*.*?\*/", lambda m: "" if m.group(0).startswith("/") else m.group(0), text, flags=re.S)
+    return re.sub(r"^test\((?:" + string + r"|[^\"'\x60;])*;", "", text, flags=re.M)
+
+
+def blasto_routes(text):
+    """Yield (method, path) for every route in a .blasto source.
+
+    A path that ends with * is a prefix. A path without a leading slash belongs to a route
+    table that is mounted elsewhere, such as "GET policy" under /api/updates/. See MOUNTS.
+    """
+    code = blasto_code(text)
+    found = []
+    path = r"(/[^\"'\x60\s]*)"
+    name = r"(?:\w+\.)*(?:pathname|path)\b"
+
+    # A list of path prefixes, as in ["/api/a", "/b"].some(r => path.startsWith(r)).
+    def prefixes(m):
+        found.extend(("", p + "*") for p in re.findall(QUOTE + r"(/(?:api|v1)/[^\"'\x60\s]*)" + QUOTE, m.group(1)))
+        return ""
+
+    code = re.sub(r"\[([^\[\]]*)\]\.some\(\(?(\w+)\)?\s*=>\s*" + name + r"\.startsWith\(\2\)\)", prefixes, code)
+    for m in re.finditer(r"\bmethod\s*===?\s*" + QUOTE + "(" + METHODS + ")" + QUOTE + r"\s*&&\s*path\.startsWith\(\s*" + QUOTE + r"([a-z][^\"'\x60\s]*)" + QUOTE, code):
+        found.append((m.group(1), m.group(2) + "*"))
+    # Loop variables over a facts map hold JSON pointers such as "/domains/0", not paths.
+    pointers = set(re.findall(r"\bfor\s*\(\s*const\s+(\w+)\s+of\s+\w+\.keys\(\)\s*\)", code))
+
+    # Prefix guards are not routes themselves. Take them out before reading whole literals.
+    def prefix(m):
+        receiver, method, p = m.group(1), m.group(2) or "", m.group(3)
+        pointer = receiver in pointers and not method and not re.match(r"/(api|v1)/", p)
+        if (method or p.startswith("/")) and p != "/" and not p.startswith("//") and not pointer:
+            found.append((method, p + "*"))
+        return "("
+
+    code = re.sub(r"(?:\b(\w+)\.|\b)(?:startsWith|stripPrefix)\(\s*" + QUOTE + "(?:(" + METHODS + r") )?([^\"'\x60\s]+)" + QUOTE, prefix, code)
+    for m in re.finditer(QUOTE + "(" + METHODS + r") (/?[^\"'\x60\s]+|/)" + QUOTE, code):
+        if m.group(2) in METHODS.split("|"):  # A list of methods, such as "GET POST".
+            continue
+        found.append((m.group(1), m.group(2)))
+    for m in re.finditer(r"@(" + METHODS + r")\(\s*" + QUOTE + path + QUOTE, code, re.I):
+        found.append((m.group(1).upper(), m.group(2)))
+    # An API path counts wherever it appears, so a new way to compare or match paths is not skipped.
+    for m in re.finditer(QUOTE + r"(/(?:api|v1)/[^\"'\x60\s]*)" + QUOTE, code):
+        found.append(("", m.group(1)))
+    # Other paths need a path comparison or a match arm. A lone "/" there checks for an empty path.
+    for pattern in [name + r"\s*===?\s*" + QUOTE + path + QUOTE, QUOTE + path + QUOTE + r"\s*===?\s*" + name,
+                    QUOTE + path + QUOTE + r"(?=\s*(?:\|[^=;{}]*)?=>)"]:
+        found += [("", m.group(1)) for m in re.finditer(pattern, code) if m.group(1) != "/"]
+    # rest is what remains of a path after its prefix. record(rest, groups, actions) splits group/id/action.
+    for m in re.finditer(r"\brest\s*===?\s*" + QUOTE + r"([a-z][\w:/{}.-]*)" + QUOTE, code):
+        found.append(("", m.group(1)))
+    for m in re.finditer(r"\brecord\([^,;]*,\s*\"([a-z -]+)\"\s*,\s*\"([a-z -]+)\"\s*\)", code):
+        found += [("", group) for group in m.group(1).split()]
+        found += [("", "{}/" + action) for action in m.group(2).split() if action != "none"]
+    return found
+
+
+def mounted(p, mount):
+    """The absolute path of a relative route. The mount's own name, as in "DELETE 1password", is the mount itself."""
+    if p.startswith("/") or not mount:
+        return p
+    return mount.rstrip("/") if p == mount.rstrip("/").rsplit("/", 1)[-1] else mount + p
+
+
+def listed(route, paths, mounts):
+    """Whether the spec covers a route, a prefix that ends with *, or a route relative to its mount."""
+    method, _, p = route.rpartition(" ")
+    if p.startswith("/"):
+        return any(q.startswith(p[:-1]) for q in paths) if p.endswith("*") else p in paths
+    if method:
+        return any(listed(mount + p, paths, mounts) for mount in mounts)
+    return any(q.endswith("/" + p) for q in paths)
 
 
 def code_routes(root):
@@ -101,6 +204,12 @@ def code_routes(root):
         text = read(file) or ""
         rel = str(file.relative_to(root))
         dart = file.suffix == ".dart"
+        if file.suffix == ".blasto":
+            for method, p in blasto_routes(text):
+                p = mounted(p, MOUNTS.get(file.relative_to(root).as_posix()))
+                full = p if p.endswith("*") else norm(p)
+                routes.setdefault((method + " " if method else "") + full, rel)
+            continue
 
         def add(method, p):
             full = p
@@ -125,7 +234,7 @@ def code_routes(root):
 def cli_commands(root):
     commands = set()
     for file in walk(root):
-        if file.suffix != ".rs":
+        if file.suffix not in {".rs", ".blasto"}:
             continue
         for m in re.finditer(r"^ {2}blasto ([a-z][a-z-]*(?: [a-z][a-z-]*)?)", read(file) or "", re.M):
             if all(len(w) >= 2 for w in m.group(1).split(" ")):
@@ -199,10 +308,11 @@ def run(root, repos_dir):
 
     if (level["coverage_check"] != "off" or level["scheduled_review"] != "off") and specs:
         gaps = []
-        paths = spec_paths(text)
-        for route, file in code_routes(root).items():
-            p = route.split(" ")[-1]
-            if p not in paths:
+        paths = documented(specs)
+        routes = code_routes(root)
+        mounts = {r[:-1] for r in routes if r.startswith("/") and r.endswith("/*")}
+        for route, file in routes.items():
+            if not listed(route, paths, mounts):
                 gaps.append(f"{route} ({file}) is not listed in the BlastoSpec.")
         lower = text.lower()
         for cmd in sorted(cli_commands(root)):
@@ -228,8 +338,7 @@ def run(root, repos_dir):
                 if not other:
                     missing.add(str(service))
                     continue
-                other_text = "\n".join(read(f) or "" for f in spec_files(other))
-                if norm(p) not in spec_paths(other_text):
+                if norm(p) not in documented(spec_files(other)):
                     findings["cross_repo"].append(f"{method} {p} is called from this repo but {other.name} does not list it.")
             for service in sorted(missing):
                 notes.append(f"cross_repo: no checkout found for service {service}.")

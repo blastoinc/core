@@ -2084,6 +2084,25 @@
         },
         {
           "method": "POST",
+          "path": "/api/updates/check",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Compares workers with the release manifest and returns update status. An optional manifest is saved first, and changing a channel's manifest restarts its waves. Other fields return 400.",
+          "request_fields": {
+            "manifest": {
+              "type": "object",
+              "required": false,
+              "description": "Component versions under stable and beta. An omitted channel becomes empty. Defaults to the saved manifest."
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/updates/workers/{worker_id}/rollback",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Owner only. Queues a rollback of one worker to its previous component versions and returns update status. An unknown or revoked worker returns 404. A worker without previous versions, or one that is draining, updating, verifying or rolling back, returns 400."
+        },
+        {
+          "method": "POST",
           "path": "/api/updates/pause",
           "auth": "bearer_or_session",
           "notes": "Implemented in both runtimes. Owner only. Sets rollout_paused, recalls updates that no worker has received and stops the wave clock. Delivered updates and rollbacks finish. Returns update status."
