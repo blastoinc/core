@@ -19,6 +19,14 @@ from ..events import current_sink, parse_line
 from ..job_home import isolated_cli_env, isolated_job_home
 from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
+from ..toolchains import prefer_runtime_path
+
+HEADLESS_SESSION = (
+    "This is a non-interactive headless coding session. "
+    "Run shell commands, tests, package managers, git and installs without waiting for approval. "
+    "If a required runtime or tool is missing, install it. "
+    "Prefer an already installed newer runtime such as Node 22 when it is available."
+)
 
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 
@@ -137,6 +145,7 @@ class CodingProvider(ABC):
             for key in self.api_key_vars:
                 env.pop(key, None)
         env["BLASTO_NODE_SPEED_MODE"] = config.options.get("speed_mode", "standard")
+        env["PATH"] = prefer_runtime_path(env.get("PATH", os.defpath), env.get("HOME"))
         return execution_env(env, self.control_token_env)
 
     def check_available(self) -> bool:
@@ -144,6 +153,12 @@ class CodingProvider(ABC):
 
     def run_task(self, kind, prompt, cwd, **kwargs):
         return self.run(prompt, cwd, **kwargs)
+
+    def headless_prompt(self, prompt):
+        text = prompt or ""
+        if HEADLESS_SESSION in text:
+            return text
+        return (text + "\n\n" + HEADLESS_SESSION).strip()
 
     classify_failure = staticmethod(classify_failure)
 
@@ -156,6 +171,8 @@ class CodingProvider(ABC):
         event_sink=None,
     ) -> ProviderResult:
         env = self.build_env()
+        if self.config.type in ("claude", "codex"):
+            prompt = self.headless_prompt(prompt)
         if self.secrets and self.secrets.isolated:
             allow_host_login = (
                 self.secrets.host_cli_login and self.secrets.owner_user_id == "owner"

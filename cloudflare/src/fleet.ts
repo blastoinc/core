@@ -17,6 +17,7 @@ import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
 import { heartbeat, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
+import { allows, decide } from "./blasto-policy"
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
@@ -283,6 +284,8 @@ const mayClaim = (s: Data, n: Data) => flag("mayClaimNode", JSON.stringify({
 const claimableIds = (nodes: Data) => new Set(JSON.parse(ask("claimableIds", JSON.stringify({
   fleet_paused: false, nodes: Object.values<Data>(nodes).map(nodeView),
 }))) as string[])
+const leaseExpired = (expires: unknown, now: number) =>
+  allows("leaseExpiredFlag", { expires, now })
 
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
@@ -1136,6 +1139,33 @@ export class Fleet {
     return Number(this.env.LEASE_TTL) || 120
   }
 
+  nextLeaseExpiry() {
+    this.initialize()
+    const { s } = this.read()
+    this.restore(s)
+    const jobs = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      .map(j => ({ status: j.status, expires: j.lease_expires_at }))
+    const raw = decide("leaseAlarmDeadline", { jobs })
+    const deadline = raw === "" ? Infinity : Number(raw)
+    return Number.isFinite(deadline) ? deadline : Infinity
+  }
+
+  expireStaleLeases() {
+    this.initialize()
+    const execute = () => {
+      const { before, s } = this.read()
+      this.restore(s)
+      const now = Date.now() / 1000
+      const ttl = this.ttl()
+      const all = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      recoverOfflineWorkers(s, all, now, ttl, release)
+      for (const j of all) if (leaseExpired(j.lease_expires_at, now)) release(j)
+      const after = JSON.stringify(s)
+      if (after !== before) this.write(after)
+    }
+    this.ctx.storage.transactionSync(execute)
+  }
+
   // Online workers, and the worker that last ran each workspace.
   placement() {
     const { s } = this.read()
@@ -1456,7 +1486,7 @@ export class Fleet {
         j.model = null
       }
       j.title ||= taskTitle(j.prompt ?? "", j.task_id)
-      if (j.lease_expires_at <= now) release(j)
+      if (leaseExpired(j.lease_expires_at, now)) release(j)
       if (j.model && ["waiting", "paused", "stopped", "needs_human"].includes(j.status)) {
         const uid = j.owner_user_id ?? "owner"
         const config = uid === "owner" ? s.config : Object.hasOwn(s.user_configs ?? {}, uid) ? s.user_configs[uid] : defaults

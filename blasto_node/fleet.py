@@ -225,6 +225,8 @@ CHECKPOINT_RETRY_BUDGET_S = 1.5
 CHECKPOINT_TIMEOUT_S = 5
 RETRY_BASE_S = 0.4
 RETRY_CAP_S = 8.0
+COMPLETE_RETRIES = 8
+COMPLETE_RETRY_WINDOW_S = 60.0
 TRUNCATED = "...[truncated]"
 
 
@@ -392,6 +394,23 @@ def bound_complete_payload(payload, limit=COMPLETE_PAYLOAD_LIMIT):
         if not trimmed:
             break
     return data
+
+
+def shrink_complete_payload(payload):
+    """Drop bulky fields after Core rejects a completion payload."""
+    data = bound_complete_payload(payload)
+    data["events"] = []
+    if isinstance(data.get("patch"), str) and data["patch"]:
+        data["patch_bytes"] = len(data["patch"].encode())
+        data["patch"] = ""
+        data["patch_truncated"] = True
+    if data.get("status") == "review":
+        data["status"] = "blocked"
+    data["error"] = bound_text(
+        ((data.get("error") or "") + " Completion payload was rejected.").strip(),
+        4_000,
+    )
+    return bound_complete_payload(data)
 
 
 def current_user(caller, user_id):
@@ -1040,6 +1059,7 @@ class Fleet:
         path = self.root / "fleet.json"
         if not path.exists():
             return []
+        self.expire_stale_leases()
         records = json.loads(path.read_text()).get("schedules", {})
         now = schedules.stamp(time.time())
         if not any(r["next_run_at"] and r["next_run_at"] <= now for r in records.values()):
@@ -1050,6 +1070,28 @@ class Fleet:
         else:
             valid = licensed()
         return self.handle("POST", schedules.BASE, {}, "", "", _tick=valid)
+
+    def expire_stale_leases(self):
+        """Release running jobs whose worker lease expired or whose worker went offline."""
+        path = self.root / "fleet.json"
+        if not path.exists():
+            return 0
+        with self._lock():
+            state = json.loads(path.read_text())
+            before = json.dumps(state, allow_nan=False)
+            now = time.time()
+            queues = state.get("queues") or {"default": state.get("jobs", {})}
+            jobs = [job for queue in queues.values() for job in queue.values()]
+            recover_offline_workers(state, jobs, now, self.ttl, release)
+            released = 0
+            for job in jobs:
+                if job.get("status") == "running" and job.get("lease_expires_at", now + 1) <= now:
+                    release(job)
+                    released += 1
+            after = json.dumps(state, allow_nan=False)
+            if before != after:
+                self._write_state(path, after)
+            return released
 
     def _submit_schedule(self, state, store, record, body):
         uid = record["owner_user_id"]
@@ -2444,6 +2486,7 @@ class NodeClient:
         self.version = 0
         self.active = {}
         self.sessions = {}
+        self.pending_completes = {}
         self.clone_locks = defaultdict(threading.Lock)
         self.failures = 0
         self.transport_failures = 0
@@ -2452,8 +2495,9 @@ class NodeClient:
     def api(self, path, data=None, *, timeout=15):
         query = self.query.replace("?", "&", 1) if "?" in path else self.query
         checkpoint = path.startswith("state/checkpoints")
-        retries = CHECKPOINT_RETRIES if checkpoint else API_RETRIES
-        budget = CHECKPOINT_RETRY_BUDGET_S if checkpoint else API_RETRY_BUDGET_S
+        complete = path.rstrip("/").endswith("complete")
+        retries = 0 if complete else (CHECKPOINT_RETRIES if checkpoint else API_RETRIES)
+        budget = 0 if complete else (CHECKPOINT_RETRY_BUDGET_S if checkpoint else API_RETRY_BUDGET_S)
         if checkpoint:
             timeout = min(timeout, CHECKPOINT_TIMEOUT_S)
         deadline = time.monotonic() + budget
@@ -2793,13 +2837,16 @@ class Worker(NodeClient):
             self.reload()
         metrics = merge_config(self.runner.router.metrics(), self.quota)
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
+        for lid, pending in self.pending_completes.items():
+            streams.setdefault(lid, pending.get("events") or [])
+        held = [*self.active, *self.pending_completes]
         root = self.runner.state.root
         health = dict(worker_metrics(root), failure_streak=self.failures)
         policy = check_worker_storage_policy("git_checkout", disk_free_pct=health["disk_free_pct"])
         leases = root / "leases"
         if leases.is_dir():
             for path in leases.iterdir():
-                if path.name in self.active or path.is_symlink() or not path.is_dir():
+                if path.name in self.active or path.name in self.pending_completes or path.is_symlink() or not path.is_dir():
                     continue
                 age = max(0, time.time() - path.stat().st_mtime)
                 if check_worker_storage_policy("scratch_tmp", age_seconds=age)["evict"]:
@@ -2811,7 +2858,7 @@ class Worker(NodeClient):
                     shutil.rmtree(path, ignore_errors=True)
         payload = {
             **self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
-            "health": health, "lease_ids": list(self.active), "streams": streams, "provider_metrics": metrics,
+            "health": health, "lease_ids": held, "streams": streams, "provider_metrics": metrics,
         }
         if self.updater:
             try:
@@ -2824,6 +2871,11 @@ class Worker(NodeClient):
         self.licensed_until = time.monotonic() + hb["ttl"]
         self.update_result = None
         self.check_in = None if hb.get("draining") else hb.get("check_in")
+        for lid, pending in list(self.pending_completes.items()):
+            if lid not in hb["lease_ids"]:
+                self.drop_pending_complete(lid)
+            else:
+                self.retry_complete(lid, pending)
         for lid, (future, _, cancel) in list(self.active.items()):
             if lid not in hb["lease_ids"]:
                 cancel.set()
@@ -2835,8 +2887,13 @@ class Worker(NodeClient):
                 )
                 self.checkpoint(lid, streams[lid], result)
                 self.failures = self.failures + 1 if result["status"] == "blocked" else 0
-                self.api(self.prefix + "complete", bound_complete_payload(
-                    dict(result, lease_id=lid, provider_metrics=metrics)))
+                self.pending_completes[lid] = dict(
+                    payload=bound_complete_payload(dict(result, lease_id=lid, provider_metrics=metrics)),
+                    attempts=0, next_at=0, started=time.monotonic(), events=streams[lid], shrunk=False,
+                )
+                del self.active[lid]
+                self.retry_complete(lid, self.pending_completes[lid])
+                continue
             else:
                 self.checkpoint(lid, streams[lid])
                 continue
@@ -2844,7 +2901,7 @@ class Worker(NodeClient):
             del self.active[lid]
         if hb.get("draining"):
             directive = hb.get("pending_update")
-            if directive and not self.active and self.updater:
+            if directive and not self.active and not self.pending_completes and self.updater:
                 try:
                     self.updater.apply(directive)
                     self.update_result = dict(id=directive["id"], status="applied")
@@ -2852,10 +2909,10 @@ class Worker(NodeClient):
                     self.update_result = dict(id=directive["id"], status="failed", error="Installation failed")
             return hb["ttl"]
         if hb["config_version"] != self.version:
-            if self.active:
+            if self.active or self.pending_completes:
                 return hb["ttl"]
             self.reload()
-        if self.failures and self.failures == health["failure_streak"] and not self.active:
+        if self.failures and self.failures == health["failure_streak"] and not self.active and not self.pending_completes:
             self.failures -= 1
         if not self.failures and policy["allowed"] and not hb["paused"] and self.args.execute:
             while len(self.active) < self.runner.config.max_jobs:
@@ -2876,6 +2933,49 @@ class Worker(NodeClient):
                 if not job.get("checkpoint_scope"):
                     self.checkpoint(lid, [])
         return hb["ttl"]
+
+    def post_complete(self, payload):
+        """Send one completion attempt so a failure cannot stall the poll loop."""
+        query = self.query.replace("?", "&", 1)
+        return self.api(self.prefix + "complete", payload)
+
+    def drop_pending_complete(self, lid):
+        self.pending_completes.pop(lid, None)
+        self.sessions.pop(lid, None)
+
+    def retry_complete(self, lid, pending):
+        """Post one completion without blocking the poll loop. Retry later on failure."""
+        if time.monotonic() < pending.get("next_at", 0):
+            return
+        pending["attempts"] += 1
+        try:
+            self.post_complete(pending["payload"])
+        except HTTPError as exc:
+            payload = http_error_payload(exc)
+            if is_auth_rejected(exc.code, payload):
+                raise
+            if exc.code == 409:
+                self.drop_pending_complete(lid)
+                return
+            if not is_transient_http(exc.code, payload) and not pending.get("shrunk"):
+                pending["payload"] = shrink_complete_payload(pending["payload"])
+                pending["shrunk"] = True
+                pending["next_at"] = 0
+                return
+            self.defer_complete(lid, pending)
+            return
+        except OSError:
+            self.defer_complete(lid, pending)
+            return
+        self.drop_pending_complete(lid)
+
+    def defer_complete(self, lid, pending):
+        age = time.monotonic() - pending.get("started", time.monotonic())
+        if pending["attempts"] >= COMPLETE_RETRIES or age >= COMPLETE_RETRY_WINDOW_S:
+            logging.warning("Dropping undelivered completion for lease %s after %s attempts", lid, pending["attempts"])
+            self.drop_pending_complete(lid)
+            return
+        pending["next_at"] = time.monotonic() + retry_wait(pending["attempts"], base=self.args.poll_interval, cap=RETRY_CAP_S)
 
     def checkpoint(self, lid, stream, result=None):
         job, runner = self.sessions[lid]

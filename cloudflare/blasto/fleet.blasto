@@ -1,6 +1,7 @@
 // Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
 // host authenticates the caller and applies the durable mutations this module
 // returns. Client data never selects a different node than the request path.
+import { parsed, isNumber, amount, isList, units, item, text } from "./facts.blasto";
 
 export interface NodeFlag {
     id: string; paused: boolean; health: string; reported: string;
@@ -88,4 +89,30 @@ export function keepPausedFlag(value: string): string {
 export function claimableNode(value: string): string {
     const d: ClaimIn = JSON.parse(value);
     return claimable(d.health, d.reported, d.paused).toString();
+}
+
+/// A running job with a missing expiry stays leased. An expiry at or before now is stale.
+export function leaseExpiredFlag(value: string): string {
+    const d = parsed(value);
+    if (!isNumber(d, "/expires") || !isNumber(d, "/now")) { return "false"; }
+    return (amount(d, "/expires", 0.0) <= amount(d, "/now", 0.0)).toString();
+}
+
+/// Earliest running-job lease expiry, or empty when none qualify for the recovery alarm.
+export function leaseAlarmDeadline(value: string): string {
+    const d = parsed(value);
+    if (!isList(d, "/jobs")) { return ""; }
+    let found = false;
+    let first = 0.0;
+    for (let i: i64 = 0; i < units(d, "/jobs"); i++) {
+        const key = item("/jobs", i);
+        if (text(d, key + "/status") !== "running" || !isNumber(d, key + "/expires")) { continue; }
+        const expires = amount(d, key + "/expires", 0.0);
+        if (!found || expires < first) {
+            first = expires;
+            found = true;
+        }
+    }
+    if (!found) { return ""; }
+    return first.toString();
 }

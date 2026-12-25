@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,8 @@ from test_runner import RepoTestCase, agent
 from test_ui import serve
 
 from blasto_node.fleet import Fleet
-from blasto_node.toolchains import ToolchainRegistry, discover_toolchains, matches
+from blasto_node import toolchains
+from blasto_node.toolchains import ToolchainRegistry, discover_toolchains, matches, prefer_runtime_path
 from blasto_node.ui import server
 from blasto_node.workspaces import WorkspaceManager
 
@@ -97,6 +99,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(matches(dict(result, active_workspaces=2), ["python"]))
         self.assertIn("flutter", registry.fallback_image(["flutter"]))
         self.assertIsNone(registry.fallback_image(["flutter", "node"]))
+
+    def test_prefer_runtime_path_puts_node22_first(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        older = root / "node18"
+        newer = root / "node22"
+        for directory, version in ((older, "v18.20.0"), (newer, "v22.14.0")):
+            directory.mkdir()
+            node = directory / "node"
+            node.write_text("#!/bin/sh\necho " + version + "\n")
+            node.chmod(0o755)
+        toolchains._PATH_CACHE.clear()
+        with patch.object(toolchains, "_candidate_node_dirs", return_value=[str(older), str(newer)]):
+            preferred = prefer_runtime_path(os.pathsep.join([str(older), str(newer)]))
+        self.assertEqual(str(newer), preferred.split(os.pathsep)[0])
+        self.assertIn(str(older), preferred.split(os.pathsep))
 
     def test_advertisement_and_claim(self):
         fleet = Fleet(self.root)

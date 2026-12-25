@@ -34,15 +34,21 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(
             provider.build_command("-do it"),
-            ["codex", "exec", "--sandbox", "workspace-write", "--model", "m",
-             "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="fast"',
+            ["codex", "exec", "--sandbox", "workspace-write", "-c", 'approval_policy="never"',
+             "--model", "m", "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="fast"',
              "--json", "--", "-do it"],
         )
 
     def test_codex_omits_unset_options(self):
         self.assertEqual(
             make("codex").build_command("x"),
-            ["codex", "exec", "--sandbox", "workspace-write", "--", "x"],
+            ["codex", "exec", "--sandbox", "workspace-write", "-c", 'approval_policy="never"', "--", "x"],
+        )
+
+    def test_codex_read_only_keeps_approvals(self):
+        self.assertEqual(
+            make("codex", options={"sandbox": "read-only"}).build_command("x"),
+            ["codex", "exec", "--sandbox", "read-only", "--", "x"],
         )
 
     def test_speed_modes_do_not_change_model_or_replace_explicit_tier(self):
@@ -65,6 +71,15 @@ class CommandTests(unittest.TestCase):
             ["claude", "-p", "--permission-mode", "plan", "--model", "sonnet",
              "--effort", "high", "--", "x"],
         )
+
+    def test_claude_headless_default_allows_shell(self):
+        self.assertEqual(
+            make("claude").build_command("x"),
+            ["claude", "-p", "--permission-mode", "bypassPermissions", "--", "x"],
+        )
+        provider = make("claude")
+        self.assertIn("non-interactive headless", provider.headless_prompt("fix tests"))
+        self.assertIn("Node 22", provider.headless_prompt("fix tests"))
 
     def test_grok(self):
         self.assertEqual(

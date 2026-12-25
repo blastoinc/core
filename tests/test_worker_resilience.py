@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -210,6 +210,10 @@ class WorkerResilienceTests(unittest.TestCase):
                 patch("blasto_node.fleet.time.sleep"), \
                 patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}):
             worker.tick()
+            self.assertNotIn("lease", worker.active)
+            self.assertIn("lease", worker.pending_completes)
+            worker.pending_completes["lease"]["next_at"] = 0
+            worker.tick()
         heartbeats = [data for url, data in sent if url.endswith("/heartbeat")]
         completes = [data for url, data in sent if url.endswith("/complete")]
         self.assertGreaterEqual(len(heartbeats), 2)
@@ -222,6 +226,7 @@ class WorkerResilienceTests(unittest.TestCase):
             self.assertEqual("review", body["status"])
             self.assertIn("diff --git", body["patch"])
         self.assertNotIn("lease", worker.active)
+        self.assertNotIn("lease", worker.pending_completes)
 
     def test_checkpoint_failures_do_not_starve_heartbeats(self):
         worker, root = self.primed()
@@ -255,3 +260,87 @@ class WorkerResilienceTests(unittest.TestCase):
         self.assertLess(elapsed, 2.0)
         self.assertLess(heartbeats[1] - heartbeats[0], 2.0)
         self.assertIn("lease", worker.active)
+
+    def test_failed_complete_does_not_block_new_job_claims(self):
+        worker, root = self.primed()
+        worker.args.execute = True
+        worker.pool = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(lambda: worker.pool.shutdown())
+        events_dir = root / "job"
+        events_dir.mkdir()
+        (events_dir / "events.jsonl").write_text("")
+        future = Future()
+        future.set_result({"status": "review", "patch": "diff --git a/file b/file\n", "report": "done"})
+        worker.sessions["lease"] = ({"id": "job", "task_id": "job", "prompt": "fix", "git_ref": "abc"}, worker.runner)
+        worker.active["lease"] = (future, events_dir, threading.Event())
+        claims = []
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            if url.endswith("/heartbeat"):
+                leases = ["lease"] if "lease" in worker.pending_completes or "lease" in worker.active else []
+                if "next" in worker.active:
+                    leases.append("next")
+                return {"ok": True, "ttl": 120, "lease_ids": leases or ["lease"], "config_version": 1,
+                        "paused": False, "draining": False}
+            if "checkpoints" in url:
+                return {"ok": True}
+            if url.endswith("/complete"):
+                raise http_error(503, {"error": "unavailable"}, url)
+            if url.endswith("/claim"):
+                claims.append(data)
+                return {"task": {"id": "next", "task_id": "next", "prompt": "more", "kind": "code"},
+                        "lease_id": "next"}
+            return {"ok": True}
+
+        worker.job_runner = lambda job: worker.runner
+        worker.runner.state = SimpleNamespace(
+            root=root,
+            job_dir=lambda job_id: events_dir,
+        )
+        worker.runner.has_git = lambda: False
+        worker.runner.resolve_ref = lambda: "abc"
+        worker.execute = lambda job, runner, cancel: {"status": "review"}
+        with patch("blasto_node.fleet.request_json", side_effect=fake), \
+                patch("blasto_node.fleet.time.sleep"), \
+                patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}), \
+                patch("blasto_node.fleet.StateStore", return_value=SimpleNamespace(
+                    root=root, job_dir=lambda job_id: events_dir)):
+            worker.tick()
+        self.assertNotIn("lease", worker.active)
+        self.assertIn("lease", worker.pending_completes)
+        self.assertEqual(1, len(claims))
+        self.assertIn("next", worker.active)
+
+    def test_rejected_complete_shrinks_payload_and_keeps_polling(self):
+        worker, root = self.primed()
+        events_dir = root / "job"
+        events_dir.mkdir()
+        (events_dir / "events.jsonl").write_text("")
+        future = Future()
+        future.set_result({"status": "review", "patch": "diff --git a/file b/file\n" + ("+x\n" * 20), "report": "done"})
+        worker.sessions["lease"] = ({"id": "job", "task_id": "job", "prompt": "fix", "git_ref": "abc"}, worker.runner)
+        worker.active["lease"] = (future, events_dir, threading.Event())
+        completes = []
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            if url.endswith("/heartbeat"):
+                return {"ok": True, "ttl": 120, "lease_ids": ["lease"], "config_version": 1,
+                        "paused": False, "draining": False}
+            if "checkpoints" in url:
+                return {"ok": True}
+            if url.endswith("/complete"):
+                completes.append(data)
+                if len(completes) == 1:
+                    raise http_error(400, {"error": "invalid_request"}, url)
+                return {"ok": True}
+            return {"task": None}
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), \
+                patch("blasto_node.fleet.time.sleep"), \
+                patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}):
+            worker.tick()
+            worker.tick()
+        self.assertEqual(2, len(completes))
+        self.assertEqual("blocked", completes[1]["status"])
+        self.assertEqual("", completes[1]["patch"])
+        self.assertNotIn("lease", worker.pending_completes)
