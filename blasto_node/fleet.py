@@ -25,6 +25,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from http.client import HTTPException
+from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -211,6 +212,7 @@ def request_json(url, token, data=None, method=None, *, timeout=15, speed_mode=N
 # Stay under gateway inspection limits. Live 503s started around 300 KB of stream output.
 WORKER_PAYLOAD_LIMIT = 240_000
 COMPLETE_PAYLOAD_LIMIT = 480_000
+HARD_COMPLETE_LIMIT = 2_000_000
 EVENT_SUMMARY_LIMIT = 2_000
 EVENT_DATA_LIMIT = 4_000
 STREAM_EVENT_LIMIT = 40
@@ -228,7 +230,8 @@ TRUNCATED = "...[truncated]"
 
 def retry_wait(attempt, *, base=RETRY_BASE_S, cap=RETRY_CAP_S):
     """Return a bounded exponential delay with jitter."""
-    delay = min(cap, base * (2 ** max(0, attempt - 1)))
+    exponent = min(16, max(0, attempt - 1))
+    delay = min(cap, base * (2 ** exponent))
     return delay + random.uniform(0, delay * 0.25)
 
 
@@ -240,9 +243,15 @@ def http_error_payload(exc):
     raw = b""
     with contextlib.suppress(Exception):
         raw = exc.read() or b""
+    if not isinstance(raw, (bytes, bytearray)):
+        raw = str(raw).encode()
+    # Leave the error readable for provider quota and rate-limit classification.
     with contextlib.suppress(Exception):
-        exc.close()
-    text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        restored = BytesIO(raw)
+        exc.fp = restored
+        exc.file = restored
+        exc.read = restored.read
+    text = raw.decode("utf-8", "replace")
     try:
         data = json.loads(text) if text else {}
     except ValueError:
@@ -350,21 +359,38 @@ def bound_worker_payload(payload, limit=WORKER_PAYLOAD_LIMIT):
 
 
 def bound_complete_payload(payload, limit=COMPLETE_PAYLOAD_LIMIT):
-    """Keep status, patch and artifact metadata, and a recent output tail."""
-    data = bound_worker_payload(payload, limit)
+    """Keep status, the full patch, artifact metadata, and the heartbeat event window."""
+    data = copy.deepcopy(payload) if payload else {}
+    if "events" in data:
+        data["events"] = bound_worker_payload({"events": data.get("events") or []}).get("events") or []
     for key, cap in (("report", 32_000), ("tasks", 32_000), ("error", 4_000)):
         if payload_size(data) <= limit:
-            return data
+            break
         if isinstance(data.get(key), str) and len(data[key]) > cap:
             data[key] = bound_text(data[key], cap)
             data[key + "_truncated"] = True
-    if payload_size(data) > limit and isinstance(data.get("patch"), str):
-        overhead = payload_size({key: value for key, value in data.items() if key != "patch"})
-        room = max(1_000, limit - overhead - 64)
-        patch = data["patch"]
-        data["patch"] = bound_text(patch[-room:] if len(patch) > room else patch, room)
-        data["patch_truncated"] = True
-        data["patch_bytes"] = len(patch)
+    if payload_size(data) > limit:
+        data["events"] = []
+    # Keep the review patch intact. A suffix is not a valid replacement artifact.
+    if payload_size(data) > HARD_COMPLETE_LIMIT and isinstance(data.get("patch"), str) and data["patch"]:
+        data["patch_bytes"] = len(data["patch"].encode())
+        data["patch"] = ""
+        data["error"] = bound_text(
+            ((data.get("error") or "") + " Patch exceeded the worker transport limit.").strip(),
+            4_000,
+        )
+        if data.get("status") == "review":
+            data["status"] = "blocked"
+    while payload_size(data) > HARD_COMPLETE_LIMIT:
+        trimmed = False
+        for key in ("report", "tasks", "error"):
+            value = data.get(key)
+            if isinstance(value, str) and len(value) > 240:
+                data[key] = bound_text(value, max(240, len(value) // 2))
+                trimmed = True
+                break
+        if not trimmed:
+            break
     return data
 
 

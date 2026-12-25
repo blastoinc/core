@@ -16,11 +16,13 @@ from urllib.error import HTTPError
 from blasto_node.cli import build_parser
 from blasto_node.fleet import (
     COMPLETE_PAYLOAD_LIMIT,
+    HARD_COMPLETE_LIMIT,
     WORKER_PAYLOAD_LIMIT,
     Worker,
     bound_complete_payload,
     bound_worker_payload,
     payload_size,
+    retry_wait,
 )
 from blasto_node.i18n import t
 
@@ -131,7 +133,44 @@ class WorkerResilienceTests(unittest.TestCase):
         self.assertLessEqual(payload_size(complete), COMPLETE_PAYLOAD_LIMIT)
         self.assertEqual("review", complete["status"])
         self.assertIn("diff --git", complete["patch"])
-        self.assertTrue(complete["events"])
+        heartbeat_events = bound_worker_payload({"events": events})["events"]
+        self.assertEqual(heartbeat_events, complete["events"])
+
+    def test_complete_keeps_the_full_patch_and_serialized_limit(self):
+        patch = "diff --git a/file b/file\n" + ("+x\n" * 200_000)
+        complete = bound_complete_payload({
+            "status": "review", "lease_id": "lease", "patch": patch,
+            "events": [{"summary": "done", "type": "result"}], "provider": "codex",
+        })
+        self.assertEqual(patch, complete["patch"])
+        self.assertTrue(complete["patch"].startswith("diff --git"))
+        self.assertLessEqual(payload_size(complete), HARD_COMPLETE_LIMIT)
+        huge = "diff --git a/file b/file\n" + ("+y\n" * 800_000)
+        blocked = bound_complete_payload({
+            "status": "review", "lease_id": "lease", "patch": huge, "provider": "codex",
+        })
+        self.assertEqual("", blocked["patch"])
+        self.assertEqual("blocked", blocked["status"])
+        self.assertIn("transport limit", blocked["error"])
+        self.assertLessEqual(payload_size(blocked), HARD_COMPLETE_LIMIT)
+
+    def test_retry_wait_caps_before_overflow(self):
+        delay = retry_wait(1025, base=5.0, cap=30)
+        self.assertGreaterEqual(delay, 30)
+        self.assertLessEqual(delay, 30 * 1.25)
+
+    def test_api_leaves_http_errors_readable(self):
+        worker = self.worker()
+
+        def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
+            raise http_error(429, {"error": "rate limited"}, url)
+
+        with patch("blasto_node.fleet.request_json", side_effect=fake), patch("blasto_node.fleet.time.sleep"):
+            with self.assertRaises(HTTPError) as caught:
+                worker.api("nodes/ai-chat", {"lease_id": "lease"})
+        with caught.exception as exc:
+            body = exc.read(8192).decode()
+        self.assertIn("rate limited", body)
 
     def test_heartbeat_and_complete_retry_503_with_trimmed_payload(self):
         worker, root = self.primed()

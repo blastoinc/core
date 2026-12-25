@@ -1671,7 +1671,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/complete",
           "auth": "worker_token",
-          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, patch and artifact metadata, and a recent event tail."
+          "notes": "Require the live lease. Preserve reported model identity and accept speed_mode in the resolved route alongside speed and work_type. Workers send bounded complete payloads: status, the full patch when it fits the transport cap, artifact metadata, and the same recent event window as the heartbeat."
         },
         {
           "method": "POST",
