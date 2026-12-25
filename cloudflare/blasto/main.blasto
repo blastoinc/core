@@ -20,7 +20,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
@@ -757,6 +757,38 @@ test(vcsMerge("squash") === "squash");
 test(vcsMerge("rebase") === "fast_forward");
 test(vcsWorkflow("ci.yml") === true);
 test(vcsWorkflow("..") === false);
+test(githubRepoName("core") === true);
+test(githubRepoName("blasto.core") === true);
+test(githubRepoName("") === false);
+test(githubRepoName("bad name") === false);
+test(githubRepoName(".") === false);
+test(githubRepoName("..") === false);
+test(githubOrg("") === true);
+test(githubOrg("blastoinc") === true);
+test(githubOrg("-bad") === false);
+test(githubOrg("bad-") === false);
+test(githubOrg("bad_org") === false);
+test(githubQuery("") === true);
+test(githubQuery("core") === true);
+test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:Core\"}") === true);
+test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s4:vibe\"}") === false);
+test(githubMatch("{\"\":\"o2\",\"/full_name\":\"s13:blastoinc/core\",\"/q\":\"s0:\"}") === true);
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s5:repos\"}") === "list");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:repos\"}") === "create");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s6:status\"}") === "status");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:pulls\"}") === "");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s11:pulls/merge\"}") === "merge");
+test(githubCreate("{\"\":\"o1\",\"/name\":\"s4:core\"}") === "{\"ok\":true,\"name\":\"core\",\"org\":\"\",\"description\":\"\",\"private\":true,\"auto_init\":true}");
+test(githubCreate("{\"\":\"o4\",\"/name\":\"s4:core\",\"/org\":\"s9:blastoinc\",\"/private\":\"f\",\"/auto_init\":\"f\"}") === "{\"ok\":true,\"name\":\"core\",\"org\":\"blastoinc\",\"description\":\"\",\"private\":false,\"auto_init\":false}");
+test(githubCreate("{\"\":\"o1\",\"/name\":\"s8:bad name\"}") === "{\"ok\":false,\"error\":\"name\"}");
+test(githubCreate("{\"\":\"o2\",\"/name\":\"s4:core\",\"/org\":\"s4:-bad\"}") === "{\"ok\":false,\"error\":\"org\"}");
+test(githubCreate("{\"\":\"o2\",\"/name\":\"s4:core\",\"/private\":\"s3:yes\"}") === "{\"ok\":false,\"error\":\"private\"}");
+test(githubCreateStatus("400") === "400");
+test(githubCreateStatus("401") === "401");
+test(githubCreateStatus("403") === "403");
+test(githubCreateStatus("422") === "422");
+test(githubCreateStatus("404") === "400");
+test(githubCreateStatus("500") === "400");
 test(workspaceRoute("GET /api/workspaces") === "{\"action\":\"list\",\"id\":\"\"}");
 test(workspaceRoute("POST /api/workspaces") === "{\"action\":\"create\",\"id\":\"\"}");
 test(workspaceRoute("PUT /api/workspaces/zz") === "{\"action\":\"\",\"id\":\"zz\"}");
@@ -1162,6 +1194,11 @@ function main(op: string, value: string): void {
     if (op === "vcsWorkflow") { console.log(vcsWorkflow(value)); }
     if (op === "vcsMergeable") { console.log(vcsMergeable(value)); }
     if (op === "vcsEndpoint") { console.log(vcsEndpoint(value)); }
+    if (op === "githubQuery") { console.log(githubQuery(value)); }
+    if (op === "githubMatch") { console.log(githubMatch(value)); }
+    if (op === "githubRoute") { console.log(githubRoute(value)); }
+    if (op === "githubCreate") { console.log(githubCreate(value)); }
+    if (op === "githubCreateStatus") { console.log(githubCreateStatus(value)); }
     if (op === "workspaceCreate") { console.log(workspaceCreate(value)); }
     if (op === "workspaceSandbox") { console.log(workspaceSandbox(value)); }
     if (op === "workspaceRoute") { console.log(workspaceRoute(value)); }

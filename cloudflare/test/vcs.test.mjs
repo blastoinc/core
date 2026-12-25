@@ -138,12 +138,22 @@ test("dashboard filters by provider and requires confirmation before merging", a
   assert.equal(script, controls("../../blasto_node/ui.py"))
   const elements = new Map(), calls = []
   const element = id => {
-    if (!elements.has(id)) elements.set(id, { value: "", replaceChildren() {}, setAttribute() {} })
+    if (!elements.has(id)) elements.set(id, {
+      value: "", hidden: false, checked: id === "vRepoPrivate", children: [],
+      replaceChildren() { this.children = [] }, setAttribute() {},
+    })
     return elements.get(id)
   }
   let confirmed = false
+  const listed = [
+    { full_name: "blastoinc/core" }, { full_name: "blastoinc/vibe" },
+  ]
   runInNewContext("function sourceControl(){" + script + "\nsourceControl()", {
-    $: element, add: (_, tag, text) => element(text || tag), URLSearchParams,
+    $: element, add: (parent, tag, text) => {
+      const item = element(text || tag)
+      parent.children?.push(item)
+      return item
+    }, URLSearchParams, setTimeout,
     confirm: () => confirmed,
     onAction: (button, work) => { button.onclick = work },
     t: ((messages) => (key, vars = {}) =>
@@ -152,6 +162,8 @@ test("dashboard filters by provider and requires confirmation before merging", a
     api: async (path, body) => {
       calls.push({ path, body })
       if (path.startsWith("vcs/prs?")) return [{ number: 7, title: "Change", head: { sha: "abc" } }]
+      if (path === "github/repos" && !body) return listed
+      if (path === "github/repos") return { full_name: "blastoinc/" + body.name, repo: { full_name: "blastoinc/" + body.name } }
       return {}
     },
   })
@@ -167,4 +179,24 @@ test("dashboard filters by provider and requires confirmation before merging", a
   assert.equal(calls.at(-1).path, "vcs/prs/7/merge")
   assert.equal(calls.at(-1).body.method, "squash")
   assert.equal(calls.at(-1).body.sha, "abc")
+  element("vRepo").value = "vib"
+  await element("vRepo").onfocus()
+  assert.equal(calls.some(call => call.path === "github/repos"), true)
+  assert.equal(element("vRepoList").hidden, false)
+  assert.equal(element("vRepoList").children.some(item => item.value === "" && true), true)
+  const create = element("vRepoList").children.find(item => String(item).includes("Create") || item.textContent === "+ Create new repository")
+    ?? element("+ Create new repository")
+  create.onclick()
+  assert.equal(element("vRepoCreate").hidden, false)
+  element("vRepoName").value = "fresh"
+  await element("vRepoCreateBtn").onclick()
+  assert.equal(calls.at(-1).path, "github/repos")
+  assert.equal(calls.at(-1).body.name, "fresh")
+  assert.equal(element("vRepo").value, "blastoinc/fresh")
+  assert.equal(element("vProvider").value, "github")
+  element("vProvider").value = "bitbucket"
+  element("vRepo").oninput()
+  const before = calls.filter(call => call.path === "github/repos" && !call.body).length
+  await element("vRepo").onfocus()
+  assert.equal(calls.filter(call => call.path === "github/repos" && !call.body).length, before)
 })

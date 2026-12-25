@@ -102,7 +102,7 @@
   "help_vault_category": "Security",
   "help_vault_title": "Connectors, OAuth and Core Secrets Vault",
   "help_vault_summary": "Link an account and fill credentials without pasting passwords into chat.",
-  "help_vault_body": "Open connectors, choose the service and label the account. Limit access to the projects that need it. For OAuth, approve the requested permissions and return to Core. Direct mode returns to your installation. Broker mode uses oauth.blasto.dev. Core keeps the verifier and exchanges the authorization code in both modes. If OAuth is unavailable, check the service’s supported token options.\n\nConfigure 1Password and select an accessible vault and item, or save a login in Core Secrets Vault with its site address. Verify the destination in the remote session before requesting credential fill. Revoke unused connections and rotate exposed tokens.",
+  "help_vault_body": "Open connectors, choose the service and label the account. Limit access to the projects that need it. For OAuth, approve the requested permissions and return to Core. Direct mode returns to your installation. Broker mode uses oauth.blasto.dev. Core keeps the verifier and exchanges the authorization code in both modes. If OAuth is unavailable, check the service’s supported token options.\n\nConfigure 1Password and select an accessible vault and item, or save a login in Core Secrets Vault with its site address. Verify the destination in the remote session before requesting credential fill. Revoke unused connections and rotate exposed tokens.\n\nIn Settings, open Source control to search the repositories on a connected GitHub account, pick one, or create a new repository. If GitHub is not connected yet, type the repository name or URL.",
   "help_access_category": "Security",
   "help_access_title": "Workspaces, tenancy, RBAC and MFA",
   "help_access_summary": "Share a project while keeping other work private.",
@@ -1056,5 +1056,17 @@
   "worker_state_failed": "Failed",
   "entry_type": "Type",
   "remote_no_login": "No saved login matches this session.",
-  "revoke_machine_first": "Revoke the machine first."
+  "revoke_machine_first": "Revoke the machine first.",
+  "search_repositories": "Search repositories",
+  "create_new_repository": "+ Create new repository",
+  "create_repository": "Create repository",
+  "repository_name": "Repository name",
+  "github_organization": "GitHub organization",
+  "private_repository": "Private repository",
+  "github_not_connected": "Connect a GitHub account to list or create repositories.",
+  "github_invalid_name": "Enter a valid GitHub repository name.",
+  "github_invalid_org": "Enter a valid GitHub organization name.",
+  "github_invalid_description": "Enter a repository description of 350 characters or fewer.",
+  "github_invalid_query": "Enter a valid repository search.",
+  "github_create_failed": "GitHub could not create the repository."
 }

@@ -102,7 +102,7 @@
   "help_vault_category": "Seguridad",
   "help_vault_title": "Conectores, OAuth y bóveda de secretos de Core",
   "help_vault_summary": "Vincule una cuenta y rellene credenciales sin pegar contraseñas en el chat.",
-  "help_vault_body": "Abra los conectores, elija el servicio y asigne un nombre a la cuenta. Limite el acceso a los proyectos necesarios. Con OAuth, apruebe los permisos y vuelva a Core. El modo directo vuelve a su instalación. El modo intermediario usa oauth.blasto.dev. En ambos modos Core conserva el verificador e intercambia el código de autorización. Si OAuth no está disponible, consulte las opciones de token del servicio.\n\nConfigure 1Password y seleccione una bóveda y un elemento accesibles o guarde un inicio de sesión con la dirección del sitio en la bóveda de secretos de Core. Verifique el destino en la sesión remota antes de solicitar el relleno de credenciales. Revoque conexiones sin uso y cambie los tokens expuestos.",
+  "help_vault_body": "Abra los conectores, elija el servicio y asigne un nombre a la cuenta. Limite el acceso a los proyectos necesarios. Con OAuth, apruebe los permisos y vuelva a Core. El modo directo vuelve a su instalación. El modo intermediario usa oauth.blasto.dev. En ambos modos Core conserva el verificador e intercambia el código de autorización. Si OAuth no está disponible, consulte las opciones de token del servicio.\n\nConfigure 1Password y seleccione una bóveda y un elemento accesibles o guarde un inicio de sesión con la dirección del sitio en la bóveda de secretos de Core. Verifique el destino en la sesión remota antes de solicitar el relleno de credenciales. Revoque conexiones sin uso y cambie los tokens expuestos.\n\nEn Configuración, abra Control de versiones para buscar los repositorios de una cuenta de GitHub conectada, elegir uno o crear un repositorio nuevo. Si GitHub aún no está conectado, escriba el nombre o la URL del repositorio.",
   "help_access_category": "Seguridad",
   "help_access_title": "Espacios de trabajo, aislamiento, RBAC y MFA",
   "help_access_summary": "Comparta un proyecto y mantenga privado el resto del trabajo.",
@@ -1056,5 +1056,17 @@
   "worker_state_failed": "Fallido",
   "entry_type": "Tipo",
   "remote_no_login": "Ningún acceso guardado coincide con esta sesión.",
-  "revoke_machine_first": "Revoque la máquina primero."
+  "revoke_machine_first": "Revoque la máquina primero.",
+  "search_repositories": "Buscar repositorios",
+  "create_new_repository": "+ Crear un repositorio nuevo",
+  "create_repository": "Crear repositorio",
+  "repository_name": "Nombre del repositorio",
+  "github_organization": "Organización de GitHub",
+  "private_repository": "Repositorio privado",
+  "github_not_connected": "Conecte una cuenta de GitHub para listar o crear repositorios.",
+  "github_invalid_name": "Escriba un nombre de repositorio de GitHub válido.",
+  "github_invalid_org": "Escriba un nombre de organización de GitHub válido.",
+  "github_invalid_description": "Escriba una descripción de repositorio de 350 caracteres o menos.",
+  "github_invalid_query": "Escriba una búsqueda de repositorio válida.",
+  "github_create_failed": "GitHub no pudo crear el repositorio."
 }

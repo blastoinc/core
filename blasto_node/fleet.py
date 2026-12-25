@@ -28,7 +28,7 @@ from http.client import HTTPException
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, reviews, sso, tenants, turnstile,
                voice, worker_updates)
@@ -575,7 +575,70 @@ def inference(state, store, node, path, data, now, ttl, uid="owner", observe=Non
     return {"reservation_id": rid, "server": {k: nodes[name][k] for k in ("node_id", "endpoint_url", "backend")}}
 
 
-def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"):
+_GITHUB_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_GITHUB_ORG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+
+
+def github_repo_name(name):
+    return isinstance(name, str) and name not in (".", "..") and bool(_GITHUB_REPO.fullmatch(name))
+
+
+def github_org_name(org):
+    return org == "" or (isinstance(org, str) and bool(_GITHUB_ORG.fullmatch(org)))
+
+
+def github_query_ok(q):
+    return isinstance(q, str) and len(q) <= 256 and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in q)
+
+
+def github_create_plan(data, lang=None):
+    name = data.get("name")
+    if not isinstance(name, str) or not github_repo_name(name.strip()):
+        raise Refused(t("github_invalid_name", lang), 400)
+    org = data.get("org", "")
+    if org is None:
+        org = ""
+    if not isinstance(org, str) or not github_org_name(org.strip()):
+        raise Refused(t("github_invalid_org", lang), 400)
+    description = data.get("description", "")
+    if description is None:
+        description = ""
+    if (not isinstance(description, str) or len(description) > 350
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in description)):
+        raise Refused(t("github_invalid_description", lang), 400)
+    private = True if "private" not in data or data["private"] is None else data["private"]
+    auto_init = True if "auto_init" not in data or data["auto_init"] is None else data["auto_init"]
+    if type(private) is not bool or type(auto_init) is not bool:
+        raise Refused(t("invalid_request", lang), 400)
+    return dict(name=name.strip(), org=org.strip(), description=description, private=private, auto_init=auto_init)
+
+
+def github_repo_view(repo):
+    owner = repo.get("owner")
+    if isinstance(owner, dict):
+        owner = owner.get("login") or ""
+    elif not isinstance(owner, str):
+        owner = ""
+    return {
+        "full_name": repo.get("full_name"),
+        "name": repo.get("name"),
+        "owner": owner,
+        "private": repo.get("private"),
+        "html_url": repo.get("html_url"),
+        "default_branch": repo.get("default_branch"),
+    }
+
+
+def github_error_message(exc, lang=None):
+    try:
+        payload = json.loads(exc.read().decode() or "{}")
+    except (OSError, ValueError, UnicodeDecodeError):
+        payload = {}
+    message = payload.get("message") if isinstance(payload, dict) else None
+    return message if isinstance(message, str) and message else t("github_create_failed", lang)
+
+
+def github(store, project, path, data, query, jobs, repos, owner_user_id="owner", method="GET", lang=None):
     params = parse_qs(query)
     account_id = data.get("account_id") or params.get("account_id", [None])[0]
     try:
@@ -595,16 +658,39 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
             "browser_login": browser_auth.legacy_github(),
         }
     api = "https://api.github.com/"
-    if path == "repos":
+    if path == "repos" and method == "GET":
         if not token:
             raise ValueError()
+        q = params.get("q", [""])[0]
+        if not github_query_ok(q):
+            raise Refused(t("github_invalid_query", lang), 400)
         result = []
+        needle = q.lower()
         for page in range(1, 101):
             batch = request_json(api + f"user/repos?per_page=100&page={page}", token)
-            result.extend(batch)
+            for repo in batch:
+                name = str(repo.get("full_name") or "")
+                if not needle or needle in name.lower():
+                    result.append(repo)
             if len(batch) < 100:
                 break
         return result
+    if path == "repos" and method == "POST":
+        if not token:
+            raise Refused(t("github_not_connected", lang), 403)
+        plan = github_create_plan(data, lang)
+        body = {"name": plan["name"], "private": plan["private"], "auto_init": plan["auto_init"]}
+        if plan["description"]:
+            body["description"] = plan["description"]
+        url = api + (f"orgs/{quote(plan['org'], safe='')}/repos" if plan["org"] else "user/repos")
+        try:
+            created = request_json(url, token, body, "POST")
+        except HTTPError as exc:
+            status = exc.code if exc.code in (400, 401, 403, 422) else 400
+            raise Refused(github_error_message(exc, lang), status) from None
+        repo = github_repo_view(created)
+        return 201, {"repo": repo, "full_name": repo["full_name"], "private": repo["private"],
+                     "html_url": repo["html_url"]}, ""
     return github_pulls(jobs, repos, token, path, data, query)
 
 
@@ -1733,8 +1819,8 @@ class Fleet:
         if path.startswith("/api/github/"):
             action = path[12:]
             if (method == "GET" and action in ("status", "repos", "pulls")
-                    or method == "POST" and action in ("pulls/merge", "pulls/link")):
-                result = github(store, pid, action, data, query, jobs, project["repos"], current)
+                    or method == "POST" and action in ("pulls/merge", "pulls/link", "repos")):
+                result = github(store, pid, action, data, query, jobs, project["repos"], current, method, lang)
                 return redact(result, store.values(current), keys=False) if action == "pulls/merge" else result
         if method == "POST" and path == "/api/review":
             for item in data["items"]:

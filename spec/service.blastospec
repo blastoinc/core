@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 38,
+  "revision": 39,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1115,9 +1115,57 @@
               "type": "string",
               "required": false,
               "description": "Connection to use; defaults to the project's account."
+            },
+            "q": {
+              "type": "string",
+              "required": false,
+              "description": "Optional case-insensitive substring filter on full_name."
             }
           },
-          "notes": "Implemented. Lists repositories visible to the selected GitHub account. Used by Blasto Vibe."
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
+        },
+        {
+          "method": "POST",
+          "path": "/api/github/repos",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "name": {
+              "type": "string",
+              "required": true,
+              "description": "GitHub repository name."
+            },
+            "org": {
+              "type": "string",
+              "required": false,
+              "description": "Organization login. Omit to create the repository on the authenticated user."
+            },
+            "description": {
+              "type": "string",
+              "required": false,
+              "description": "Optional repository description."
+            },
+            "private": {
+              "type": "boolean",
+              "required": false,
+              "description": "Create a private repository. Defaults to true."
+            },
+            "auto_init": {
+              "type": "boolean",
+              "required": false,
+              "description": "Create an initial commit. Defaults to true."
+            },
+            "project": {
+              "type": "string",
+              "required": false,
+              "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "account_id": {
+              "type": "string",
+              "required": false,
+              "description": "Connection to use; defaults to the project's account."
+            }
+          },
+          "notes": "Implemented. Creates a repository with the selected GitHub account token. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
         },
         {
           "method": "GET",
