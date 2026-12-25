@@ -877,6 +877,228 @@
    "aliases": [
     "function_identifier_long_name"
    ]
+  },
+  {
+   "name": "a fence in a list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n- ```python\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n- ```python\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a quote stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> ```\n> ticks = \"```\"  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n>  \n>  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> ```\n> ticks = \"```\"  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n>  \n>  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a quote stays across blank lines",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> ```\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> text = \"\"\"first  \n\n\n> second  \n> \"\"\"\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> ```\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> text = \"\"\"first  \n\n\n> second  \n> \"\"\"\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a star list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n* ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n* ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a plus list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n+ ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n+ ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a numbered list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n1. ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n1. ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a numbered list item with a parenthesis stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n1) ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n1) ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in nested quotes stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> > ```\n> > ticks = \"```\"  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n>  \n>  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> > ```\n> > ticks = \"```\"  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n>  \n>  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a quoted list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> - ```\n>   ticks = \"```\"  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>  \n>  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> - ```\n>   ticks = \"```\"  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>  \n>  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a nested list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n    - ```\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      text = \"\"\"first  \n\n\n      second  \n      \"\"\"\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n    - ```\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      text = \"\"\"first  \n\n\n      second  \n      \"\"\"\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a deeper fence inside a list item fence does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n- ```python\n  doc = '''\n      ```\n      x  \n\n\n      ```\n  '''\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n- ```python\n  doc = '''\n      ```\n      x  \n\n\n      ```\n  '''\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "markers inside a fence do not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n```md\n- ```\n> ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n```md\n- ```\n> ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a shorter fence does not close a longer fence in a list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n- ````md\n  ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ````\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n- ````md\n  ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ````\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "text after a fence line outside its list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n\n\n\n- ```\n  use function_identifier_long_name()  \n\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\n\nEnd  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Fix this:\n\n- ```\n  use function_identifier_long_name()  \n\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\n\nEnd  "
+   ],
+   "aliases": []
   }
  ],
  "large": [

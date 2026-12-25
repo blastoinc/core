@@ -107,19 +107,69 @@ export function deepLine(line: string): boolean {
     return line.startsWith("    ") || line.startsWith("\t") || line.startsWith(" \t") || line.startsWith("  \t") || line.startsWith("   \t");
 }
 
-/// The length of the code fence that is open after this line, or 0. It is negative when the fence is
-/// indented by four columns, as in a list. Only a line of at least as many backticks closes a fence,
-/// and one indented that far closes only such a fence.
-export function fenceAfter(fence: i64, line: string): i64 {
-    const bare = line.trim();
-    if (!bare.startsWith("```")) { return fence; }
-    const rest = bare.replaceAll("`", "").chars();
-    const ticks = bare.chars() - rest;
-    const deep = deepLine(line);
-    if (fence > 0) { return rest === 0 && ticks >= fence && !deep ? 0 : fence; }
-    if (fence < 0) { return rest === 0 && ticks >= 0 - fence ? 0 : fence; }
-    if (!bare.startsWith("`".repeat(ticks))) { return 0; }
-    return deep ? 0 - ticks : ticks;
+/// A code fence: its backticks, or 0 when none is open, the > markers before it, and the columns from
+/// low and before high where a line can close it.
+export interface Fence { ticks: i64; quotes: i64; low: i64; high: i64; }
+
+/// The length of the list item marker that starts this text, or 0. It uses no loop turns.
+export function listMarker(text: string): i64 {
+    const word = text.slice(0, 11).replaceAll("\t", " ");
+    const size = i64(word.indexOf(" ") ?? 0);
+    if (size === 1) { return "-+*".includes(word.slice(0, 1)) ? 1 : 0; }
+    if (size === 0 || !".)".includes(word.slice(size - 1, size))) { return 0; }
+    const rest = word.slice(0, size - 1).replaceAll("0", "").replaceAll("1", "").replaceAll("2", "").replaceAll("3", "").replaceAll("4", "")
+        .replaceAll("5", "").replaceAll("6", "").replaceAll("7", "").replaceAll("8", "").replaceAll("9", "");
+    return rest === "" ? size : 0;
+}
+
+/// The code fence that is open after this line. It can follow list and quote markers. Only a line of
+/// at least as many backticks closes it, behind as many > markers and in its columns. One indented by
+/// four columns outside a list item closes at any column. A fence line that leaves the quote or list
+/// item could close the block or open another, so nothing closes after it. A tab counts as four columns.
+export function fenceAfter(fence: Fence, line: string): Fence {
+    if (!line.includes("```")) { return fence; }
+    const head = i64(line.indexOf("```") ?? 0);
+    let rest = line.slice(0, head);
+    let quotes: i64 = 0;
+    let low: i64 = 0;
+    let column: i64 = 0;
+    let found = false;
+    for (let level = 0; level < 100; level++) {
+        const text = rest.replaceAll(">", " ").trimStart();
+        const lead = rest.slice(0, rest.chars() - text.chars());
+        const marks = lead.chars() - lead.replaceAll(">", "").chars();
+        let space = lead;
+        if (marks > 0) {
+            quotes += marks;
+            if (fence.ticks > 0 && quotes > fence.quotes) { return fence; }
+            low = 0;
+            column = 0;
+            space = lead.slice(lead.trimEnd().chars(), lead.chars()).stripPrefix(" ");
+        }
+        column += space.replaceAll("\t", "    ").chars();
+        rest = rest.slice(lead.chars(), rest.chars());
+        if (rest === "") {
+            found = true;
+            break;
+        }
+        const size = listMarker(rest);
+        if (size === 0 || fence.ticks > 0) { return fence; }
+        low = column + 1;
+        column += size;
+        rest = rest.slice(size, rest.chars());
+    }
+    if (!found) { return fence; }
+    const bare = line.slice(head, line.chars()).trim();
+    const other = bare.replaceAll("`", "").chars();
+    const ticks = bare.chars() - other;
+    if (!bare.startsWith("`".repeat(ticks))) { return fence; }
+    if (fence.ticks === 0) {
+        const high = low > 0 ? column + 4 : column < 4 ? 4 : 1000000;
+        return { ticks: ticks, quotes: quotes, low: low, high: high };
+    }
+    if (quotes < fence.quotes || column < fence.low) { return { ticks: ticks, quotes: 0, low: 0, high: 0 }; }
+    if (other > 0 || ticks < fence.ticks || column >= fence.high) { return fence; }
+    return { ticks: 0, quotes: 0, low: 0, high: 0 };
 }
 
 /// The number of backticks around the inline code that is open after this line, or 0. Only a run of
@@ -262,7 +312,7 @@ export function squeezeText(text: string): string {
     let state = "";  // Of the JSON value being read
     let packed = ""; // Its shorter form
     let tried = "";  // The same lines as ordinary text, for a value that turns out not to be JSON
-    let fence: i64 = 0;
+    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0 };
     let open: i64 = 0;
     let blank = false;
     let diff = false;
@@ -279,7 +329,7 @@ export function squeezeText(text: string): string {
                 line += parts[i];
                 if (i + 1 === parts.length) { break; }
                 const bare = line.trim();
-                const within = fence !== 0;
+                const within = fence.ticks > 0;
                 indent = diff || within ? 2 : indentAfter(indent, line);
                 if (gap !== "" && bare !== "") {
                     if (indent !== 2) { gap = "\n"; }
@@ -290,7 +340,7 @@ export function squeezeText(text: string): string {
                 if (state === "" && indent !== 2 && open === 0 && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
                 let plain = "\n" + line;
                 if (!diff) { fence = fenceAfter(fence, line); }
-                if (diff || within || fence !== 0) {
+                if (diff || within || fence.ticks > 0) {
                     blank = false;
                     open = 0;
                     indent = 2;
@@ -410,7 +460,7 @@ export function aliasLine(line: string, aliases: Map<string,string>): string {
 export function aliasText(text: string, aliases: Map<string,string>): string {
     const listing = aliases.size === 0;
     let out = "";
-    let fence: i64 = 0;
+    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0 };
     let open: i64 = 0;
     let diff = false;
     let indent: i64 = 1;
@@ -424,13 +474,13 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
             for (let i: u32 = 0; i < parts.length; i++) {
                 line += parts[i];
                 if (i + 1 === parts.length) { break; }
-                const within = fence !== 0;
+                const within = fence.ticks > 0;
                 const code = open;
                 if (!diff) {
                     fence = fenceAfter(fence, line);
-                    diff = !within && fence === 0 && line.startsWith("diff --git ");
+                    diff = !within && fence.ticks === 0 && line.startsWith("diff --git ");
                 }
-                indent = within || fence !== 0 ? 2 : indentAfter(indent, line);
+                indent = within || fence.ticks > 0 ? 2 : indentAfter(indent, line);
                 open = indent === 2 ? 0 : codeAfter(open, line);
                 const kept = diff || indent === 2 || code > 0 || line.includes("`") || line.chars() < 12;
                 if (!listing) { out += "\n"; }

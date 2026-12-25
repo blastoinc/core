@@ -12,6 +12,7 @@ MAX_REPLY_BYTES = 900_000
 MAX_ITEMS = 1024
 MAX_NAMES = 1000
 MAX_ALIASES = 24
+MAX_LEVELS = 100  # Of lists and quotes around a code fence
 LEGEND = "Aliases, use the full text in replies:"
 
 _SPACE = " \t\n\r\0\v"
@@ -22,6 +23,7 @@ _JSON_TOKEN = re.compile(r"""[ \t\r]*(?:
 _ATOM = re.compile(r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _TICKS = re.compile("`+")
 _ESCAPE_OR_TICKS = re.compile(r"\\.|`+", re.S)
+_LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t])")
 # A backslash escape, a link, or a name or path.
 _TOKEN = re.compile(r"\\(?:u.{0,4}|.)?|https?://[A-Za-z0-9_./:@?=&%#+-]*|[A-Za-z0-9_./:@-]+", re.S)
 
@@ -43,20 +45,44 @@ def _deep(line):
 
 
 def _fence_after(fence, line):
-    """Return the length of the code fence that is open after this line, or 0.
+    """Return the code fence that is open after this line, or None.
 
-    It is negative when the fence is indented by four columns, as in a list. Only a line of at least
-    as many backticks closes a fence, and one indented that far closes only such a fence.
+    A fence is (backticks, quotes, low, high) and can follow list and quote markers. Only a line of at
+    least as many backticks closes it, behind as many > markers, from column low and before column high.
+    One indented by four columns outside a list item closes at any column. A fence line that leaves the
+    quote or list item could close the block or open another, so nothing closes after it. A tab counts
+    as four columns.
     """
-    bare = line.strip(_SPACE)
-    if not bare.startswith("```"):
+    rest, found, bare = line.partition("```")
+    if not found:
         return fence
-    ticks, deep = bare.count("`"), _deep(line)
-    if fence:
-        return 0 if ticks == len(bare) and ticks >= abs(fence) and (fence < 0 or not deep) else fence
+    quotes, low, column = 0, 0, 0
+    for _ in range(MAX_LEVELS):
+        text = rest.lstrip(_SPACE + ">")
+        lead = rest[:len(rest) - len(text)]
+        if marks := lead.count(">"):
+            quotes += marks
+            if fence and quotes > fence[1]:
+                return fence
+            low, column, lead = 0, 0, lead[lead.rindex(">") + 1:].removeprefix(" ")
+        column += len(lead) + 3 * lead.count("\t")
+        if not text:
+            break
+        marker = _LIST_MARKER.match(text)
+        if fence or not marker:
+            return fence
+        low, column, rest = column + 1, column + marker.end(), text[marker.end():]
+    else:
+        return fence
+    bare = (found + bare).strip(_SPACE)
+    ticks = bare.count("`")
     if not bare.startswith("`" * ticks):
-        return 0
-    return -ticks if deep else ticks
+        return fence
+    if not fence:
+        return ticks, quotes, low, column + 4 if low else 4 if column < 4 else 1_000_000
+    if quotes < fence[1] or column < fence[2]:
+        return ticks, 0, 0, 0
+    return None if ticks == len(bare) and ticks >= fence[0] and column < fence[3] else fence
 
 
 def _code_after(code, line):
@@ -135,7 +161,7 @@ def _squeeze(text):
     Code, diffs and JSON strings stay as they are, and so does every line with text.
     """
     out, state, packed, tried = [], None, [], []
-    fence, code, blank, diff, indent = 0, 0, False, False, 1
+    fence, code, blank, diff, indent = None, 0, False, False, 1
     gap = []  # Blank lines that stay when more indented code follows
     for line in text.split("\n"):
         bare, within = line.strip(_SPACE), fence
@@ -210,7 +236,7 @@ def _names(line):
 
 def _lines(text):
     """Yield (line, whether it has code or is in a diff) for each line. Diffs start and end as in _squeeze."""
-    fence, code, diff, indent = 0, 0, False, 1
+    fence, code, diff, indent = None, 0, False, 1
     for line in text.split("\n"):
         within, before = fence, code
         if not diff:
