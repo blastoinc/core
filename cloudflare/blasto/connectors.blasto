@@ -582,11 +582,49 @@ export function connectorToolsReply(value: string): boolean {
     return isFlag(m, "/test") && isFlag(m, "/error") && !(yes(m, "/test") && yes(m, "/error"));
 }
 
-/// The field that holds a token saved or sent by an older app, or "" when the token keeps its name. Evidence says
-/// whether the secret fields of the service include "api_key" and "token".
-export function connectorTokenField(value: string): string {
+/// The first of the names that holds a secret.
+export function firstSecret(m: Map<string,string>, from: string, names: string): string {
+    for (const name of names.split(" ")) {
+        if (yes(m, from + name)) { return name; }
+    }
+    return "";
+}
+
+/// Where the main secret of a pasted key is. It can be saved or sent under other names than the "field" the dialog shows,
+/// and requests use the first name in order. Evidence has the secret fields of the service, and for each saved or given
+/// name whether it holds text, never the text. The host merges both, deletes the names in "drop", then sets "field" to the
+/// value of "name" in "source", if any. A new secret therefore always replaces the one in use, whatever its name.
+export function connectorSecret(value: string): string {
     const m = parsed(value);
-    return yes(m, "/api_key") && factKind(m, "/token") === "f" ? "api_key" : "";
+    const twilio = yes(m, "/fields/auth_token");
+    const keyed = yes(m, "/fields/api_key");
+    const own = yes(m, "/fields/token");
+    // A sign-in keeps the names of its grant, and AWS has a pair of keys without other names.
+    if (text(m, "/auth_mode") === "oauth" || (units(m, "/fields") > 0 && !twilio && !keyed && !own)) {
+        return "{\"field\":\"\",\"source\":\"\",\"name\":\"\",\"drop\":[]}";
+    }
+    const field = twilio ? "auth_token" : keyed && !own ? "api_key" : "token";
+    // The API key of Trello is a field of its own, not another name for its token.
+    const names = twilio ? "api_key_secret auth_token" : keyed && own ? "access_token token" : "access_token token api_key";
+    const sent = firstSecret(m, "/given/", names);
+    const removed = sent === "" && given(m, "/given/" + field);
+    let kept = "";
+    for (const name of names.split(" ")) {
+        // Older apps can send an empty token with a new label, even when the service keeps its key as api_key.
+        const emptied = given(m, "/given/" + name) && !(name === "token" && field === "api_key");
+        if (kept === "" && sent === "" && yes(m, "/saved/" + name) && !emptied) { kept = name; }
+    }
+    // Removing the shown field removes its secret under any name. Twilio can have one secret of each name.
+    if (removed && !(twilio && yes(m, "/saved/auth_token"))) { kept = ""; }
+    if (twilio) {
+        // An auth token and an API key secret are different secrets, so both keep their names until one is replaced.
+        const ended = sent === "auth_token" || (removed && kept === "");
+        return "{\"field\":" + quoted(sent + kept === "" ? "" : field) + ",\"source\":\"\",\"name\":\"\",\"drop\":[" +
+            (ended ? quoted("api_key_secret") : "") + "]}";
+    }
+    const source = sent !== "" ? "given" : kept !== "" ? "saved" : "";
+    return "{\"field\":" + quoted(source === "" ? "" : field) + ",\"source\":" + quoted(source) + ",\"name\":" + quoted(sent + kept) +
+        ",\"drop\":[\"access_token\",\"token\"" + (keyed && own ? "" : ",\"api_key\"") + "]}";
 }
 
 /// A company ID that came back from a QuickBooks sign-in. Other providers have none.

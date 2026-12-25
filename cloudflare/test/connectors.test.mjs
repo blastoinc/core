@@ -249,7 +249,7 @@ test("policy runtime failures in the connector hub propagate instead of HTTP 400
   const { account: { id } } = await api("accounts", { provider: "cloudflare", token: "cfut_test_token_123" })
   cloudflare(t, { "user/tokens/verify": good({ status: "active" }) })
   for (const [op, target, method, body = {}] of [["connectorRoute", url, "GET"],
-    ...["accountIdFields", "accountIdChoice", "connectorDetails", "connectorTokenField"].map(op =>
+    ...["accountIdFields", "accountIdChoice", "connectorDetails", "connectorSecret"].map(op =>
       [op, new URL("https://core.test/api/connectors/accounts/" + id), "PATCH", { account_id: account }]),
     ...["connectorRefresh", "connectorPlan", "cloudflareVerifies", "cloudflareChecks", "connectorReply", "cloudflareCheck"].map(op =>
       [op, new URL("https://core.test/api/connectors/accounts/" + id + "/test"), "POST"])]) {

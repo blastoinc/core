@@ -77,9 +77,15 @@ const entryOf = (provider: string) => catalog.find((x) => x.provider === provide
 const categoryOf = (provider: string) => entryOf(provider)?.category || "Custom"
 const secretsOf = (provider: string) =>
   ((entryOf(provider)?.fields || []) as Field[]).filter((x) => x.secret).map((x) => x.name)
-/** The field that holds a token from an older app, such as api_key for Datadog, or "" when it stays a token. */
-const tokenField = (names: string[]) =>
-  decide("connectorTokenField", { api_key: names.includes("api_key"), token: names.includes("token") })
+/** Where the main secret of a pasted key is. It can be saved or sent under another name than the one in the catalog. */
+function mainSecret(a: Account, saved: Data, given: Data = {}) {
+  // The policy learns which names hold text, never the text.
+  const texts = (c: Data) => Object.fromEntries(["access_token", "token", "api_key", "api_key_secret", "auth_token"]
+    .filter((k) => k in c).map((k) => [k, typeof c[k] === "string" && !!c[k].trim()]))
+  return verdict<{ field: string; source: "saved" | "given" | ""; name: string; drop: string[] }>("connectorSecret", {
+    auth_mode: a.auth_mode, fields: Object.fromEntries(secretsOf(a.provider).map((k) => [k, true])),
+    saved: texts(saved), given: texts(given) })
+}
 function labelOf(provider: string, name: string): MessageKey {
   const own = "field_" + provider + "_" + name, shared = "field_" + name
   return isMessage(own) ? own : isMessage(shared) ? shared : "field_token"
@@ -116,8 +122,8 @@ function metadata(a: Account) {
   // The names of these details can look like secrets, so only their values are cleaned.
   if (Object.keys(a.settings || {}).length)
     out.settings = Object.fromEntries(Object.entries(a.settings).map(([k, v]) => [k, clean(v, a.credentials)]))
-  const names = secretsOf(a.provider), legacy = a.credentials.token ? tokenField(names) : ""
-  const saved = names.filter((k) => a.credentials[k] || k === legacy)
+  const names = secretsOf(a.provider), main = names.length ? mainSecret(a, a.credentials).field : ""
+  const saved = names.filter((k) => a.credentials[k] || k === main)
   if (saved.length) out.credential_fields = saved
   return out
 }
@@ -828,21 +834,15 @@ export class Hub {
     if ("label" in d) a.account_label = d.label
     check(allows("connectorFields", { email: a.email, account_label: a.account_label, auth_mode: a.auth_mode,
       scopes: textKinds(a.scopes) }))
-    // Datadog and New Relic keep their key as api_key. Older apps saved every key as a token, and still send it as one.
-    const renamed = kind === "accounts" ? tokenField(secretsOf(p)) : ""
-    if (renamed && a.credentials.token) {
-      const { token, ...others } = a.credentials
-      a.credentials = { [renamed]: token, ...others }
-    }
-    a.credentials = { ...a.credentials, ...d.credentials }
+    const saved = a.credentials, given: Data = { ...d.credentials }
     for (const k of ["token", "api_key", "access_token", "password", "app_password", "headers", "hmac_secret", ...secretsOf(p)])
-      if (k in d) a.credentials[k] = d[k]
+      if (k in d) given[k] = d[k]
+    a.credentials = { ...saved, ...given }
     if (kind === "accounts") {
-      if (renamed) {
-        const given = d.token || d.credentials?.token
-        if (given) a.credentials[renamed] = given
-        delete a.credentials.token
-      }
+      // The secret moves to the name in the catalog, and a new one also replaces a secret saved under another name.
+      const { field, source, name, drop } = mainSecret(a, saved, given)
+      for (const k of drop) delete a.credentials[k]
+      if (source) a.credentials[field] = (source === "given" ? given : saved)[name]
       // Pasted keys often carry spaces or a line break. An empty value removes a saved one.
       for (const [k, v] of Object.entries(a.credentials)) {
         if (typeof v === "string") a.credentials[k] = v.trim()

@@ -243,19 +243,25 @@ class ConnectorServices(unittest.TestCase):
                 code, body = self.api("accounts", dict(provider=provider, token=SECRET, settings=settings), lang=lang)
                 self.assertEqual((code, body["error"]), (400, t("hub_detail_invalid", lang, field=t(field, lang))))
 
+    def legacy(self, provider, credentials=None, settings=None):
+        """A connection from an older app, which saved every key as a token, or one with these credentials."""
+        credentials = credentials or dict(token=SECRET)
+        account = self.saved(provider=provider, credentials=credentials, settings=settings or {})
+        self.hub.db["accounts"] = {account["id"]: self.hub.db["accounts"][account["id"]] | dict(credentials=dict(credentials))}
+        self.hub.save()
+        listed = self.api("accounts")[1]
+        self.assertNotIn("test_", json.dumps(listed))
+        return listed["accounts"][0]
+
+    def edit(self, account, **data):
+        """The account and the stored credentials after an edit."""
+        code, body = self.api("accounts/" + account["id"], data, "PATCH")
+        self.assertEqual(code, 200, body)
+        self.assertNotIn("test_", json.dumps(body))
+        return body["account"], self.hub.db["accounts"][account["id"]]["credentials"]
+
     def test_legacy_token(self):
-        def legacy(provider):
-            """A connection from an older app, which saved every key as a token."""
-            account = self.saved(provider=provider, token=SECRET)
-            self.hub.db["accounts"] = {account["id"]: self.hub.db["accounts"][account["id"]] | dict(credentials=dict(token=SECRET))}
-            self.hub.save()
-            return account
-
-        def edit(account, **data):
-            code, body = self.api("accounts/" + account["id"], data, "PATCH")
-            self.assertEqual(code, 200, body)
-            return body["account"], self.hub.db["accounts"][account["id"]]["credentials"]
-
+        legacy, edit = self.legacy, self.edit
         for provider, header in (("datadog", "DD-API-KEY"), ("newrelic", "API-Key")):
             with self.subTest(provider):
                 account = legacy(provider)
@@ -276,6 +282,81 @@ class ConnectorServices(unittest.TestCase):
         # Trello has a token of its own, and it is not the API key.
         account, credentials = edit(legacy("trello"), account_label="Renamed")
         self.assertEqual((account["credential_fields"], credentials), (["token"], dict(token=SECRET)))
+
+    def test_twilio_api_key_secret(self):
+        ids = dict(account_sid="AC" + "0a" * 16, api_key_sid="SK" + "0a" * 16)
+
+        def signed(account):
+            self.answer({})
+            self.assertEqual(self.check(account)[0], 200)
+            return base64.b64decode(self.calls[0]["headers"]["Authorization"].removeprefix("Basic ")).decode()
+
+        key = ids["api_key_sid"] + ":"
+        account = self.legacy("twilio", dict(api_key_secret=SECRET), ids)
+        self.assertEqual(account["credential_fields"], ["auth_token"])
+        for data, credentials, signer in (
+            # A new label alone keeps the secret, and the one typed in the dialog replaces it.
+            (dict(account_label="Renamed", settings=ids), dict(api_key_secret=SECRET), key + SECRET),
+            (dict(settings=ids, credentials=dict(auth_token="test_other")), dict(auth_token="test_other"), key + "test_other"),
+            # API clients can still send the secret under its own name, next to the auth token of the account.
+            (dict(credentials=dict(api_key_secret="test_third")), dict(auth_token="test_other", api_key_secret="test_third"),
+             key + "test_third"),
+            (dict(account_label="Again", settings=ids), dict(auth_token="test_other", api_key_secret="test_third"), key + "test_third"),
+            # Without the API key, the auth token of the account signs again.
+            (dict(settings=ids | dict(api_key_sid="")), dict(auth_token="test_other", api_key_secret="test_third"),
+             ids["account_sid"] + ":test_other"),
+        ):
+            with self.subTest(data=data):
+                shown, kept = self.edit(account, **data)
+                self.assertEqual((shown["credential_fields"], kept), (["auth_token"], credentials))
+                self.assertEqual(signed(account), signer)
+        # A replacement also ends a secret that no API key uses, so it cannot return with the next one.
+        account = self.legacy("twilio", dict(api_key_secret=SECRET), ids)
+        self.assertEqual(self.edit(account, settings=dict(api_key_sid=""), credentials=dict(auth_token="test_other"))[1],
+                         dict(auth_token="test_other"))
+        # Removing the field that is shown removes the secret, and a connection needs one.
+        account = self.legacy("twilio", dict(api_key_secret=SECRET), ids)
+        self.assertEqual(self.api("accounts/" + account["id"], dict(credentials=dict(auth_token=None)), "PATCH")[0], 400)
+
+    def test_other_names_of_a_token(self):
+        def sent(account):
+            self.answer({})
+            self.assertEqual(self.check(account)[0], 200)
+            return json.dumps(self.calls[0]["headers"])
+
+        shop = dict(domain="acme")
+        for provider, alias, field, extra, settings in (
+            ("shopify", "access_token", "token", {}, shop), ("shopify", "api_key", "token", {}, shop),
+            ("bitbucket", "access_token", "token", {}, None), ("railway", "api_key", "token", {}, None),
+            ("azure", "access_token", "token", {}, None), ("gcp", "api_key", "token", {}, None),
+            ("trello", "access_token", "token", dict(api_key="test_app"), None), ("datadog", "access_token", "api_key", {}, None),
+            ("newrelic", "access_token", "api_key", {}, None), ("github", "access_token", None, {}, None),
+            ("stripe", "api_key", None, {}, None),
+        ):
+            with self.subTest(provider=provider, alias=alias):
+                name = field or "token"
+                account = self.legacy(provider, extra | {alias: SECRET}, settings)
+                names = [*extra, field] if field else None
+                self.assertEqual(account.get("credential_fields"), names)
+                self.assertIn(SECRET, sent(account))
+                for data, value in ((dict(account_label="Renamed"), SECRET), (dict(credentials={name: "test_other"}), "test_other")):
+                    shown, kept = self.edit(account, **data)
+                    self.assertEqual((shown["account_label"], shown.get("credential_fields")), ("Renamed", names))
+                    self.assertEqual(kept, extra | {name: value})
+                    self.assertIn(value, sent(account))
+                # A replacement also wins when it is the first edit.
+                account = self.legacy(provider, extra | {alias: SECRET}, settings)
+                self.assertEqual(self.edit(account, credentials={name: "test_other"})[1], extra | {name: "test_other"})
+        # App details replace an access token saved under any name.
+        account = self.legacy("azure", dict(access_token=SECRET))
+        kept = self.edit(account, settings=dict(tenant_id="t", client_id="c"), credentials=dict(client_secret="test_secret", token=None))[1]
+        self.assertEqual(kept, dict(client_secret="test_secret"))
+        # A sign-in keeps the names of its grant.
+        grant = dict(access_token=SECRET, refresh_token="test_refresh")
+        for provider in ("datadog", "shopify", "github"):
+            account = self.saved(provider=provider, auth_mode="oauth", credentials=grant)
+            self.assertNotIn("credential_fields", account)
+            self.assertEqual(self.edit(account, account_label="Renamed")[1], grant)
 
     def test_missing_details(self):
         self.answer({})

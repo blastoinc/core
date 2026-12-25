@@ -174,14 +174,30 @@ test("details are checked, shown and editable, and secrets are not", async t => 
     }
 })
 
-/** A connection from an older app, which saved every key as a token. */
-async function legacy(provider) {
-  const connection = await saved({ provider, token: secret }), { hub, id } = connection
+/** A connection from an older app, which saved every key as a token, or one with these credentials. */
+async function legacy(provider, credentials = { token: secret }, settings) {
+  const connection = await saved({ provider, credentials, settings }), { hub, id } = connection
   // The hub reads its sealed records again for every request.
   const stored = async () => { await hub.load(); return hub.db.accounts[id] }
-  ;(await stored()).credentials = { token: secret }
+  ;(await stored()).credentials = { ...credentials }
   await hub.save()
   return { ...connection, kept: async () => (await stored()).credentials }
+}
+
+/** The dialog of the dashboard, which is the same in both runtimes. */
+async function dialog() {
+  const { runInNewContext } = await import("node:vm")
+  const fields = path => readFileSync(new URL(path, import.meta.url), "utf8").match(/ const fieldInputs=[\s\S]*?(?= const manual=)/)[0]
+  const script = fields("../src/ui.ts")
+  assert.equal(script, fields("../../blasto_node/ui.py"))
+  const { fieldInputs, readFields } = runInNewContext(script + ";({fieldInputs,readFields})", {
+    $: () => ({ replaceChildren() {} }), add: () => ({ value: "", focus() {}, append() {} }), t: key => key, fieldLabel: (p, name) => name, messages: {}, Option: class {} })
+  // Open the dialog for a saved connection, type into it and read what would be sent.
+  return (provider, account, typed = {}) => {
+    const p = catalog.find(x => x.provider === provider), inputs = fieldInputs(p, account)
+    for (const f of inputs) if (f.name in typed) f.input.value = typed[f.name]
+    return JSON.parse(JSON.stringify(readFields(p, inputs)))
+  }
 }
 
 test("a key saved as a token by an older app is shown and kept as api_key", async t => {
@@ -216,6 +232,108 @@ test("a key saved as a token by an older app is shown and kept as api_key", asyn
   assert.deepEqual((await api("accounts")).accounts[0].credential_fields, ["token"])
   await api("accounts/" + id, { account_label: "Renamed" }, "PATCH")
   assert.deepEqual(await kept(), { token: secret })
+})
+
+const twilio = { account_sid: "AC" + "0a".repeat(16), api_key_sid: "SK" + "0a".repeat(16) }
+
+test("a Twilio connection with an API key secret can be renamed and its secret replaced", async t => {
+  const read = await dialog()
+  const open = async credentials => {
+    const connection = await legacy("twilio", credentials, twilio), { api, id, check } = connection
+    const shown = async () => {
+      const listed = await api("accounts")
+      assert.doesNotMatch(JSON.stringify(listed), /test_/)
+      return listed.accounts[0]
+    }
+    return { ...connection, shown, patch: async body => {
+      const reply = await api("accounts/" + id, body, "PATCH")
+      assert.equal(reply.status, 200, reply.error)
+      assert.doesNotMatch(JSON.stringify(reply), /test_/)
+      return reply.account
+    }, signed: async () => {
+      const calls = answer(t, {})
+      assert.equal((await check()).status, 200)
+      t.mock.restoreAll()
+      return Buffer.from(calls[0].headers.Authorization.replace("Basic ", ""), "base64").toString()
+    } }
+  }
+  const key = twilio.api_key_sid + ":"
+  const { shown, patch, signed, kept } = await open({ api_key_secret: secret })
+  assert.deepEqual((await shown()).credential_fields, ["auth_token"])
+  // A new label alone keeps the secret.
+  const renamed = await patch({ account_label: "Renamed", ...read("twilio", await shown()) })
+  assert.deepEqual([renamed.account_label, renamed.credential_fields, await kept()], ["Renamed", ["auth_token"], { api_key_secret: secret }])
+  assert.equal(await signed(), key + secret)
+  // The secret typed in the dialog replaces the saved one.
+  await patch(read("twilio", await shown(), { auth_token: "test_other" }))
+  assert.deepEqual(await kept(), { auth_token: "test_other" })
+  assert.equal(await signed(), key + "test_other")
+  // API clients can still send the secret under its own name, next to the auth token of the account.
+  await patch({ credentials: { api_key_secret: "test_third" } })
+  assert.deepEqual(await kept(), { auth_token: "test_other", api_key_secret: "test_third" })
+  assert.equal(await signed(), key + "test_third")
+  await patch({ account_label: "Again", ...read("twilio", await shown()) })
+  assert.deepEqual(await kept(), { auth_token: "test_other", api_key_secret: "test_third" })
+  // Without the API key, the auth token of the account signs again.
+  await patch(read("twilio", await shown(), { api_key_sid: "" }))
+  assert.equal(await signed(), twilio.account_sid + ":test_other")
+
+  // A replacement also ends a secret that no API key uses, so it cannot return with the next one.
+  const other = await open({ api_key_secret: secret })
+  await other.patch(read("twilio", await other.shown(), { api_key_sid: "", auth_token: "test_other" }))
+  assert.deepEqual(await other.kept(), { auth_token: "test_other" })
+  // Removing the field that is shown removes the secret, and a connection needs one.
+  const last = await open({ api_key_secret: secret })
+  assert.equal((await last.api("accounts/" + last.id, { credentials: { auth_token: null } }, "PATCH")).status, 400)
+})
+
+test("a token saved as access_token or api_key is shown, kept and replaced as the token", async t => {
+  const read = await dialog()
+  const sent = async check => {
+    const calls = answer(t, {})
+    assert.equal((await check()).status, 200)
+    t.mock.restoreAll()
+    return JSON.stringify(calls[0].headers)
+  }
+  for (const [provider, alias, field, extra = {}, settings] of [["shopify", "access_token", "token", {}, { domain: "acme" }],
+    ["shopify", "api_key", "token", {}, { domain: "acme" }], ["bitbucket", "access_token", "token"], ["railway", "api_key", "token"],
+    ["azure", "access_token", "token"], ["gcp", "api_key", "token"], ["trello", "access_token", "token", { api_key: "test_app" }],
+    ["datadog", "access_token", "api_key"], ["newrelic", "access_token", "api_key"], ["github", "access_token"], ["stripe", "api_key"]]) {
+    const { api, id, check, kept } = await legacy(provider, { ...extra, [alias]: secret }, settings)
+    const shown = async () => (await api("accounts")).accounts[0]
+    const names = catalog.find(x => x.provider === provider).fields && [...Object.keys(extra), field]
+    assert.deepEqual((await shown()).credential_fields, names, provider)
+    assert.match(await sent(check), new RegExp(secret))
+    // Services without fields have one box, which sends a token.
+    const edit = async typed => {
+      const body = names ? read(provider, await shown(), typed && { [field]: typed }) : typed ? { credentials: { token: typed } } : {}
+      const reply = await api("accounts/" + id, { account_label: "Renamed", ...body }, "PATCH")
+      assert.deepEqual([reply.status, reply.account?.account_label, reply.account?.credential_fields], [200, "Renamed", names], provider)
+    }
+    await edit()
+    assert.deepEqual(await kept(), { ...extra, [field || "token"]: secret }, provider)
+    assert.match(await sent(check), new RegExp(secret))
+    await edit("test_other")
+    assert.deepEqual(await kept(), { ...extra, [field || "token"]: "test_other" }, provider)
+    assert.match(await sent(check), /test_other/)
+    // A replacement also wins when it is the first edit.
+    const first = await legacy(provider, { ...extra, [alias]: secret }, settings)
+    await first.api("accounts/" + first.id, { credentials: { [field || "token"]: "test_other" } }, "PATCH")
+    assert.deepEqual(await first.kept(), { ...extra, [field || "token"]: "test_other" }, provider)
+  }
+  // App details replace an access token saved under any name.
+  const { api, id, kept } = await legacy("azure", { access_token: secret })
+  await api("accounts/" + id, read("azure", (await api("accounts")).accounts[0], { tenant_id: "t", client_id: "c", client_secret: "test_secret" }), "PATCH")
+  assert.deepEqual(await kept(), { client_secret: "test_secret" })
+  // A sign-in keeps the names of its grant.
+  const grant = { access_token: secret, refresh_token: "test_refresh" }
+  for (const provider of ["datadog", "shopify", "github"]) {
+    const signedIn = await saved({ provider, auth_mode: "oauth", credentials: grant })
+    assert.equal(signedIn.account.credential_fields, undefined)
+    await signedIn.api("accounts/" + signedIn.id, { account_label: "Renamed" }, "PATCH")
+    await signedIn.hub.load()
+    assert.deepEqual(signedIn.hub.db.accounts[signedIn.id].credentials, grant)
+  }
 })
 
 test("a test names the detail that is missing", async t => {
@@ -576,19 +694,9 @@ test("project connections do not repeat a renewal without an end", async t => {
 })
 
 test("editing a connection keeps the kind of credential in use", async () => {
-  const { runInNewContext } = await import("node:vm")
-  const fields = path => readFileSync(new URL(path, import.meta.url), "utf8").match(/ const fieldInputs=[\s\S]*?(?= const manual=)/)[0]
-  const script = fields("../src/ui.ts")
-  assert.equal(script, fields("../../blasto_node/ui.py"))
-  const { fieldInputs, readFields } = runInNewContext(script + ";({fieldInputs,readFields})", {
-    $: () => ({ replaceChildren() {} }), add: () => ({ value: "", focus() {}, append() {} }), t: key => key, fieldLabel: (p, name) => name, messages: {}, Option: class {} })
-  const ids = { tenant_id: "t", client_id: "c" }
-  // Open the dialog for a saved connection, type into it and read what would be sent.
-  const edit = (provider, credential_fields, typed = {}, settings = ids) => {
-    const p = catalog.find(x => x.provider === provider), inputs = fieldInputs(p, credential_fields && { settings, credential_fields })
-    for (const f of inputs) if (f.name in typed) f.input.value = typed[f.name]
-    return JSON.parse(JSON.stringify(readFields(p, inputs)))
-  }
+  const read = await dialog(), ids = { tenant_id: "t", client_id: "c" }
+  const edit = (provider, credential_fields, typed, settings = ids) =>
+    read(provider, credential_fields && { settings, credential_fields }, typed)
   const missing = { message: "hub_field_missing" }
   assert.deepEqual(edit("azure", ["token"]), { settings: ids })
   assert.deepEqual(edit("azure", ["token"], { token: secret }), { settings: ids, credentials: { token: secret } })

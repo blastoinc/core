@@ -88,6 +88,10 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 | Zendesk | `subdomain`, `email` for an API token | `token` |
 | QuickBooks | `realm_id` | `token` |
 
+Core saves a pasted key under the name in this table. Older apps and API clients can send it as `token`, `access_token` or `api_key`, and one saved that way is listed under the name in the table and moves to it on the next edit. The `api_key` of Trello is a separate value. A new key always replaces the saved one, whatever its name.
+
+Twilio has one box for its secret, so a saved `api_key_secret` is listed as `auth_token`. It keeps its own name until you replace it. A new `auth_token` sent without an `api_key_secret` also removes the saved `api_key_secret`, and with `api_key_sid` it is used as the secret of that API key. If you send both, Core keeps both: `api_key_secret` signs requests while `api_key_sid` is set, and `auth_token` signs them otherwise.
+
 Core checks each setting before it is saved and before it enters a URL. Full web addresses are shortened to the part Core needs.
 
 **Test Connection** asks each service for something small that a valid key can read. AWS uses `GetCallerIdentity`. Azure and Google Cloud first trade the saved details for an access token. If they sign in but may not read the resource, the test passes with a `note`. If the sign-in itself is refused, the test fails. A Resend key that can only send emails also passes with a `note`. A failure says what to fix, such as the key, the permission or the web address, and never repeats the reply of the service.

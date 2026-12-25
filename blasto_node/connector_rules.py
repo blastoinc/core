@@ -341,9 +341,30 @@ def tools_reply(test, error):
     return not (test and error)
 
 
-def token_field(api_key, token):
-    """The field that holds a token from an older app, or nothing when it stays a token. See connectorTokenField."""
-    return "api_key" if api_key and not token else ""
+def secret(e):
+    """Where the main secret of a pasted key is, saved or given. See connectorSecret."""
+    fields, saved, given = e["fields"], e["saved"], e["given"]
+    twilio, keyed, own = (name in fields for name in ("auth_token", "api_key", "token"))
+    # A sign-in keeps the names of its grant, and AWS has a pair of keys without other names.
+    if e["auth_mode"] == "oauth" or fields and not (twilio or keyed or own):
+        return dict(field="", source="", name="", drop=[])
+    field = "auth_token" if twilio else "api_key" if keyed and not own else "token"
+    # The API key of Trello is a field of its own, not another name for its token.
+    names = ["api_key_secret", "auth_token"] if twilio else ["access_token", "token"] + ([] if keyed and own else ["api_key"])
+    sent = next((k for k in names if given.get(k)), "")
+    removed = not sent and field in given
+    # Older apps can send an empty token with a new label, even when the service keeps its key as api_key.
+    kept = "" if sent else next((k for k in names if saved.get(k) and (
+        k not in given or k == "token" and field == "api_key")), "")
+    # Removing the shown field removes its secret under any name. Twilio can have one secret of each name.
+    if removed and not (twilio and saved.get("auth_token")):
+        kept = ""
+    if twilio:
+        # An auth token and an API key secret are different secrets, so both keep their names until one is replaced.
+        ended = sent == "auth_token" or removed and not kept
+        return dict(field=field if sent or kept else "", source="", name="", drop=["api_key_secret"] if ended else [])
+    source = "given" if sent else "saved" if kept else ""
+    return dict(field=field if source else "", source=source, name=sent or kept, drop=names)
 
 
 def callback_company(provider, realm_id):

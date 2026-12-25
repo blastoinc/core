@@ -92,8 +92,13 @@ def secrets_of(provider):
     return [f["name"] for f in CATALOG.get(provider, {}).get("fields", []) if f.get("secret")]
 
 
-def token_field(names):
-    return rules.token_field("api_key" in names, "token" in names)
+def main_secret(a, saved, given=None):
+    """Where the main secret of a pasted key is. It can be saved or sent under another name than the one in the catalog."""
+    def texts(c):
+        names = ("access_token", "token", "api_key", "api_key_secret", "auth_token")
+        return {k: isinstance(c[k], str) and bool(c[k].strip()) for k in names if k in c}
+
+    return rules.secret(dict(auth_mode=a["auth_mode"], fields=secrets_of(a["provider"]), saved=texts(saved), given=texts(given or {})))
 
 
 def label_of(provider, name):
@@ -802,8 +807,8 @@ class Hub:
         if a.get("settings"):
             row["settings"] = a["settings"]
         names = secrets_of(a["provider"])
-        legacy = token_field(names) if a["credentials"].get("token") else ""
-        if saved := [k for k in names if a["credentials"].get(k) or k == legacy]:
+        main = main_secret(a, a["credentials"])["field"] if names else ""
+        if saved := [k for k in names if a["credentials"].get(k) or k == main]:
             row["credential_fields"] = saved
         return redact(
             row,
@@ -1067,21 +1072,20 @@ class Hub:
                 isinstance(a["scopes"], list)
                 and all(isinstance(s, str) for s in a["scopes"])
             )
-            # Datadog and New Relic keep their key as api_key. Older apps saved every key as a token, and still send it as one.
-            renamed = token_field(secrets_of(a["provider"])) if kind == "accounts" else ""
-            if renamed and a["credentials"].get("token"):
-                a["credentials"].setdefault(renamed, a["credentials"].pop("token"))
-            a["credentials"].update(d.get("credentials", {}))
+            saved, given = a["credentials"], dict(d.get("credentials") or {})
             for (
                 k
             ) in "token api_key access_token password app_password headers hmac_secret".split() + secrets_of(a["provider"]):
                 if k in d:
-                    a["credentials"][k] = d[k]
+                    given[k] = d[k]
+            a["credentials"] = saved | given
             if kind == "accounts":
-                if renamed:
-                    if given := d.get("token") or d.get("credentials", {}).get("token"):
-                        a["credentials"][renamed] = given
-                    a["credentials"].pop("token", None)
+                # The secret moves to the name in the catalog, and a new one also replaces a secret saved under another name.
+                main = main_secret(a, saved, given)
+                for k in main["drop"]:
+                    a["credentials"].pop(k, None)
+                if main["source"]:
+                    a["credentials"][main["field"]] = (given if main["source"] == "given" else saved)[main["name"]]
                 # Pasted keys often carry spaces or a line break. An empty value removes a saved one.
                 cleaned = {k: v.strip() if isinstance(v, str) else v for k, v in a["credentials"].items()}
                 a["credentials"] = {k: v for k, v in cleaned.items() if v not in ("", None)}
