@@ -1,6 +1,6 @@
 // Core as the OpenID Connect provider of its own stack, kept the same as blasto_node/idp.py.
 import {
-    parsed, amount, text, yes, given, isNull, isText, isFlag, isList, isWhole, within, units, choice, item, alnum, numeric, isAlnum,
+    parsed, amount, whole, text, yes, given, isNull, isText, isFlag, isList, isWhole, within, units, choice, item, alnum, numeric, isAlnum,
     trimmed, hasControl, listHas, madeOf, safeId, methodOf, pathOf
 } from "./facts.blasto";
 import { appId } from "./rbac.blasto";
@@ -126,6 +126,20 @@ export function authorizeRequest(value: string): string {
     }
     const scope = text(m, "/scope");
     return units(m, "/scope") > 0 && !(" " + scope + " ").includes(" openid ") ? "invalid_scope" : "";
+}
+
+/// When a Core session ends, in seconds, and the age of the Core cookie to send with it. An age of 0 sends none.
+/// A sign-in lasts one day and using an app extends it to seven. Neither one shortens a session.
+/// Only the browser that holds the session gets a cookie, never an app's server that redeems a code or refresh token.
+/// A session from the identity broker keeps the broker cookie, which ends with the broker session.
+export function sessionLife(value: string): string {
+    const m = parsed(value);
+    const now = whole(m, "/now", 0);
+    const kept = whole(m, "/expires", 0);
+    const end = now + (yes(m, "/app") ? 604800 : 86400);
+    const expires = kept > end ? kept : end;
+    const age = yes(m, "/holder") && !yes(m, "/broker") ? expires - now : 0;
+    return "{\"expires\":" + expires.toString() + ",\"cookie_age\":" + age.toString() + "}";
 }
 
 /// A PKCE verifier of 43 to 128 unreserved characters.

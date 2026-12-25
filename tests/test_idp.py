@@ -3,6 +3,7 @@ import os
 import queue
 import secrets
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from http.client import HTTPConnection
@@ -199,6 +200,61 @@ class IdentityProviderTests(unittest.TestCase):
         renewed = self.token("vibe", grant_type="refresh_token", refresh_token=issued["refresh_token"])
         self.assertEqual(claims(renewed["id_token"])["sid"], found["sid"])
         self.assertEqual(self.token("vibe", grant_type="refresh_token", refresh_token=issued["refresh_token"])[0], 400)
+
+    def seven_days(self, cookies):
+        """Check the one Core cookie of an answer. Its signed expiry, attributes and age must agree."""
+        found = [value for value in ([cookies] if isinstance(cookies, str) else cookies) if value.startswith("blasto_core=")]
+        self.assertEqual(len(found), 1)
+        pair, *attributes = found[0].split("; ")
+        self.assertEqual(attributes, ["Path=/", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=604800"])
+        self.assertAlmostEqual(int(pair.split(".")[1]), time.time() + 604800, delta=30)
+        return pair
+
+    def test_opening_an_app_renews_the_core_cookie(self):
+        first = self.call("/auth/login", self.sam)[2]
+        self.assertTrue(first.endswith("; Max-Age=86400"))
+        # Silent and interactive redirects both carry the cookie, and it still belongs to the same session.
+        code, url, cookies = self.authorize("vibe", first.split(";")[0], prompt="none")
+        self.assertEqual(code, 302)
+        renewed = self.seven_days(cookies)
+        sid = renewed.split(".")[0]
+        self.assertEqual(sid, first.split(".")[0])
+        self.assertTrue(self.call("/api/auth/me", cookie=renewed)["authenticated"])
+        self.assertAlmostEqual(self.api("admin/sso/sessions")["sessions"][0]["expires"], time.time() + 604800, delta=30)
+        # An app's server redeems codes and refresh tokens. It never receives the Core cookie.
+        issued = self.exchange("vibe", url)
+        self.assertIsInstance(issued, dict)
+        self.seven_days(self.authorize("vibe", renewed)[2])
+        form = {k: v for k, v in self.query.items() if k != "prompt"}
+        self.seven_days(self.call("/authorize", {**form, **self.sam})[2])  # replaces the one-day cookie
+
+        def refresh(token, cookie):
+            return self.call("/token", {"client_id": "vibe", "client_secret": self.secrets["vibe"],
+                                        "grant_type": "refresh_token", "refresh_token": token}, cookie)
+
+        other = refresh(issued["refresh_token"], self.login(self.sam))  # another session's browser
+        self.assertIsInstance(other, dict)
+        code, tokens, cookie = refresh(other["refresh_token"], renewed)
+        self.assertEqual((code, tokens["token_type"]), (200, "Bearer"))
+        self.assertEqual(self.seven_days(cookie).split(".")[0], sid)
+        self.assertIsInstance(self.token("vibe", grant_type="password", **self.sam), dict)
+        # Signing in again keeps the session, so its cookie is not cut back to one day.
+        again = self.call("/auth/login", self.sam, renewed)[2]
+        self.assertAlmostEqual(int(again.rpartition("=")[2]), 604800, delta=30)
+
+    def test_refused_requests_do_not_renew_the_core_cookie(self):
+        cookie = self.login(self.sam)
+        for extra in ({}, {"prompt": "none"}, {"response_type": "token"}):
+            self.assertFalse(self.authorize("pulse", cookie, **extra)[2])
+        self.call("/auth/logout", {}, cookie)
+        ended = self.authorize("vibe", cookie, prompt="none")
+        self.assertEqual(self.error(ended), "login_required")
+        self.assertFalse(ended[2])
+
+    def test_a_broker_session_keeps_its_own_cookie(self):
+        s = {"owner": {"key": "00" * 32}}
+        found, cookie = auth.start_session(s, "owner", ["fed"], None, "parent")
+        self.assertEqual((cookie, auth.extend_session(s, found["sid"], True)), ("", ""))
 
     def test_refused_requests(self):
         cookie = self.login(self.sam)

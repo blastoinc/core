@@ -40,6 +40,7 @@ def password_hash(password, salt):
 
 
 SESSION_S = 86400
+APP_SESSION_S = 7 * SESSION_S  # after using an app
 
 
 def sessions(s):
@@ -70,17 +71,36 @@ def cookie_session(s, cookies):
     return live_session(s, sid) if signed else None
 
 
+def _session_life(s, sid, kept, app, holder, broker):
+    """Return when a session ends and its new browser cookie, which is empty if there is none to send."""
+    now = int(time.time())
+    expires = max(int(kept), now + (APP_SESSION_S if app else SESSION_S))
+    # Never give the cookie to an app's server that redeems a code or refresh token.
+    # A session from the identity broker keeps the broker cookie, which ends with the broker session.
+    if not holder or broker:
+        return expires, ""
+    return expires, cookie(SESSION_COOKIE, sign_session(s["owner"], f"{sid}.{expires}"), expires - now)
+
+
+def extend_session(s, sid, holder):
+    """Extend a live session for app use. Return a new cookie if this browser holds the session and needs one, or ""."""
+    found = sessions(s)[sid]
+    expires, renewed = _session_life(s, sid, found["expires"], True, holder, bool(found.get("sso")))
+    s["idp_sessions"][sid] = {**found, "expires": expires}
+    return renewed
+
+
 def start_session(s, user_id, amr, old=None, sso=None):
     """Start a session and return it with its cookie. The same user signing in again keeps the old session."""
     kept = old if old and old["user_id"] == user_id else None
     if old and not kept:
         end_sessions(s, lambda item: item["sid"] == old["sid"])
-    now = int(time.time())
-    sid, expires = kept["sid"] if kept else secrets.token_urlsafe(32), now + SESSION_S
-    found = {"sid": sid, "user_id": user_id, "auth_time": now, "expires": max(expires, kept["expires"] if kept else 0),
+    sid = kept["sid"] if kept else secrets.token_urlsafe(32)
+    expires, started = _session_life(s, sid, kept["expires"] if kept else 0, False, True, bool(sso))
+    found = {"sid": sid, "user_id": user_id, "auth_time": int(time.time()), "expires": expires,
              "amr": amr, **({"sso": sso} if sso else {})}
     s["idp_sessions"] = {**sessions(s), sid: found}
-    return found, cookie(SESSION_COOKIE, sign_session(s["owner"], f"{sid}.{expires}"), SESSION_S)
+    return found, started
 
 
 def end_sessions(s, match):
