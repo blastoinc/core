@@ -182,7 +182,7 @@ class UserApiTests(RepoTestCase):
         self.rejected(400, "rbac/check", {"permission": "unknown"})
 
     def test_dashboard(self):
-        for item in ("Users &amp; Access (RBAC)", 'id="newUser"', 'id="userProjects"', "rbac/roles"):
+        for item in ("Team &amp; Permissions", 'id="newUser"', 'id="userProjects"', "rbac/roles"):
             self.assertIn(item, HTML)
 
 

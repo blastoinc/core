@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import threading
 import unittest
 import urllib.request
@@ -9,7 +10,7 @@ from urllib.error import HTTPError
 
 from test_runner import RepoTestCase, agent
 
-from blasto_node import JobRecord
+from blasto_node import JobRecord, connections, i18n
 from blasto_node.ui import HTML, LOGIN, server
 
 
@@ -50,6 +51,44 @@ class ModelControlsTests(unittest.TestCase):
         self.assertEqual(controls["aiDisconnect"][0], "button")
 
 
+class PlainLanguageTests(unittest.TestCase):
+    def test_labels(self):
+        for lang, team, key in (("en", "Team & Permissions", "Connect with Key"),
+                                ("es", "Equipo y permisos", "Conectar con clave")):
+            catalog = i18n.CATALOGS[lang]
+            self.assertEqual((catalog["team_permissions"], catalog["hub_manual"]), (team, key))
+            for name, text in catalog.items():
+                self.assertNotRegex(text, r"\b(RBAC|RPC|HMAC)\b", name)
+        categories = {item["category"] for item in connections.CATALOG.values()}
+        names = re.search(r"const categoryNames=\{(.*?)\n\}", HTML, re.S)[1]
+        self.assertEqual(set(re.findall(r"'([^']+)':t\(", names)), categories)
+
+    def test_advanced_sections_start_closed(self):
+        opened, inside = [], {}
+
+        class Page(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if tag == "details":
+                    opened.append("open" in fields)
+                if "id" in fields:
+                    inside[fields["id"]] = bool(opened)
+                    assert not any(opened), fields["id"]
+
+            def handle_endtag(self, tag):
+                if tag == "details":
+                    opened.pop()
+
+        Page().feed(HTML)
+        self.assertEqual(opened, [])
+        for control in ("policy", "cap", "presets", "json", "mailSmtpHost", "identityApps", "coreVault", "opSetup",
+                        "remoteStart", "safeRollout", "workerPolicy", "storageOptions"):
+            self.assertTrue(inside[control], control)
+        for control in ("preferred", "providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
+                        "hubProviders", "accounts", "updateStart", "scheduleForm"):
+            self.assertFalse(inside[control], control)
+
+
 class DashboardTests(RepoTestCase):
     def test_unified_connections(self):
         self.assertIn('href="/auth/github/login"', LOGIN)
@@ -86,6 +125,18 @@ class DashboardTests(RepoTestCase):
             self.assertIn(f'id="{control}"', HTML)
         for text in ("connections/catalog", "API Key / Token", "Set default", "masked_preview"):
             self.assertIn(text, HTML)
+        # One provider picker. Saved keys and custom connections sit below it in the same card.
+        hub = HTML[HTML.index('<article id="blastoHub">'):HTML.index("</article>", HTML.index('<article id="blastoHub">'))]
+        self.assertEqual(hub.count("<h2>"), 1)
+        order = [hub.index(f'id="{i}"') for i in ("hubAccounts", "hubFilter", "hubProviders", "vault", "hubNew",
+                                                  "newSecret", "newConnection", "accounts", "hubDialog", "hubAccountId")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("row.className='provider'", HTML)
+        self.assertIn(".provider .identity,.provider .action-group{flex:1 1 100%}", HTML)
+        markup = re.sub(r"<(style|script)\b.*?</\1>", "", HTML, flags=re.S)
+        markup = re.sub(r'\b(id|name|class|for|data-[\w-]+)="[^"]*"', "", markup)
+        for word in ("RBAC", "RPC", "HMAC", "Vault", "OAuth"):
+            self.assertNotIn(word, markup)
         for legacy in ('id="pat"', "github/connect", "github/status", "openrouter/status", "openrouter/oauth"):
             self.assertNotIn(legacy, HTML)
 

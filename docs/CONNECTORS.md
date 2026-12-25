@@ -1,8 +1,8 @@
 # Blasto Core connectors
 
-Open **Connections & Secrets → Connectors & Custom Connections**. Search for a provider, choose OAuth or the manual option, give the account a distinct label, and select **Test Connection**. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
+Open **Connections & Secrets**. Search for a service, choose **Connect** to sign in or **Connect with Key** to paste a key, token or app password, give the account a distinct label, and select **Test Connection**. **Connect** appears only when OAuth is configured for that service. **Edit** changes the label, key or Account ID. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
 
-Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. The original project credential picker remains separate so adding a mailbox never grants a coding worker access to it.
+Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it.
 
 ## Safety checks
 
@@ -60,16 +60,29 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 
 | Category | Setup and verification |
 |---|---|
-| Communication | Install Slack, Discord, Teams or Zoom in the target organization. Try Slack channels or Teams teams with the necessary read permissions. |
-| Project & Docs | Share Notion pages with the integration. For tasks supply the team, board or list as `list_id` for Linear, Monday.com, ClickUp and Trello. Use `project_id` for Asana, and `cloud_id` plus project key in `project_id` for Jira. Trello uses manual credentials. |
-| Dev & Ops | Authorize GitHub, GitLab, Bitbucket, Sentry, Datadog, PagerDuty, Vercel or Cloudflare. Verify organization access. GitHub supports the repos action. |
-| CRM, support and finance | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. Supply `company` for the QuickBooks company lookup. |
-| Files & scheduling | Grant file metadata access to Dropbox and Box. Verify Calendly, Figma and Airtable using the profile action. |
-| Cloud & infrastructure | Register the matching Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. |
+| Chat & Messaging | Install Slack, Discord, Teams or Zoom in the target organization. Try Slack channels or Teams teams with the necessary read permissions. |
+| Projects & Docs | Share Notion pages with the integration. For tasks supply the team, board or list as `list_id` for Linear, Monday.com, ClickUp and Trello. Use `project_id` for Asana, and `cloud_id` plus project key in `project_id` for Jira. Trello uses manual credentials. |
+| Code & Ops | Authorize GitHub, GitLab, Bitbucket, Sentry, Datadog or PagerDuty. Verify organization access. GitHub supports the repos action. |
+| Business & Billing | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. Supply `company` for the QuickBooks company lookup. |
+| Files & Design | Grant file metadata access to Dropbox and Box. Verify Figma using the profile action. Calendly and Airtable, listed under their own categories, use the same action. |
+| Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. |
+
+### Cloudflare API tokens
+
+Choose **Connect with Key** and paste an API token. User tokens need nothing else. Account tokens start with `cfat_`, belong to one account and usually need its Account ID too. API clients send it as `account_id` or `CLOUDFLARE_ACCOUNT_ID` when they create or edit the account, and an empty value removes it. Core accepts exactly 32 hexadecimal characters and returns the saved value as `provider_account_id`.
+
+**Test Connection** uses these checks in order and passes on the first success:
+
+| Token | With an Account ID | Without one |
+|---|---|---|
+| Account (`cfat_`) | `accounts/{id}/tokens/verify`, `accounts/{id}` | `accounts` |
+| Any other | `accounts/{id}/tokens/verify`, `accounts/{id}`, `user/tokens/verify` | `user/tokens/verify`, `accounts` |
+
+A verify check passes only for an `active` token, and the `accounts` list must not be empty. A disabled or expired token fails at once. If an account token cannot be checked without an Account ID, the error says so.
 
 ## Custom connections
 
-Use **Add Custom Connection** for simple endpoints. For advanced settings POST JSON to `/api/connectors/custom`, then POST to `/custom/{id}/test` or `/custom/{id}/invoke` under the same API prefix. Store secret fields inside `credentials`. Labels are public metadata. Only use endpoints you trust with the configured credentials.
+Use **Add Custom Connection** under **Saved Keys** for simple endpoints. For advanced settings POST JSON to `/api/connectors/custom`, then POST to `/custom/{id}/test` or `/custom/{id}/invoke` under the same API prefix. Store secret fields inside `credentials`. Labels are public metadata. Only use endpoints you trust with the configured credentials.
 
 * MCP accepts an HTTPS `url`, optional credential headers or bearer token, and optional `tools` metadata. Test requests tools/list. Invoke uses `action` and `input` for tools/call. Use a stateless JSON-RPC endpoint returning JSON or a finite event stream.
 * REST accepts `base_url`, an inline OpenAPI document under `openapi` or manual `actions` such as `{"list":{"method":"GET","path":"/items"}}`. Invoke by action name or operationId. Auth modes include none, api_key, bearer, basic, oauth2_pkce, oauth2_client_credentials and hmac. Use `credentials.authorize_url`, `token_url`, `client_id` and optional `client_secret` for PKCE. Register the direct custom callback and start `/oauth/custom/start` with the connector ID as `account_id`.

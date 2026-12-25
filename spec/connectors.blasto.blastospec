@@ -19,7 +19,7 @@
     "Account": {
       "id": "string", "provider": "string", "account_label": "string", "email": "string",
       "scopes": "string[]", "status": "string", "auth_mode": "string",
-      "last_sync_at": "datetime|null", "health": "string", "category": "string"
+      "last_sync_at": "datetime|null", "health": "string", "category": "string", "provider_account_id": "string?"
     },
     "Provider": {
       "provider": "string", "category": "string", "auth_modes": "string[]",
@@ -33,11 +33,22 @@
     "Item": {"id":"string|null","title":"string|null","additionalProperties":true},
     "Custom": {"type":"mcp|rest|mail_dav|webhook","url":"url?","base_url":"url?","credentials":"write-only object","auth_mode":"none|api_key|bearer|basic|oauth2_pkce|oauth2_client_credentials|hmac"}
   },
+  "categories": {
+    "values": ["Hosting & Cloud", "Code & Ops", "Email & Calendar", "Chat & Messaging", "Projects & Docs", "Business & Billing", "AI & Voice", "Files & Design", "Custom"],
+    "rule": "Every provider has one category in the registry, and the connector and connection catalogs return the same one. Accounts report the current category of their provider. Values are stable English names that clients localize, and clients show an unknown value as is."
+  },
+  "provider_replies": "A reply fails when ok is false or errors reports something. An empty or null errors field is a success. success false fails for Cloudflare and for any reply that lists errors. The Worker decides this in cloudflare/blasto/connectors.blasto.",
+  "cloudflare_tokens": {
+    "account_id": "Optional, exactly 32 hexadecimal characters, checked before it is saved and before it enters a URL. Returned as provider_account_id.",
+    "test_with_account_id": ["GET /accounts/{account_id}/tokens/verify", "GET /accounts/{account_id}", "GET /user/tokens/verify, except for cfat_ account tokens"],
+    "test_without_account_id": ["GET /user/tokens/verify, except for cfat_ account tokens", "GET /accounts with at least one account"],
+    "rule": "The first success passes. A verified token must be active, and a disabled or expired one fails at once. A cfat_ token that cannot be checked without an account ID returns an error that asks for it. OAuth grants keep the profile request."
+  },
   "routes": {
     "GET /providers": "providers: Provider[], categories, custom_types",
     "GET /accounts": "accounts: Account[]",
-    "POST /accounts": "provider and credentials -> account: Account",
-    "PATCH /accounts/{id}": "partial metadata or credentials -> account: Account",
+    "POST /accounts": "provider, credentials and, for cloudflare, optional account_id (alias CLOUDFLARE_ACCOUNT_ID) -> account: Account",
+    "PATCH /accounts/{id}": "partial metadata, credentials or cloudflare account_id (empty removes it) -> account: Account",
     "DELETE /accounts/{id}": "ok",
     "POST /accounts/{id}/test": "health, account",
     "GET /mail/messages": "account_id, q? -> items: Item[]",
