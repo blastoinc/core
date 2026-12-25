@@ -685,6 +685,198 @@
    "aliases": [
     "function_identifier_long_name"
    ]
+  },
+  {
+   "name": "double backtick code across lines stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ``\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix ``\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "single backticks do not close double backtick code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` c ` d ``` e  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` c ` d ``` e  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "double backticks do not close single backtick code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix `a `` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix `a `` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "longer inline code closes on its own length",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ````a ``` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix ````a ``` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "text after double backtick code is shortened",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please\n\n\n\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "closed code spans on one line",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Use ``a ` b`` or `c `` d`  \ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nUse ``a ` b`` or `c `` d`\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "escaped backticks open no code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Type \\` or \\\\\\` here  \ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nType \\` or \\\\\\` here\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "code after an escaped backtick stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Type \\` or `a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb\\` end"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Type \\` or `a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb\\` end"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "an escaped backslash leaves the backtick",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Type \\\\`a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb` end"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Type \\\\`a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb` end"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "shorter fences do not close a longer fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "````md\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\nx  \n````"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "````md\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\nx  \n````"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a longer fence closes a shorter one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`````\n\n\n\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`````\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "an indented fence inside a fence does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```python\ndoc = \"\"\"\n    ```\n    x  \n    ```\n\"\"\"\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "```python\ndoc = \"\"\"\n    ```\n    x  \n    ```\n\"\"\"\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "an indented fence closes in a list",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n    ```\n\n\n\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n    ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
   }
  ],
  "large": [

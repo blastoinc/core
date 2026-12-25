@@ -20,6 +20,8 @@ _JSON_TOKEN = re.compile(r"""[ \t\r]*(?:
     |(?P<mark>[{}\[\]:,])
     |(?P<atom>[^ \t\r"{}\[\]:,]{1,64}(?![^ \t\r"{}\[\]:,])))""", re.X)
 _ATOM = re.compile(r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_TICKS = re.compile("`+")
+_ESCAPE_OR_TICKS = re.compile(r"\\.|`+", re.S)
 # A backslash escape, a link, or a name or path.
 _TOKEN = re.compile(r"\\(?:u.{0,4}|.)?|https?://[A-Za-z0-9_./:@?=&%#+-]*|[A-Za-z0-9_./:@-]+", re.S)
 
@@ -35,20 +37,44 @@ def _readable(value):
     return "\\ud" not in value.replace("\\\\", "")
 
 
+def _deep(line):
+    """Tell whether a line is indented by four columns or more."""
+    return line.startswith(("    ", "\t", " \t", "  \t", "   \t"))
+
+
 def _fence_after(fence, line):
-    """Return the length of the code fence that is open after this line, or 0."""
+    """Return the length of the code fence that is open after this line, or 0.
+
+    It is negative when the fence is indented by four columns, as in a list. Only a line of at least
+    as many backticks closes a fence, and one indented that far closes only such a fence.
+    """
     bare = line.strip(_SPACE)
     if not bare.startswith("```"):
         return fence
-    ticks = bare.count("`")
+    ticks, deep = bare.count("`"), _deep(line)
     if fence:
-        return 0 if ticks == len(bare) and ticks >= fence else fence
-    return ticks if bare.startswith("`" * ticks) else 0
+        return 0 if ticks == len(bare) and ticks >= abs(fence) and (fence < 0 or not deep) else fence
+    if not bare.startswith("`" * ticks):
+        return 0
+    return -ticks if deep else ticks
 
 
 def _code_after(code, line):
-    """Tell whether inline code is still open after this line. A blank line ends it."""
-    return bool(line.strip(_SPACE)) and code != bool(line.count("`") % 2)
+    """Return the number of backticks around the inline code that is open after this line, or 0.
+
+    Only a run of exactly as many closes it. A backslash escapes a backtick outside code. A blank line
+    ends the code.
+    """
+    if not line.strip(_SPACE):
+        return 0
+    at = 0
+    while run := (_TICKS if code else _ESCAPE_OR_TICKS).search(line, at):
+        at, ticks = run.end(), len(run[0])
+        if code:
+            code = 0 if ticks == code else code
+        elif run[0][0] == "`":
+            code = ticks
+    return code
 
 
 def _indent_after(indent, line):
@@ -59,7 +85,7 @@ def _indent_after(indent, line):
     """
     if not line.strip(_SPACE):
         return 2 if indent == 2 else 1
-    return 2 if indent and line.startswith(("    ", "\t", " \t", "  \t", "   \t")) else 0
+    return 2 if indent and _deep(line) else 0
 
 
 def _json_line(want, stack, line):
@@ -109,7 +135,7 @@ def _squeeze(text):
     Code, diffs and JSON strings stay as they are, and so does every line with text.
     """
     out, state, packed, tried = [], None, [], []
-    fence, code, blank, diff, indent = 0, False, False, False, 1
+    fence, code, blank, diff, indent = 0, 0, False, False, 1
     gap = []  # Blank lines that stay when more indented code follows
     for line in text.split("\n"):
         bare, within = line.strip(_SPACE), fence
@@ -123,7 +149,7 @@ def _squeeze(text):
         if not diff:
             fence = _fence_after(fence, line)
         if diff or within or fence:
-            blank = code = False
+            blank, code = False, 0
             indent = 2
         elif line.startswith("diff --git "):
             diff = True
@@ -131,10 +157,10 @@ def _squeeze(text):
             if not bare:
                 gap.append(line)
                 plain = []
-            blank = code = False
+            blank, code = False, 0
         elif not bare:
             plain = [] if blank else [""]
-            blank, code = True, False
+            blank, code = True, 0
         else:
             before, code, blank = code, _code_after(code, line), False
             if not before and not code:
@@ -151,8 +177,7 @@ def _squeeze(text):
         if not state or state[0] == "d":
             if state:
                 out.append("".join(packed))
-                code = blank = False
-                indent = 0
+                blank, code, indent = False, 0, 0
             else:
                 out += tried
             state, packed, tried = None, [], []
@@ -185,15 +210,15 @@ def _names(line):
 
 def _lines(text):
     """Yield (line, whether it has code or is in a diff) for each line. Diffs start and end as in _squeeze."""
-    fence, code, diff, indent = 0, False, False, 1
+    fence, code, diff, indent = 0, 0, False, 1
     for line in text.split("\n"):
         within, before = fence, code
         if not diff:
             fence = _fence_after(fence, line)
             diff = not within and not fence and line.startswith("diff --git ")
         indent = 2 if within or fence else _indent_after(indent, line)
-        code = indent != 2 and _code_after(code, line)
-        yield line, diff or indent == 2 or before or "`" in line
+        code = 0 if indent == 2 else _code_after(code, line)
+        yield line, diff or indent == 2 or before > 0 or "`" in line
 
 
 def _alias(text, aliases):

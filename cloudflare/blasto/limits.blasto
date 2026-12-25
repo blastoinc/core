@@ -102,29 +102,63 @@ export function readable(value: string): boolean {
     return !bare.includes("\\ud") && bare.chars() - bare.replaceAll("\"", "").chars() <= 2048;
 }
 
-/// The length of the code fence that is open after this line, or 0.
+/// Whether a line is indented by four columns or more.
+export function deepLine(line: string): boolean {
+    return line.startsWith("    ") || line.startsWith("\t") || line.startsWith(" \t") || line.startsWith("  \t") || line.startsWith("   \t");
+}
+
+/// The length of the code fence that is open after this line, or 0. It is negative when the fence is
+/// indented by four columns, as in a list. Only a line of at least as many backticks closes a fence,
+/// and one indented that far closes only such a fence.
 export function fenceAfter(fence: i64, line: string): i64 {
     const bare = line.trim();
     if (!bare.startsWith("```")) { return fence; }
     const rest = bare.replaceAll("`", "").chars();
     const ticks = bare.chars() - rest;
-    if (fence > 0) { return rest === 0 && ticks >= fence ? 0 : fence; }
-    return bare.startsWith("`".repeat(ticks)) ? ticks : 0;
+    const deep = deepLine(line);
+    if (fence > 0) { return rest === 0 && ticks >= fence && !deep ? 0 : fence; }
+    if (fence < 0) { return rest === 0 && ticks >= 0 - fence ? 0 : fence; }
+    if (!bare.startsWith("`".repeat(ticks))) { return 0; }
+    return deep ? 0 - ticks : ticks;
 }
 
-/// Whether inline code is still open after this line. A blank line ends it.
-export function codeAfter(open: boolean, line: string): boolean {
-    if (line.trim() === "") { return false; }
-    const ticks = line.chars() - line.replaceAll("`", "").chars();
-    return ticks % 2 === 1 ? !open : open;
+/// The number of backticks around the inline code that is open after this line, or 0. Only a run of
+/// exactly as many closes it. A backslash escapes a backtick outside code. A blank line ends the code.
+export function codeAfter(open: i64, line: string): i64 {
+    if (line.trim() === "") { return 0; }
+    if (!line.includes("`")) { return open; }
+    let code = open;
+    let run: i64 = 0;
+    let escaped = false;
+    const text = line + "\n";
+    const size = text.chars();
+    for (let at: i64 = 0; at < size; at += 8192) {
+        const page = text.slice(at, at + 8192);
+        for (let start: i64 = 0; start < page.chars(); start += 64) {
+            const block = page.slice(start, start + 64);
+            for (let i = 0; i < block.length; i++) {
+                const c = block.charAt(i);
+                if (c === "`" && !escaped) {
+                    run += 1;
+                    continue;
+                }
+                if (run > 0) {
+                    if (code === 0) { code = run; }
+                    else if (code === run) { code = 0; }
+                    run = 0;
+                }
+                escaped = c === "\\" && code === 0 && !escaped;
+            }
+        }
+    }
+    return code;
 }
 
 /// Markdown code indented by four columns. Gives 2 when this line is such code or a blank line after
 /// it, 1 when the next line can start some, and 0 after other text, which an indented line continues.
 export function indentAfter(indent: i64, line: string): i64 {
     if (line.trim() === "") { return indent === 2 ? 2 : 1; }
-    const deep = line.startsWith("    ") || line.startsWith("\t") || line.startsWith(" \t") || line.startsWith("  \t") || line.startsWith("   \t");
-    return indent > 0 && deep ? 2 : 0;
+    return indent > 0 && deepLine(line) ? 2 : 0;
 }
 
 /// true, false, null or a number.
@@ -229,7 +263,7 @@ export function squeezeText(text: string): string {
     let packed = ""; // Its shorter form
     let tried = "";  // The same lines as ordinary text, for a value that turns out not to be JSON
     let fence: i64 = 0;
-    let open = false;
+    let open: i64 = 0;
     let blank = false;
     let diff = false;
     let indent: i64 = 1;
@@ -245,7 +279,7 @@ export function squeezeText(text: string): string {
                 line += parts[i];
                 if (i + 1 === parts.length) { break; }
                 const bare = line.trim();
-                const within = fence > 0;
+                const within = fence !== 0;
                 indent = diff || within ? 2 : indentAfter(indent, line);
                 if (gap !== "" && bare !== "") {
                     if (indent !== 2) { gap = "\n"; }
@@ -253,12 +287,12 @@ export function squeezeText(text: string): string {
                     else { tried += gap; }
                     gap = "";
                 }
-                if (state === "" && indent !== 2 && !open && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
+                if (state === "" && indent !== 2 && open === 0 && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
                 let plain = "\n" + line;
                 if (!diff) { fence = fenceAfter(fence, line); }
-                if (diff || within || fence > 0) {
+                if (diff || within || fence !== 0) {
                     blank = false;
-                    open = false;
+                    open = 0;
                     indent = 2;
                 }
                 else if (line.startsWith("diff --git ")) { diff = true; }
@@ -268,18 +302,18 @@ export function squeezeText(text: string): string {
                         plain = "";
                     }
                     blank = false;
-                    open = false;
+                    open = 0;
                 }
                 else if (bare === "") {
                     plain = blank ? "" : "\n";
                     blank = true;
-                    open = false;
+                    open = 0;
                 }
                 else {
                     const code = open;
                     open = codeAfter(open, line);
                     blank = false;
-                    if (!code && !open) { plain = "\n" + line.trimEnd(); }
+                    if (code === 0 && open === 0) { plain = "\n" + line.trimEnd(); }
                 }
                 if (state === "") { out += plain; }
                 else {
@@ -291,7 +325,7 @@ export function squeezeText(text: string): string {
                     if (state === "" || state === "d") {
                         if (state === "d") {
                             out += "\n" + packed;
-                            open = false;
+                            open = 0;
                             blank = false;
                             indent = 0;
                         }
@@ -377,7 +411,7 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
     const listing = aliases.size === 0;
     let out = "";
     let fence: i64 = 0;
-    let open = false;
+    let open: i64 = 0;
     let diff = false;
     let indent: i64 = 1;
     let line = "";
@@ -390,15 +424,15 @@ export function aliasText(text: string, aliases: Map<string,string>): string {
             for (let i: u32 = 0; i < parts.length; i++) {
                 line += parts[i];
                 if (i + 1 === parts.length) { break; }
-                const within = fence > 0;
+                const within = fence !== 0;
                 const code = open;
                 if (!diff) {
                     fence = fenceAfter(fence, line);
                     diff = !within && fence === 0 && line.startsWith("diff --git ");
                 }
-                indent = within || fence > 0 ? 2 : indentAfter(indent, line);
-                open = indent !== 2 && codeAfter(open, line);
-                const kept = diff || indent === 2 || code || line.includes("`") || line.chars() < 12;
+                indent = within || fence !== 0 ? 2 : indentAfter(indent, line);
+                open = indent === 2 ? 0 : codeAfter(open, line);
+                const kept = diff || indent === 2 || code > 0 || line.includes("`") || line.chars() < 12;
                 if (!listing) { out += "\n"; }
                 if (!kept) { out += aliasLine(line, aliases); }
                 else if (!listing) { out += line; }
