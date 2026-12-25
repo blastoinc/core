@@ -1,7 +1,7 @@
 // Connected accounts and custom connections. src/connectors.ts and src/connections.ts keep the sealed credentials.
 import {
     parsed, text, yes, isText, isFlag, isList, isRecord, given, units, choice, item, alnum, numeric, plainId, hasControl,
-    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole
+    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole, trimmed, truthy
 } from "./facts.blasto";
 
 export function smallNumber(value: string): i64 {
@@ -120,6 +120,33 @@ export function connectorReply(value: string): boolean {
 /// Cloudflare account IDs are 32 hexadecimal characters. Nothing else may enter a URL path.
 export function cloudflareAccount(value: string): boolean {
     return value.chars() === 32 && madeOf(value, "0123456789abcdefABCDEF");
+}
+
+/// The fields that may carry a provider account ID, in order. Other providers have none.
+export function accountIdFields(provider: string): string {
+    return provider === "cloudflare" ? "[\"CLOUDFLARE_ACCOUNT_ID\",\"account_id\"]" : "[]";
+}
+
+/// The account ID to keep from the values given, or the message that refuses them. The last value wins and an empty
+/// one removes the ID, but every value must be valid. Text too long to inspect is refused.
+export function accountIdChoice(value: string): string {
+    const m = parsed(value);
+    let id = "";
+    let valid = isList(m, "") && units(m, "") > 0;
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const key = item("", i);
+        id = trimmed(text(m, key));
+        const empty = id === "" && factKind(m, key) !== "l" && (isText(m, key) || !truthy(m, key));
+        if (!empty && !cloudflareAccount(id)) { valid = false; }
+    }
+    return valid ? "{\"account_id\":" + quoted(id) + ",\"advice\":\"\"}" : "{\"account_id\":\"\",\"advice\":\"hub_account_id_invalid\"}";
+}
+
+/// Whether an operation runs the Cloudflare token checks instead of the provider request.
+/// OAuth grants keep the plain profile request. Pasted tokens can lack access to it and still be valid.
+export function cloudflareVerifies(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/provider") === "cloudflare" && text(m, "/route") === "test" && text(m, "/auth_mode") !== "oauth";
 }
 
 /// The Cloudflare API paths that can verify a token, in order, and the message when none does.

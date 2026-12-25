@@ -209,6 +209,13 @@ test("Cloudflare account IDs are checked, stored and editable", async t => {
   assert.equal((await edit({ account_id: account })).provider_account_id, account)
   assert.equal((await edit({ account_label: "Work" })).provider_account_id, account)
   assert.ok(!("provider_account_id" in await edit({ account_id: "" })))
+  // The request wins over credentials, and account_id over its alias. One bad value refuses them all.
+  const other = "a".repeat(32)
+  assert.equal((await edit({ credentials: { account_id: other }, account_id: account })).provider_account_id, account)
+  assert.equal((await edit({ CLOUDFLARE_ACCOUNT_ID: account, account_id: other })).provider_account_id, other)
+  const mixed = await api("accounts/" + id, { CLOUDFLARE_ACCOUNT_ID: "no", account_id: account }, "PATCH")
+  assert.deepEqual([mixed.status, mixed.error], [400, messages.hub_account_id_invalid])
+  assert.ok(!("provider_account_id" in await edit({ account_id: null })))
   const invoke = { account_id: id, action: "profile" }
   for (const [reply, status] of [[good([{ id: account }]), 200], [{ success: true, errors: [{ message: "No access" }] }, 400],
     [{ success: false, errors: [] }, 400]]) {
@@ -216,6 +223,14 @@ test("Cloudflare account IDs are checked, stored and editable", async t => {
     assert.equal((await api("actions/invoke", invoke)).status, status)
     t.mock.restoreAll()
   }
+})
+
+test("Cloudflare OAuth grants keep the profile request", async t => {
+  const { api } = await connectorHub()
+  const paths = cloudflare(t, { accounts: good([]) })
+  const { account: { id } } = await api("accounts", { provider: "cloudflare", token: "test_token_123", auth_mode: "oauth" })
+  assert.equal((await api("accounts/" + id + "/test", {})).status, 200)
+  assert.deepEqual(paths, ["accounts"])
 })
 
 test("other providers keep their own error fields", async t => {
@@ -251,12 +266,14 @@ test("policy runtime failures in the connector hub propagate instead of HTTP 400
   assert.equal((await hub.handle(new URL("https://core.test/api/connectors/nope/nope"), "GET", {})).status, 400)
   const { account: { id } } = await api("accounts", { provider: "cloudflare", token: "cfut_test_token_123" })
   cloudflare(t, { "user/tokens/verify": good({ status: "active" }) })
-  for (const [op, target, method] of [["connectorRoute", url, "GET"],
-    ...["cloudflareChecks", "connectorReply", "cloudflareCheck"].map(op =>
+  for (const [op, target, method, body = {}] of [["connectorRoute", url, "GET"],
+    ...["accountIdFields", "accountIdChoice"].map(op =>
+      [op, new URL("https://core.test/api/connectors/accounts/" + id), "PATCH", { account_id: account }]),
+    ...["cloudflareVerifies", "cloudflareChecks", "connectorReply", "cloudflareCheck"].map(op =>
       [op, new URL("https://core.test/api/connectors/accounts/" + id + "/test"), "POST"])]) {
     const restore = faultBlastoOps([op])
     try {
-      await assert.rejects(hub.handle(target, method, {}), error => error.name === "BlastoRuntimeError", op)
+      await assert.rejects(hub.handle(target, method, body), error => error.name === "BlastoRuntimeError", op)
     } finally { restore() }
   }
 })

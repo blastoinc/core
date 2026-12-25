@@ -230,8 +230,7 @@ async function operation(a: Account, route: string, method: string, d: Data) {
     c = a.credentials,
     token = c.access_token || c.token || c.api_key
   check(token)
-  // OAuth grants keep the plain profile request. Pasted tokens can lack access to it and still be valid.
-  if (p === "cloudflare" && route === "test" && a.auth_mode !== "oauth") return verifyCloudflare(a, token)
+  if (allows("cloudflareVerifies", { provider: p, route, auth_mode: a.auth_mode })) return verifyCloudflare(a, token)
   const ops: Data = catalog.find((x) => x.provider === p)?.operations || {}
   let url: string,
     body = d.input || {}
@@ -679,16 +678,14 @@ export class Hub {
     a.credentials = { ...a.credentials, ...d.credentials }
     for (const k of "token api_key access_token password app_password headers hmac_secret".split(" "))
       if (k in d) a.credentials[k] = d[k]
-    if (p === "cloudflare")
-      for (const source of [a.credentials, d])
-        for (const k of ["CLOUDFLARE_ACCOUNT_ID", "account_id"])
-          if (k in source) {
-            const value = typeof source[k] === "string" ? source[k].trim() : source[k]
-            if (source === a.credentials) delete source[k]
-            if (value && !(typeof value === "string" && holds("cloudflareAccount", value)))
-              throw new ConnectorError("hub_account_id_invalid")
-            a.account_id = value || undefined
-          }
+    const idFields: string[] = JSON.parse(ask("accountIdFields", p))
+    const ids = [a.credentials, d].flatMap((source) => idFields.filter((k) => k in source).map((k) => source[k]))
+    for (const k of idFields) delete a.credentials[k]
+    if (ids.length) {
+      const { account_id, advice } = verdict<{ account_id: string; advice: MessageKey | "" }>("accountIdChoice", ids)
+      if (advice) throw new ConnectorError(advice)
+      a.account_id = account_id || undefined
+    }
     const local = this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1"
     if (kind === "custom") {
       check(allows("connectorAuth", a.auth_mode))
