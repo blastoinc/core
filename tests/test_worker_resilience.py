@@ -48,6 +48,7 @@ class WorkerResilienceTests(unittest.TestCase):
         worker.capabilities = {}
         worker.quota = {}
         worker.report = lambda runner: {}
+        worker.args.execute = False
         worker.runner = SimpleNamespace(
             repo=str(root),
             config=SimpleNamespace(max_jobs=1),
@@ -205,7 +206,7 @@ class WorkerResilienceTests(unittest.TestCase):
 
         started = time.monotonic()
         with patch("blasto_node.fleet.request_json", side_effect=fake), \
-                patch("blasto_node.fleet.time.sleep", side_effect=lambda seconds: time.sleep(min(seconds, 0.01))), \
+                patch("blasto_node.fleet.time.sleep"), \
                 patch("blasto_node.fleet.worker_metrics", return_value={"disk_free_pct": 50}):
             worker.tick()
             worker.tick()
