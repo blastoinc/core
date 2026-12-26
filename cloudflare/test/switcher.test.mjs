@@ -128,7 +128,7 @@ function dashboard(source, hostname, reply) {
     update({ apps }) { this.apps = apps.length ? kit.sortSwitcherApps(apps) : kit.getDefaultApps({ hostname }) } }
   const page = { addEventListener() {} }
   const ui = new Function("$", "BlastoUI", "fetch", "window", "document", "location", "navigator", "t", "openPage",
-    code + "\nreturn switcherUI")($, { initAppSwitcher: () => switcher }, async () => reply.next(), page, page,
+    code + "\nreturn switcherUI")($, { initAppSwitcher: () => switcher, getDefaultApps: () => kit.getDefaultApps({ hostname }) }, async () => reply.next(), page, page,
     { origin: "https://" + hostname }, { platform: "" }, key => key, () => {})
   return { ui, shown: () => switcher.apps.map(app => app.id), urls: () => switcher.apps.map(app => app.web_url) }
 }

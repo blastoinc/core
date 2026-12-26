@@ -652,10 +652,8 @@ def github_error_message(exc, lang=None):
 def github(store, project, path, data, query, jobs, repos, owner_user_id="owner", method="GET", lang=None):
     params = parse_qs(query)
     account_id = data.get("account_id") or params.get("account_id", [None])[0]
-    try:
-        account = store.github(project, account_id, owner_user_id)
-    except PermissionError:
-        raise Denied() from None
+    store.link(owner_user_id)
+    account = store.github(project, account_id, owner_user_id)
     if account_id and not account:
         raise Denied()
     token = account["env"]["GITHUB_TOKEN"] if account else None
@@ -694,12 +692,13 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
         if plan["description"]:
             body["description"] = plan["description"]
         url = api + (f"orgs/{quote(plan['org'], safe='')}/repos" if plan["org"] else "user/repos")
+        private_values = store.values(owner_user_id)
         try:
             created = request_json(url, token, body, "POST")
         except HTTPError as exc:
             status = exc.code if exc.code in (400, 401, 403, 422) else 400
-            raise Refused(github_error_message(exc, lang), status) from None
-        repo = github_repo_view(created)
+            raise Refused(redact(github_error_message(exc, lang), private_values), status) from None
+        repo = redact(github_repo_view(created), private_values, keys=False)
         return 201, {"repo": repo, "full_name": repo["full_name"], "private": repo["private"],
                      "html_url": repo["html_url"]}, ""
     return github_pulls(jobs, repos, token, path, data, query)
@@ -1579,6 +1578,8 @@ class Fleet:
                 if path == "/api/connections/context":
                     return store.context(pid, owner_user_id=current)
                 if not key:
+                    if collection == "connections":
+                        store.link(current, refresh=False)
                     return {collection: store.list(current)}
             if key and method in ("DELETE", "PATCH", "PUT"):
                 try:

@@ -10,7 +10,7 @@
   "tenant_isolation": [
     "Use the authenticated user for every operation. Only service or installation API bearers can delegate with X-Blasto-User-Id. Unmarked records belong only to owner.",
     "Partition accounts, custom connectors, Apple device snapshots, OAuth states, PKCE verifiers, grants, refresh tokens and secrets by owner_user_id. Check ownership before consuming state or dispatching requests.",
-    "Resolve defaults per user and provider. Never fall back to another user's keys, Workers AI account, 1Password configuration, Core vault or AI provider, model and voice settings.",
+    "Resolve defaults per user and provider. A connected GitHub account also serves its own user in GET /api/connections and /api/github/. Workers never receive it. Never fall back to another user's keys, Workers AI account, 1Password configuration, Core vault or AI provider, model and voice settings.",
     "Keep preferences, workspaces and sessions private. Explicit project grants expose eligible jobs only. Resolve worker credentials from the live job owner.",
     "Only platform OAuth app credentials and broker configuration at oauth.blasto.dev and public health and capability metadata are shared by connectors. Core may use designated organization AI API defaults for model inference as specified in ai-models.blastospec. Connector credentials stay private."
   ],
@@ -51,7 +51,7 @@
     "compatibility": "A pasted key sent as access_token, token or api_key is saved as token, or as api_key for datadog and newrelic. One saved under another name keeps working and moves on the next edit. The first of these names wins, as in requests. The api_key of trello is a field of its own, and OAuth grants keep their names. A twilio api_key_secret keeps its name and is used with api_key_sid. A new auth_token sent without an api_key_secret removes it, so the replacement is always the one in use. cloudflare keeps account_id and provider_account_id. A jira token saved without site and email is a bearer access token. An edit keeps it one and needs both only when either is given."
   },
   "dispatch": {
-    "rule": "cloudflare/blasto/connectors.blasto decides the headers, address, query, token exchange and region of every provider request, the refresh of a sign-in, the outcome of a failure and the steps of custom tests. blasto_node/connector_rules.py mirrors it, and tests replay the same cases in both runtimes. Policies receive the presence of a secret, never its value.",
+    "rule": "cloudflare/blasto/connectors.blasto decides the headers, address, query, token exchange and region of every provider request, the refresh of a sign-in, the outcome of a failure and the steps of custom tests. It also decides which GitHub account serves a request, from account IDs, sources, defaults and project scopes. blasto_node/connector_rules.py mirrors it, and tests replay the same cases in both runtimes. Policies receive the presence of a secret, never its value.",
     "headers": "Each provider and auth mode has its own headers. Notion-Version goes only to notion. A pasted Bearer or Bot prefix is removed.",
     "exchanges": {
       "aws": "Signature Version 4 for STS GetCallerIdentity",

@@ -1,8 +1,8 @@
 import catalog from "../../blasto_node/catalog.json"
-import { allows, holds } from "./blasto-policy"
+import { allows, decide, holds, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
-import { refreshGrant, type Grant } from "./oauth"
+import { grantDue, refreshGrant, type Grant } from "./oauth"
 
 type Data = Record<string, any>
 type Fields = Record<string, string>
@@ -18,6 +18,7 @@ interface Account {
   created_at: string
   updated_at: string
   env: Fields
+  source?: "connectors"
   oauth?: { access_token: string; refresh_token?: string; expires_at?: number }
 }
 
@@ -117,13 +118,34 @@ export function secretValues(account: Account) {
 // Each instance edits a private snapshot of one user's accounts.
 export class Connections {
   readonly accounts: Account[]
+  // GitHub accounts from Connectors. They are never saved here or sent to workers.
+  private readonly linked: Account[] = []
 
   constructor(accounts: Account[], private extraValues: string[] = [], readonly current = "owner") {
     this.accounts = structuredClone(accounts.filter(a => (a.owner_user_id ?? "owner") === current))
   }
 
   list() {
-    return this.redact(this.accounts.map(metadata))
+    return this.redact([...this.accounts, ...this.linked].map(metadata))
+  }
+
+  /** Offer the user's GitHub accounts from Connectors after the ones saved here, once per token. */
+  link(hub: Data[]) {
+    for (const { id, provider, status, account_label, auth_mode, created_at = "", updated_at = "", credentials } of hub) {
+      const github = [...this.accounts, ...this.linked].filter(a => a.provider === "github")
+      const state = (value: unknown) => typeof value !== "string" || !value.trim() ? ""
+        : github.some(a => a.env.GITHUB_TOKEN === value) ? "known" : "new"
+      const { access_token, token, api_key, GITHUB_TOKEN } = credentials
+      const { field, is_default } = verdict<{ field: string; is_default: boolean }>("githubLink", { provider, status,
+        listed: github.length, access_token: state(access_token), token: state(token), api_key: state(api_key),
+        GITHUB_TOKEN: state(GITHUB_TOKEN) })
+      if (!field) continue
+      const { refresh_token } = credentials
+      this.linked.push({ id, provider, account_label, projects: ["*"], auth_mode, is_default, created_at, updated_at,
+        source: "connectors", env: { GITHUB_TOKEN: credentials[field] },
+        ...(refresh_token && { oauth: { access_token, refresh_token } }) })
+    }
+    return this
   }
 
   save(d: Data, id?: string, oauth = false) {
@@ -214,8 +236,12 @@ export class Connections {
     return [...chosen.values()]
   }
 
+  /** The policy picks the GitHub account from its ID, source and scope. It never sees a credential. */
   github(project: string, id?: string) {
-    return this.vcs(project, "github", id)
+    const accounts = [...this.accounts, ...this.linked].filter(a => a.provider === "github")
+    const chosen = decide("githubAccount", { account_id: id, accounts: accounts.map(a => ({ id: a.id, source: a.source ?? "saved",
+      is_default: a.is_default, everywhere: a.projects.includes("*"), in_project: a.projects.includes(project) })) })
+    return accounts.find(a => a.id === chosen)
   }
 
   vcs(project: string, provider: string, id?: string) {
@@ -242,7 +268,7 @@ export class Connections {
     let changed = false
     for (const a of this.accounts) {
       const g = a.oauth
-      if (a.auth_mode !== "oauth" || !g?.refresh_token || (g.expires_at ?? Infinity) > Date.now() / 1000 + 60) continue
+      if (a.auth_mode !== "oauth" || !g || !grantDue(g)) continue
       const client = oauthClient(env, origin, a.provider, app)
       if (!client) continue
       try {
@@ -259,7 +285,7 @@ export class Connections {
   }
 
   redact<T>(data: T, keys = false): T {
-    const raw = [...this.extraValues, ...this.accounts.flatMap(secretValues)]
+    const raw = [...this.extraValues, ...[...this.accounts, ...this.linked].flatMap(secretValues)]
     const patterns = new Set<string>()
     for (const value of raw) {
       if (value.length < 6) continue

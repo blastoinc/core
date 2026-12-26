@@ -1130,7 +1130,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Used by Blasto Vibe."
+          "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Also lists the user's connected GitHub accounts from Connectors, after saved ones and once per token, with source set to connectors and projects set to *. Their created_at and updated_at are empty when Connectors did not record them. Change or remove those accounts through /api/connectors/accounts. Used by Blasto Vibe."
         },
         {
           "method": "GET",
@@ -1153,7 +1153,7 @@
               "description": "Optional case-insensitive substring filter on full_name."
             }
           },
-          "notes": "Implemented. Lists repositories visible to the selected GitHub account. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
         },
         {
           "method": "POST",
@@ -1196,7 +1196,7 @@
               "description": "Connection to use; defaults to the project's account."
             }
           },
-          "notes": "Implemented. Creates a repository with the selected GitHub account token. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
+          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
         },
         {
           "method": "GET",
@@ -1334,7 +1334,7 @@
           "method": "GET",
           "path": "/api/app-switcher",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every licensed app, including command-center, vibe, pulse, bots and admin. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The kit draws the 9-dot menu and the phone sheet from the same rows in canonical order, adds a plain English or Spanish description to each app, marks Blasto Core with a check and aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Signed out, on 401 and on an empty list, both show all six apps for the environment of the page (*.blasto.dev or *.dev.blasto.dev) through BlastoUI.getDefaultApps. Another failed request keeps the last list, or all six apps before the first answer. A signed-in user with Core alone and a suspended license hide the button and the lists. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every licensed app, including command-center, vibe, pulse, bots and admin. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The kit draws the 9-dot menu and the phone sheet from the same rows in canonical order, adds a plain English or Spanish description to each app, describes Blasto Core as Settings and connections, marks Blasto Core with a check and aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Signed out, on 401 and on an empty list, both show all six apps for the environment of the page (*.blasto.dev or *.dev.blasto.dev) through BlastoUI.getDefaultApps. Another failed request keeps the last list, or all six apps before the first answer. A signed-in user with Core alone and a suspended license hide the button and the lists. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety."
         },
         {
           "method": "GET",

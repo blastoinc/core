@@ -43,7 +43,7 @@ async function page(t, { bar = dashboardBar, reply = async () => answer(apps), l
   window.eval(kit)
   window.eval("BlastoUI.initNavSheet($('navSheet'))")
   if (bar === dashboardBar) window.eval(render(fragment(source)) + "\nwindow.ui=switcherUI")
-  else window.eval("BlastoUI.initAppSwitcher({currentApp:'core'})")
+  else window.eval(source.match(/^const described=.*\nconst switcher=.*$/m)[0])
   await tick()
   return { window, document, get, key, listed, opened, loads, messages }
 }
@@ -70,16 +70,18 @@ test("signed out, refused, failed and empty answers list all 6 apps for the envi
 })
 
 test("both lists describe every app and check the current one in English and Spanish", async t => {
-  for (const [lang, current] of [["en", "Current app"], ["es", "Aplicación actual"]]) {
-    const { document, listed } = await page(t, { lang })
-    const texts = list => [...document.querySelectorAll(list + " .blasto-app-item-desc")].map(item => item.textContent)
-    assert.deepEqual(listed("[data-blasto-app-list]"), ids)
-    assert.ok(texts(".blasto-app-menu").every(Boolean))
-    assert.deepEqual(texts(".blasto-app-menu"), texts("[data-blasto-app-list]"))
-    const checks = [...document.querySelectorAll(".blasto-app-item-check")]
-    assert.deepEqual(checks.map(check => check.closest("a").dataset.blastoApp), ["core", "core"])
-    assert.ok(checks.every(check => check.textContent === current && check.closest("[aria-current=page]")))
-  }
+  for (const [lang, current, core] of [["en", "Current app", "Settings and connections"], ["es", "Aplicación actual", "Configuración y conexiones"]])
+    for (const options of [{}, { bar: signInBar }, { reply: async () => ({ ok: false, status: 401 }) }]) {
+      const { document, listed } = await page(t, { ...options, lang })
+      const texts = list => [...document.querySelectorAll(list + " .blasto-app-item-desc")].map(item => item.textContent)
+      assert.deepEqual(listed("[data-blasto-app-list]"), ids)
+      assert.ok(texts(".blasto-app-menu").every(Boolean))
+      assert.deepEqual(texts(".blasto-app-menu"), texts("[data-blasto-app-list]"))
+      assert.equal(texts(".blasto-app-menu")[1], core)
+      const checks = [...document.querySelectorAll(".blasto-app-item-check")]
+      assert.deepEqual(checks.map(check => check.closest("a").dataset.blastoApp), ["core", "core"])
+      assert.ok(checks.every(check => check.textContent === current && check.closest("[aria-current=page]")))
+    }
 })
 
 test("the menu keeps the order, wraps, closes and stays on the page for Core", async t => {
@@ -154,6 +156,7 @@ test("quick jump traps focus, filters locally, wraps and restores focus", async 
   key("ArrowUp")
   assert.equal(input.getAttribute("aria-activedescendant"), "jump-admin")
   assert.equal(get("#jump-admin").getAttribute("aria-selected"), "true")
+  assert.equal(get("#jump-core .blasto-app-item-desc").textContent, "Configuración y conexiones")
   key("Enter", { ctrlKey: true })
   assert.deepEqual(opened, [[apps[5].web_url, "_blank", "noopener,noreferrer"]])
   assert.equal(window.document.activeElement, get("#menu"))

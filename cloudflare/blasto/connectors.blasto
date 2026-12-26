@@ -179,6 +179,54 @@ export function cloudflareCheck(value: string): string {
     return path.startsWith("accounts/") ? "pass" : "next";
 }
 
+/// How to offer an account from Connectors in Connections: the credential field that holds its GitHub token, or an
+/// empty field to leave it out, and whether it is the default. Evidence marks each filled field as "new", or as
+/// "known" when a GitHub account listed earlier has the same token, and counts those accounts in "listed".
+export function githubLink(value: string): string {
+    const m = parsed(value);
+    let found = "";
+    if (text(m, "/provider") === "github" && text(m, "/status") === "connected") {
+        for (const field of ["access_token", "token", "api_key", "GITHUB_TOKEN"]) {
+            const state = text(m, "/" + field);
+            if (state !== "") {
+                found = state === "new" ? field : "";
+                break;
+            }
+        }
+    }
+    const first = found !== "" && whole(m, "/listed", 1) === 0;
+    return "{\"field\":" + quoted(found) + ",\"is_default\":" + (first ? "true" : "false") + "}";
+}
+
+/// The ID of the GitHub account that a request may use, or nothing. An account saved in Connections comes before one
+/// from Connectors, and the default comes before the first. A requested ID matches only that account. The project must
+/// allow the account. Evidence has IDs, sources and scopes, never a credential.
+export function githubAccount(value: string): string {
+    const m = parsed(value);
+    // Anything given as an ID counts as a request, so an ID that cannot match never selects the default.
+    const asked = truthy(m, "/account_id");
+    for (const source of ["saved", "connectors"]) {
+        let found = "";
+        for (let i: i64 = 0; i < units(m, "/accounts"); i++) {
+            const key = item("/accounts", i);
+            const id = text(m, key + "/id");
+            const allowed = yes(m, key + "/everywhere") || yes(m, key + "/in_project");
+            if (id === "" || text(m, key + "/source") !== source || !allowed) { continue; }
+            if (asked && text(m, "/account_id") !== id) { continue; }
+            if (found === "" || yes(m, key + "/is_default")) { found = id; }
+        }
+        if (found !== "") { return found; }
+    }
+    return "";
+}
+
+/// Whether to renew a sign-in now: it has a refresh token and expires within a minute.
+export function grantDue(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/refresh_token") && isNumber(m, "/expires_at") && isNumber(m, "/now") &&
+        amount(m, "/expires_at", 0.0) <= amount(m, "/now", 0.0) + 60.0;
+}
+
 /// Projects that may use an account: "*" on its own, or project IDs.
 export function connectionProjects(value: string): boolean {
     const m = parsed(value);

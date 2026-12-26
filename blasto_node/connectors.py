@@ -17,11 +17,12 @@ import time
 import urllib.error
 from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlsplit
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from . import connector_rules as rules, environment, signing
-from .connections import CATALOG, broker_url, oauth_client
+from .connections import CATALOG, broker_url, grant_due, oauth_client
 from .auth import challenge, exchange
+from .human import now
 from .i18n import CATALOGS, t
 
 TYPES = ["mcp", "rest", "mail_dav", "webhook"]
@@ -817,6 +818,32 @@ class Hub:
             f.write(self.cipher.encrypt(json.dumps(self.db).encode()))
         os.replace(f.name, self.path)
 
+    def github(self, lock=None):
+        """The user's GitHub accounts. With a lock, first renew the sign-ins that are about to expire."""
+
+        def rows():
+            return [a for a in self.db["accounts"].values() if a["provider"] == "github"]
+
+        def due():
+            return [a for a in rows() if a["auth_mode"] == "oauth" and grant_due(a["credentials"])]
+
+        if not self.path.exists():
+            return []
+        try:
+            self.load()
+        except (InvalidToken, OSError, ValueError):
+            return []  # A changed key must not hide the accounts in Connections.
+        if lock and due():
+            with lock():
+                # An earlier request may have renewed the sign-in. A refresh token can work only once.
+                self.load()
+                for a in due():
+                    try:
+                        self.renew(a, "before")
+                    except Exception:
+                        pass  # keep the stored token; the GitHub call reports any failure
+        return rows()
+
     def public(self, a):
         row = {k: a[k] for k in FIELDS if k in a} | dict(category=category_of(a["provider"]))
         if a.get("account_id"):
@@ -1017,6 +1044,7 @@ class Hub:
                     health="unknown",
                     status="connected",
                     last_sync_at=None,
+                    created_at=now(),
                     credentials={},
                 )
                 if kind == "custom":
@@ -1144,6 +1172,7 @@ class Hub:
                     if a.get("preset", "custom") != "custom":
                         a.update(preset)
                     validate_custom(dict(a, type="mail_dav"))
+            a["updated_at"] = now()
             rows[a["id"]] = a
             self.save()
             return {"account" if kind == "accounts" else "connector": self.public(a)}

@@ -7,6 +7,8 @@ import test from "node:test"
 const wrangler = createRequire(import.meta.resolve("wrangler"))
 import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
+import "./fixtures/program.mjs"
+import { faultBlastoOps, watchBlastoOps } from "./fixtures/blasto_fault.mjs"
 const { buildSync } = wrangler("esbuild")
 const script = buildSync({
   stdin: { resolveDir: import.meta.dirname + "/..", contents: `
@@ -271,4 +273,96 @@ test("GitHub repository listing filters by name and creates a repository", async
   const failed = await request("/api/github/repos", { name: "core", org: "blastoinc" }, { status: 422 })
   assert.match((await failed.json()).error, /Repository creation failed/)
   await request("/api/github/repos", { name: "fresh" }, { token: "", status: 401 })
+})
+
+test("a GitHub account from Connectors works everywhere without writing on GET", async t => {
+  const calls = []
+  const request = worker(t, { BLASTO_CONNECTOR_KEY: "test-encryption" }, async req => {
+    calls.push([req.method, new URL(req.url).pathname, req.headers.get("authorization")])
+    if (req.method === "POST") return Response.json({ full_name: "tester/fresh", name: "fresh", private: true,
+      html_url: "https://github.com/tester/fresh", owner: { login: "tester" }, description: "hub-token-one" }, { status: 201 })
+    return Response.json([{ full_name: "tester/app", private: true, html_url: "https://github.com/tester/app", name: "hub-token-one" }])
+  })
+  const api = async (...args) => (await request(...args)).json()
+  const add = async (label, credentials, provider = "github") =>
+    (await api("/api/connectors/accounts", { provider, account_label: label, credentials })).account
+  assert.equal((await api("/api/github/status")).connected, false)
+  await request("/api/github/repos", undefined, { status: 403 })
+  await add("Mail", { token: "gitlab-token" }, "gitlab")
+  const one = await add("Work", { token: "hub-token-one" })
+  const two = await add("Second", { GITHUB_TOKEN: "hub-token-two" })
+  await add("Copy", { access_token: "hub-token-one" })
+
+  const status = await api("/api/github/status")
+  assert.deepEqual([status.connected, status.login, status.auth_mode, status.token_masked], [true, "Work", "api_key", "****"])
+  const { connections } = await api("/api/connections")
+  assert.deepEqual(connections.map(c => [c.id, c.provider, c.account_label, c.is_default, c.source]),
+    [[one.id, "github", "Work", true, "connectors"], [two.id, "github", "Second", false, "connectors"]])
+  assert.deepEqual(connections[0].projects, ["*"])
+  assert.deepEqual(connections[0].masked_preview, { GITHUB_TOKEN: "****-one" })
+  assert.ok(Date.parse(connections[0].created_at) && Date.parse(connections[0].updated_at))
+  const listed = await api("/api/github/repos")
+  assert.equal(listed[0].full_name, "tester/app")
+  assert.equal(listed[0].name, "[REDACTED]")
+  assert.equal(calls.at(-1)[2], "Bearer hub-token-one")
+  await request("/api/github/pulls?repo=tester/app&account_id=" + two.id)
+  assert.deepEqual(calls.at(-1), ["GET", "/repos/tester/app/pulls", "Bearer hub-token-two"])
+  assert.equal((await (await request("/api/github/repos", { name: "fresh" }, { status: 201 })).json()).full_name, "tester/fresh")
+  assert.deepEqual(calls.at(-1), ["POST", "/user/repos", "Bearer hub-token-one"])
+  await request("/api/github/repos?account_id=unknown", undefined, { status: 403 })
+  for (const path of ["github/status", "connections", "github/repos", "github/pulls?repo=tester/app"])
+    assert.doesNotMatch(await (await request("/api/" + path)).text(), /(hub|gitlab)-token/, path)
+
+  // The account stays private to its user, out of Saved Keys and out of jobs.
+  assert.deepEqual((await api("/api/secrets")).secrets, [])
+  assert.deepEqual((await api("/api/connections/context")).connections, [])
+  await request("/api/connections/" + one.id, {}, { method: "DELETE", status: 404 })
+  const { token } = await api("/api/nodes/tokens", {})
+  await api("/api/nodes/register", { node_id: "one", providers: ["codex"] }, { token })
+  await api("/api/tasks/submit", { id: "fix", prompt: "Fix tests" })
+  const { lease_id } = await api("/api/nodes/one/claim", {}, { token })
+  assert.deepEqual((await api("/api/nodes/secrets", { task_id: "fix", lease_id }, { token })).env, {})
+  await request("/api/nodes/secrets", { task_id: "fix", lease_id, connection_ids: [one.id] }, { token, status: 403 })
+  await api("/api/users", { id: "sam", username: "sam", core_role: "owner" })
+  const personal = (await api("/api/users/sam/token", {})).token
+  assert.deepEqual((await api("/api/connections", undefined, { token: personal })).connections, [])
+  assert.equal((await api("/api/github/status", undefined, { token: personal })).connected, false)
+  await request("/api/github/repos?account_id=" + one.id, undefined, { token: personal, status: 403 })
+  await request("/api/github/repos", undefined, { token: "", status: 401 })
+
+  // A saved account comes first. A hub account with the same token is the same account.
+  const saved = await api("/api/connections", { provider: "github", account_label: "Saved", token: "hub-token-two" })
+  assert.deepEqual((await api("/api/connections")).connections.map(c => [c.id, c.is_default]), [[saved.id, true], [one.id, false]])
+  assert.equal((await api("/api/github/status")).login, "Saved")
+  assert.equal((await api("/api/github/status?account_id=" + one.id)).login, "Work")
+  await request("/api/connectors/accounts/" + one.id, undefined, { method: "DELETE" })
+})
+
+test("the Blasto policy picks the GitHub account without seeing a credential, and fails closed", async () => {
+  const { Connections } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+    entryPoints: [import.meta.dirname + "/../src/connections.ts"], bundle: true, format: "esm", write: false,
+    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
+  }).outputFiles[0].text).toString("base64"))
+  const saved = (id, projects, is_default = false, provider = "github") => ({ id, provider, account_label: id, projects, is_default,
+    auth_mode: "api_key", created_at: "", updated_at: "", env: { GITHUB_TOKEN: "secret-" + id } })
+  const linked = (id, status = "connected") => ({ id, provider: "github", status, account_label: id, auth_mode: "api_key",
+    credentials: { token: "secret-" + id } })
+  const vault = new Connections([saved("s1", ["app"], true), saved("s2", ["app", "web"]), saved("other", ["*"], true, "gitlab")])
+    .link([linked("off", "revoked"), linked("h1"), linked("h2")])
+  const seen = []
+  const stop = watchBlastoOps((op, evidence) => { if (op.startsWith("github")) seen.push(evidence) })
+  try {
+    for (const [project, id, chosen] of [["app", undefined, "s1"], ["web", undefined, "s2"], ["docs", undefined, "h1"], ["docs", "", "h1"],
+      ["app", "s2", "s2"], ["app", "h2", "h2"], ["web", "s1", undefined], ["app", "other", undefined], ["app", "off", undefined],
+      ["app", "none", undefined], ["app", "x".repeat(20001), undefined], ["app", 5, undefined]]) {
+      const account = vault.github(project, id)
+      assert.equal(account?.id, chosen, project + " " + String(id).slice(0, 9))
+      assert.equal(account?.env.GITHUB_TOKEN, chosen && "secret-" + chosen)
+    }
+    vault.link([linked("h3")])
+  } finally { stop() }
+  assert.equal(seen.length, 13)
+  assert.doesNotMatch(seen.join(), /secret-/)
+  const restore = faultBlastoOps(["githubAccount"])
+  try { assert.throws(() => vault.github("app"), error => error.name === "BlastoRuntimeError") } finally { restore() }
 })

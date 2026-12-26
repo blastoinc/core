@@ -843,9 +843,10 @@ BlastoUI.initTheme()
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
 BlastoUI.initNavSheet($('navSheet'))
 // Signed out, this lists every app for this environment. After sign-in it lists the apps this person can open.
-const switcher=BlastoUI.initAppSwitcher({currentApp:'core'})
+const described=apps=>(apps.length?apps:BlastoUI.getDefaultApps()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
+const switcher=BlastoUI.initAppSwitcher({currentApp:'core',apps:described([])})
 if(settings)fetch('/api/app-switcher',{cache:'no-store'}).then(async response=>{
-  if(response.ok)switcher.update({apps:(await response.json()).switcher.entitled_apps})
+  if(response.ok)switcher.update({apps:described((await response.json()).switcher.entitled_apps)})
 }).catch(()=>{})
 $('title').textContent=settings?t('auth_security'):setup?t('set_up_blasto'):t('sign_in')
 $('submit').textContent=settings?t('update_username_and_password'):setup?t('create_owner'):t('sign_in')
@@ -1183,6 +1184,16 @@ pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid 
 #helpPanel p{white-space:pre-wrap;margin:8px 0}
 #helpLog article{padding:10px 14px;margin:6px 0}
 #helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
+.blasto-md{line-height:1.55;overflow-wrap:anywhere}#helpLog .blasto-md p{white-space:normal}
+.blasto-md>:first-child{margin-top:0}.blasto-md>:last-child{margin-bottom:0}
+.blasto-md :is(h3,h4,h5,h6){margin:14px 0 6px;font:600 15px/1.35 var(--blasto-font-heading)}.blasto-md h3{font-size:17px}
+.blasto-md :is(ul,ol){margin:8px 0;padding-left:24px}.blasto-md li{margin:4px 0}
+.blasto-md blockquote{margin:8px 0;padding:2px 14px;border-left:3px solid var(--blasto-line-strong);color:var(--muted)}
+.blasto-md code{padding:2px 6px;border-radius:6px}.blasto-md pre{margin:8px 0;border:1px solid var(--line)}.blasto-md pre code{padding:0;background:none}
+.blasto-md hr{margin:12px 0;border:0;border-top:1px solid var(--line)}
+.blasto-md-table{margin:8px 0;overflow-x:auto}.blasto-md table{border-collapse:collapse;font-size:14px}
+.blasto-md :is(th,td){padding:6px 10px;border:1px solid var(--line);text-align:left;vertical-align:top}.blasto-md th{background:var(--blasto-bg-sunken);font-weight:600}
+.blasto-md .center{text-align:center}.blasto-md .right{text-align:right}
 .repoPick{position:relative;display:block;width:100%}
 #vRepoList{position:absolute;z-index:6;left:0;right:0;top:100%;max-height:240px;overflow:auto;background:var(--blasto-surface-raised);border:1px solid var(--blasto-line-strong);border-radius:9px;padding:6px}
 #vRepoList .btn{display:block;width:100%;text-align:left;margin:2px 0}
@@ -1775,6 +1786,176 @@ async function api(path,data,method=data?'POST':'GET'){
   $('error').textContent=''
   return r.json()
 }
+// Render GitHub Flavored Markdown as safe HTML. All source text is escaped, only the tags below are added, and links
+// keep only web, email and relative addresses. \x60 is a backtick, which cannot appear in this page.
+function markdown(source){
+  const word=/[\p{L}\p{N}_]/u, marker=/^( *)([-*+]|\d{1,9}[.)])(?: +(.*)|$)/
+  const address=/^(?:https?:\/\/[^\/]|mailto:|#|\/(?![\/\\])|\.{1,2}\/|[\w-][\w.-]*(?:\/|$))/i
+  const escape=text=>text.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+  const wrap=(tag,html)=>'<'+tag+'>'+html+'</'+tag+'>'
+  const link=(url,label)=>address.test(url)?'<a href="'+escape(url)+'"'+
+    (/^http/i.test(url)?' target="_blank" rel="noopener noreferrer"':'')+'>'+label+'</a>':label
+  const at=(pattern,text,index)=>{pattern.lastIndex=index;return pattern.exec(text)}
+  const run=(text,index)=>{let end=index;while(text[end]===text[index]&&end<text.length)end++;return end-index}
+  // The end of a code span, or -1 when it is not closed.
+  function codeEnd(text,index){
+    const size=run(text,index)
+    for(let i=text.indexOf('\x60',index+size);i>=0;i=text.indexOf('\x60',i)){
+      const found=run(text,i)
+      if(found===size)return i
+      i+=found
+    }
+    return -1
+  }
+  // Skip escaped characters and code spans while looking for a closing mark.
+  function skip(text,i){
+    if(text[i]==='\\')return i+2
+    const end=text[i]==='\x60'?codeEnd(text,i):-1
+    return end<0?i+(text[i]==='\x60'?run(text,i):1):end+run(text,i)
+  }
+  function closing(text,start,char,size){
+    if(!text[start]||/\s/.test(text[start]))return -1
+    for(let i=start;i<text.length;){
+      if(text[i]!==char){i=skip(text,i);continue}
+      const found=run(text,i), end=i+found-size
+      if((size===1?found!==2:found>=2)&&end>start&&!/\s/.test(text[i-1]||' ')&&
+        (char!=='_'||!word.test(text[end+size]||' ')))return end
+      i+=found
+    }
+    return -1
+  }
+  function labelEnd(text,start){
+    for(let i=start,open=1;i<text.length;){
+      if(text[i]==='[')open++
+      else if(text[i]===']'&&!--open)return i
+      i=skip(text,i)
+    }
+    return -1
+  }
+  function inline(text,depth,linked){
+    let html='', plain=''
+    const flush=()=>{html+=escape(plain).replace(/ *\n */g,'<br>');plain=''}
+    const put=(part,next)=>{flush();html+=part;return next}
+    if(depth>8)return escape(text)
+    for(let i=0;i<text.length;){
+      const char=text[i], before=text[i-1]||' '
+      let found
+      if(char==='\\'&&/[!-\/:-@[-\x60{-~]/.test(text[i+1]||'')){plain+=text[i+1];i+=2;continue}
+      if(char==='\x60'){
+        const size=run(text,i), end=codeEnd(text,i)
+        if(end<0){plain+=text.slice(i,i+size);i+=size;continue}
+        const code=text.slice(i+size,end).replace(/\n/g,' ')
+        i=put(wrap('code',escape(/^ .*[^ ].* $/.test(code)?code.slice(1,-1):code)),end+size)
+        continue
+      }
+      if(char==='['||char==='!'&&text[i+1]==='['){
+        const start=i+(char==='!'?2:1), end=labelEnd(text,start)
+        found=end>=0&&at(/\(\s*([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/y,text,end+1)
+        if(found){
+          const label=inline(text.slice(start,end),depth+1,true)
+          i=put(linked?label:link(found[1],label),end+1+found[0].length)
+          continue
+        }
+      }
+      if(char==='<'&&!linked&&(found=at(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/iy,text,i))){
+        i=put(link(found[1],escape(found[1])),i+found[0].length)
+        continue
+      }
+      if(char==='h'&&!linked&&!word.test(before)&&(found=at(/https?:\/\/[^\s<>\x60]+/y,text,i))){
+        let url=found[0].replace(/[.,;:!?'"*_~]+$/,'')
+        if(url.endsWith(')')&&!url.includes('('))url=url.slice(0,-1)
+        i=put(link(url,escape(url)),i+url.length)
+        continue
+      }
+      if('*_~'.includes(char)){
+        const size=run(text,i)
+        for(const count of char==='~'?[2]:[2,1]){
+          if(size<count||char==='_'&&word.test(before))continue
+          const end=closing(text,i+count,char,count)
+          if(end<0)continue
+          found=wrap(char==='~'?'del':count===2?'strong':'em',inline(text.slice(i+count,end),depth+1,linked))
+          i=put(found,end+count)
+          break
+        }
+        if(!found){plain+=text.slice(i,i+size);i+=size}
+        continue
+      }
+      plain+=char
+      i++
+    }
+    flush()
+    return html
+  }
+  const cells=line=>line.trim().replace(/\\\|/g,'\0').replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim().replace(/\0/g,'|'))
+  const table=(lines,i)=>{
+    if(!lines[i].includes('|')||!/^[\s|:-]*-[\s|:-]*$/.test(lines[i+1]||''))return
+    const align=cells(lines[i+1])
+    return align.length===cells(lines[i]).length&&align.every(cell=>/^:?-+:?$/.test(cell))&&align
+  }
+  const fence=line=>/^ {0,3}(\x60{3,}|~{3,})([^\x60]*)$/.exec(line)
+  const rule=line=>/^ {0,3}([-*_])(?: *\1){2,} *$/.test(line)
+  const heading=line=>/^ {0,3}(#{1,6}) +(\S.*)$/.exec(line)
+  const starts=(lines,i)=>fence(lines[i])||rule(lines[i])||heading(lines[i])||/^ {0,3}>/.test(lines[i])||
+    /^ *(?:[-*+]|1[.)]) +\S/.test(lines[i])||table(lines,i)
+  function blocks(lines,depth,tight){
+    let html=''
+    for(let i=0;i<lines.length;){
+      const line=lines[i], open=fence(line), title=heading(line), item=marker.exec(line), align=table(lines,i)
+      if(!line.trim())i++
+      else if(open){
+        const body=[]
+        const closed=text=>{const end=fence(text);return end&&!end[2].trim()&&end[1].startsWith(open[1])}
+        for(i++;i<lines.length&&!closed(lines[i]);i++)body.push(lines[i])
+        i++
+        html+=wrap('pre',wrap('code',escape(body.join('\n'))))
+      }else if(title){
+        // The panel already has a heading, so answers start two levels down.
+        html+=wrap('h'+Math.min(6,title[1].length+2),inline(title[2].replace(/ +#+ *$/,'').trim(),0))
+        i++
+      }else if(rule(line)){html+='<hr>';i++}
+      else if(/^ {0,3}>/.test(line)&&depth<8){
+        const body=[]
+        for(;i<lines.length&&/^ {0,3}>/.test(lines[i]);i++)body.push(lines[i].replace(/^ {0,3}> ?/,''))
+        html+=wrap('blockquote',blocks(body,depth+1))
+      }else if(align){
+        const row=(line,tag)=>{
+          const values=cells(line)
+          return wrap('tr',align.map((side,n)=>'<'+tag+(side.endsWith(':')?' class="'+(side[0]===':'?'center':'right')+'"':'')+
+            '>'+inline(values[n]||'',0)+'</'+tag+'>').join(''))
+        }
+        let body=''
+        const head=wrap('thead',row(line,'th'))
+        for(i+=2;i<lines.length&&lines[i].includes('|');i++)body+=row(lines[i],'td')
+        html+='<div class="blasto-md-table">'+wrap('table',head+(body&&wrap('tbody',body)))+'</div>'
+      }else if(item&&depth<8){
+        const indent=item[1].length, ordered=/\d/.test(item[2]), type=item[2].slice(-1), items=[]
+        let loose=false, blank=false
+        for(;i<lines.length;i++){
+          const text=lines[i], next=marker.exec(text), spaces=run(' '+text,0)-1
+          if(!text.trim()){blank=true;items.at(-1).push('');continue}
+          if(next&&spaces<indent+2&&!rule(text)){
+            if(spaces<indent||next[2].slice(-1)!==type)break
+            items.push([next[3]||''])
+          }else if(spaces>=indent+2)items.at(-1).push(text.slice(Math.min(spaces,indent+item[2].length+1)))
+          else if(blank||starts(lines,i))break
+          else items.at(-1).push(text.trim())
+          loose=loose||blank
+          blank=false
+        }
+        const start=ordered&&parseInt(item[2],10)
+        html+=(ordered?'<ol'+(start===1?'':' start="'+start+'"')+'>':'<ul>')+
+          items.map(body=>wrap('li',blocks(body,depth+1,!loose))).join('')+(ordered?'</ol>':'</ul>')
+      }else{
+        const body=[line.trim()]
+        for(i++;i<lines.length&&lines[i].trim()&&!starts(lines,i);i++)body.push(lines[i].trim())
+        const text=inline(body.join('\n'),0)
+        html+=tight?text:wrap('p',text)
+      }
+    }
+    return html
+  }
+  return blocks(String(source??'').replace(/\r\n?/g,'\n').replace(/\0/g,'\uFFFD').replace(/\t/g,'    ').split('\n'),0)
+}
 {
   const panel=$('helpPanel'), list=$('helpList'), reader=$('helpArticle'), log=$('helpLog')
   const search=$('helpSearch'), filter=$('helpFilter'), question=$('helpQuestion'), status=$('helpStatus')
@@ -1816,8 +1997,14 @@ async function api(path,data,method=data?'POST':'GET'){
     log.replaceChildren()
     for(const message of history){
       const box=add(log,'article','')
-      if(message.role==='user')box.className='question'
-      add(box,'p',message.content)
+      if(message.role==='assistant'){
+        const answer=add(box,'div','')
+        answer.className='blasto-md'
+        answer.innerHTML=markdown(message.content)
+      }else{
+        box.className='question'
+        add(box,'p',message.content)
+      }
       for(const citation of message.citations||[]){
         add(box,'button',citation.title).onclick=()=>{
           search.value=filter.value=''
@@ -1893,7 +2080,9 @@ function appSwitcher(){
   const dialog=$('appJump'), search=$('appSearch'), results=$('appResults')
   const current={id:'core',web_url:location.origin}
   // With no list from the server, the kit shows every app for this environment.
-  const switcher=BlastoUI.initAppSwitcher({currentApp:'core'})
+  // The kit describes the other apps. Core names what its own pages do.
+  const described=apps=>(apps.length?apps:BlastoUI.getDefaultApps()).map(app=>app.id==='core'?{...app,descriptions:null,description:t('switcher_desc_core')}:app)
+  const switcher=BlastoUI.initAppSwitcher({currentApp:'core',apps:described([])})
   let rows=[], selected=0, previous, revision, sequence=0, last=0, stopped=false
   $('appSwitch').title=t('switcher_shortcut_hint')+' ('+(/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K')+')'
   function closeJump(){
@@ -1960,7 +2149,7 @@ function appSwitcher(){
     sequence++
     revision=next
     closeJump()
-    switcher.update({apps})
+    switcher.update({apps:described(apps)})
   }
   const clear=()=>show([])
   function suspend(){
@@ -2541,7 +2730,8 @@ function renderConnections(){
 }
 $('category').onchange=$('connectionSearch').oninput=renderConnections
 async function reloadConnections(message=''){
-  connections=(await api('connections')).connections
+  // Accounts from Connectors already have a card above, with their own actions.
+  connections=(await api('connections')).connections.filter(c=>c.source!=='connectors')
   renderConnections()
   $('vaultStatus').textContent=message
   if(message)notice(message)

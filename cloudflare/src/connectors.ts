@@ -6,7 +6,7 @@ import type { Language } from "./languages"
 import { b64, seal, unseal } from "./vault"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
-import { authorize, exchangeGrant, granted, GrantError, refreshGrant, type Grant } from "./oauth"
+import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant } from "./oauth"
 import { awsHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
@@ -543,6 +543,36 @@ export class Hub {
     this.queue = task.then(() => {}, () => {})
     return task
   }
+  /** The user's GitHub accounts. With an origin, first renew the sign-ins that are about to expire. */
+  async github(current: string, origin?: string): Promise<Account[]> {
+    const hub = new Hub(this.fleet, this.env, current)
+    const rows = () => Object.values<Account>(hub.db.accounts).filter((a) => a.provider === "github")
+    const due = () => rows().filter((a) => a.auth_mode === "oauth" && grantDue(a.credentials))
+    try {
+      await hub.load()
+    } catch (e) {
+      if (isBlastoRuntimeError(e)) throw e
+      return []  // A missing or changed connector key must not hide the accounts in Connections.
+    }
+    const client = origin && oauthClient(this.env, origin, "github", this.fleet.githubApp())
+    if (client && due().length) {
+      const task = this.queue.then(async () => {
+        // An earlier request may have renewed the sign-in. A refresh token can work only once.
+        await hub.load()
+        for (const a of due()) {
+          try {
+            await hub.renew(a, client, "before")
+          } catch (e) {
+            if (!(e instanceof ConnectorError)) throw e
+            // Keep the stored token. The GitHub call reports any failure.
+          }
+        }
+      })
+      this.queue = task.catch(() => {})
+      await task
+    }
+    return rows()
+  }
   private async load() {
     const saved = this.fleet.get(userKey("connectors", this.current))
     const secret = this.env.BLASTO_CONNECTOR_KEY
@@ -843,6 +873,7 @@ export class Hub {
       health: "unknown",
       status: "connected",
       last_sync_at: null,
+      created_at: new Date().toISOString(),
       credentials: {},
       type: kind === "custom" ? p : undefined,
       tenant: this.env[`BLASTO_OAUTH_${p.toUpperCase()}_TENANT`],
@@ -889,6 +920,7 @@ export class Hub {
         validateCustom({ ...a, type: "mail_dav" }, local)
       }
     }
+    a.updated_at = new Date().toISOString()
     this.db[kind][a.id] = a
     await this.save()
     return json({ [kind === "accounts" ? "account" : "connector"]: metadata(a) })

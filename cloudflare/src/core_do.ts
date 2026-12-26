@@ -782,8 +782,10 @@ export class ForemanState extends DurableObject<Env> {
         return await this.fleet.vcs(url, request.method, body, pid, lang, current)
       }
       if (path.startsWith("/api/github/") || path.startsWith("/auth/github/")) {
-        if (path.startsWith("/api/github/") && !get) await this.fleet.refreshOAuth(url.origin, current)
-        const res = await this.fleet.github(url, request, body, admin, notify, lang, current)
+        const api = admin && path.startsWith("/api/github/")
+        if (api) await this.fleet.refreshOAuth(url.origin, current)
+        const hub = api ? await this.hub.github(current, url.origin) : []
+        const res = await this.fleet.github(url, request, body, admin, notify, lang, current, hub)
         if (res.ok && post && path.startsWith("/api/github/pulls/")) {
           this.broadcast(pid)
           const database = this.fleet.get("storage")?.database
@@ -792,7 +794,8 @@ export class ForemanState extends DurableObject<Env> {
         return res
       }
       if (/^\/api\/(connections|secrets)(\/|$)/.test(path))
-        return await this.fleet.connectionRequest(url, request, body, admin, lang, current)
+        return await this.fleet.connectionRequest(url, request, body, admin, lang, current,
+          admin && get && path === "/api/connections" ? await this.hub.github(current) : [])
       const workerRollout = path === "/api/updates/rollout" &&
         ["scope", "worker_ids", "force", "dry_run"].some(key => key in body)
       if (["/api/health", "/api/status", "/api/updates/components", "/api/updates/rollback"].includes(path) ||

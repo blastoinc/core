@@ -293,11 +293,12 @@ test("connection callbacks reject a copied cookie from a different tenant withou
   await request(undefined, path, {}, { ...browser, status: 403 })
   assert.equal((await api("alice", "github/status")).connected, true)
   assert.equal((await api("bob", "github/status")).connected, false)
+  assert.equal(calls.length, 2, "only Alice's status request renews the expiring sign-in")
   const token = await join()
   for (const user of ["bob", "alice"]) {
     await api(user, "tasks/submit", { id: user, prompt: "hello" })
     await api("owner", "nodes/cpu/claim", {}, { token })
-    assert.equal(calls.length, user === "bob" ? 1 : 2)
+    assert.equal(calls.length, user === "bob" ? 2 : 3)
   }
   assert.match(calls.at(-1).body, /refresh_token/)
 })
