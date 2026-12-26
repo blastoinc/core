@@ -950,6 +950,9 @@ test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":
 test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s2:r1\",\"/age\":\"i1\"}") === false);
 test(stackPending("{\"\":\"o4\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1\",\"/paused\":\"f\"}") === true);
 test(stackPending("{\"\":\"o4\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1\",\"/paused\":\"t\"}") === false);
+test(stackPending("{\"\":\"o5\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1000\",\"/paused\":\"f\",\"/stopAge\":\"i1001\"}") === true);
+test(stackPending("{\"\":\"o5\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1000\",\"/paused\":\"f\",\"/stopAge\":\"i1000\"}") === false);
+test(stackPending("{\"\":\"o5\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1000\",\"/paused\":\"f\",\"/stopAge\":\"i5\"}") === false);
 test(stackAutomatic("{\"\":\"o2\",\"/automatic\":\"t\",\"/paused\":\"f\"}") === true);
 test(stackAutomatic("{\"\":\"o2\",\"/automatic\":\"t\",\"/paused\":\"t\"}") === false);
 test(stackAutomatic("{\"\":\"o2\",\"/automatic\":\"f\",\"/paused\":\"f\"}") === false);

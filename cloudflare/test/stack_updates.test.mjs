@@ -101,4 +101,12 @@ test("an emergency stop refuses new requests, drops a waiting one and holds auto
   assert.equal((await call("POST", "/../../trust/kill-switch/resume", { scope: "tenant", reason: "checked" })).status, 200)
   const again = await call("POST", "/report", agent)
   assert.deepEqual([again.request, again.automatic], [null, true])
+  // Also when the computer never asked during the stop.
+  await call("POST", "", { action: "update" })
+  await call("POST", "/../../trust/kill-switch/pause", { scope: "tenant" })
+  await call("POST", "/../../trust/kill-switch/resume", { scope: "tenant", reason: "checked" })
+  assert.equal((await call("GET", "")).requested, "")
+  assert.equal((await call("POST", "/report", agent)).request, null)
+  await call("POST", "", { action: "update" })
+  assert.equal((await call("POST", "/report", agent)).request.action, "update")
 })

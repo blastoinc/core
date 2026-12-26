@@ -34,9 +34,9 @@ def newer(offered, installed):
 
 
 class StackUpdates:
-    def __init__(self, path, clock=time.time, stopped=lambda user: False):
-        """``stopped`` tells whether a user has an emergency stop."""
-        self.path, self.clock, self.stopped, self.seen, self.lock = path, clock, stopped, 0, threading.Lock()
+    def __init__(self, path, clock=time.time, stops=lambda user: (False, 0)):
+        """``stops`` tells whether a user has an emergency stop, and when the last one was."""
+        self.path, self.clock, self.stops, self.seen, self.lock = path, clock, stops, 0, threading.Lock()
 
     def handle(self, method, path, body, service, lang, user="owner"):
         """Return a status and a JSON object."""
@@ -82,11 +82,11 @@ class StackUpdates:
     def pending(self, saved):
         """A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later.
 
-        An emergency stop of the owner, or of whoever asked, drops it at once.
+        An emergency stop of the owner, or of whoever asked, cancels it, also after the stop has ended.
         """
         request = saved.get("request")
         if (request and request["id"] != saved["report"]["handled"] and self.clock() - request["at"] <= 3600
-                and not self.stopped("owner") and not self.stopped(request["user"])):
+                and not any(paused or at >= request["at"] for paused, at in map(self.stops, ("owner", request["user"])))):
             return request
 
     def view(self, saved):
@@ -121,4 +121,4 @@ class StackUpdates:
         if facts[0] != facts[1] or following["seen"] - saved["seen"] > 300:
             self.write(following)
         return 200, dict(request={k: request[k] for k in ("id", "action")} if request else None,
-                         automatic=following["automatic"] and not self.stopped("owner"))
+                         automatic=following["automatic"] and not self.stops("owner")[0])

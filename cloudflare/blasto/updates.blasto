@@ -123,10 +123,12 @@ export function stackAction(value: string): string {
 }
 
 /// A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later. An emergency stop
-/// drops it at once.
+/// since the request, also one that has ended, cancels it.
 export function stackPending(value: string): boolean {
     const m = parsed(value);
-    return !yes(m, "/paused") && text(m, "/id") !== "" && text(m, "/id") !== text(m, "/handled") && amount(m, "/age", 3600001.0) <= 3600000.0;
+    const age = amount(m, "/age", 3600001.0);
+    if (yes(m, "/paused") || amount(m, "/stopAge", 1.0e15) <= age) { return false; }
+    return text(m, "/id") !== "" && text(m, "/id") !== text(m, "/handled") && age <= 3600000.0;
 }
 
 /// During an emergency stop the computer does not update by itself either.

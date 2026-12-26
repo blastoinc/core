@@ -83,16 +83,19 @@ class StackUpdateTests(unittest.TestCase):
         self.call("POST", "/report", INSTALLED | dict(agent=False))
         self.assertFalse(self.view()["connected"])
 
-    def test_emergency_stop_drops_requests_and_holds_automatic_updates(self):
-        for stopped in ("owner", "ann"):
-            self.stack.stopped = lambda user: False
-            self.report()
-            self.call("PUT", "/settings", dict(automatic=True))
-            self.stack.handle("POST", PATH, dict(action="update"), False, "en", "ann")
-            self.stack.stopped = lambda user, who=stopped: user == who
-            self.assertEqual(self.report(), dict(request=None, automatic=stopped != "owner"))
-            self.stack.stopped = lambda user: False
-            self.assertEqual(self.report(), dict(request=None, automatic=True))
+    def test_emergency_stop_cancels_requests_and_holds_automatic_updates(self):
+        for who in ("owner", "ann"):
+            for paused in (True, False):
+                self.stack.stops = lambda user: (False, 0)
+                self.report()
+                self.call("PUT", "/settings", dict(automatic=True))
+                self.stack.handle("POST", PATH, dict(action="update"), False, "en", "ann")
+                self.now += 10
+                self.stack.stops = lambda user, stopped=(paused, self.now - 5): stopped if user == who else (False, 0)
+                self.assertEqual(self.report(), dict(request=None, automatic=not (paused and who == "owner")))
+        # A request from after the stop is a new decision.
+        self.stack.handle("POST", PATH, dict(action="update"), False, "en", "ann")
+        self.assertEqual(self.report()["request"]["action"], "update")
 
     def test_equal_reports_are_not_saved_each_time(self):
         self.report()
@@ -138,7 +141,9 @@ class StackRouteTests(ServerTestCase):
         self.assertEqual(self.api("POST", "/kill-switch/pause", dict(scope="tenant"), base="/api/trust")[0], 200)
         self.assertEqual(self.api("POST", data=dict(action="update"))[0], 409)
         self.assertEqual(self.api("PUT", "/settings", dict(automatic=True))[0], 409)
-        self.assertEqual(self.api("POST", "/report", AGENT)[1], dict(request=None, automatic=False))
+        self.assertEqual(self.api("POST", "/kill-switch/resume", dict(scope="tenant", reason="checked"), base="/api/trust")[0], 200)
+        # The computer never asked during the stop, and still the request is gone.
+        self.assertEqual(self.api("POST", "/report", AGENT)[1], dict(request=None, automatic=True))
 
 
 if __name__ == "__main__":

@@ -161,8 +161,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         httpd.shutdown()
 
     components = ComponentUpdates(runner.state.root)
-    stack = StackUpdates(runner.state.root / "stack_updates.json",
-                         stopped=lambda user: trust.Trust(fleet.peek(), user, time.time()).paused({}))
+    def stops(user):
+        policy = trust.Trust(fleet.peek(), user, time.time())
+        return policy.paused({}), policy.stopped_at()
+
+    stack = StackUpdates(runner.state.root / "stack_updates.json", stops=stops)
     updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
 
     class Handler(BaseHTTPRequestHandler):

@@ -24,8 +24,9 @@ export class StackUpdates {
   constructor(private fleet: Fleet) {}
 
   /** An emergency stop of the owner, or of whoever asked for the update. */
-  private paused(...users: string[]) {
-    return ["owner", ...users].some(user => this.fleet.trust(user, "api", policy => policy.paused({}), true))
+  private stops(...users: string[]) {
+    const all = ["owner", ...users].map(user => this.fleet.trust(user, "api", policy => ({ paused: policy.paused({}), at: policy.stoppedAt() }), true))
+    return { paused: all.some(({ paused }) => paused), stopAge: Date.now() - Math.max(...all.map(({ at }) => at)) * 1000 }
   }
 
   handle(request: string, body: Data, service: boolean, lang: Language, user: string) {
@@ -56,7 +57,7 @@ export class StackUpdates {
 
   private pending({ request, report }: Saved) {
     return request && allows("stackPending", { id: request.id, handled: report.handled, age: Date.now() - request.at,
-      paused: this.paused(request.user) }) ? request : undefined
+      ...this.stops(request.user) }) ? request : undefined
   }
 
   private view(saved: Saved) {
@@ -86,6 +87,6 @@ export class StackUpdates {
     const facts = ({ seen: _, ...rest }: Saved) => JSON.stringify([rest.report, rest.agent, rest.automatic, rest.request ?? null])
     if (!saved || facts(saved) !== facts(next) || next.seen - saved.seen > 300000) this.fleet.put(key, next)
     return json({ request: request ? { id: request.id, action: request.action } : null,
-      automatic: allows("stackAutomatic", { automatic: next.automatic, paused: this.paused() }) })
+      automatic: allows("stackAutomatic", { automatic: next.automatic, paused: this.stops().paused }) })
   }
 }
