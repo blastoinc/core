@@ -327,7 +327,7 @@ class ConnectionsTests(RepoTestCase):
             clock += 10
             exchange.side_effect = None
             exchange.return_value = {"access_token": "gho_private-token"}
-            with patch("blasto_node.fleet.request_json", return_value={"login": "casey"}):
+            with patch("blasto_node.fleet.request_json", return_value={"login": "casey", "id": 7}):
                 done = self.api(poll, {})
             self.assertEqual(exchange.call_args.args[1]["device_code"], "private-device-code")
             self.assertEqual((done["status"], done["account"]["account_label"], done["account"]["auth_mode"]),
@@ -341,8 +341,12 @@ class ConnectionsTests(RepoTestCase):
             self.api(path, {})
             clock += 6
             exchange.return_value = {"access_token": "gho_second-token"}
-            with patch("blasto_node.fleet.request_json", return_value={"login": "casey"}):
-                self.assertEqual(self.api(poll, {})["account"]["id"], done["account"]["id"])
+            # A label that the user chose stays, and the login can change. The ID of the person does not.
+            self.api("connections/" + done["account"]["id"], {"account_label": "Mine"}, method="PATCH")
+            with patch("blasto_node.fleet.request_json", return_value={"login": "casey-new", "id": 7}):
+                again = self.api(poll, {})["account"]
+            self.assertEqual((again["id"], again["account_label"]), (done["account"]["id"], "Mine"))
+            self.assertNotIn("person", again)
             self.assertEqual(len(self.api("connections")["connections"]), 1)
             self.assertEqual(SecretStore(self.root).resolve("demo"), {"GITHUB_TOKEN": "gho_second-token"})
             # A refused or ended code is over.

@@ -20,6 +20,8 @@ interface Account {
   env: Fields
   source?: "connectors"
   oauth?: { access_token: string; refresh_token?: string; expires_at?: number }
+  /** The ID that the service gives the person who signed in. */
+  person?: string
 }
 
 function check(ok: unknown): asserts ok {
@@ -81,7 +83,7 @@ export function publicCatalog(env: Env, origin: string, app?: Data) {
   })
 }
 
-function metadata({ env, oauth, owner_user_id, ...account }: Account) {
+function metadata({ env, oauth, owner_user_id, person, ...account }: Account) {
   const masked_preview = Object.fromEntries(Object.entries(env).map(([key, value]) =>
     [key, "****" + (value.length >= 6 ? value.slice(-4) : "")]))
   return { ...account, env_vars: Object.keys(env), masked_preview, status: "connected" }
@@ -148,7 +150,17 @@ export class Connections {
     return this
   }
 
-  save(d: Data, id?: string, oauth = false) {
+  /** Save a sign-in. The same person signing in again renews the saved one with its label and projects. */
+  signIn(provider: string, person: string, chosen: ReturnType<typeof options>, grant: Grant) {
+    const saved = decide("connectorReturning", { person, accounts: this.accounts.filter(a => a.provider === provider)
+      .map(a => ({ id: a.id, oauth: a.auth_mode === "oauth", person: a.person ?? "" })) })
+    const old = this.accounts.find(a => a.id === saved)
+    const credentials = { env: { [definition(provider).oauth!.env_var]: grant.access_token }, oauth: grant }
+    return this.save(old ? { ...credentials, is_default: chosen.is_default || old.is_default } : { ...credentials, ...chosen, provider },
+      old?.id, true, person)
+  }
+
+  save(d: Data, id?: string, oauth = false, person = "") {
     const old = this.accounts.find(a => a.id === id)
     check(!id || old)
     const provider = d.provider ?? old?.provider ?? "custom"
@@ -204,6 +216,7 @@ export class Connections {
     }
     if (oauth && d.oauth) account.oauth = d.oauth
     else if (old?.oauth && auth_mode === "oauth") account.oauth = old.oauth
+    if (person || old?.person) account.person = person || old!.person
     if (old) this.accounts[this.accounts.indexOf(old)] = account
     else this.accounts.push(account)
     this.ensureDefaults(now)

@@ -2069,7 +2069,7 @@
           "method": "POST",
           "path": "/api/connections/device/github/poll",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Returns status pending with interval, connected with the account as in GET /api/connections, declined or expired. Core asks GitHub no more often than the interval allows, whatever the app does. When GitHub does not answer, the status stays pending. A connected status is repeated until the code ends, so a lost response does no harm. The account is saved in Connections, and signing in again with the same GitHub account replaces its credential. HTTP 409 with code device_unavailable as above."
+          "notes": "Implemented in both runtimes. Returns status pending with interval, connected with the account as in GET /api/connections, declined or expired. Core asks GitHub no more often than the interval allows, whatever the app does. When GitHub does not answer, the status stays pending. A connected status is repeated until the code ends, so a lost response does no harm. The account is saved in Connections, and signing in again as the same GitHub user, by the ID that GitHub gives, renews that account and keeps its label and projects. HTTP 409 with code device_unavailable as above."
         },
         {
           "method": "POST",

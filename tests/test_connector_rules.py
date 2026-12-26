@@ -53,6 +53,8 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("connectorStream", lambda e: rules.stream(**e))
         self.replay("connectorGrant", lambda e: rules.grant(**e))
         self.replay("connectorDeviceStart", rules.device_start)
+        self.replay("connectorDeviceStep", rules.device_step)
+        self.replay("connectorReturning", lambda e: rules.returning(**e))
         self.replay("connectorDevicePoll", lambda e: rules.device_poll(**e))
         self.replay("githubRefusal", lambda e: rules.github_refusal(**e))
         self.replay("connectorToolsReply", lambda e: rules.tools_reply(**e))

@@ -744,42 +744,41 @@ export class Fleet {
     const client = deviceClient(this.env)
     const unavailable = () => new Refused(t("github_device_unavailable", lang), 409, { code: "device_unavailable" })
     if (!client) throw unavailable()
-    const live = () => {
-      const saved = this.get(flow)
-      return saved && saved.expires > Date.now() && saved.client === client.id ? saved : undefined
+    // The policy decides what a saved sign-in is still good for. It learns times and presence, never a code.
+    const plan = (action: "start" | "poll") => {
+      const saved: Data = this.get(flow) ?? {}, now = Date.now()
+      return { saved, ...verdict<{ step: string; reserve: number }>("connectorDeviceStep", { action, same_app: saved.client === client.id,
+        left: ((saved.expires ?? 0) - now) / 1000, code: !!saved.sealed, result: !!saved.result,
+        due: ((saved.next ?? 0) - now) / 1000, interval: saved.interval ?? 0 }) }
     }
     const shown = async (saved: Data) => {
       const { user_code, verification_uri } = await this.decrypt(saved.sealed)
       return reply({ user_code, verification_uri, expires_in: Math.floor((saved.expires - Date.now()) / 1000),
         interval: saved.interval })
     }
-    // A second window or a reload continues with the code that the user may already be typing.
-    const reusable = () => {
-      const saved = live()
-      return saved?.sealed && saved.expires - Date.now() > 120000 ? saved : undefined
-    }
     if (!poll) {
       const chosen = options(d)
-      const open = reusable()
-      if (open) return shown(open)
+      const open = plan("start")
+      if (open.step === "show") return shown(open.saved)
       const start = await deviceStart(client)
       if (start.reason === "busy") throw new Refused(t("github_device_busy", lang), 503, { code: "device_busy" })
       if (!start.ok) throw unavailable()
       const { device_code, user_code, verification_uri, interval } = start
       const sealed = await this.encrypt({ device_code, user_code, verification_uri })
-      const other = reusable()
-      if (other) return shown(other)
+      // Another window may have started one while GitHub answered.
+      const other = plan("start")
+      if (other.step === "show") return shown(other.saved)
       const saved = { id: crypto.randomUUID(), sealed, client: client.id, options: chosen, interval, expires: Date.now() + start.expires_in * 1000,
         next: Date.now() + interval * 1000 }
       this.put(flow, saved)
       return shown(saved)
     }
-    const saved = live()
-    if (!saved) return reply({ status: "expired" })
-    if (saved.result) return reply(saved.result)
-    if (saved.next > Date.now()) return reply({ status: "pending", interval: saved.interval })
+    const { saved, step, reserve } = plan("poll")
+    if (step === "expired") return reply({ status: "expired" })
+    if (step === "result") return reply(saved.result)
+    if (step === "wait") return reply({ status: "pending", interval: saved.interval })
     // Reserve the next question before asking, so two windows never ask GitHub at the same time.
-    this.put(flow, { ...saved, next: Date.now() + saved.interval * 1000 + 15000 })
+    this.put(flow, { ...saved, next: Date.now() + reserve * 1000 })
     const { device_code } = await this.decrypt(saved.sealed)
     const answer = await devicePoll(client, device_code, saved.interval)
     const same = this.get(flow)?.id === saved.id
@@ -798,14 +797,11 @@ export class Fleet {
       return reply({ status: answer.status })
     }
     // GitHub gives the token once. Keep it even when the name of the account cannot be read.
-    const login = await githubApi("user", answer.grant.access_token).then(user => user.login, () => "")
-    const label = typeof login === "string" && allows("connectionLabel", { label: login }) ? login : ""
+    const user = await githubApi("user", answer.grant.access_token).catch(() => ({} as Data))
+    const label = typeof user.login === "string" && allows("connectionLabel", { label: user.login }) ? user.login : ""
+    const person = Number.isSafeInteger(user.id) ? String(user.id) : ""
     const vault = this.connections("", current)
-    const old = label && vault.accounts.find(a => a.provider === "github" && a.auth_mode === "oauth" && a.account_label === label)
-    const chosen = { ...saved.options, account_label: saved.options.account_label || label }
-    const env = { GITHUB_TOKEN: answer.grant.access_token }
-    const account = vault.save(old ? { env, oauth: answer.grant, is_default: saved.options.is_default || old.is_default }
-      : { ...chosen, provider: "github", env, oauth: answer.grant }, old ? old.id : undefined, true)
+    const account = vault.signIn("github", person, { ...saved.options, account_label: saved.options.account_label || label }, answer.grant)
     await this.saveConnections(vault)
     return finish({ status: "connected", account })
   }

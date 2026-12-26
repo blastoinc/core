@@ -283,7 +283,7 @@ test("GitHub signs in with a code, without a secret or a callback", async t => {
   const calls = []
   const request = worker(t, { BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID: "public-id" }, async req => {
     if (req.url === "https://api.github.com/user")
-      return login ? Response.json({ login }) : new Response("", { status: 502 })
+      return login ? Response.json({ login, id: 7 }) : new Response("", { status: 502 })
     calls.push([req.url, await req.json()])
     return reply ? Response.json(reply) : new Response("", { status: 502 })
   })
@@ -325,8 +325,12 @@ test("GitHub signs in with a code, without a secret or a callback", async t => {
   reply = { ...start, user_code: "NEXT-CODE" }
   assert.equal((await api(path, {})).user_code, "NEXT-CODE")
   reply = { access_token: "gho_second-token" }
+  // A label that the user chose stays, and the login can change. The ID of the person does not.
+  await api("/api/connections/" + done.account.id, { account_label: "Mine" }, { method: "PATCH" })
+  login = "casey-new"
   await wait(5.1)
-  assert.equal((await api(poll, {})).account.id, done.account.id)
+  const again = (await api(poll, {})).account
+  assert.deepEqual([again.id, again.account_label, again.person], [done.account.id, "Mine", undefined])
   assert.equal((await api("/api/connections")).connections.length, 1)
   // A refused code is over.
   reply = start

@@ -664,6 +664,33 @@ export function connectorDeviceStart(value: string): string {
         ",\"reason\":" + quoted(good ? "" : busy ? "busy" : "unavailable") + "}";
 }
 
+/// What to do with a request of an app about a sign-in with a code, and how many seconds to keep others from asking GitHub.
+/// Starting answers "show" to continue with a code that still has two minutes, so a second window or a reload does not
+/// take away the code that the user is typing, else "new". Asking answers "expired", "result" to repeat how it ended,
+/// "wait" before the next question is due, else "ask". A sign-in that began with another app is over.
+export function connectorDeviceStep(value: string): string {
+    const m = parsed(value);
+    const left = amount(m, "/left", 0.0);
+    const live = yes(m, "/same_app") && left > 0.0;
+    let step = "expired";
+    if (text(m, "/action") === "start") { step = live && yes(m, "/code") && left > 120.0 ? "show" : "new"; }
+    else if (live && yes(m, "/result")) { step = "result"; }
+    else if (live && yes(m, "/code")) { step = amount(m, "/due", 0.0) > 0.0 ? "wait" : "ask"; }
+    return "{\"step\":" + quoted(step) + ",\"reserve\":" + (step === "ask" ? whole(m, "/interval", 5) + 15 : 0).toString() + "}";
+}
+
+/// The saved sign-in that the same person of a service renews, or nothing. Only a sign-in matches, never a pasted key,
+/// and only by the ID that the service gives the person. A label can be anything, and names change.
+export function connectorReturning(value: string): string {
+    const m = parsed(value);
+    if (!filled(m, "/person")) { return ""; }
+    for (let i: i64 = 0; i < units(m, "/accounts"); i++) {
+        const key = item("/accounts", i);
+        if (yes(m, key + "/oauth") && text(m, key + "/person") === text(m, "/person")) { return text(m, key + "/id"); }
+    }
+    return "";
+}
+
 /// Where a sign-in with a code stands: "connected", "pending", "declined", "expired" or "unavailable", and the seconds to
 /// wait before the next question. A service that does not answer changes nothing, because the user may still be typing.
 /// Evidence says whether the reply has a token, never the token.

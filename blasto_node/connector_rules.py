@@ -362,6 +362,25 @@ def device_start(e):
     return dict(ok=False, expires_in=0, interval=0, reason="busy" if busy else "unavailable")
 
 
+def device_step(e):
+    """What to do with a request of an app about a sign-in with a code. See connectorDeviceStep."""
+    live = e["same_app"] and e["left"] > 0
+    if e["action"] == "start":
+        step = "show" if live and e["code"] and e["left"] > 120 else "new"
+    elif live and e["result"]:
+        step = "result"
+    elif live and e["code"]:
+        step = "wait" if e["due"] > 0 else "ask"
+    else:
+        step = "expired"
+    return dict(step=step, reserve=e["interval"] + 15 if step == "ask" else 0)
+
+
+def returning(person, accounts):
+    """The saved sign-in that the same person of a service renews, or "". See connectorReturning."""
+    return next((a["id"] for a in accounts if person.strip() and a["oauth"] and a["person"] == person), "")
+
+
 def device_poll(status, error, token, interval):
     """Where a sign-in with a code stands, and the seconds until the next question. See connectorDevicePoll."""
     slow = error == "slow_down"

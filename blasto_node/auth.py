@@ -452,14 +452,14 @@ def connection_device(s, store, poll, data, owner_user_id="owner", lang=None):
     unavailable = 409, {"error": t("github_device_unavailable", lang), "code": "device_unavailable"}, ""
     if not client:
         return unavailable
-    saved, stamp = s.get(flow), time.time()
-    if saved and (saved["expires"] <= stamp or saved["client"] != client):
-        saved = None
+    saved, stamp = s.get(flow) or {}, time.time()
+    plan = connector_rules.device_step(dict(
+        action="poll" if poll else "start", same_app=saved.get("client") == client, left=saved.get("expires", 0) - stamp,
+        code="code" in saved, result="result" in saved, due=saved.get("next", 0) - stamp, interval=saved.get("interval", 0)))
     if not poll:
         options = account_options(data, "GitHub")
         options["named"] = bool(str(data.get("account_label", data.get("label", ""))).strip())
-        # A second window or a reload continues with the code that the user may already be typing.
-        if not saved or "code" not in saved or saved["expires"] - stamp <= 120:
+        if plan["step"] == "new":
             status, reply = device_request(oauth["device"], dict(client_id=client, scope=oauth["scope"]))
             code = reply.get("device_code")
             start = connector_rules.device_start(reply | dict(
@@ -474,11 +474,11 @@ def connection_device(s, store, poll, data, owner_user_id="owner", lang=None):
                 expires=stamp + start["expires_in"], next=stamp + start["interval"])
         return dict(user_code=saved["user_code"], verification_uri=saved["verification_uri"],
                     expires_in=int(saved["expires"] - stamp), interval=saved["interval"])
-    if not saved:
+    if plan["step"] == "expired":
         return {"status": "expired"}
-    if "result" in saved:
+    if plan["step"] == "result":
         return saved["result"]
-    if saved["next"] > stamp:
+    if plan["step"] == "wait":
         return dict(status="pending", interval=saved["interval"])
     status, reply = device_request(oauth["token"], dict(
         client_id=client, device_code=store.unseal(saved["code"]), grant_type="urn:ietf:params:oauth:grant-type:device_code"))
@@ -493,14 +493,16 @@ def connection_device(s, store, poll, data, owner_user_id="owner", lang=None):
         return unavailable if answer["status"] == "unavailable" else {"status": answer["status"]}
     # GitHub gives the token once. Keep it even when the name of the account cannot be read.
     try:
-        login = request_json("https://api.github.com/user", token)["login"]
+        user = request_json("https://api.github.com/user", token)
+        login, number = user["login"], user["id"]
     except (OSError, ValueError, KeyError, TypeError):
-        login = ""
+        login = number = None
     label = login if isinstance(login, str) and len(login) <= 100 and login.isprintable() else ""
+    person = str(number) if type(number) is int else ""
     options = dict(saved["options"])
     if not options.pop("named") and label:
         options["account_label"] = label
-    account = store.sign_in("github", label, options, {oauth["env_var"]: token}, oauth_tokens(reply), owner_user_id)
+    account = store.sign_in("github", person, options, {oauth["env_var"]: token}, oauth_tokens(reply), owner_user_id)
     result = {"status": "connected", "account": account}
     s[flow] = dict(client=client, expires=saved["expires"], result=result)
     return result

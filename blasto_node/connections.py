@@ -465,19 +465,22 @@ class SecretStore:
                 return item
         raise KeyError("Unknown connection")
 
-    def sign_in(self, provider, label, options, env, oauth, owner_user_id="owner"):
-        """Save a sign-in. The same account signing in again replaces its credential instead of adding a duplicate."""
+    def sign_in(self, provider, person, options, env, oauth, owner_user_id="owner"):
+        """Save a sign-in. person is the ID that the service gives the user. The same person signing in again renews
+        the saved sign-in with its label and projects instead of adding a second one."""
         data = dict(provider=provider, auth_mode="oauth", env=env, oauth=oauth)
-        old = next((i for i in self._owned(owner_user_id) if label and i["provider"] == provider
-                    and i["auth_mode"] == "oauth" and i["account_label"] == label), None)
-        if old:
-            return self.update(old["id"], data | dict(is_default=options["is_default"] or old["is_default"]), owner_user_id)
-        return self.create(data | options, owner_user_id)
+        saved = connector_rules.returning(person, [
+            dict(id=i["id"], oauth=i["auth_mode"] == "oauth", person=i.get("person", ""))
+            for i in self._owned(owner_user_id) if i["provider"] == provider])
+        if not saved:
+            return self._upsert(data | options, None, owner_user_id, person)
+        old = self._find(saved, owner_user_id)
+        return self._upsert(data | dict(is_default=options["is_default"] or old["is_default"]), old, owner_user_id, person)
 
     def update(self, key, data, owner_user_id="owner"):
         return self._upsert(data, self._find(key, owner_user_id), owner_user_id)
 
-    def _upsert(self, data, old, owner_user_id):
+    def _upsert(self, data, old, owner_user_id, person=""):
         prev = old or {}
         provider = data.get("provider", prev.get("provider", "custom"))
         mode = data.get("auth_mode", prev.get("auth_mode", "api_key"))
@@ -491,6 +494,8 @@ class SecretStore:
                     env=env, created_at=prev.get("created_at", stamp), updated_at=stamp, **options)
         if mode == "oauth" and (data.get("oauth") or prev.get("oauth")):
             item["oauth"] = data.get("oauth") or prev["oauth"]
+        if person or prev.get("person"):
+            item["person"] = person or prev["person"]
         for other in self._owned(owner_user_id):
             if other is old or other["provider"] == provider:
                 continue
