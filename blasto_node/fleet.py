@@ -2201,8 +2201,11 @@ class Fleet:
             for task in tasks:
                 if task.id in queues[pid]:
                     raise Conflict()
+                queued = asdict(task)
+                if queued.get("bot_id") is None:
+                    queued.pop("bot_id", None)
                 queues[pid][task.id] = dict(
-                    asdict(task),
+                    queued,
                     **{k: data[k] for k in ("bot_id", "store_id", "org_id") if k in data},
                     **attachments[task.id],
                     owner_user_id=current,

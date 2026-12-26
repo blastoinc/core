@@ -1,5 +1,6 @@
 """Provider interface and the shared subprocess runner."""
 
+import logging
 import os
 import re
 import shutil
@@ -16,10 +17,13 @@ from ..connections import make_redactor
 from ..context_limit import OPTIONS
 from ..environment import CREDENTIAL_NAMES
 from ..events import current_sink, parse_line
+from ..i18n import t
 from ..job_home import isolated_cli_env, isolated_job_home
 from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
 from ..toolchains import prefer_runtime_path
+
+_LOG = logging.getLogger(__name__)
 
 HEADLESS_SESSION = (
     "This is a non-interactive headless coding session. "
@@ -43,6 +47,15 @@ _RATE = re.compile(
 )
 # Agents echo their whole session, so only the end of a failed run is evidence.
 _TAIL_CHARS = 2000
+_AUTH_EXPIRED = re.compile(
+    r"OAuth session expired|Failed to authenticate|login_expired|could not be refreshed",
+    re.IGNORECASE,
+)
+_AUTH_MISSING = re.compile(
+    r"Not logged in|CODEX_API_KEY|not signed in|please (?:log|sign) in",
+    re.IGNORECASE,
+)
+_JSONISH = re.compile(r'^\s*[\[{]|["\']\w+["\']\s*:|[{}\[\]]|","')
 
 
 def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
@@ -50,6 +63,19 @@ def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
     text = f"{stdout[-_TAIL_CHARS:]}\n{stderr[-_TAIL_CHARS:]}"
     quota = bool(_QUOTA.search(text))
     return quota, not quota and bool(_RATE.search(text))
+
+
+def user_facing_cli_error(stdout: str, stderr: str, exit_code: int | None = None) -> str:
+    """Turn a failed CLI run into a short chat-safe error. Full output stays in logs."""
+    text = f"{stdout[-_TAIL_CHARS:]}\n{stderr[-_TAIL_CHARS:]}"
+    if _AUTH_EXPIRED.search(text):
+        return t("cli_session_expired")
+    if _AUTH_MISSING.search(text):
+        return t("cli_not_signed_in")
+    detail = (stderr.strip() or stdout.strip())
+    if detail and len(detail) <= 160 and not _JSONISH.search(detail) and "\n" not in detail:
+        return detail
+    return t("cli_run_failed")
 
 
 def execution_env(env, control_token_env=None):
@@ -248,8 +274,11 @@ class CodingProvider(ABC):
         ok = error is None and proc.returncode == 0
         quota, rate = (False, False) if ok else self.classify_failure(stdout, stderr)
         if not ok and error is None:
-            detail = (stderr.strip() or stdout.strip())[-500:]
-            error = f"exit code {proc.returncode}" + (f": {detail}" if detail else "")
+            _LOG.warning(
+                "CLI provider exited %s\nstdout:\n%s\nstderr:\n%s",
+                proc.returncode, stdout, stderr,
+            )
+            error = user_facing_cli_error(stdout, stderr, proc.returncode)
         return ProviderResult(
             ok=ok,
             exit_code=proc.returncode,

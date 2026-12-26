@@ -1,6 +1,8 @@
 """Per-job HOME directories for isolated CLI runs."""
 
+import fcntl
 import json
+import logging
 import os
 import re
 import shutil
@@ -8,6 +10,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
+
+_LOG = logging.getLogger(__name__)
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,80}")
 _CLAUDE_ACCOUNT_KEYS = ("oauthAccount", "userID")
@@ -97,15 +101,53 @@ def _write_secret(dest, data):
     os.chmod(dest, 0o600)
 
 
-def _codex_auth_source(host_home):
+def _atomic_write_secret(dest, data):
+    dest = Path(dest)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(dest.parent, 0o700)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, dest)
+        os.chmod(dest, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@contextmanager
+def _credential_lock(path):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _codex_auth_dest(host_home):
     if custom := os.environ.get("CODEX_HOME"):
-        candidate = Path(custom) / "auth.json"
-        if _regular_file(candidate):
-            return candidate
+        return Path(custom) / "auth.json"
     if host_home is None:
         return None
-    candidate = host_home / ".codex" / "auth.json"
-    return candidate if _regular_file(candidate) else None
+    return host_home / ".codex" / "auth.json"
+
+
+def _codex_auth_source(host_home):
+    candidate = _codex_auth_dest(host_home)
+    return candidate if candidate is not None and _regular_file(candidate) else None
 
 
 def _claude_config_dir(host_home):
@@ -140,24 +182,95 @@ def _minimal_claude_account(path):
     return minimal or None
 
 
+def _login_paths(home, provider, host_home):
+    home = Path(home)
+    if provider == "codex":
+        dest = _codex_auth_dest(host_home)
+        return [(dest, home / ".codex" / "auth.json")] if dest is not None else []
+    if provider == "claude":
+        config_dir = _claude_config_dir(host_home)
+        if config_dir is None:
+            return []
+        return [(config_dir / ".credentials.json", home / ".claude" / ".credentials.json")]
+    return []
+
+
 def install_cli_logins(home, provider=None, allow_host_login=False):
     """Copy the active provider's host login files when the job owner is authorized."""
+    copied = {}
     if not allow_host_login or provider not in ("codex", "claude"):
-        return
+        return copied
     home = Path(home)
     host_home = _host_home()
     if provider == "codex":
         if source := _codex_auth_source(host_home):
-            _copy_secret(source, home / ".codex" / "auth.json")
-        return
+            dest = home / ".codex" / "auth.json"
+            if _copy_secret(source, dest):
+                copied[source] = dest.read_bytes()
+        return copied
     config_dir = _claude_config_dir(host_home)
     if config_dir is not None:
-        _copy_secret(config_dir / ".credentials.json", home / ".claude" / ".credentials.json")
+        source = config_dir / ".credentials.json"
+        dest = home / ".claude" / ".credentials.json"
+        if _copy_secret(source, dest):
+            copied[source] = dest.read_bytes()
     if source := _claude_account_source(host_home):
         if minimal := _minimal_claude_account(source):
             payload = (json.dumps(minimal, separators=(",", ":")) + "\n").encode()
             _write_secret(home / ".claude.json", payload)
             _write_secret(home / ".claude" / ".claude.json", payload)
+    return copied
+
+
+def _host_bytes(path):
+    if not _regular_file(path):
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None):
+    """Write refreshed CLI login files back to the host before the job home is deleted."""
+    if not allow_host_login or provider not in ("codex", "claude"):
+        return
+    home = Path(home)
+    host_home = _host_home()
+    originals = copied or {}
+    for dest, job_file in _login_paths(home, provider, host_home):
+        if dest is None or not _regular_file(job_file):
+            continue
+        try:
+            data = job_file.read_bytes()
+        except OSError:
+            continue
+        if not data:
+            continue
+        original = originals.get(dest)
+        if original is not None and data == original:
+            continue
+        try:
+            with _credential_lock(dest):
+                current = _host_bytes(dest)
+                if current == data:
+                    os.chmod(dest, 0o600)
+                    continue
+                # Another job already wrote a newer refresh. Keep that host copy.
+                if (
+                    original is not None
+                    and current is not None
+                    and current != original
+                    and current != data
+                ):
+                    try:
+                        if dest.stat().st_mtime >= job_file.stat().st_mtime:
+                            continue
+                    except OSError:
+                        continue
+                _atomic_write_secret(dest, data)
+        except OSError:
+            _LOG.warning("Could not save refreshed %s login files", provider)
 
 
 def isolated_cli_env(home):
@@ -186,12 +299,19 @@ def isolated_job_home(job_id=None, provider=None, allow_host_login=False):
     home = root / _job_dir_name(job_id)
     home.mkdir(mode=0o700)
     os.chmod(home, 0o700)
+    copied = {}
     try:
         for name in (".config", ".local", ".local/share", ".cache", ".codex", ".claude"):
             path = home / name
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(path, 0o700)
-        install_cli_logins(home, provider=provider, allow_host_login=allow_host_login)
+        copied = install_cli_logins(home, provider=provider, allow_host_login=allow_host_login)
         yield home
     finally:
+        try:
+            persist_cli_logins(
+                home, provider=provider, allow_host_login=allow_host_login, copied=copied
+            )
+        except OSError:
+            _LOG.warning("Could not save refreshed CLI login files")
         shutil.rmtree(home, ignore_errors=True)
