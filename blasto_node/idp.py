@@ -278,6 +278,35 @@ def _claims(c, resolved, surface):
     }
 
 
+QR_CLIENTS = ("bots-mobile", "vibe-mobile", "pulse-mobile", "command-center-mobile",
+              "bots-desktop", "vibe-desktop", "pulse-desktop", "command-center-desktop")
+
+
+def qr_tokens(s, base, user, session, surface="mobile", client_id=""):
+    """Issue app tokens for a QR sign-in. Empty when the user cannot open the requested app."""
+    c = Context(s, base.rstrip("/"), "en", False, session, None, "", "")
+    known = clients(s)
+    wanted = [client_id] if client_id in QR_CLIENTS else ([] if client_id else list(QR_CLIENTS))
+    for candidate in wanted:
+        client = known.get(candidate)
+        if not client or not app_access(user, client["app"])["allowed"]:
+            continue
+        use = surface if surface in SURFACES else ("desktop" if candidate.endswith("-desktop") else "mobile")
+        issued = _issue(c, client, session["sid"], use)
+        if not issued:
+            continue
+        tokens = issued[1] if isinstance(issued, tuple) else issued
+        now = int(time.time())
+        return {"accessToken": tokens["access_token"], "refreshToken": tokens["refresh_token"],
+                "expiresAt": iso_expires(now + TOKEN_S)}
+    return {"accessToken": "", "refreshToken": "", "expiresAt": iso_expires(int(time.time()))}
+
+
+def iso_expires(stamp):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _issue(c, client, sid, surface, nonce=None, extra=None):
     """Return the answer with fresh tokens for a session, or None if it may not use the client's app any more."""
     resolved = _resolve(c, sid, client["app"])
@@ -388,10 +417,9 @@ def _authorize(c, method, data):
             body += _banner(alert or text("check_your_credentials_or_sign"))
         if broker:
             body += f'<p><a href="/api/auth/sso/start?{escape(urlencode({"next": again}))}">{text("sso_sign")}</a></p>'
-        if not (broker and config.get("sso_only")):
-            from .turnstile import widget
+        from .turnstile import widget
 
-            body += form(f"""<label>{text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
+        body += form(f"""<label>{text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
 <label>{text("password")}<input name="password" type="password" autocomplete="current-password" required></label>{widget("authorize")}""", "sign_in")
         return (401 if error else 200) if status is None else status, _page(lang, "sign_in", body), ""
 
@@ -402,7 +430,7 @@ def _authorize(c, method, data):
         blocked = guard("/authorize", data, c.ip, hostname_of(c.base), lang, c.scope, password_grant=True)
         if blocked:
             return sign_in(True, escape(blocked[1]["error"]), blocked[0])
-        user = auth.authenticate(s, data["username"], data.get("password")) if sso.password_allowed(s, data) else None
+        user = auth.authenticate(s, data["username"], data.get("password"))
         if not user:
             return sign_in(True)
         session, cookie = auth.start_session(s, user["id"], ["pwd"], session)
@@ -505,7 +533,7 @@ def _token(c, authorization, data):
     if surface not in SURFACES:
         return _fail("invalid_request")
     login = data.get("username") or data.get("email")
-    user = auth.authenticate(c.s, login, data.get("password")) if sso.password_allowed(c.s, {}) else None
+    user = auth.authenticate(c.s, login, data.get("password"))
     if not user:
         return _fail("invalid_grant")
     found = app_access(user, client["app"])
@@ -532,6 +560,20 @@ def _userinfo(c, authorization):
     if not resolved or resolved[1]["id"] != token["sub"]:
         return _fail("invalid_token", 401)
     return _claims(c, resolved, token.get("surface") or "web")
+
+
+def app_session(s, base, authorization):
+    """Return the user and session behind a Blasto app's own access token, or None. Only QR sign-in accepts one.
+
+    Keep in sync with qrAppToken in cloudflare/blasto/auth.blasto.
+    """
+    if not authorization.startswith("Bearer "):
+        return None
+    token = _verify(s, authorization[7:], "access")
+    if not token or token["azp"] not in BUILTIN:
+        return None
+    found = _resolve(Context(s, base.rstrip("/"), "en", False, None, None, "", ""), token["sid"], token["app"])
+    return (found[1], found[0]) if found and found[1]["id"] == token["sub"] else None
 
 
 def _introspect(c, authorization, data):

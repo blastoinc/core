@@ -12,7 +12,6 @@ import type { Env } from "./index"
 import type { Language } from "./languages"
 import { allows, ask, decide, holds, urlFacts } from "./blasto-policy"
 import { OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
-import { passwordAllowed } from "./sso"
 import { clientIp, guard, idpCsp, mode, widget, type TurnstileEnv } from "./turnstile"
 import { decode, digest, jwt, random } from "../sso-broker/src/keys"
 
@@ -239,6 +238,32 @@ function claims(c: Context, found: Resolved, surface: string) {
   }
 }
 
+/** The user and session behind a Blasto app's own access token, or null unless Blasto lets it act on this route. */
+export async function appSession(c: Context, route: string, bearer: string) {
+  const token = bearer ? await verify(c.fleet, bearer, "access") : null
+  const found = token && resolve(c, token.sid, token.app)
+  return allows("qrAppToken", { route, valid: !!token, builtin: !!token && Object.hasOwn(BUILTIN, token.azp),
+    active: !!found, match: !!found && found.user.id === token.sub }) ? found : null
+}
+
+const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
+
+/** Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app. */
+export async function qrTokens(c: Context, user: User, session: Session, surface = "mobile", client_id = "") {
+  const all = await clients(c.fleet, c.env)
+  // Blasto decides which apps may get tokens and in which order.
+  for (const candidate of ask("qrClients", client_id).split(" ").filter(Boolean)) {
+    const client = all[candidate]
+    if (!client || !appAccess(user, client.app).allowed) continue
+    const use = decide("qrSurface", { surface, client: candidate })
+    const issued = await issue(c, client, { sid: session.sid, client_id: candidate, surface: use })
+    if (!issued) continue
+    const tokens = await issued.json<Data>()
+    return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, expiresAt: isoExpires(seconds() + TOKEN_S) }
+  }
+  return { accessToken: "", refreshToken: "", expiresAt: isoExpires(seconds()) }
+}
+
 /** The response with fresh tokens for a session, or null if it may not use the client's app any more. */
 async function issue(c: Context, client: Client, grant: Grant, extra: Data = {}) {
   const found = resolve(c, grant.sid, client.app)
@@ -336,8 +361,8 @@ async function authorize(c: Context, request: Request, data: Data) {
     return page(lang, "sign_in", `<p>${text("idp_continue", { app: client.name || client.app })}</p>` +
       (alert || error ? banner(alert ? escape(alert) : text("check_your_credentials_or_sign")) : "") +
       (enabled ? `<p><a href="/api/auth/sso/start?${escape(new URLSearchParams({ next: again }).toString())}">${text("sso_sign")}</a></p>` : "") +
-      (enabled && sso.sso_only ? "" : form(`<label>${text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
-<label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>${widget(c.env, "authorize")}`, "sign_in")),
+      form(`<label>${text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
+<label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>${widget(c.env, "authorize")}`, "sign_in"),
       status, [], c.env)
   }
 
@@ -345,7 +370,7 @@ async function authorize(c: Context, request: Request, data: Data) {
   if (post && data.username !== undefined) {
     const blocked = await guard("/authorize", data, c.env, clientIp(request), new URL(c.origin).hostname, lang, "core", true)
     if (blocked) return signIn(true, t(blocked.status === 503 ? "turnstile_misconfigured" : blocked.status === 429 ? "too_many_attempts" : "turnstile_failed", lang), blocked.status)
-    const user = await passwordAllowed(fleet.get("sso"), data) ? await authenticate(fleet, data.username, data.password) : null
+    const user = await authenticate(fleet, data.username, data.password)
     if (!user) return signIn(true)
     const started = await startSession(fleet, user.id, ["pwd"], session)
     session = started.session
@@ -436,8 +461,7 @@ async function token(c: Context, request: Request, data: Data) {
   }
   if (client.public || !calling.proven) return fail("unauthorized_client")
   if (data.surface && !(typeof data.surface === "string" && holds("appSurface", data.surface))) return fail("invalid_request")
-  const user = await passwordAllowed(fleet.get("sso"), {})
-    ? await authenticate(fleet, data.username || data.email, data.password) : null
+  const user = await authenticate(fleet, data.username || data.email, data.password)
   if (!user) return fail("invalid_grant")
   const access = appAccess(user, client.app)
   if (!access.allowed) return fail("access_denied", 403)

@@ -11,8 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from blasto_node import ui
-from blasto_node.connections import SecretStore
-from blasto_node.fleet import Fleet, lease_providers
+from blasto_node.fleet import Fleet
 
 TOKEN = "installation-test"
 BUG = dict(title="Unhandled timeout", route="/api/tasks/submit", status_code=500,
@@ -76,7 +75,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual((synthetic["status_code"], synthetic["state"]), (500, "building"))
 
     def test_telemetry_otlp_and_privacy(self):
-        self.settings(mode="alert_only", slow_request_ms=30, cpu_time_ms=20, max_log_lines=2, max_stack_bytes=7)
+        self.settings(mode="pr_only", slow_request_ms=30, cpu_time_ms=20, max_log_lines=2, max_stack_bytes=7)
         resource = dict(attributes=[attr("service.name", "sync")])
         logs = [dict(severityNumber=9, body=dict(stringValue="ok")), dict(severityNumber=17,
                 body=dict(stringValue="Bearer abcDEF123 failed"), attributes=[attr("api_key", "dontkeep")])]
@@ -89,7 +88,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(items[0]["service"], "sync")
         self.assertEqual((items[1]["exception_class"], items[1]["stack_trace"], items[1]["status_code"]),
                          ("Timeout", "ééé", 502))
-        self.assertEqual(items[1]["guardrail_decision"], "alert_only")
+        self.assertEqual(items[1]["guardrail_decision"], "min_occurrences")
         for actor in ("actor-one", "actor-two"):
             resource["attributes"] = [attr("service.name", "sync"), attr("user.id", actor), attr("session.id", actor)]
             seen = self.api("telemetry", dict(resourceSpans=[dict(resource=resource, scopeSpans=[dict(spans=[span])])]))
@@ -103,8 +102,10 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(batch[0]["logs"], "x\ny")
         private = "api_key=private9 password=hide123 a@sample.org 123-45-6789 4111 1111 1111 1111"
         self.api("bugs", dict(BUG, description=private, stack_trace="-----BEGIN PRIVATE KEY-----\nsecrettext"))
-        self.assertNotRegex((self.root / "fleet.json").read_text(),
-                            "abcDEF123|dontkeep|private9|hide123|sample.org|6789|4111|secrettext")
+        saved = (self.root / "fleet.json").read_text()
+        self.assertNotRegex(saved, "abcDEF123|dontkeep|private9|hide123|sample.org|secrettext")
+        # Random IDs and timestamps can contain these digits, so only a separate number counts as a leak.
+        self.assertNotRegex(saved, r"(?<![0-9a-f])(?:6789|4111)(?![0-9a-f-])")
 
     def test_attachments_features_and_state(self):
         png = b"\x89PNG\r\n\x1a\n"
@@ -131,28 +132,17 @@ class IntakeTests(unittest.TestCase):
         self.settings(mode="pr_only")
         self.assertEqual(self.api(path + "/build-pr", {})["item"]["state"], "building")
 
-    def test_encrypted_byok_scoped_to_live_builder(self):
+    def test_removed_builder_settings_are_rejected(self):
         self.api("settings", dict(min_occurrences=-1), "PUT", 400)
-        model = "gpt-6.3-astra"
-        provider = dict(type="openai_compatible", model=model, options=dict(
-            base_url="https://api.openai.com/v1", api_key_env="OPENAI_API_KEY"))
-        self.api("/api/config", dict(providers=dict(openai=provider), allow_paid_fallback=True), "PUT")
-        builder = dict(mode="byok", provider="openai", model=model, api_key="sensitive-value")
-        self.settings(pr_builder=builder, mode="pr_only", min_occurrences=1)
-        self.assertTrue(self.api("settings")["settings"]["pr_builder"]["configured"])
-        self.assertFalse(self.api("settings", user="bob")["settings"]["pr_builder"]["configured"])
-        item = self.api("bugs", BUG)["item"]
-        self.assertNotIn("sensitive-value", str(self.api("settings")))
-        for path in self.root.glob("*.json"):
-            self.assertNotIn("sensitive-value", path.read_text())
-        state = self.fleet.peek()
-        job = state["queues"]["default"][item["task_id"]]
-        providers = lease_providers(state, SecretStore(self.root), dict(providers=["openai"]), "default", job)
-        self.assertEqual(providers["openai"][2], "sensitive-value")
+        self.api("settings", dict(pr_builder=dict(mode="byok", provider="openai", model="gpt-6.3-astra",
+                                                  api_key="sensitive-value")), "PUT", 400)
+        self.api("settings", dict(scoring_mode="shortlist_ai"), "PUT", 400)
+        self.assertNotIn("pr_builder", self.api("settings")["settings"])
+        self.assertNotIn("scoring_mode", self.api("settings")["settings"])
 
     def test_automatic_and_manual_pr_only(self):
         item = self.api("bugs", dict(BUG, user_id="A", session_id="one"))["item"]
-        self.assertEqual(item["guardrail_decision"], "off")
+        self.assertEqual(item["guardrail_decision"], "min_occurrences")
         self.settings(mode="pr_only", min_occurrences=2)
         path = "bugs/" + item["id"]
         self.api(path, dict(assignment="eng", triage_notes="ready"), "PATCH")
@@ -166,13 +156,12 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(job["pr_only"])
         self.assertFalse(job["auto_merge"] or job["auto_deploy"])
         self.assertEqual((job["task_id"], job["owner_user_id"]), (result["task_id"], "alice"))
-        self.settings(mode="alert_only")
-        confirmed = self.api("bugs", dict(title="manual"))["item"]
-        self.api("bugs", dict(title="manual"))
-        action = "bugs/" + confirmed["id"] + "/build-pr"
-        self.api(action, {}, status=409)
-        self.settings(mode="pr_only")
-        self.assertEqual(self.api(action, {})["item"]["state"], "building")
+        self.settings(mode="pr_only", max_tasks_per_hour=5)
+        self.assertEqual(self.api("settings")["settings"]["mode"], "pr_only")
+        feature = self.api("feature-requests", FEATURE)["item"]
+        path = "feature-requests/" + feature["id"]
+        self.api(path, dict(state="approved_for_pr"), "PATCH")
+        self.assertEqual(self.api(path + "/build-pr", {})["item"]["state"], "building")
 
     def test_limits_and_storm(self):
         for setting in ("max_tasks_per_hour", "max_tasks_per_day", "max_open_autofix_prs", "max_pending_queue_depth",
@@ -197,7 +186,7 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(self.api("bugs", BUG)["item"]["guardrail_decision"], "fingerprint_cooldown_hours")
 
     def test_ai_only_by_explicit_shortlist(self):
-        self.settings(mode="alert_only", scoring_mode="shortlist_ai", ai_triage="shortlist_only", ai_triage_daily_cap=1)
+        self.settings(mode="pr_only", ai_triage="shortlist_only", ai_triage_daily_cap=1)
         item = self.api("bugs", BUG)["item"]
         self.assertFalse(item["triage_task_id"])
         path = "bugs/" + item["id"]
@@ -224,7 +213,7 @@ class IntakeTests(unittest.TestCase):
                      service="checkout", stack_trace="timeout")
         item = self.api("alerts", alert)["item"]
         self.assertEqual(item["title"], "Checkout latency")
-        self.assertEqual(item["guardrail_decision"], "off")
+        self.assertEqual(item["guardrail_decision"], "min_occurrences")
         self.assertTrue(self.api("/v1/intake/alerts", dict(alert, title="Checkout latency 2"))["ok"])
         shot = "https://cdn.example/shot.png"
         feature = self.api("feature-requests", dict(FEATURE, attachments=[shot]))["item"]
@@ -242,7 +231,7 @@ class IntakeTests(unittest.TestCase):
         titled = self.api("/v1/intake/features", dict(title="Filter jobs by owner"))["item"]
         self.assertEqual(titled["description"], "Filter jobs by owner")
         self.assertTrue(self.api("/v1/intake/telemetry", dict(message="slow", duration_ms=5000, status_code=200))["ok"])
-        self.assertEqual(self.api("/v1/intake/settings")["settings"]["mode"], "off")
+        self.assertEqual(self.api("/v1/intake/settings")["settings"]["mode"], "pr_only")
         self.api("/v1/intake/unknown", {}, status=404)
 
     def test_multipart_and_spanish_projection(self):

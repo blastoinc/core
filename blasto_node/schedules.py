@@ -20,10 +20,6 @@ def stamp(now):
 
 
 def next_run(trigger, now):
-    if trigger["kind"] == "event":
-        return None
-    if trigger["kind"] == "interval":
-        return stamp(now + trigger["every_seconds"])
     zone = ZoneInfo(trigger["timezone"])
     hour, minute = map(int, trigger["time"].split(":"))
     local = datetime.fromtimestamp(now, zone)
@@ -31,6 +27,12 @@ def next_run(trigger, now):
     # Round-trip to skip missing times. A repeated wall clock fires only on its first fold.
     while wall.timestamp() <= now or datetime.fromtimestamp(wall.timestamp(), zone) != wall:
         wall += timedelta(days=1)
+    if trigger["kind"] == "weekly":
+        want = trigger["weekday"]
+        while (wall.weekday() + 1) % 7 != want:
+            wall += timedelta(days=1)
+            while datetime.fromtimestamp(wall.timestamp(), zone) != wall:
+                wall += timedelta(days=1)
     return stamp(wall.timestamp())
 
 
@@ -42,25 +44,21 @@ def text(value):
 def normalize(value):
     require(isinstance(value, dict))
     kind = value.get("kind")
-    if kind == "interval":
-        seconds = value.get("every_seconds")
-        if "every_seconds" not in value:
-            minutes = value.get("every_minutes")
-            require(type(minutes) in (float, int))
-            seconds = minutes * 60
-        require(type(seconds) in (float, int) and 60 <= seconds <= 2**53 - 1)
-        return dict(kind=kind, every_seconds=seconds)
     if kind == "daily":
         clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
         require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
         require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
         ZoneInfo(zone)
         return dict(kind=kind, time=clock, timezone=zone)
-    require(kind == "event" and isinstance(value.get("filter", {}), dict))
-    trigger = dict(kind=kind, event_type=text(value.get("event_type")))
-    if "filter" in value:
-        trigger["filter"] = value["filter"]
-    return trigger
+    if kind == "weekly":
+        clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
+        weekday = value.get("weekday", 1)
+        require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
+        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
+        require(type(weekday) is int and 0 <= weekday <= 6)
+        ZoneInfo(zone)
+        return dict(kind=kind, time=clock, timezone=zone, weekday=weekday)
+    require(False)
 
 
 def source(value):

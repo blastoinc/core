@@ -90,13 +90,15 @@ class AutoPRTests(RepoTestCase):
         self.assertIn("tracked.txt", job["patch"])
         return job
 
-    def test_default_off(self):
+    def test_default_on(self):
+        self.connect()
         worker = self.worker()
-        self.assertFalse(worker.runner.config.coordinator.auto_pr)
+        self.assertTrue(worker.runner.config.coordinator.auto_pr)
         self.assertFalse(worker.runner.config.coordinator.auto_merge)
-        self.assertNotIn("pr_url", self.submit(worker))
-        self.assertFalse(self.git("branch", cwd=self.remote))
-        self.assertFalse(self.github.requests)
+        job = self.submit(worker)
+        self.assertEqual(PR, job.get("pr_url"), job)
+        self.assertTrue(self.git("branch", cwd=self.remote))
+        self.assertTrue(self.github.requests)
 
     def test_publish_and_retry(self):
         self.connect()
@@ -158,6 +160,18 @@ class AutoPRTests(RepoTestCase):
                     worker.execute(job, worker.runner, threading.Event())
                     api.assert_called_with("nodes/secrets", {"lease_id": "lease", "task_id": kind})
             publish.assert_not_called()
+
+    def test_job_uses_its_owners_language(self):
+        worker = self.worker()
+        record = JobRecord("test", "default", "test", status="review")
+        for language in ("es", None):
+            reply = {"env": {}} | ({"language": language} if language else {})
+            with (patch.object(worker.runner, "run_task", return_value=record) as run,
+                  patch("blasto_node.ui.artifacts", return_value={"patch": ""}),
+                  patch.object(worker, "api", return_value=reply)):
+                worker.execute({"id": "say", "kind": "plan", "prompt": "test", "lease_id": "lease"},
+                               worker.runner, threading.Event())
+            self.assertEqual(run.call_args.kwargs["secrets"].language, language)
 
     def test_credentials(self):
         path = "nodes/secrets"

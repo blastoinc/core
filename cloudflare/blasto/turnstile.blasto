@@ -11,7 +11,8 @@ export function turnstileMode(value: string): string {
 }
 
 export function limitFor(path: string): i64 {
-    if (path === "/auth/login" || path === "/authorize") { return 20; }
+    if (path === "/auth/login" || path === "/authorize" || path === "/api/auth/qr/create" ||
+        path === "/api/auth/qr/redeem") { return 20; }
     if (path === "/api/auth/forgot-password") { return 8; }
     if (path === "/api/auth/reset-password" || path === "/api/auth/verify-email/request" ||
         path === "/api/auth/verify-email/confirm") { return 10; }

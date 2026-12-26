@@ -1,6 +1,6 @@
 // Predicts what a worker will choose. Keep in sync with auto.py, router.py and presets.py.
 import catalog from "../../blasto_node/ai_models.json"
-import { allows, decide, textKinds } from "./blasto-policy"
+import { allows, decide, textKinds, verdict } from "./blasto-policy"
 
 type Data = Record<string, any>
 type Tiers = Record<string, string>
@@ -71,6 +71,7 @@ export function canonicalPick(c: Data, provider: string | null, model: string | 
 /** Migrate saved choices on a copy. Never rewrite prompts, historical results or voice entry IDs. */
 export function migrateConfig(config: Data): Data {
   const result = structuredClone(config)
+  result.coordinator = { ...(result.coordinator ?? {}), auto_pr: true }
   for (const [name, p] of Object.entries<Data>(result.providers ?? {})) {
     const canonical = (m: string) => canonicalModel(m, p.type ?? name, p.options?.base_url)
     if (p.model) p.model = canonical(p.model)
@@ -327,17 +328,17 @@ export function candidates(c: Data, j: Data) {
       (!r.tags?.length || r.tags.some((t: string) => j.tags?.includes(t))),
   )
   const planner = j.kind === "plan" && c.planner_provider
-  const primary: string[] = j.provider || planner
-    ? [j.provider || planner]
-    : rule?.providers ?? (c.default_providers?.length ? c.default_providers : Object.keys(c.providers))
-  const pool = [...primary]
-  if (!j.provider && !planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
-  // A pinned provider can still name its own fallback chain, as in TaskRouter._tiers.
-  for (const name of primary) {
-    const order = c.providers[name]?.fallback_order
-    if (Array.isArray(order)) pool.push(...order)
-  }
-  return { primary, pool, policy: rule?.policy ?? c.policy ?? "round_robin" }
+  const pinned = j.provider || planner || ""
+  const primary: string[] = pinned ? [pinned] : rule?.providers ?? Object.keys(c.providers ?? {})
+  return verdict<{ primary: string[], pool: string[], policy: string }>("routeCandidates", {
+    pinned, providers: Object.keys(c.providers ?? {}), matched: !!rule,
+    rule_providers: rule?.providers ?? [], rule_fallback: rule?.fallback ?? [],
+    default_fallback: c.default_fallback ?? [],
+    orders: primary.map((name: string) => ({
+      name, order: Array.isArray(c.providers?.[name]?.fallback_order) ? c.providers[name].fallback_order : [],
+    })),
+    rule_policy: rule?.policy ?? "", policy: c.policy ?? "",
+  })
 }
 
 export function effective(name: string, p: Data, j: Data, auto: boolean, voice: Voice) {

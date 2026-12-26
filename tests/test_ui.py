@@ -112,6 +112,11 @@ class PlainLanguageTests(unittest.TestCase):
         names = re.search(r"const categoryNames=\{(.*?)\n\}", HTML, re.S)[1]
         self.assertEqual(set(re.findall(r"'([^']+)':t\(", names)), categories)
 
+    def test_node_setup_and_mail_transport_defaults(self):
+        self.assertIn('href="https://blasto.dev/node/#add-machine"', HTML)
+        self.assertIn("defaultMailTransport", HTML)
+        self.assertIn("config.transport||defaultMailTransport", HTML)
+
     def test_advanced_sections_start_closed(self):
         opened, inside = [], {}
 
@@ -130,10 +135,10 @@ class PlainLanguageTests(unittest.TestCase):
 
         Page().feed(HTML)
         self.assertEqual(opened, [])
-        for control in ("policy", "cap", "presets", "json", "mailSmtpHost", "identityApps", "coreVault", "opSetup",
-                        "remoteStart", "safeRollout", "workerPolicy", "storageOptions"):
+        for control in ("cap", "presets", "mailSmtpHost", "identityApps", "coreVault", "opSetup",
+                        "remoteStart", "workersAi", "voiceModels", "systemContext", "vRepo"):
             self.assertTrue(inside[control], control)
-        for control in ("preferred", "providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
+        for control in ("providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
                         "hubProviders", "accounts", "updateStart", "scheduleForm"):
             self.assertFalse(inside[control], control)
 

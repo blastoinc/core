@@ -208,13 +208,21 @@ export function learnsFromJob(value: string): boolean {
     return yes(m, "/provider") && choice(m, "/status", "review completed");
 }
 
-/// Only a matching configured credential can open the peer sync path.
-/// Older responses without any company metadata support personal sync only.
+/// Only a matching configured credential can open the peer sync path. A reply without
+/// any company metadata supports personal sync only. Before a pull, require returned
+/// entries for the same user and organization. Only the owner may accept a personal
+/// reply that names no user, because older peers hold the owner's memory alone.
 export function contextPeer(value: string): string {
     const m = parsed(value);
     if (given(m, "/route")) { return text(m, "/route") === "sync" && yes(m, "/match") ? "peer" : "deny"; }
     if (!yes(m, "/success")) { return "failed"; }
-    return yes(m, "/company") && (!yes(m, "/supported") || yes(m, "/unsupported")) ? "personal" : "ok";
+    if (yes(m, "/personal")) {
+        if (yes(m, "/pull") && !yes(m, "/rows")) { return "failed"; }
+        if (given(m, "/sameUser") ? !yes(m, "/sameUser") : !yes(m, "/owner")) { return "failed"; }
+    }
+    if (!yes(m, "/company")) { return "ok"; }
+    if (!yes(m, "/supported") || yes(m, "/unsupported")) { return "personal"; }
+    return yes(m, "/sameOrg") ? "ok" : "failed";
 }
 
 /// Only the digit count and Luhn sum of a possible payment card reach the policy.

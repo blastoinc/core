@@ -1,4 +1,5 @@
 import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
+import { publicAsset } from "./assets"
 import { TelemetryEdge } from "./intake-bridge"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
@@ -44,6 +45,9 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   CORE_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
+  BLASTO_APPLE_APP_IDS?: string
+  BLASTO_ANDROID_PACKAGES?: string
+  BLASTO_ANDROID_SHA256?: string
   CORE_API_TOKEN?: string
   FOREMAN_API_TOKEN?: string
   ORIGIN_API_URL?: string
@@ -121,22 +125,23 @@ const worker = {
       return Response.json(metadata)
     const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
     const state = namespace.get(namespace.idFromName("default"))
+    const answer = async (request: Request) => await publicAsset(request) ?? await state.fetch(request)
     if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true")
-      return route === "telemetry" ? telemetry.forward(request, () => state.fetch(request)) : state.fetch(request)
+      return route === "telemetry" ? telemetry.forward(request, () => state.fetch(request)) : answer(request)
     const origin = request.headers.get("Origin") || ""
     const allow = invoke("origin", origin) === "true"
     if (allow) {
       request = new Request(request)
       request.headers.set("Origin", url.origin)
     }
-    const response = allow && request.method === "OPTIONS" ? new Response(null, { status: 204 }) : await state.fetch(request)
+    const response = allow && request.method === "OPTIONS" ? new Response(null, { status: 204 }) : await answer(request)
     if (response.webSocket) return response
     const headers = new Headers(response.headers)
     if (allow) {
       headers.append("Vary", "Origin")
       headers.set("Access-Control-Allow-Origin", origin)
       headers.set("Access-Control-Allow-Credentials", "true")
-      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA, X-QR-Poll-Token")
       headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
     }
     if (url.protocol === "http:") {

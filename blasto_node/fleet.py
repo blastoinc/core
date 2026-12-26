@@ -31,8 +31,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, reviews, sso, tenants, turnstile,
-               voice, worker_updates)
+from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, qr_login, reviews, sso, tenants,
+               turnstile, voice, worker_updates)
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
@@ -49,7 +49,7 @@ from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
-from . import ai_keys, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
+from . import ai_keys, cleanup, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -135,7 +135,7 @@ DEFAULT = {
         "grok": {},
     },
     "max_jobs": 4,
-    "coordinator": {"auto_pr": False, "auto_merge": False},
+    "coordinator": {"auto_pr": True, "auto_merge": False},
 }
 
 HTTP_TYPES = ("openrouter", "openai_compatible", "ollama")  # need a model, unlike a CLI
@@ -189,15 +189,12 @@ def validate(cfg):
     for rule in cfg.get("routes", []):
         for field in ("providers", "tags", "fallback"):
             strings(rule.get(field, []))
-    for field in ("default_providers", "default_fallback"):
-        strings(cfg.get(field, []))
+    strings(cfg.get("default_fallback", []))
     if cfg.keys() - {
         "providers",
         "allow_paid_fallback",
         "routes",
-        "default_providers",
         "default_fallback",
-        "policy",
         "max_jobs",
         "timeout_s",
         "stream_concurrency",
@@ -898,7 +895,7 @@ def lease_providers(state, store, node, project, job, *, announce=False):
             continue
         # Existing project connections already supply the worker's environment.
         # Preserve direct requests (including custom headers) unless a saved key wins.
-        if (announce and not job.get("intake_provider") and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
+        if (announce and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
                 and ai_keys.PROVIDERS[target]["env"] in connections
                 and (spec.type == "openrouter" or spec.options.get("api_key_env"))):
             continue
@@ -911,12 +908,7 @@ def lease_providers(state, store, node, project, job, *, announce=False):
             models = {m for m in models if target == "openrouter" and m.endswith(":free")}
             if not models:
                 continue
-        if job.get("intake_provider"):
-            if target != job["intake_provider"] or name != target:
-                continue
-            private, default = store.user_ai_keys.get(uid, {}).get("intake:" + target), None
-        else:
-            private, default = ai_keys.keys(store, target, uid, connections)
+        private, default = ai_keys.keys(store, target, uid, connections)
         if key := private or default:
             providers[name] = (spec, target, key, models)
     return providers
@@ -955,6 +947,8 @@ def node_secrets(state, store, node_id, data, now):
     result = {"env": {}}
     if providers := lease_providers(state, store, node, project, job, announce=True):
         result["ai_providers"] = list(providers)
+    if language := normalize_language(user_language(state, job.get("owner_user_id", "owner"))):
+        result["language"] = language
     if job.get("bot_id"):
         return result  # bot tasks use scoped connector operations, never the project vault
     requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
@@ -1321,8 +1315,21 @@ class Fleet:
             waitlist.record(state, data, request_id)
             self._write_state(path, json.dumps(state, allow_nan=False))
 
+    def _clean_stored(self, path):
+        if not path.exists():
+            return
+        with self._lock():
+            state = json.loads(path.read_text())
+            store = SecretStore(self.root)
+            if cleanup.clean_state(state, store):
+                self._write_state(path, json.dumps(state, allow_nan=False))
+                if state.get("storage", {}).get("database", "durable_object") != "durable_object":
+                    storage = Storage(self.root, state["storage"])
+                    keys = ("projects", "queues", "checkpoints", "schedules", "schedule_runs", "intake")
+                    storage.save("state", "fleet", {k: state.get(k) for k in keys})
+
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None, ip="", license=None):
+               lang=None, surface="", *, _tick=None, ip="", license=None, poll_token=""):
         path = self.root / "fleet.json"
         self._license = license
         self._upload = data if isinstance(data, (bytes, bytearray)) else None
@@ -1333,13 +1340,14 @@ class Fleet:
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
             try:
                 return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion,
-                                     origin, mfa, user_id, lang, surface, ip=ip)
+                                     origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
             except trust.Reject as error:
                 return error.response(lang)
+        self._clean_stored(path)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
             (sso.PREFIX, "/.well-known/", "/authorize", "/userinfo", "/logout",
-             "/api/updates/status", "/auth/github/", "/api/connectors/",
+             "/api/updates/status", "/api/auth/qr/status", "/auth/github/", "/api/connectors/",
              "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
@@ -1362,7 +1370,7 @@ class Fleet:
                               if (run := schedules.fire(state, record, now, False, submit))]
                 else:
                     result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
-                                           origin, mfa, user_id, lang, surface, ip=ip)
+                                           origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
             except FreeLimit as error:
                 result = error.reply
             except trust.Reject as error:
@@ -1396,7 +1404,7 @@ class Fleet:
         return result() if callable(result) else result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
-                 user_id="", lang=None, surface="", *, scheduled=None, ip=""):
+                 user_id="", lang=None, surface="", *, scheduled=None, ip="", poll_token=""):
         path, _, query = url.partition("?")
         if path.startswith(intake.ALIAS):
             path = intake.BASE + path[len(intake.ALIAS):]
@@ -1451,9 +1459,6 @@ class Fleet:
             blocked = turnstile.guard(path, data, ip, turnstile.hostname_of(base), lang or "en", str(self.root))
             if blocked:
                 return blocked
-        if path == "/auth/login" and not sso.password_allowed(s, data):
-            raise Denied()
-
         def end_orphans():
             # Ending a broker session also ends the app sessions that came from it.
             browser_auth.end_sessions(s, lambda v: v.get("sso") and not browser_auth.live_session(s, v["sid"]))
@@ -1555,12 +1560,20 @@ class Fleet:
         if context:
             from .control_plane import system_context_route
 
-            def audit(actor, verb, ids):
-                trust.Trust(s, actor, now).audit("context.global." + verb, "completed", {}, inputs={"ids": ids})
+            def audit(actor, verb, ids, state=s):
+                trust.Trust(state, actor, now).audit("context.global." + verb, "completed", {}, inputs={"ids": ids})
+
+            def received(actor, ids):
+                # Peers answer after this request saved its state and released the lock.
+                with self._lock():
+                    path = self.root / "fleet.json"
+                    state = json.loads(path.read_text())
+                    audit(actor, "sync", ids, state)
+                    self._write_state(path, json.dumps(state, allow_nan=False))
 
             role = (access.users_of(s).get(current) or {}).get("core_role", "member") if caller else "member"
             return system_context_route(self.root, method, path, query, data, caller=caller, current=current,
-                                        auth=auth, role=role, audit=audit, lang=lang)
+                                        auth=auth, role=role, audit=audit, received=received, lang=lang)
         if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
                 and not admin and not browser_auth.legacy_github()):
             return tenants.route({}, method, path, data, "owner")
@@ -1613,6 +1626,14 @@ class Fleet:
                 return 400, {"error": t("invalid_theme", lang)}, ""
             access.save_preference(s, current, theme_preference=theme)
             return 200, {"theme_preference": theme}, access.theme_cookie(theme, base)
+        if qr_login.handles(method, path):
+            user = caller.user if caller else None
+            if not user and (method, path) in qr_login.SIGNED:
+                # An app may also use the access token Core gave it.
+                user, login = idp.app_session(s, base, auth) or (None, login)
+            amr = (login or {}).get("amr") if login else None
+            return qr_login.route(s, method, path, query, data, base, user, poll_token, now, amr,
+                                  access.session_token(mfa, cookies), login)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             if path.startswith("/api/openrouter/") and current != "owner":
                 s = s.setdefault("user_openrouter", {}).setdefault(current, {})
@@ -2204,8 +2225,11 @@ class Fleet:
             for task in tasks:
                 if task.id in queues[pid]:
                     raise Conflict()
+                queued = asdict(task)
+                if queued.get("bot_id") is None:
+                    queued.pop("bot_id", None)
                 queues[pid][task.id] = dict(
-                    asdict(task),
+                    queued,
                     **{k: data[k] for k in ("bot_id", "store_id", "org_id") if k in data},
                     **attachments[task.id],
                     owner_user_id=current,
@@ -2426,16 +2450,12 @@ class Fleet:
                         task.auto_model_selection = None  # older workers only follow the saved settings
                     pool = router.preview(task)
                     env = store.resolve(j.get("project", "default"), owner_user_id=uid, refresh=False)
-                    if j.get("intake_provider"):
-                        if worker_node.get("ai_proxy") is not True:
-                            return False
-                        pool = lease_providers(s, store, worker_node, j.get("project", "default"), j)
                     return any(
                         p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
                             nodes, load, router.effective(p, task).model, now, self.ttl))
-                        and (j.get("intake_provider") or ai_keys.available(
-                            store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id"))))
+                        and ai_keys.available(
+                            store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id")))
                         and has_model(router, worker_node, p, task)
                         and worker_node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
@@ -3065,6 +3085,7 @@ class Worker(NodeClient):
         credentials.lease_id = job.get("lease_id")
         credentials.ai_providers = tuple(lease.get("ai_providers", ()))
         credentials.ai_api = self.api
+        credentials.language = lease.get("language")
         credentials.isolated = isolated
         credentials.owner_user_id = job.get("owner_user_id", "owner")
         credentials.host_cli_login = credentials.owner_user_id == "owner"

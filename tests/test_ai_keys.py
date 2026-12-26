@@ -196,6 +196,10 @@ class AIKeyTests(unittest.TestCase):
         self.assertNotIn("prompt_snippet", task)
         request = dict(lease_id=task["lease_id"])
         self.assertEqual(self.api("nodes/secrets", request, token=token), {"env": {}, "ai_providers": ["chat"]})
+        self.api("preferences", {"preferred_language": "es"}, uid="owner")
+        self.assertNotIn("language", self.api("nodes/secrets", request, token=token))
+        self.api("preferences", {"preferred_language": "es"}, uid="alice")
+        self.assertEqual(self.api("nodes/secrets", request, token=token)["language"], "es")
         request.update(provider="chat", model=MODEL, messages=[dict(role="user", content="hello")])
         with patch("blasto_node.fleet.request_json", return_value={"choices": [{"message": {"content": "ok"}}]}) as send:
             self.api("nodes/ai-chat", request, token=token)

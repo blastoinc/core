@@ -21,6 +21,7 @@ from uuid import uuid4
 from cryptography.exceptions import InvalidTag
 
 from . import environment, tenants
+from .cleanup import clean_context
 from .context_prompt import build_context_prompt
 from .i18n import t
 from .redaction import redact_context
@@ -251,6 +252,43 @@ class Tier:
         return self.save(old, entry)
 
 
+def merge_snapshot(personal, org, body):
+    entries, shared = body.get("entries", []), body.get("global_entries", [])
+    if not isinstance(shared, list) or any(not isinstance(e, dict) for e in entries + shared):
+        raise ValueError()
+    for tier in filter(None, (personal, org)):
+        tier.merge_barrier(body)
+    for item in entries:
+        tier = org if item.get("scope") == "global" else personal
+        if tier is None:
+            raise ValueError()
+        tier.receive(item, sync=True)
+    for item in shared:
+        org.receive(item, sync=True)
+
+
+def peer_reply(data, payload, pull):
+    """Return what a peer synced and the reply to merge, or fail. Match contextPeer in context.blasto."""
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        raise ValueError()
+    personal = "entries" in payload
+    rows, shared = data.get("entries"), data.get("global_entries")
+    if rows is None:
+        rows = data.get("delta")
+    if personal:
+        if pull and (not isinstance(rows, list) or any(not isinstance(e, dict) for e in rows)):
+            raise ValueError()
+        # Older peers hold the owner's memory alone and name no user.
+        if data.get("user_ref", "owner") != payload["user_ref"]:
+            raise ValueError()
+    company = ("global_entries" in payload and "global" not in data.get("unsupported_scopes", [])
+               and (isinstance(shared, list) or "context_global" in data.get("capabilities", [])))
+    if company and data.get("org_id") != ORG_ID:
+        raise ValueError()
+    return personal, company, dict(data, entries=rows if personal else [],
+                                   global_entries=[] if shared is None or not company else shared)
+
+
 @contextmanager
 def snapshot(path, defaults, read_only):
     if path is None:
@@ -259,10 +297,14 @@ def snapshot(path, defaults, read_only):
         if not read_only:
             defaults.update(state)
         return
+    # Peer addresses belong to the organization. Only a personal store can hold retired ones.
+    clean = clean_context if "peers" not in defaults else lambda state: False
     if read_only:
         # Atomic replacement permits lock-free reads without creating files.
-        yield defaults | (json.loads(path.read_text()) if path.exists() else {})
-        return
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if not clean(state):
+            yield defaults | state
+            return
     path.parent.mkdir(parents=True, exist_ok=True)
     ignore = path.parent / ".gitignore"
     if not ignore.exists():
@@ -271,6 +313,7 @@ def snapshot(path, defaults, read_only):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = deepcopy(defaults) | (json.loads(path.read_text()) if path.exists() else {})
         before = deepcopy(state)
+        clean(state)
         yield state
         if state != before:
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -281,13 +324,14 @@ def snapshot(path, defaults, read_only):
 
 
 class SystemContextStore:
-    def __init__(self, root=None, *, current="owner", core_role=None, actor=None, audit=None):
+    def __init__(self, root=None, *, current="owner", core_role=None, actor=None, audit=None, received=None):
         self.current = tenants.validate_user_id(current)
         if core_role is None:
             core_role = "owner" if current == "owner" else "member"
         self.admin = global_context_admin(core_role)
         self.actor = actor or current
-        self.audit = audit
+        # received reports company changes pulled from a peer, after the caller released its locks.
+        self.audit, self.received = audit, received
         self.path = tenants.user_root(Path(root), current) / "system_context.json" if root is not None else None
         self.company_path = Path(root) / "org_context" / f"{ORG_ID}.json" if root is not None else None
         self.lock = threading.Lock()
@@ -318,7 +362,8 @@ class SystemContextStore:
                     if hmac.compare_digest(digest, saved["digest"]):
                         return name.removesuffix("_token")
 
-    def request(self, method, action="", body=None, query=None, *, lang=None, peer=False, service=False, defer=False):
+    def request(self, method, action="", body=None, query=None, *, lang=None, peer=False, service=False, defer=False,
+                report=None):
         body = {} if body is None else body
         query = query or {}
         if not isinstance(body, dict):
@@ -357,8 +402,7 @@ class SystemContextStore:
             org = Tier(company, "global", self.actor)
             tier = org if scope == "global" else personal
             tokens = company.get("peer_tokens", {})
-            legacy = user.get("peers", {}) if self.current == "owner" else {}
-            peers = {k: company["peers"].get(k, legacy.get(k, "")) for k in PEER_URLS}
+            peers = {k: company["peers"].get(k, "") for k in PEER_URLS}
             if settings:
                 self._settings(body, user, company, peers, tokens)
             data = self._apply(method, action, scope, body, query, personal, org)
@@ -373,6 +417,8 @@ class SystemContextStore:
                             clear_epoch=user["clear_epoch"], cleared_at=user["cleared_at"],
                             global_clear_epoch=company["global_clear_epoch"],
                             global_cleared_at=company["global_cleared_at"], **data)
+            if report is not None:
+                return deepcopy(response) | report
             push = not peer and (action == "clear" or sync and not (GLOBAL_FIELDS | PERSONAL_FIELDS) & body.keys())
             if push:
                 payload = dict(scope=scope, source_service="core", revision=response["revision"])
@@ -389,9 +435,24 @@ class SystemContextStore:
         if push:
             # Fleet resolves this callback only after releasing its process lock.
             def dispatch():
-                return deepcopy(response) | push_peers(peers, tokens, payload, self._key)
+                if not sync:
+                    return deepcopy(response) | push_peers(peers, tokens, payload, self._key)
+                pulled = push_peers(peers, tokens, payload, self._key, self._pull)
+                # Answer from the stores as they are after the peers' changes.
+                return self.request(method, action, body, query, lang=lang, service=service, report=pulled)
             return dispatch if defer else dispatch()
         return deepcopy(response)
+
+    def _pull(self, name, reply, personal, company):
+        """Merge a peer's reply under fresh locks. One invalid entry leaves both stores unchanged."""
+        actor = "peer:" + name
+        with (self.lock, snapshot(self.company_path, self.company, not company) as shared,
+              snapshot(self.path, self.state, not personal) as user):
+            own, org = Tier(user, "user", actor), Tier(shared, "global", actor)
+            merge_snapshot(own if personal else None, org if company else None, reply)
+        if self.received and (org.changed or org.advanced):
+            self.received(actor, [e["id"] for e in org.changed])
+        return len(own.changed) + len(org.changed)
 
     def _settings(self, body, user, company, peers, tokens):
         for state, key in ((user, "auto_learn"), (company, "global_auto_learn")):
@@ -491,16 +552,7 @@ class SystemContextStore:
                 cursor = counter(body.get("revision", 0))
                 if scope != "user" and body.get("org_id", ORG_ID) != ORG_ID:
                     raise ContextError("forbidden", 403)
-                personal.merge_barrier(body)
-                org.merge_barrier(body)
-                for item in body.get("entries", []):
-                    (org if item.get("scope") == "global" else personal).receive(item, sync=True)
-                if not isinstance(body.get("global_entries", []), list):
-                    raise ValueError()
-                for item in body.get("global_entries", []):
-                    if not isinstance(item, dict):
-                        raise ValueError()
-                    org.receive(item, sync=True)
+                merge_snapshot(personal, org, body)
                 entries = personal.entries if scope != "global" else []
                 result = dict(service="core", entries=entries, unsupported_scopes=[],
                               merged_count=len(personal.changed) + len(org.changed),
@@ -563,10 +615,11 @@ def peer_url(url):
     return parts
 
 
-def push_peers(peers, tokens, payload, key):
+def push_peers(peers, tokens, payload, key, pull=None):
+    """Send one snapshot to every peer. With pull, merge each valid reply before reporting success."""
     from .fleet import NoRedirect
 
-    statuses, unsupported = {}, set()
+    statuses, unsupported, merged = {}, set(), 0
     for name in PEERS:
         url = peers[name + "_url"]
         if not url:
@@ -582,14 +635,13 @@ def push_peers(peers, tokens, payload, key):
             req = urllib.request.Request(url + BASE + "/sync", json.dumps(payload).encode(), headers)
             with urllib.request.build_opener(NoRedirect).open(req, timeout=5) as response:
                 data = json.loads(response.read(4_000_000))
-            if not isinstance(data, dict) or data.get("ok") is not True:
-                raise ValueError()
-            missing = []
-            if "global_entries" in payload and ("global" in data.get("unsupported_scopes", []) or
-                    "global_entries" not in data and "context_global" not in data.get("capabilities", [])):
-                missing.append("global")
+            personal, company, reply = peer_reply(data, payload, pull)
+            if pull:
+                merged += pull(name, reply, personal, company)
+            missing = ["global"] if "global_entries" in payload and not company else []
             statuses[name] = dict(ok=True, unsupported_scopes=missing)
             unsupported.update(missing)
         except (OSError, HTTPException, InvalidTag, TypeError, ValueError):
             statuses[name] = dict(ok=False)
-    return dict(peer_status=statuses, unsupported_scopes=sorted(unsupported))
+    report = dict(peer_status=statuses, unsupported_scopes=sorted(unsupported))
+    return report | dict(merged_count=merged) if pull else report

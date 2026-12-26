@@ -109,8 +109,7 @@ class WorkerWithoutGitTests(RepoTestCase):
 
     def test_tasks_that_do_not_need_git(self):
         worker = self.worker()
-        for job in ({"work_type": "voice"}, {"work_type": "review_analysis"}, {"prompt": "What is a monad?"},
-                    {"bot_id": "helper"}):
+        for job in ({"work_type": "voice"}, {"work_type": "review_analysis"}, {"bot_id": "helper"}):
             with self.subTest(job):
                 result = self.execute(worker, **job)
                 self.assertEqual("review", result["status"], result)

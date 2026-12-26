@@ -48,51 +48,45 @@ test("only asymmetrically signed IDs for this organization, client, instance and
 test("explicit linking, collision refusal and opt-in matching",()=>{
   const {fleet,access,state}=fixture()
   const match=(c,p=claims,uid)=>api.match(fleet,access,c,p,uid)
-  assert.throws(()=>match(config))
-  assert.throws(()=>match(config,claims,"jane"))
-  const auto={...config,matching:"verified_email"}
+  assert.equal(config.matching, "verified_email")
+  assert.equal(match(config),"sam")
   for (const change of [{email_verified:false},{email_authoritative:false},{idp:"github"}])
-    assert.throws(()=>match(auto,{...claims,...change}))
-  assert.throws(()=>match({...auto,domains:["other.com"]}))
-  assert.equal(match(auto),"sam")
+    assert.throws(()=>match(config,{...claims,...change,sub:"fresh"}))
+  assert.throws(()=>match({...config,domains:["other.com"]}))
+  assert.equal(match(config),"sam")
   assert.equal(match(config),"sam")
   assert.throws(()=>match(config,{...claims,email:""},"jane"))
-  assert.throws(()=>match(auto,{...claims,sub:"other"}))
+  assert.throws(()=>match(config,{...claims,sub:"other"}))
   assert.equal(match(config,{...claims,sub:"other"},"sam"),"sam")
   assert.deepEqual(state.connections,{sam:["work"]})
 })
 
-test("JIT uses server role mapping, never provisions link-only providers or bypasses MFA",()=>{
+test("new users need an invitation and keep the viewer role",()=>{
   const {fleet,access,state}=fixture()
   const p={...claims,email:"new@example.com"}
-  const c={...config,provisioning:"jit",require_mfa:true,group_role_mapping:{dev:"member"}}
+  const c={...config,domains:["example.com"]}
   assert.throws(()=>api.match(fleet,access,config,p))
-  assert.throws(()=>api.match(fleet,access,c,{...p,amr:[]}))
   assert.throws(()=>api.match(fleet,access,c,{...p,idp:"x"}))
+  fleet.ssoTenants=()=>({users:{},shares:{project:{"\0new@example.com":{pending:true,role:"viewer"}}},provision:data=>state.provision=data})
   const uid=api.match(fleet,access,c,p)
-  assert.equal(state.users[uid].core_role,"member")
+  assert.equal(state.users[uid].core_role,"viewer")
   assert.equal(state.provision.user_id,uid)
   assert.equal(api.match(fleet,access,c,p),uid)
-  const bare={...p,amr:undefined,groups:undefined,email:"opt@example.com",sub:"optional"}
-  assert.equal(typeof api.match(fleet,access,{...config,provisioning:"jit"},bare),"string")
 })
 
-test("disabled by default, admin secrets stay private, owner recovery requires the extra key",async t=>{
+test("disabled by default and admin secrets stay private",async t=>{
   const {fleet,access,state,request}=fixture()
   delete state.sso
   assert.equal((await (await request("providers")).json()).sso_broker_enabled,false)
   assert.equal((await request("start")).status,404)
-  assert.ok(await api.passwordAllowed(null,{}))
-  await assert.rejects(api.configure({}, {...config,sso_only:true}))
-  await assert.rejects(api.configure({}, {...config,default_role:"owner"}))
   t.mock.method(globalThis,"fetch",async ()=>Response.json({ok:true}))
-  const break_glass=api.random()
-  const req=new Request("https://app.example.com"+api.adminPath,{method:"PUT",body:JSON.stringify({...config,sso_only:true,break_glass})})
+  const req=new Request("https://app.example.com"+api.adminPath,{method:"PUT",body:JSON.stringify({...config,sso_only:true})})
   const reply=await api.route(fleet,access,req,access.identify("",false,true),"error")
   assert.equal(reply.status,200)
-  assert.doesNotMatch(await reply.text(),/secret|recovery|break_glass/)
-  assert.equal(await api.passwordAllowed(state.sso,{}),false)
-  assert.ok(await api.passwordAllowed(state.sso,{break_glass}))
+  const saved=await reply.json()
+  assert.equal(saved.matching,"verified_email")
+  assert.equal(saved.sso_only,undefined)
+  assert.doesNotMatch(JSON.stringify(saved),/secret|recovery|break_glass/)
 })
 
 test("a callback binds browser, nonce, verifier and local session. Logout works during an outage",async t=>{
@@ -169,6 +163,6 @@ test("policy runtime failures in the SSO dispatcher propagate instead of HTTP 40
   // Actual validation failures are still reported as SSO errors.
   const { fleet, access } = fixture()
   const response = await api.route(fleet, access, new Request("https://app.example.com" + api.adminPath,
-    { method:"PUT", body:JSON.stringify({ default_role:"owner" }) }), { user:{ id:"owner", core_role:"owner" }, kind:"session" }, "error")
+    { method:"PUT", body:JSON.stringify({ sso_broker_enabled:"no" }) }), { user:{ id:"owner", core_role:"owner" }, kind:"session" }, "error")
   assert.equal(response.status, 400)
 })

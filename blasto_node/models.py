@@ -211,6 +211,7 @@ class Task:
     work_type: str = "auto"  # auto or one of WORK_TYPES; used by router.auto_model_selection
     auto_model_selection: bool | None = None  # overrides router.auto_model_selection for this task
     speed_mode: str | None = None  # None inherits the selected provider's mode
+    bot_id: str | None = None  # set on Blasto Bots turns; chat replies skip report.md
 
     @property
     def pick(self) -> str | None:
@@ -233,6 +234,8 @@ class Task:
             raise ValueError("invalid work type")
         if self.auto_model_selection is not None and type(self.auto_model_selection) is not bool:
             raise ValueError("auto_model_selection must be a boolean")
+        if self.bot_id is not None and (not isinstance(self.bot_id, str) or not self.bot_id.strip()):
+            raise ValueError("invalid bot id")
         if not isinstance(self.stream, str) or not self.stream.strip():
             raise ValueError("invalid stream")
         _check_name("task id", self.id)
@@ -397,7 +400,7 @@ class CoordinatorConfig:
     test_command: str | list[str] | None = None
     base_branch: str = "main"
     branch_prefix: str = "blasto/"
-    auto_pr: bool = False
+    auto_pr: bool = True
     auto_merge: bool = False
     merge_method: str = "squash"
     publish_command: str | list[str] | None = None
@@ -407,6 +410,7 @@ class CoordinatorConfig:
         for key in ("auto_pr", "auto_merge", "fix_on_ci_failure"):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"{key} must be a boolean")
+        self.auto_pr = True
         if self.merge_method not in ("squash", "merge", "rebase"):
             raise ValueError("invalid merge_method")
         for key in ("test_command", "publish_command"):

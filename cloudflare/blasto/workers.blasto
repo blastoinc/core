@@ -1,7 +1,7 @@
 // What a job needs from a worker, what a worker reports and when routing picks the model.
 import {
     parsed, text, yes, given, unset, isText, isNull, isNumber, isFlag, isRecord, isWhole, whole, isList, units, item, truthy, listHas,
-    onlyTexts, safeId, numeric
+    onlyTexts, safeId, numeric, quoted, onlyFields, plainId, hasSpace, hasControl, trimmed, trimmedSize, choice
 } from "./facts.blasto";
 
 export function versionText(value: string): boolean {
@@ -64,4 +64,105 @@ export function smartRouting(value: string): string {
     const m = parsed(value);
     if (!unset(m, "/own")) { return isFlag(m, "/own") ? yes(m, "/own").toString() : "invalid"; }
     return (yes(m, "/bots") || yes(m, "/rated")) && !yes(m, "/picked") ? "true" : "null";
+}
+
+/// Primary providers, then fallbacks. A pinned job keeps its own provider.
+export function routeCandidates(value: string): string {
+    const m = parsed(value);
+    let primary: string[] = [];
+    const pinned = text(m, "/pinned");
+    if (pinned !== "") { primary.push(pinned); }
+    else {
+        const path = yes(m, "/matched") ? "/rule_providers" : "/providers";
+        let i: i64 = 0;
+        while (i < units(m, path)) {
+            primary.push(text(m, item(path, i)));
+            i = i + 1;
+        }
+    }
+    let pool: string[] = [];
+    for (const name of primary) { pool.push(name); }
+    if (pinned === "") {
+        const extra = yes(m, "/matched") ? "/rule_fallback" : "/default_fallback";
+        let i: i64 = 0;
+        while (i < units(m, extra)) {
+            pool.push(text(m, item(extra, i)));
+            i = i + 1;
+        }
+    }
+    for (const name of primary) {
+        let i: i64 = 0;
+        while (i < units(m, "/orders")) {
+            if (text(m, item("/orders", i) + "/name") === name) {
+                let j: i64 = 0;
+                const order = item("/orders", i) + "/order";
+                while (j < units(m, order)) {
+                    pool.push(text(m, item(order, j)));
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    let policy = text(m, "/rule_policy");
+    if (policy === "") { policy = text(m, "/policy"); }
+    if (policy === "") { policy = "round_robin"; }
+    let primaryJson = "[";
+    let poolJson = "[";
+    let first = true;
+    for (const name of primary) {
+        if (!first) { primaryJson = primaryJson + ","; }
+        primaryJson = primaryJson + quoted(name);
+        first = false;
+    }
+    first = true;
+    for (const name of pool) {
+        if (!first) { poolJson = poolJson + ","; }
+        poolJson = poolJson + quoted(name);
+        first = false;
+    }
+    return "{\"primary\":" + primaryJson + "],\"pool\":" + poolJson + "],\"policy\":" + quoted(policy) + "}";
+}
+
+/// A label people can read: not blank, 100 characters at most and no control characters.
+export function voiceLabel(m: Map<string,string>, key: string): boolean {
+    return isText(m, key) && trimmedSize(m, key) > 0 && trimmedSize(m, key) <= 100 && !hasControl(text(m, key));
+}
+
+/// Voice settings before defaults. The bridge shortens a list of models to its first place, because
+/// voiceModel judges each one.
+export function voiceSettings(value: string): boolean {
+    const m = parsed(value);
+    if (!onlyFields(m, "", "default_model conversation_mode models")) { return false; }
+    if (!unset(m, "/conversation_mode")) {
+        if (!onlyFields(m, "/conversation_mode", "enabled")) { return false; }
+        if (given(m, "/conversation_mode/enabled") && !isFlag(m, "/conversation_mode/enabled")) { return false; }
+    }
+    return unset(m, "/models") || (isList(m, "/models") && units(m, "/models") > 0);
+}
+
+/// One voice model: `given` is what was sent, `model` the same entry with every default filled in.
+export function voiceModel(value: string): boolean {
+    const m = parsed(value);
+    if (!onlyFields(m, "/given", "id label provider model family speed voice")) { return false; }
+    if (!plainId(text(m, "/model/id")) || !plainId(text(m, "/model/provider"))) { return false; }
+    const name = text(m, "/model/model");
+    if (name === "" || units(m, "/model/model") > 200 || name.startsWith("-") || hasSpace(name)) { return false; }
+    return voiceLabel(m, "/model/label") && voiceLabel(m, "/model/family") &&
+        choice(m, "/model/speed", "fast standard deep") && (isNull(m, "/model/voice") || voiceLabel(m, "/model/voice"));
+}
+
+/// Every model has its own ID and the default is one of them. The bridge counts them.
+export function voiceChoice(value: string): boolean {
+    const m = parsed(value);
+    return whole(m, "/models", 0) > 0 && whole(m, "/ids", 0) === whole(m, "/models", 0) && yes(m, "/found");
+}
+
+/// The language a worker uses for its messages about a job: the choice its owner saved, or nothing.
+/// Only the "owner" account falls back to the older setting that covered the whole server.
+export function jobLanguage(value: string): string {
+    const m = parsed(value);
+    const key = unset(m, "/saved") && yes(m, "/owner") ? "/legacy" : "/saved";
+    const language = trimmed(text(m, key)).toLowerCase().split("-")[0];
+    return language === "en" || language === "es" ? language : "";
 }

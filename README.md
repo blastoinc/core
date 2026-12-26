@@ -6,7 +6,7 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -169,7 +169,7 @@ For chat requests that go through Core, including Help, Core shortens the copy i
 
 ### Global settings and local overrides
 
-**Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use Advanced JSON for provider models, Codex `options.reasoning_effort`, Claude `options.effort`, routes, fallback, stream limits and coordinator settings. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:
+**Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use the settings controls for provider models, fallback, parallel jobs and coordinator settings. The API still accepts Codex `options.reasoning_effort`, Claude `options.effort`, routes and stream limits. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:
 
 ```json
 {
@@ -191,7 +191,7 @@ Keep CLI paths and proxy settings local. Use Connections & Secrets for shared cr
 ```json
 {
   "default_model": "grok-voice",
-  "conversation_mode": {"enabled": true, "default_voice": null, "realtime": true, "barge_in": true},
+  "conversation_mode": {"enabled": true},
   "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "custom", "provider": "openai", "model": "<model>"}]
 }
 ```
@@ -332,7 +332,7 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 In **Connections & Secrets → Saved Keys**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket needs an access token here. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
 
-Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
+Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
 
 Use the following routes under `/api/vcs/`. Pass `project` and either `repo` with optional `provider`, or a bound `product`. GET takes query parameters and writes take JSON. Lists return the provider's first page as an array of native records.
 
@@ -352,7 +352,7 @@ Use the following routes under `/api/vcs/`. Pass `project` and either `repo` wit
 | `actions/{id}/steps/{step}` | GET a Bitbucket step or POST to its `/trigger` subpath to resume it |
 | `actions/{id}/cancel` | POST to cancel the entire run |
 
-Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cursor.com/v1`. The adapter appends `/origin/repos/{owner}/{repo}` and assumes GitHub-style Actions routes under that path. Confirm Actions support and allowed merge methods on your Origin deployment. Origin may merge parent PRs in a stack. The dashboard requests confirmation before merging and never enables automatic merging.
+Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cursor.com/v1`. The adapter appends `/origin/repos/{owner}/{repo}` and assumes GitHub-style Actions routes under that path. Confirm Actions support and allowed merge methods on your Origin deployment. Origin may merge parent PRs in a stack. The dashboard only saves the binding. It has no pull request or pipeline controls.
 
 ### GitHub and the dashboard
 
@@ -360,7 +360,7 @@ Connect each GitHub account in **Connections & Secrets** with a personal access 
 
 ### Automatic pull requests for fleet workers
 
-In **Settings**, select **Auto-open GitHub PRs (auto_pr)** and save, or set `"coordinator": {"auto_pr": true}` in the global configuration or a worker's `--local-config` file. The local value overrides the global setting. Pass `worker --auto-pr` to force it on. Both `auto_pr` and `auto_merge` default to false. Fleet workers never merge.
+Finished code changes always open a GitHub pull request. Merging stays a human approval. `auto_merge` defaults to false. Fleet workers never merge.
 
 For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `blasto/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Open the PR from **Ready for Review** in Blasto Vibe. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
 
@@ -579,7 +579,7 @@ Add this section to a config with a configured `claude` provider.
   "test_command": ["python", "-m", "unittest", "discover", "-s", "tests"],
   "base_branch": "main",
   "branch_prefix": "blasto/",
-  "auto_pr": false,
+  "auto_pr": true,
   "auto_merge": false,
   "merge_method": "squash",
   "fix_on_ci_failure": true
@@ -589,8 +589,8 @@ Add this section to a config with a configured `claude` provider.
 - Review and test commands are optional. The reviewer inspects the staged patch in
   isolation and must return `APPROVE`. Its response goes to `review.txt`. The coordinator
   applies compatible patches by stream to a clean checkout of `ref` and runs tests there.
-  Conflicts, rejections and failing tests block affected jobs. Passing jobs stay
-  `validated` when PR creation is off.
+  Conflicts, rejections and failing tests block affected jobs. Passing jobs open
+  a pull request for review.
 - `auto_pr` allows commits, pushes to `origin` and PR creation with the authenticated
   `gh` CLI. Set up Git author identity and push access using SSH or HTTPS with a
   credential helper. For a private target, clone it first and point `repo` at the
@@ -622,7 +622,8 @@ available for Resume. A manually created `STOP` alone still shuts down watch.
 The runner writes timestamped JSON lines to each job's `events.jsonl`. Set
 `"options": {"stream_json": true}` for Codex or Claude to capture structured events,
 including reasoning summaries when the CLI emits them. Command and Grok providers
-stream plain stdout and stderr. The UI uses server-sent events for live refreshes.
+stream plain stdout and stderr. The dashboard refreshes every 5 seconds while something is changing and every 15 seconds
+otherwise. A hidden tab waits and refreshes when you return to it.
 
 ### Storage and worker recovery
 
@@ -1249,8 +1250,8 @@ and a valid `Retry-After` overrides the delay.
   route to them: jobs are leased by the providers in the global config, so a provider that is
   only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
-  default pool they join its fallback list. **Advanced JSON** exposes the model,
-  routes and options. **AI Usage & Load** in Blasto Vibe shows each provider's cost. Local CLI
+  default pool they join its fallback list. Settings controls cover the model
+  and options. **AI Usage & Load** in Blasto Vibe shows each provider's cost. Local CLI
   queues read their own config files. Local fleet settings require the admin token.
 
 | Type | Setup |

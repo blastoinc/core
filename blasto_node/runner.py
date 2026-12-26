@@ -527,9 +527,10 @@ class QueueRunner:
         if route:
             emit("status", route.reason)
         prompt = with_additions(task.prompt, record.additions)
+        chat = bool(task.bot_id) or task.kind == "chat" or task.work_type == "chat"
         if task.kind == "plan":
             prompt = planner.planning_prompt(prompt)
-        elif task.kind == "research":
+        elif task.kind == "research" and not chat:
             prompt += "\nWrite report.md with findings, evidence, risks and recommendations."
         if record.human_answer:
             prompt += f"\nQuestion: {record.human_question['question']}\nAnswer: {record.human_answer['answer']}"
@@ -578,7 +579,7 @@ class QueueRunner:
             elif result.ok:
                 if task.kind == "research":
                     src, dst = worktree / "report.md", job_dir / "report.md"
-                    if src.is_file() and not src.is_symlink():
+                    if not chat and src.is_file() and not src.is_symlink():
                         dst.write_text(secrets.clean(src.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
                     else:
                         dst.write_text(output, encoding="utf-8")

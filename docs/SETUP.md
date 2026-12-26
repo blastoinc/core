@@ -6,7 +6,7 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
 
 The rest of this guide is for operators and developers who deploy Core by hand.
 
-Core is overall system configuration and the job engine. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe.
+Core is overall system configuration and the job engine. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**.
 
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
@@ -131,6 +131,8 @@ For real signup mail, complete this section before creating the owner. Otherwise
 6. In Settings choose which invitations, requests for input, activity and worker alerts to receive. Password and security alerts always remain enabled. Successful fleet completion reports generate input or activity notices. Other services can POST JSON to `/api/email/event` with an `event` of `worksheet`, `milestone`, `rollout`, `2fa_enabled`, `2fa_disabled`, `project_invite` or `space_invite`. Invites accept an optional recipient `to`. The calling service manages membership and permissions. This endpoint only sends mail.
 
 ## 4. Connect an execution machine
+
+For guided graphical setup, open [Add a machine](https://blasto.dev/node/#add-machine), follow the available installation instructions, sign in in your browser, and use your own Core address. If a packaged build is not available, use the CLI path below.
 
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
 2. In Blasto Vibe, open **Coding → Machines → Add Machine** and copy the generated command. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
