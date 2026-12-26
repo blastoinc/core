@@ -472,6 +472,17 @@ function notify(error){
   if(![...document.querySelectorAll('.toast-message')].some(node=>node.textContent===message))BlastoUI.toast(message,{kind:'error'})
 }
 const notice=message=>BlastoUI.toast(message,{kind:'success'})
+// Say that an empty list is on its way until the work draws it or fails.
+async function firstLoad(ids,work){
+  const notes=ids.map($).filter(box=>!box.childElementCount).map(box=>add(box,'p',t('loading')))
+  try{return await work()}
+  finally{for(const note of notes)note.remove()}
+}
+// Wait between two reads. A hidden tab waits until someone looks at it again.
+async function pause(ms){
+  await new Promise(done=>setTimeout(done,ms))
+  if(document.hidden)await new Promise(done=>document.addEventListener('visibilitychange',done,{once:true}))
+}
 // Whether a button may be used once it is idle. Buttons that are working stay locked.
 const allowed=new WeakMap()
 function allow(button,on){
@@ -1022,6 +1033,7 @@ function triggerSummary(trigger){
 }
 async function loadSchedules(){
   const request=++scheduleRequest, {schedules}=await api(schedulesPath)
+  quick=schedules.some(s=>s.status==='active'&&Date.parse(s.next_run_at)-Date.now()<60000)
   const snapshot=JSON.stringify(schedules)
   if(request!==scheduleRequest||snapshot===lastSchedules)return
   lastSchedules=snapshot
@@ -1111,14 +1123,14 @@ async function watchUpdate(){
       if(s.state==='succeeded')add($('updateStatus'),'button',t('reload_dashboard')).onclick=()=>location.reload()
       break
     }
-    await new Promise(done=>setTimeout(done,3000))
+    await pause(3000)
   }
   updating=false
   await checkUpdate(true)
 }
 async function updatePanel(){
-  await checkUpdate()
-  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+  const progress=async()=>{if(!updating&&showUpdate(await api('update/status')))await watchUpdate()}
+  await Promise.all([checkUpdate(),progress()])
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
@@ -1161,6 +1173,7 @@ function showRollout({policy,workers,rollout:r,breaker:b}){
 }
 function showWorkerUpdates(status){
   const {policy,workers}=status
+  quick=status.rollout.state==='rolling'||workers.some(w=>['draining','updating','verifying','rolling_back'].includes(w.state))
   showRollout(status)
   // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
   const rows=JSON.stringify(workers,(key,value)=>key==='last_heartbeat'?undefined:value)
@@ -1275,11 +1288,14 @@ onAction($('waitlistApproveSelected'),async()=>{
   waitlistSelected.clear()
   await loadWaitlist()
 })
+// Set while something on the open page is changing. The page then reads again sooner.
+let quick=false
 async function refresh(){
-  if(page==='schedules')return loadSchedules()
-  if(page==='waitlist')return loadWaitlist()
+  quick=false
+  if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
+  if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
-  await loadWorkers()
+  await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
   const log=$('recoveries')
   if(log)try{
@@ -1451,9 +1467,10 @@ function renderConnections(){
     t('add_a_service_account_or'))
 }
 $('category').onchange=$('connectionSearch').oninput=renderConnections
-async function reloadConnections(message=''){
+const reloadConnections=async message=>showConnections(await api('connections'),message)
+function showConnections(found,message=''){
   // Accounts from Connectors already have a card above, with their own actions.
-  connections=(await api('connections')).connections.filter(c=>c.source!=='connectors')
+  connections=found.connections.filter(c=>c.source!=='connectors')
   renderConnections()
   $('vaultStatus').textContent=message
   if(message)notice(message)
@@ -1975,7 +1992,7 @@ onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
 const showMailServer=()=>{$('mailAdvanced').open=$('mailProvider').value==='smtp'}
 $('mailProvider').onchange=showMailServer
 async function mailSettings(){
-  const status=await api('email/status')
+  const [status,prefs]=await Promise.all([api('email/status'),api('notifications/email/preferences')])
   const config=status.config||{}
   $('mailProvider').value=config.provider||status.provider||'cloudflare'
   $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
@@ -1991,7 +2008,6 @@ async function mailSettings(){
   $('mailStatus').textContent=status.mode+' · '+(status.email||t('no_recovery_email'))+(status.verified?t('email_verified_badge'):'')+
     (status.tested?t('last_test_accepted'):'')
   $('testTo').value=status.email||''
-  const prefs=await api('notifications/email/preferences')
   $('mailPrefs').replaceChildren(...Object.entries(prefs).map(([key,value])=>{
     const label=document.createElement('label'),box=document.createElement('input')
     box.type='checkbox';box.checked=value
@@ -2078,7 +2094,11 @@ function showVoice(settings){
   }
 }
 async function saveVoice(update){
-  showVoice(await api('voice-models',update,'PUT'))
+  try{showVoice(await api('voice-models',update,'PUT'))}
+  catch(error){
+    $('voiceEnabled').checked=voice.conversation_mode.enabled
+    throw error
+  }
   // Save settings sends the whole config, so its copy must include this change.
   const {resolved,...saved}=voice
   cfg.voice_models=saved
@@ -2117,11 +2137,12 @@ function checkboxes(id,names,chosen){
   }
 }
 const chosen=id=>Array.from($(id).querySelectorAll(':checked'),box=>box.value)
-async function loadAccess(message=''){
-  roles??=await api('rbac/roles')
-  const {policy,status}=await api('mfa/policy')
+async function loadAccess(message='',projects){
+  // A user is edited together with the project grants, so the list waits for the projects.
+  const [names,{policy,status},found]=await Promise.all([roles??api('rbac/roles'),api('mfa/policy'),api('users'),projects,loadSessions()])
+  roles=names
   mfaPolicy=policy;me=status.user_id
-  users=(await api('users')).users
+  users=found.users
   if(!isEditing($('mfaPolicy'))){
     $('mfaMode').value=policy.mode
     $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
@@ -2133,7 +2154,6 @@ async function loadAccess(message=''){
   $('users').replaceChildren()
   $('appUsers').replaceChildren()
   for(const u of users){userRow(u);appRow(u)}
-  await loadSessions()
 }
 const appNames={core:'Core',vibe:'Vibe',bots:'Bots',pulse:'Pulse',command_center:'Command Center',admin:'Admin'}
 // Owners hold the top role of every Blasto app that is not set to none.
@@ -2397,19 +2417,29 @@ function unlock({user_id}){
 }
 async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
-  loadHub().catch(e=>$('hubStatus').textContent=e.message)
+  firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   if($('watchdog'))recoveryPanel()
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction(null,true)
   updatePanel()
+  // These parts load side by side. Each one waits only for what it uses.
+  const projects=loadProjects(), models=loadModels()
+  await Promise.all([projects,models,
+    firstLoad(['voiceModels'],()=>loadVoice(models)),
+    firstLoad(['users','appUsers','ssoSessions'],()=>loadAccess('',projects)),
+    firstLoad(['accounts'],loadConnections)])
+}
+async function loadProjects(){
   const {projects}=await api('projects')
   projectList=projects
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
-  const doc=await api('config');cfg=doc.config
+}
+async function loadModels(){
+  const [doc,{nodes}]=await Promise.all([api('config'),api('nodes')]);cfg=doc.config
   configuredModels=doc.model_catalog?.providers||[]
-  serverModels=(await api('nodes')).nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
+  serverModels=nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
   modelSettings()
   aiConnected=doc.workers_ai_connected
   aiStatus().catch(()=>{$('workersAi').hidden=true})
@@ -2421,9 +2451,15 @@ async function settings(){
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
-  showVoice(await api('voice-models'))
-  await loadAccess()
-  catalog=(await api('connections/catalog')).catalog.map(service=>({
+}
+// Saving a voice model also changes the open settings, so the list waits for them.
+async function loadVoice(models){
+  const [settings]=await Promise.all([api('voice-models'),models])
+  showVoice(settings)
+}
+async function loadConnections(){
+  const [services,found]=await Promise.all([api('connections/catalog'),api('connections')])
+  catalog=services.catalog.map(service=>({
     ...service,
     display_name:service.provider==='custom'?t('custom_secret'):service.display_name,
     hint:messages['hint_'+service.provider]||service.hint
@@ -2435,7 +2471,7 @@ async function settings(){
     const group=add($('service'),'optgroup','');group.label=categoryNames[name]||name
     for(const s of catalog.filter(s=>s.category===name))group.append(new Option(s.display_name,s.provider))
   }
-  await reloadConnections()
+  showConnections(found)
 }
 // Searching the presets is not a change to the settings.
 $('aiConfig').oninput=event=>{if(!event.target.closest('#catalog'))BlastoUI.setFormDirty($('aiConfig'))}
@@ -2637,8 +2673,17 @@ window.onunhandledrejection=e=>{
   }
 }
 settings()
+// Read every 5 seconds while something is changing and every 15 seconds otherwise, one read at a time.
 // Pause while hidden, and leave rows alone while one of their buttons reports its state.
-setInterval(()=>{if(!document.hidden&&!document.querySelector('.btn[data-state]'))refresh()},5000)
+let waited=0, polling=false
+async function poll(){
+  if(document.hidden||polling||document.querySelector('.btn[data-state]'))return
+  waited=0
+  polling=true
+  try{await refresh()}finally{polling=false}
+}
+setInterval(()=>{if(++waited>2||quick)poll()},5000)
+document.addEventListener('visibilitychange',()=>poll())
 </script></body></html>
 `
 
