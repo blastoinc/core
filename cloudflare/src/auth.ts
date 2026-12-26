@@ -1,6 +1,6 @@
 import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
 import type { Language } from "./languages"
-import { allows, decide } from "./blasto-policy"
+import { allows, decide, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { address, issue, type MailState, type Notify } from "./email"
 import type { Fleet } from "./fleet"
@@ -114,7 +114,7 @@ export interface Session {
   sso?: string // key of the identity broker session it came from
   revoked?: boolean
 }
-export const SESSION_S = 86400
+const SESSION_S = 86400
 export const seconds = () => Math.floor(Date.now() / 1000)
 
 export const sessions = (fleet: Fleet): Record<string, Session> => Object.fromEntries(
@@ -134,15 +134,31 @@ export async function cookieSession(fleet: Fleet, owner: Owner | null, request: 
   return equal(value, await session(owner, sid + "." + expires)) ? liveSession(fleet, sid) : null
 }
 
+const life = (facts: { expires: number; app: boolean; holder: boolean; broker: boolean }) =>
+  verdict<{ expires: number; cookie_age: number }>("sessionLife", { now: seconds(), ...facts })
+
+/** The browser cookie of a session, or "" for an age of 0. */
+const coreCookie = async (fleet: Fleet, sid: string, expires: number, age: number) =>
+  age ? setCookie(SESSION_COOKIE, await session(fleet.get("owner"), sid + "." + expires * 1000), age) : ""
+
+/** Extend a live session for app use. Returns a new cookie if this browser holds the session and needs one, or "". */
+export async function extendSession(fleet: Fleet, sid: string, holder: boolean) {
+  // Saved before the first await, so callers can check and extend a session in one step.
+  const all = sessions(fleet), found = all[sid]
+  const { expires, cookie_age } = life({ expires: found.expires, app: true, holder, broker: !!found.sso })
+  fleet.put("idp_sessions", { ...all, [sid]: { ...found, expires } })
+  return coreCookie(fleet, sid, expires, cookie_age)
+}
+
 /** Start a session and return it with its cookie. The same user signing in again keeps the old session. */
 export async function startSession(fleet: Fleet, user_id: string, amr: string[], old?: Session | null, sso?: string) {
   const kept = old?.user_id === user_id ? old : null
   if (old && !kept) endSessions(fleet, (s) => s.sid === old.sid)
-  const sid = kept?.sid ?? randomId(), auth_time = seconds(), expires = auth_time + SESSION_S
-  const saved: Session = { sid, user_id, auth_time, expires: Math.max(expires, kept?.expires ?? 0), amr, ...(sso && { sso }) }
+  const sid = kept?.sid ?? randomId()
+  const { expires, cookie_age } = life({ expires: kept?.expires ?? 0, app: false, holder: true, broker: !!sso })
+  const saved: Session = { sid, user_id, auth_time: seconds(), expires, amr, ...(sso && { sso }) }
   fleet.put("idp_sessions", { ...sessions(fleet), [sid]: saved })
-  const value = await session(fleet.get("owner"), sid + "." + expires * 1000)
-  return { session: saved, cookie: setCookie(SESSION_COOKIE, value, SESSION_S) }
+  return { session: saved, cookie: await coreCookie(fleet, sid, expires, cookie_age) }
 }
 
 /** End the matching sessions with everything issued from them. fleet.ended holds them until apps are told. */

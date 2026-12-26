@@ -242,7 +242,7 @@ when moving from `FOREMAN_SECRET_KEY` to `CORE_SECRET_KEY`. For worker registrat
 and watch sync, `BLASTO_NODE_TOKEN` replaces `FOREMAN_NODE_TOKEN` and `AGENT_FOREMAN_TOKEN`.
 Use `CORE_PROVIDERS` to select the providers a worker advertises.
 
-Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without CORE_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the one-day Secure session cookie. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
+Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without CORE_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the Secure session cookie. It lasts one day, or seven days after you open another Blasto app. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
 
 Need an invite? Use the setup form or [join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
 

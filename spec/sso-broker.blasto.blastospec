@@ -147,6 +147,13 @@
       "cookie": "blasto_core",
       "ttl_seconds": 86400,
       "app_ttl_seconds": 604800,
+      "renewal": {
+        "extended_by": ["GET /authorize", "POST /authorize", "POST /token"],
+        "cookie_max_age_seconds": 604800,
+        "cookie_attributes": ["Path=/", "HttpOnly", "Secure", "SameSite=Lax"],
+        "cookie_returned_by": "Every /authorize redirect that carries a code, including prompt=none. POST /token returns it only when the request already carries the cookie of the same session, so app servers never receive it",
+        "excluded": "Sessions from the sign-in broker keep their own cookie and end with the broker session"
+      },
       "live_checks": ["session", "active user", "MFA policy", "app role"],
       "checked_by": ["POST /token", "GET /userinfo", "POST /introspect"]
     },

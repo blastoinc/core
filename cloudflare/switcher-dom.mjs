@@ -1,170 +1,218 @@
-// Run in CI with jsdom. Exercise the dashboard's actual script and translated markup.
+// Run in CI with jsdom. Exercise the dashboard's actual script, translated markup and the shared UI kit.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { JSDOM } from "jsdom"
+import { JSDOM, VirtualConsole } from "jsdom"
 
 const read = path => readFileSync(process.cwd() + "/" + path, "utf8")
-const apps = JSON.parse(read("../blasto_node/switcher.json")).map(app => ({ ...app, web_url: "https://" + app.id + ".test" }))
+const apps = JSON.parse(read("../blasto_node/switcher.json")).map(app => ({ ...app, web_url: "https://" + app.id + ".test/" }))
+const ids = apps.map(app => app.id)
+const kit = JSON.parse(read("../blasto_node/blasto_ui.json")).js
 const source = read("src/ui.ts")
 const fragment = text => text.match(/function appSwitcher\(\)[\s\S]*?const switcherUI=appSwitcher\(\)/)[0]
-const header = text => text.match(/<header class="appBar blasto-topbar">[\s\S]*?<\/header>/)[0]
-const tick = () => new Promise(resolve => setImmediate(resolve))
+// The top bar, navigation sheet and quick jump of the dashboard, then the top bar and sheet of the sign-in page.
+const dashboardBar = text => text.match(/<header class="blasto-topbar">(?:(?!<header)[\s\S])*?<dialog id="appJump"[\s\S]*?<\/dialog>/)[0]
+const signInBar = text => text.match(/<header class="blasto-topbar">(?:(?!<header|id="signOut")[\s\S])*?<div id="navSheet"[\s\S]*?\n(?=<main>)/)[0]
+const tick = () => new Promise(resolve => setTimeout(resolve))
+const answer = list => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: list } }) })
 
-async function dashboard(t, count, lang = "en") {
+async function page(t, { bar = dashboardBar, reply = async () => answer(apps), lang = "en", host = "core.test" } = {}) {
   const messages = JSON.parse(read("../blasto_node/locales/" + lang + ".json"))
   const render = text => text.replace(/\[\[(\w+)\]\]/g, (_, key) => messages[key])
-  const { window } = new JSDOM(render(header(source)) + '<article id="license"><p id="licenseStatus"></p></article>',
-    { url: "https://core.test", runScripts: "outside-only" })
+  // jsdom reports each page load instead of doing it.
+  const loads = [], virtualConsole = new VirtualConsole()
+  virtualConsole.on("jsdomError", error => { assert.match(error.message, /navigation/); loads.push(error) })
+  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}<article id="license"><p id="licenseStatus"></p></article></body></html>`,
+    { url: "https://" + host, runScripts: "outside-only", virtualConsole })
   t.after(() => window.close())
   const { document } = window
   const get = selector => document.querySelector(selector)
   const key = (key, options = {}) => document.activeElement.dispatchEvent(
     new window.KeyboardEvent("keydown", { key, ...options, bubbles: true, cancelable: true }))
+  const listed = selector => [...document.querySelectorAll(selector + " [data-blasto-app]")].map(row => row.dataset.blastoApp)
   const opened = []
   window.open = (...args) => opened.push(args)
   window.HTMLElement.prototype.scrollIntoView = () => {}
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
-  const entitled = count <= 0 ? [] : count === 1 ? [apps[1]] : apps.slice(0, count)
-  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: entitled } }) })
+  window.CSS = { escape: String } // missing in jsdom
+  window.fetch = reply
   window.t = key => messages[key]
   window.$ = id => document.getElementById(id)
   window.openPage = name => assert.equal(name, "general")
-  window.eval(render(fragment(source)) + "\nwindow.ui=switcherUI")
+  window.eval(kit)
+  window.eval("BlastoUI.initNavSheet($('navSheet'))")
+  if (bar === dashboardBar) window.eval(render(fragment(source)) + "\nwindow.ui=switcherUI")
+  else window.eval("BlastoUI.initAppSwitcher({currentApp:'core'})")
   await tick()
-  return { window, document, get, key, opened, messages }
+  return { window, document, get, key, listed, opened, loads, messages }
 }
 
-test("Python and Worker share trigger markup and interaction logic", () => {
+test("Python and Worker share the top bar, sheet, quick jump and interaction logic", () => {
   const python = read("../blasto_node/ui.py")
-  assert.equal(header(source), header(python))
-  assert.equal(fragment(source), fragment(python))
+  for (const part of [dashboardBar, signInBar, fragment]) assert.equal(part(source), part(python))
 })
 
-test("unified top bar keeps the switcher, product slot and far-right Sign out", () => {
-  const markup = header(source)
-  assert.match(markup, /class="blasto-topbar-nav"/)
-  assert.match(markup, /aria-haspopup="menu"/)
-  assert.match(markup, /Blasto Core|\[\[blasto_core\]\]/)
-  assert.ok(markup.indexOf('id="apps"') < markup.indexOf("blasto-topbar-nav"))
-  assert.ok(markup.indexOf("blasto-topbar-nav") < markup.indexOf('id="signOut"'))
-  assert.equal(markup.trim().endsWith('id="signOut">[[sign_out]]</button></header>'), true)
-  assert.match(source, /--blasto-topbar-h:56px/)
-})
-
-test("zero and one app keep the dropdown and skip the quick jump", async t => {
-  for (const count of [0, 1]) {
-    const { get, key } = await dashboard(t, count)
-    const button = get("#apps button")
-    assert.equal(button.querySelector("span").textContent, "Blasto Core")
-    assert.equal(button.getAttribute("aria-haspopup"), "menu")
-    assert.equal(button.getAttribute("aria-expanded"), "false")
-    button.click()
-    assert.equal(button.getAttribute("aria-expanded"), "true")
-    assert.equal(get("#appMenu").hidden, false)
-    assert.equal(get("[aria-current=page] span").textContent, "Blasto Core")
-    assert.equal(get("#appJump"), null)
-    assert.equal(key("k", { ctrlKey: true }), true)
-    key("Escape")
-    assert.equal(get("#appMenu").hidden, true)
+test("signed out, refused, failed and empty answers list all 6 apps for the environment", async t => {
+  const replies = [async () => ({ ok: false, status: 401 }), async () => ({ ok: false, status: 503 }),
+    async () => { throw new TypeError("Failed to fetch") }, async () => answer([])]
+  for (const [host, domain] of [["core.blasto.dev", "blasto.dev"], ["core.dev.blasto.dev", "dev.blasto.dev"]]) {
+    const urls = ["command", "core", "vibe", "pulse", "bots", "admin"].map(name => "https://" + name + "." + domain)
+    for (const options of [{ bar: signInBar }, ...replies.map(reply => ({ reply }))]) {
+      const { document, get, listed } = await page(t, { ...options, host })
+      assert.equal(get("#appSwitch").hidden, false)
+      for (const list of [".blasto-app-menu", "[data-blasto-app-list]"]) {
+        assert.deepEqual(listed(list), ids)
+        assert.deepEqual([...document.querySelectorAll(list + " a")].map(row => new URL(row.href).origin), urls)
+      }
+    }
   }
 })
 
-test("menu preserves order, wraps, closes outside, and activates current without navigation", async t => {
-  const { document, get, key, opened } = await dashboard(t, 6)
-  const button = get("#apps button")
+test("both lists describe every app and check the current one in English and Spanish", async t => {
+  for (const [lang, current] of [["en", "Current app"], ["es", "Aplicación actual"]]) {
+    const { document, listed } = await page(t, { lang })
+    const texts = list => [...document.querySelectorAll(list + " .blasto-app-item-desc")].map(item => item.textContent)
+    assert.deepEqual(listed("[data-blasto-app-list]"), ids)
+    assert.ok(texts(".blasto-app-menu").every(Boolean))
+    assert.deepEqual(texts(".blasto-app-menu"), texts("[data-blasto-app-list]"))
+    const checks = [...document.querySelectorAll(".blasto-app-item-check")]
+    assert.deepEqual(checks.map(check => check.closest("a").dataset.blastoApp), ["core", "core"])
+    assert.ok(checks.every(check => check.textContent === current && check.closest("[aria-current=page]")))
+  }
+})
+
+test("the menu keeps the order, wraps, closes and stays on the page for Core", async t => {
+  const { window, document, get, key, listed, opened, loads } = await page(t)
+  const button = get("#appSwitch"), menu = get(".blasto-app-menu")
+  assert.equal(button.querySelectorAll("svg circle, svg rect").length, 9)
   button.click()
-  const rows = [...document.querySelectorAll("[role=menuitemradio]")]
-  assert.deepEqual(rows.map(row => row.querySelector("span").textContent), apps.map(a => a.name))
-  assert.ok(rows.every(row => row.querySelector("img").alt === ""))
-  assert.equal(rows[1].getAttribute("aria-current"), "page")
   assert.equal(button.getAttribute("aria-expanded"), "true")
+  assert.equal(menu.hidden, false)
+  assert.deepEqual(listed(".blasto-app-menu"), ids)
+  const rows = [...menu.querySelectorAll("[role=menuitem]")]
+  assert.ok(rows.every(row => row.querySelector("img").alt === ""))
   key("ArrowUp")
   assert.equal(document.activeElement, rows[5])
   key("Home")
   key("ArrowDown")
-  key("Enter")
+  assert.equal(document.activeElement, rows[1])
+  rows[1].click()
+  await tick()
+  assert.equal(loads.length, 0)
+  assert.equal(menu.hidden, true)
   assert.equal(document.activeElement, button)
-  assert.equal(get("#appMenu").hidden, true)
   button.click()
-  key("End")
-  key(" ", { metaKey: true })
-  assert.deepEqual(opened, [[apps[5].web_url, "_blank", "noopener,noreferrer"]])
+  rows[2].click()
+  assert.equal(loads.length, 1)
   button.click()
-  get("#menu")?.click()
+  key("Escape")
+  assert.equal(menu.hidden, true)
+  button.click()
   document.body.click()
   assert.equal(button.getAttribute("aria-expanded"), "false")
-  assert.equal(document.activeElement, button)
+  assert.deepEqual(opened, [])
+  assert.ok(window.ui)
+})
+
+test("on phones the menu button opens a sheet whose app links navigate", async t => {
+  for (const bar of [dashboardBar, signInBar]) {
+    const { document, get, listed, loads } = await page(t, { bar })
+    const sheet = get("#navSheet")
+    assert.equal(sheet.hidden, true)
+    get("#menu").click()
+    assert.equal(sheet.hidden, false)
+    assert.equal(get("#menu").getAttribute("aria-expanded"), "true")
+    assert.deepEqual(listed("#navSheet"), ids)
+    get("#navSheet [data-blasto-app=vibe]").click()
+    assert.equal(loads.length, 1) // the page load starts within the tap
+    assert.equal(sheet.hidden, true)
+    get("#menu").click()
+    get("#navSheet [data-blasto-app=core]").click()
+    await tick()
+    assert.equal(loads.length, 1)
+    assert.equal(sheet.hidden, true)
+    get("#menu").click()
+    document.querySelector("#navSheet [data-blasto-nav-close]").click()
+    assert.equal(sheet.hidden, true)
+  }
 })
 
 test("quick jump traps focus, filters locally, wraps and restores focus", async t => {
-  const { window, document, get, key, opened, messages } = await dashboard(t, 6, "es")
-  get("#menu")?.focus()
-  document.body.tabIndex = -1
-  document.body.focus()
+  const { window, get, key, opened, loads, messages } = await page(t, { lang: "es" })
+  get("#menu").focus()
   assert.equal(key("k", { metaKey: true }), false)
-  const input = get("[role=combobox]")
-  assert.equal(document.activeElement, input)
+  const input = get("#appSearch"), jump = get("#appJump")
+  assert.equal(window.document.activeElement, input)
   assert.equal(key("Tab", { shiftKey: true }), false)
   input.value = "missing"
   input.dispatchEvent(new window.Event("input"))
-  assert.equal(get("#appJump [role=status]").textContent, messages.switcher_no_results)
+  assert.equal(get("#appNoResults").textContent, messages.switcher_no_results)
   assert.equal(input.hasAttribute("aria-activedescendant"), false)
   input.value = " bLaStO "
   input.dispatchEvent(new window.Event("input"))
   key("ArrowUp")
   assert.equal(input.getAttribute("aria-activedescendant"), "jump-admin")
+  assert.equal(get("#jump-admin").getAttribute("aria-selected"), "true")
   key("Enter", { ctrlKey: true })
   assert.deepEqual(opened, [[apps[5].web_url, "_blank", "noopener,noreferrer"]])
+  assert.equal(window.document.activeElement, get("#menu"))
   key("k", { ctrlKey: true })
   key("Escape")
-  assert.equal(get("#appJump").open, false)
+  assert.equal(jump.open, false)
+  key("k", { ctrlKey: true })
+  key("End")
+  key("Enter")
+  await tick() // jsdom follows a plain link in a later task
+  assert.equal(loads.length, 1)
+  assert.equal(jump.open, true) // iPhone Safari drops a link that is hidden during the tap
 })
 
-test("suspension keeps the switcher, logout invalidates in-flight refresh", async t => {
-  const { window, get, key, messages } = await dashboard(t, 2)
-  get("#apps button").click()
+test("a suspended license lists no other app, and signing out ignores a pending refresh", async t => {
+  const { window, get, key, listed, messages } = await page(t)
   window.fetch = async () => ({ status: 402, ok: false })
   window.dispatchEvent(new window.Event("blasto:entitlements"))
   await tick()
   assert.equal(get("#licenseStatus").textContent, messages.license_suspended)
-  assert.ok(get("#apps button"))
-  get("#apps button").click()
-  assert.equal(get("[aria-current=page] span").textContent, "Blasto Core")
-  window.fetch = async () => ({ ok: true, json: async () => ({ switcher: { entitled_apps: apps } }) })
+  assert.equal(get("#appSwitch").hidden, true)
+  assert.equal(get("[data-blasto-app-list]").hidden, true)
+  assert.equal(key("k", { ctrlKey: true }), true)
+  window.fetch = async () => answer(apps.slice(0, 3))
   const pending = window.ui.refresh(true)
   window.ui.logout()
   await pending
-  assert.ok(get("#apps button"))
+  assert.deepEqual(listed(".blasto-app-menu"), ids)
+  assert.equal(get("#appSwitch").hidden, false)
 })
 
-test("refresh applies scope changes, retries after transient failure and ignores stale responses", async t => {
-  const { window, get, key } = await dashboard(t, 0)
-  const response = count => ({ ok: true, json: async () => ({
-    switcher: { revision: count, entitled_apps: count <= 0 ? [] : count === 1 ? [apps[1]] : apps.slice(0, count) },
-  }) })
+test("refresh applies new access, keeps the list after a failure and ignores stale answers", async t => {
+  const { window, get, key, listed } = await page(t)
   let finish
   window.fetch = () => new Promise(resolve => { finish = resolve })
   const older = window.ui.refresh(true)
-  window.fetch = async () => response(3)
+  window.fetch = async () => answer(apps.slice(0, 3))
   await window.ui.refresh(true)
-  finish(response(1))
+  finish(answer(apps.slice(0, 2)))
   await older
-  get("#apps button").click()
-  await window.ui.refresh(true)
-  assert.equal(get("#appMenu").hidden, false)
-  key("Escape")
+  assert.deepEqual(listed(".blasto-app-menu"), ids.slice(0, 3))
   window.fetch = async () => ({ ok: false, status: 503 })
   await window.ui.refresh(true)
-  assert.ok(get("#appMenu"))
-  window.fetch = async () => response(2)
-  window.dispatchEvent(new window.Event("focus"))
+  assert.deepEqual(listed(".blasto-app-menu"), ids.slice(0, 3))
+  window.fetch = async () => answer(apps.slice(0, 2))
+  window.dispatchEvent(new window.Event("focus")) // retries at once after the failure
   await tick()
-  assert.equal(key("k", { ctrlKey: true }), false)
-  window.fetch = async () => response(1)
+  assert.deepEqual(listed(".blasto-app-menu"), ids.slice(0, 2))
+  // An unchanged revision leaves an open menu alone.
+  const same = { ok: true, status: 200, json: async () => ({ switcher: { revision: 7, entitled_apps: apps } }) }
+  window.fetch = async () => same
   await window.ui.refresh(true)
-  assert.equal(get("#appJump"), null)
+  get("#appSwitch").click()
+  await window.ui.refresh(true)
+  assert.equal(get(".blasto-app-menu").hidden, false)
+  key("Escape")
+  window.fetch = async () => answer([apps[1]])
+  await window.ui.refresh(true)
+  assert.equal(get("#appSwitch").hidden, true)
   assert.equal(key("k", { ctrlKey: true }), true)
 })
 

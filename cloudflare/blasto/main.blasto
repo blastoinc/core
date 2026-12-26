@@ -26,7 +26,7 @@ import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRout
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
 import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
-import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, codeVerifier } from "./identity.blasto";
+import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, leaseTerm, auditLimit } from "./trust.blasto";
 function route(request: string): string {
@@ -130,7 +130,7 @@ test(switcherOrigin("{\"value\":\"https://example.com\",\"given\":true,\"local\"
 test(switcherSibling("{\"host\":\"core.blasto.dev\",\"id\":\"command-center\"}") === "https://command.blasto.dev");
 test(switcherSibling("{\"host\":\"core.dev.blasto.dev\",\"id\":\"core\"}") === "https://core.dev.blasto.dev");
 test(switcherSibling("{\"host\":\"localhost\",\"id\":\"core\"}") === "");
-test(switcherMenu("{\"ids\":[]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\",\"current\":true}]}");
+test(switcherMenu("{\"ids\":[]}") === "{\"jump\":true,\"rows\":[{\"id\":\"command-center\",\"current\":false},{\"id\":\"core\",\"current\":true},{\"id\":\"vibe\",\"current\":false},{\"id\":\"pulse\",\"current\":false},{\"id\":\"bots\",\"current\":false},{\"id\":\"admin\",\"current\":false}]}");
 test(switcherMenu("{\"ids\":[\"vibe\",\"core\"]}") === "{\"jump\":true,\"rows\":[{\"id\":\"vibe\",\"current\":false},{\"id\":\"core\",\"current\":true}]}");
 test(switcherMenu("{\"ids\":[\"core\"]}") === "{\"jump\":false,\"rows\":[{\"id\":\"core\",\"current\":true}]}");
 
@@ -1451,6 +1451,13 @@ test(idpRoute("POST /token") === "token");
 test(idpRoute("POST /revoke") === "revoke");
 test(idpRoute("GET /userinfo") === "userinfo");
 test(idpRoute("GET /authorize") === "authorize");
+test(sessionLife("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i0\",\"/app\":\"f\",\"/holder\":\"t\",\"/broker\":\"f\"}") === "{\"expires\":87400,\"cookie_age\":86400}");
+test(sessionLife("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i87400\",\"/app\":\"t\",\"/holder\":\"t\",\"/broker\":\"f\"}") === "{\"expires\":605800,\"cookie_age\":604800}");
+test(sessionLife("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i605000\",\"/app\":\"f\",\"/holder\":\"t\",\"/broker\":\"f\"}") === "{\"expires\":605000,\"cookie_age\":604000}");
+test(sessionLife("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i900000\",\"/app\":\"t\",\"/holder\":\"t\",\"/broker\":\"f\"}") === "{\"expires\":900000,\"cookie_age\":899000}");
+test(sessionLife("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i87400\",\"/app\":\"t\",\"/holder\":\"f\",\"/broker\":\"f\"}") === "{\"expires\":605800,\"cookie_age\":0}");
+test(sessionLife("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i87400\",\"/app\":\"t\",\"/holder\":\"t\",\"/broker\":\"t\"}") === "{\"expires\":605800,\"cookie_age\":0}");
+test(sessionLife("{}") === "{\"expires\":86400,\"cookie_age\":0}");
 test(idpManages("/api/admin/sso/clients") === true);
 test(idpManages("/api/admin/sso/x") === false);
 test(idpManages("/api/admin/sso/clients/a") === true);
@@ -1686,6 +1693,7 @@ function main(op: string, value: string): void {
     if (op === "clientRecord") { console.log(clientRecord(value)); }
     if (op === "appSurface") { console.log(appSurface(value)); }
     if (op === "authorizeRequest") { console.log(authorizeRequest(value)); }
+    if (op === "sessionLife") { console.log(sessionLife(value)); }
     if (op === "codeVerifier") { console.log(codeVerifier(value)); }
     if (op === "ssoClaims") { console.log(ssoClaims(value)); }
     if (op === "ssoConfig") { console.log(ssoConfig(value)); }
