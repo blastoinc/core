@@ -18,6 +18,16 @@ from .auto import model_catalog
 from .browser import BrowserSessions
 from .connections import OAUTH_REASON, SecretStore, redact
 from .daemon import license_routes
+
+CLAIM_COPY = {
+    "MACHINE_ALREADY_CLAIMED": "machine_already_claimed",
+    "MACHINE_TRANSFER_COOLDOWN": "machine_transfer_cooldown",
+}
+
+
+def license_denied(state, lang):
+    key = CLAIM_COPY.get(state.get("code"))
+    return dict(state, error=t(key, lang)) if key else state
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
@@ -270,12 +280,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             if self.command == "POST" and intake.canonical(path) == intake.BASE + "telemetry" and self.telemetry_busy():
                 return True
             worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
+            license_snapshot = None
             if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
                     "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
-                state = license_request("CHECK", path, {})
+                license_snapshot = license_request("CHECK", path, {})
+                state = license_snapshot
                 if not state["valid"]:
-                    self.send(state, code=503 if state.get("status") == "unavailable" else 402)
+                    self.send(license_denied(state, self.language(unauthenticated=True)),
+                              code=503 if state.get("status") == "unavailable" else 402)
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -347,7 +360,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                                               auth.mfa_header(self.headers), uid)
                     state = license_request("CHECK", path, {})
                     if not state["valid"]:
-                        self.send(dict(code=state["code"], renewUrl=state.get("renewUrl")),
+                        denied = license_denied(state, self.language())
+                        self.send(dict(code=denied.get("code"), error=denied.get("error"), renewUrl=denied.get("renewUrl")),
                                   code=503 if state["status"] == "unavailable" else 402)
                     else:
                         self.send(switcher(state, users_of(fleet.peek()).get(current), os.environ,
@@ -359,6 +373,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         self.send({}, code=403)
                         return True
                     state = license_request(self.command, path, data)
+                    if state and not state.get("valid") and state.get("code") in (
+                            "MACHINE_ALREADY_CLAIMED", "MACHINE_TRANSFER_COOLDOWN"):
+                        state = license_denied(state, self.language())
                     self.send(state or {}, code=200 if state else 404)
                     return True
                 if path == "/api/update" or path.startswith("/api/update/"):
@@ -429,7 +446,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     auth.mfa_header(self.headers),
                     uid,
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
-                    ip=self.client_address[0],
+                    ip=self.client_address[0], license=license_snapshot,
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
@@ -1763,7 +1780,7 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
-  if(r.status===402)switcherUI.suspend()
+  if(r.status===402){const denied=r.clone?await r.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')switcherUI.suspend()}
   if(r.status===401){
     switcherUI.clear()
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
@@ -2169,7 +2186,7 @@ function appSwitcher(){
     try{
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
-      if(response.status===402)return suspend()
+      if(response.status===402){const denied=response.clone?await response.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')return suspend()}
       if(response.status===401)clear()
       // Another failure keeps the last list, or every app before the first answer.
       if(!response.ok){last=0;return}
@@ -3333,6 +3350,11 @@ async function licensePanel(action='status',data){
       note.textContent=''
       if(action==='status')return
       throw Error(t('license_suspended'))
+    }
+    if(s.code==='MACHINE_ALREADY_CLAIMED'||s.code==='MACHINE_TRANSFER_COOLDOWN'){
+      note.textContent=s.error||t(s.code==='MACHINE_ALREADY_CLAIMED'?'machine_already_claimed':'machine_transfer_cooldown')
+      if(action==='status')return
+      throw Error(note.textContent)
     }
     if(action!=='status'&&!s.valid)throw Error('Blasto Admin · '+s.status.replaceAll('_',' '))
     $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+

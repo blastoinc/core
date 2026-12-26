@@ -2,9 +2,12 @@ import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
 import { hash } from "./auth"
 import { allows, ask, decide, holds, verdict } from "./blasto-policy"
+import { t } from "./i18n"
+import type { Language } from "./languages"
 
 interface State {
   code?: string
+  error?: string
   ok: boolean
   api_version: string
   mode: string
@@ -20,7 +23,7 @@ interface State {
   grace_until: string | null
 }
 
-type Result = { ok?: boolean, valid?: boolean, signed?: string, license_key?: string, key?: string }
+type Result = { ok?: boolean, valid?: boolean, signed?: string, license_key?: string, key?: string, code?: string }
 type RecordData = { scope: string, activated?: string, checked?: number, signed?: string }
 
 function state(mode: string, status: string, valid = false): State {
@@ -77,12 +80,26 @@ async function post(env: Env, url: string, action: string, body: object): Promis
   }
   if (holds("licenseUnavailable", String(response?.status ?? 0))) return null
   if (!response) throw Error("missing response")
-  if (response.status === 402 && action === "checkin")
-    return { ok: false, signed: (await response.json<Result>()).signed }
-  if (!response.ok) return { valid: false }
+  if (!response.ok) {
+    try {
+      const body = await response.json<Result>() ?? { valid: false }
+      if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
+      if (response.status === 402 && action === "checkin") return { ok: false, signed: body.signed }
+    } catch (error) {
+      if (isBlastoRuntimeError(error)) throw error
+      if (response.status === 402 && action === "checkin") return { valid: false }
+      const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
+      if (holds("licenseUnavailable", reason)) return null
+      throw error
+    }
+    return { valid: false }
+  }
   try {
-    return await response.json<Result>() ?? { valid: false }
+    const body = await response.json<Result>() ?? { valid: false }
+    if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
+    return body
   } catch (error) {
+    if (isBlastoRuntimeError(error)) throw error
     const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
     if (holds("licenseUnavailable", reason)) return null
     throw error
@@ -100,7 +117,14 @@ export class Licensing {
     return (this.env.ADMIN_PUBLIC_URL || this.env.BLASTO_ADMIN_URL || "https://admin.blasto.dev").replace(/\/+$/, "")
   }
 
-  private failure(result: State) {
+  private failure(result: State, lang: Language = "en") {
+    const claimed = ask("licenseClaim", result.status === "machine_already_claimed" ? "machine_already_claimed" :
+      result.status === "machine_transfer_cooldown" ? "machine_transfer_cooldown" : "")
+    if (claimed) {
+      const { http, status, code }: { http: number, status: string, code: string } = JSON.parse(claimed)
+      return { body: { ...result, status, code, valid: false, ok: false,
+        error: t(code === "MACHINE_ALREADY_CLAIMED" ? "machine_already_claimed" : "machine_transfer_cooldown", lang) }, http }
+    }
     const { http, status, code, renew }: { http: number, status: string, code: string, renew: boolean } =
       JSON.parse(ask("licenseFailure", result.status))
     const body = { ...result, status, code }
@@ -108,7 +132,7 @@ export class Licensing {
     return { body, http }
   }
 
-  private async periodicCheck() {
+  private async periodicCheck(lang: Language = "en") {
     // Requests that arrive during a check-in share it. In a queue, each would wait for its own Admin timeout.
     if (!this.periodic) {
       const check = this.pending.then(() => this.check(this.url, undefined, true))
@@ -117,19 +141,19 @@ export class Licensing {
       this.pending = check.then(done, done)
     }
     const result = await this.periodic
-    return result.valid ? { body: result, http: 200 } : this.failure(result)
+    return result.valid ? { body: result, http: 200 } : this.failure(result, lang)
   }
 
-  async periodicStatus() {
-    return (await this.periodicCheck()).body
+  async periodicStatus(lang: Language = "en") {
+    return (await this.periodicCheck(lang)).body
   }
 
-  async gate() {
-    const { body, http } = await this.periodicCheck()
+  async gate(lang: Language = "en") {
+    const { body, http } = await this.periodicCheck(lang)
     if (!body.valid) return Response.json(body, { status: http })
   }
 
-  handle(method: string, path: string, body: Record<string, unknown>) {
+  handle(method: string, path: string, body: Record<string, unknown>, lang: Language = "en") {
     // Serialize only license requests so a slow refresh cannot overwrite activation.
     const response = this.pending.then(async () => {
       const url = this.url, route = ask("licenseRoute", method + " " + path)
@@ -139,7 +163,9 @@ export class Licensing {
       else if (route === "redeem")
         result = await this.redeem(url, body?.code)
       else return new Response(null, { status: 404 })
-      return Response.json(method === "GET" && !result.valid ? this.failure(result).body : result, { headers: { "Cache-Control": "no-store" } })
+      const claim = result.code === "MACHINE_ALREADY_CLAIMED" || result.code === "MACHINE_TRANSFER_COOLDOWN"
+      const shown = !result.valid && (method === "GET" || claim) ? this.failure(result, lang).body : result
+      return Response.json(shown, { headers: { "Cache-Control": "no-store" } })
     })
     this.pending = response.then(() => {}, () => {})
     return response
@@ -183,8 +209,18 @@ export class Licensing {
       const cache = verdict<{ recent: boolean, failure: string, mode: string, usable: boolean }>("licenseCache", {
         now, checked, hours, candidate: !!candidate, signed: !!saved?.signed, periodic
       })
-      const data = cache.recent ? null : await post(this.env, url, "checkin", { license_key: key, tenant_id: tenant || undefined })
+      const machine = await this.storage.get<string>("machine-hash")
+      const checkin: Record<string, string> = { license_key: key }
+      if (tenant) checkin.tenant_id = tenant
+      if (typeof machine === "string" && holds("machineHash", machine)) checkin.machine_hash = machine
+      const data = cache.recent ? null : await post(this.env, url, "checkin", checkin)
       const current = Date.now()
+      if (data?.code && ask("licenseClaim", data.code)) {
+        if (!candidate && saved?.checked !== undefined)
+          await this.storage.put("blasto-license", { scope, activated })
+        return this.failure(state("online", data.code === "machine_already_claimed" ?
+          "machine_already_claimed" : "machine_transfer_cooldown")).body
+      }
       if (!data) {
         invalid = state("online", cache.failure)
         // Recheck the original deadline after the Admin request.

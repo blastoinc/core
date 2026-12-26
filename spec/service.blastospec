@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 42,
+  "revision": 43,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -112,7 +112,12 @@
     },
     {
       "id": "commercial-license",
-      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Requests that arrive during a periodic check-in share it, so a slow Admin never delays them one after another. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "rule": "Python and Cloudflare, including local installs, POST license_key, optional tenant_id and optional machine_hash to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Requests that arrive during a periodic check-in share it, so a slow Admin never delays them one after another. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Admin machine_already_claimed and transfer-cooldown denials return HTTP 402 with MACHINE_ALREADY_CLAIMED or MACHINE_TRANSFER_COOLDOWN and plain-language copy, and they clear the cached signed grant so a later outage cannot restore access. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "severity": "must"
+    },
+    {
+      "id": "free-premium-caps",
+      "rule": "When a signed license is plan free or includes entitlements.free_premium_caps, both runtimes enforce daily_jobs, burst_jobs_10m and max_concurrent_jobs when jobs are queued, resumed or answered back into waiting. Missing cap fields default to 50, 10 and 2. Counters live in free_premium_usage keyed by tenant_id and the UTC day, with a 10-minute rolling burst window and a live count of waiting and running jobs. Resume and answer check only the concurrent cap and do not count as a new daily submission. Exceeding a cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and plain-language copy. Paid licenses without free_premium_caps are not capped. Cloudflare evaluates the caps and quota windows in cloudflare/blasto/free_premium.blasto.",
       "severity": "must"
     },
     {
@@ -692,7 +697,7 @@
               "description": "Predicted provider, canonical model, family, speed, speed_mode and work_type per task_id."
             }
           },
-          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting."
+          "notes": "Implemented. Unwrapped response. 409 on duplicate task id. Both runtimes record owner_user_id from the authenticated request. HTTP 413 with code CONTEXT_LIMIT_EXCEEDED, error, model, estimated_tokens, max_input_tokens, context_window and reply_budget when a prompt exceeds the model's input ceiling. Nothing is queued or shortened. A bot_id with a difficulty also marks a Blasto Bots turn. Workers without task_routing ignore the per-task setting. On a Blasto Free license, queueing jobs that would pass daily, 10-minute burst or concurrent caps returns HTTP 402 with code FREE_PREMIUM_LIMIT. Nothing is queued."
         },
         {
           "method": "GET",
@@ -1055,7 +1060,7 @@
               "description": "Project id, as query or body field; defaults to \"default\"."
             }
           },
-          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe."
+          "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe. On a Blasto Free license, resume that would pass the concurrent cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and leaves the job unchanged."
         },
         {
           "method": "POST",
@@ -1099,7 +1104,7 @@
               "description": "Reply for the agent."
             }
           },
-          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe."
+          "notes": "Implemented. Unwrapped response. Answers a job in needs_human. Used by Blasto Vibe. On a Blasto Free license, an answer that would pass the concurrent cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and leaves the job unchanged."
         },
         {
           "method": "POST",
@@ -1340,7 +1345,7 @@
           "method": "GET",
           "path": "/api/license/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. A computer already claimed for Blasto Free returns MACHINE_ALREADY_CLAIMED or MACHINE_TRANSFER_COOLDOWN with plain-language copy. Returns unwrapped license state including mode, valid and status."
         },
         {
           "method": "POST",
@@ -1743,7 +1748,7 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Optional machine_hash is a 64-character lowercase hex SHA-256 of the local machine identity. Core stores it on the node record and forwards it on license check-in. The raw hardware UUID is never accepted. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout."
         },
         {
           "method": "POST",
