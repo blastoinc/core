@@ -54,6 +54,14 @@ test("login form, association files and QR login", async t => {
   const redeemed = await (await request("/api/auth/qr/redeem", { code })).json()
   assert.equal(redeemed.coreUrl, origin)
   await request("/api/auth/qr/redeem", { code }, {}, 400)
+  for (const [clientId, audience] of [["pulse-desktop", "pulse-desktop"], ["", "bots-mobile"], ["other-app", null]]) {
+    const next = await (await request("/api/auth/qr/create", { mode: "link" }, session)).json()
+    const { tokens } = await (await request("/api/auth/qr/redeem",
+      { code: new URL(next.qrUri.replace("blasto://", "https://")).searchParams.get("code"), clientId })).json()
+    const claims = tokens.accessToken && JSON.parse(Buffer.from(tokens.accessToken.split(".")[1], "base64url").toString())
+    assert.equal(claims ? claims.aud : null, audience)
+    assert.equal(!!tokens.refreshToken, !!audience)
+  }
 
   const pending = await (await request("/api/auth/qr/create", { mode: "approve" })).json()
   const waiting = await (await request("/api/auth/qr/status?challengeId=" + pending.challengeId, undefined,
