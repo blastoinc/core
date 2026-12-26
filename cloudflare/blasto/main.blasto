@@ -20,7 +20,7 @@ import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
-import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
+import { stackRoute, stackVersion, stackReport, stackConnected, stackAction, stackPending, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
@@ -820,6 +820,38 @@ test(updateRoute("POST /api/update") === "start");
 test(updateRoute("GET /api/update/check") === "check");
 test(updateRoute("GET /api/update/status") === "status");
 test(updateRoute("POST /api/update/status") === "");
+test(stackRoute("GET /api/update/stack") === "view");
+test(stackRoute("POST /api/update/stack") === "ask");
+test(stackRoute("PUT /api/update/stack/settings") === "settings");
+test(stackRoute("POST /api/update/stack/report") === "report");
+test(stackRoute("DELETE /api/update/stack") === "");
+test(stackVersion("1.12.0") === true);
+test(stackVersion("1.12") === false);
+test(stackVersion("1.12.x") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:idle\",\"/step\":\"s4:core\",\"/problem\":\"s0:\",\"/handled\":\"s2:r1\"}") === true);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:on-premise\",\"/undo\":\"s5:0.9.0\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s8:updating\",\"/step\":\"s4:core\",\"/problem\":\"s6:failed\",\"/handled\":\"s2:r1\"}") === true);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:newer\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:idle\",\"/step\":\"s4:core\",\"/problem\":\"s0:\",\"/handled\":\"s2:r1\"}") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s3:1.1\",\"/state\":\"s4:idle\",\"/step\":\"s4:core\",\"/problem\":\"s0:\",\"/handled\":\"s2:r1\"}") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:everywhere\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:idle\",\"/step\":\"s4:core\",\"/problem\":\"s0:\",\"/handled\":\"s2:r1\"}") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:done\",\"/step\":\"s4:core\",\"/problem\":\"s0:\",\"/handled\":\"s2:r1\"}") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:idle\",\"/step\":\"s2:rm\",\"/problem\":\"s0:\",\"/handled\":\"s2:r1\"}") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:idle\",\"/step\":\"s4:core\",\"/problem\":\"s1:x\",\"/handled\":\"s2:r1\"}") === false);
+test(stackReport("{\"\":\"o8\",\"/installed\":\"s5:1.0.0\",\"/target\":\"s10:cloudflare\",\"/undo\":\"s0:\",\"/offered\":\"s5:1.1.0\",\"/state\":\"s4:idle\",\"/step\":\"s4:core\",\"/problem\":\"s0:\",\"/handled\":\"s2:<b\"}") === false);
+test(stackConnected("{\"\":\"o2\",\"/agent\":\"t\",\"/age\":\"i720000\"}") === true);
+test(stackConnected("{\"\":\"o2\",\"/agent\":\"t\",\"/age\":\"i720001\"}") === false);
+test(stackConnected("{\"\":\"o2\",\"/agent\":\"f\",\"/age\":\"i1\"}") === false);
+test(stackAction("{\"\":\"o6\",\"/action\":\"s6:update\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"t\",\"/undo\":\"s0:\"}") === "ok");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s6:update\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"f\",\"/undo\":\"s0:\"}") === "current");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s6:update\",\"/connected\":\"f\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"t\",\"/undo\":\"s0:\"}") === "away");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s6:update\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s8:updating\",\"/available\":\"t\",\"/undo\":\"s0:\"}") === "busy");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s6:update\",\"/connected\":\"t\",\"/requested\":\"t\",\"/state\":\"s4:idle\",\"/available\":\"t\",\"/undo\":\"s0:\"}") === "busy");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s4:undo\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"t\",\"/undo\":\"s5:1.0.0\"}") === "ok");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s4:undo\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"t\",\"/undo\":\"s0:\"}") === "nothing");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s5:check\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"f\",\"/undo\":\"s0:\"}") === "ok");
+test(stackAction("{\"\":\"o6\",\"/action\":\"s6:delete\",\"/connected\":\"t\",\"/requested\":\"f\",\"/state\":\"s4:idle\",\"/available\":\"t\",\"/undo\":\"s0:\"}") === "invalid");
+test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i3600000\"}") === true);
+test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i3600001\"}") === false);
+test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s2:r1\",\"/age\":\"i1\"}") === false);
 test(releaseReply("{\"\":\"o1\",\"/status\":\"i200\"}") === "found");
 test(releaseReply("{\"\":\"o1\",\"/status\":\"i401\"}") === "denied");
 test(releaseReply("{\"\":\"o1\",\"/status\":\"i500\"}") === "error");
@@ -1906,6 +1938,11 @@ function main(op: string, value: string): void {
     if (op === "onePasswordEndpoint") { console.log(onePasswordEndpoint(value)); }
     if (op === "releaseNewer") { console.log(releaseNewer(value)); }
     if (op === "updateRoute") { console.log(updateRoute(value)); }
+    if (op === "stackRoute") { console.log(stackRoute(value)); }
+    if (op === "stackReport") { console.log(stackReport(value)); }
+    if (op === "stackConnected") { console.log(stackConnected(value)); }
+    if (op === "stackAction") { console.log(stackAction(value)); }
+    if (op === "stackPending") { console.log(stackPending(value)); }
     if (op === "releaseReply") { console.log(releaseReply(value)); }
     if (op === "updateWorkflow") { console.log(updateWorkflow(value)); }
     if (op === "deployState") { console.log(deployState(value)); }

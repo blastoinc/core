@@ -317,3 +317,9 @@ a suspended license, see no switcher. With two or more destinations, use
 Cmd/Ctrl + K. Press Cmd/Ctrl + Enter to open the selection in a new tab. The
 destination handles sign-in through SSO. Sign out stays at the far right of the
 56px top bar.
+
+## Update an installed stack
+
+When Blasto was installed with the Blasto Stack installer, **System** shows the version of the whole stack with **Update now**, **Go back to version** and **Install updates automatically**. The buttons work after **Allow updates from Core** was chosen in the installer, on the computer that installed the stack.
+
+Core never connects to that computer. A small program there sends `POST /api/update/stack/report` every 30 seconds with the installation token. The answer holds the last request, which is only the word `update`, `undo` or `check`, and the automatic switch. The installer decides what it may install and only accepts releases that Blasto signed. A request that nobody picks up expires after an hour. Automatic updates are off until somebody turns them on.
