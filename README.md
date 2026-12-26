@@ -725,6 +725,12 @@ top-level fields and include `ok: true`. Check HTTP status and `error` on failur
   show current health. Mutations such as heartbeats and claims persist recovery.
   `POST /api/workers/:id/recover` releases leases manually. A healthy worker
   matching the task requirements picks up released work on its next claim.
+  A result that arrives within 24 hours after its lease expired still counts
+  while the job waits unchanged. Manually recovering or revoking the worker
+  discards its late results, even when it was already drained.
+* `POST /api/jobs/:id/delete` also cancels a running job. For ten minutes
+  `GET /api/jobs/:id` returns `status: "deleted"`, `deleted: true`, `cancelled`
+  and `expires_at`, so clients that poll it can stop cleanly.
   A degraded worker can still claim jobs. It leaves each job to a capable healthy
   worker with a free slot for up to 30 seconds, then takes it. A worker without a
   repository does the same for workers already in a checkout of the job's repository.

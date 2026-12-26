@@ -132,6 +132,13 @@ export function breakerRule(value: string): boolean {
     return within(m, "/threshold", 1, 10000) && within(m, "/window_seconds", 1, 86400);
 }
 
+/// How many failures one signal reports. Senders that group equal failures set count, up to 1,000.
+export function signalCount(value: string): i64 {
+    const m = parsed(value);
+    if (unset(m, "")) { return 1; }
+    return within(m, "", 1, 1000) ? whole(m, "", 1) : 0;
+}
+
 /// A connector lease lasts 1 to 900 seconds.
 export function leaseTerm(value: string): boolean {
     return within(parsed(value), "", 1, 900);

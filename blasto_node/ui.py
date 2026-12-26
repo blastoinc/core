@@ -21,7 +21,7 @@ from .daemon import license_routes
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
-from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user, user_language, versioned
+from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user, deleted_local, user_language, versioned
 from .access import THEME_PATH, users_of
 from .switcher import ICONS, switcher
 from .rbac import Refused
@@ -121,6 +121,7 @@ def artifacts(directory, limit=-1):
 def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=None, workspace_dispatch=None):
     from .control_plane import browser_api, component_request, workspace_request  # imports this module
 
+    telemetry = intake.TelemetryWindow()
     license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
     bundles = safety_bundles.Bundles(runner.state.root)
@@ -250,8 +251,24 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 case _:
                     self.send({}, code=404)
 
+        def telemetry_busy(self):
+            try:
+                caller = fleet.identify(fleet.peek(), self.headers.get("Authorization", ""), self.headers.get("Cookie", ""),
+                                        self.headers.get("Cf-Access-Jwt-Assertion", ""))
+                current = current_user(caller, self.headers.get("X-Blasto-User-Id", ""))
+            except (Denied, Refused, ValueError):
+                return False  # the normal checks refuse it
+            wait = telemetry.admit(current) if caller else 0
+            if wait:
+                self.send(dict(ok=False, api_version="v1", code="rate_limited", retry_after=wait,
+                               error=t("intake_busy", self.language())), code=429, headers={"Retry-After": str(wait)})
+            return bool(wait)
+
         def route(self, data=None):
             path = self.path.split("?")[0]
+            # Check for room before the license check-in and the fleet lock, which cost time under load.
+            if self.command == "POST" and intake.canonical(path) == intake.BASE + "telemetry" and self.telemetry_busy():
+                return True
             worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
             if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
@@ -441,7 +458,10 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if isinstance(result, LocalJob):
                     record = runner.state.load(result.task_id)
                     if not record or record.status == "deleted":
-                        return False
+                        gone = result.deleted or (record and deleted_local(record))
+                        if gone:
+                            self.send(gone)
+                        return bool(gone)
                     directory = runner.state.job_dir(record.task_id)
                     job = reviews.present(asdict(record), "default", result.reviews, runner.state)
                     detail = dict(job, **artifacts(directory), events=recent(directory))
@@ -588,7 +608,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/answer", path):
                     human.answer(runner.state, match[1], data.get("answer"), lang=self.language())
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/(pause|resume|stop|delete)", path):
-                    runner.state.control(match[1], match[2])
+                    record = match[2] == "delete" and runner.state.load(match[1])
+                    if not (record and record.status == "deleted" and deleted_local(record)):  # repeating a delete is safe
+                        runner.state.control(match[1], match[2])
                 elif match := re.fullmatch(r"/api/jobs/([^/]+)/append", path):
                     human.append(runner.state, match[1], data.get("text"), lang=self.language())
                 else:

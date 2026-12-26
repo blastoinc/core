@@ -110,6 +110,23 @@ if (process.argv[1] === import.meta.filename) {
     assert.deepEqual(await storage.get("blasto-license"), saved)
   })
 
+  test("requests during a check-in share it, also when Admin times out", async () => {
+    let calls = 0, answer
+    const ADMIN = { fetch: () => { calls++; return new Promise((done, fail) => { answer = { done, fail } }) } }
+    const burst = async settle => {
+      const licensing = new Licensing({ ...licenseEnv, ADMIN }, licenseStorage())
+      const all = Promise.all(Array.from({ length: 100 }, () => licensing.gate()))
+      while (!answer) await new Promise(setImmediate)
+      settle(answer)
+      answer = undefined
+      return all
+    }
+    assert.ok((await burst(a => a.done(Response.json(active)))).every(result => result === undefined))
+    assert.equal(calls, 1)
+    assert.ok((await burst(a => a.fail(new Error("timeout")))).every(result => result.status === 503))
+    assert.equal(calls, 2)
+  })
+
   test("interrupted reads preserve the grant, malformed JSON clears it", async () => {
     const ADMIN = { fetch: async () => Response.json(active) }
     const storage = licenseStorage()

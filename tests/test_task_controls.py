@@ -227,7 +227,9 @@ class DashboardControlTests(RepoTestCase):
         self.assertEqual(self.api("jobs/T")["status"], "waiting")
         self.api("jobs/T/delete", {})
         self.assertEqual(self.api("state")["jobs"], [])
-        self.rejected(404, "jobs/T")
+        gone = self.api("jobs/T")
+        self.assertEqual((gone["task_id"], gone["status"], gone["deleted"]), ("T", "deleted", True))
+        self.api("jobs/T/delete", {})  # repeating a delete is safe
 
     def test_fleet_jobs(self):
         token = self.node("a")
@@ -257,9 +259,11 @@ class DashboardControlTests(RepoTestCase):
         self.api("jobs/two/delete", {})
         self.assertEqual(leases(), [])
         self.rejected(409, "nodes/a/complete", dict(lease_id=lease["lease_id"], status="review"), token)
-        self.rejected(404, "jobs/two")
+        gone = self.api("jobs/two")
+        self.assertEqual((gone["status"], gone["cancelled"], gone["previous_status"]), ("deleted", True, "running"))
         self.rejected(400, "jobs/one/pause", {})
         self.api("tasks/submit", {"id": "two", "prompt": "again"})
+        self.assertEqual(self.api("jobs/two")["status"], "waiting")
         self.rejected(401, "jobs/one/delete", {}, token)
 
     def test_restart_after_a_question_drops_the_older_answer(self):

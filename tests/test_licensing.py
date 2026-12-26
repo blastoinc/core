@@ -5,7 +5,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -81,6 +83,27 @@ class LicenseTests(unittest.TestCase):
         self.assertTrue(self.manager.status()["valid"])
         clock.return_value = 0
         self.assertEqual(self.manager.status()["code"], "LICENSE_UNAVAILABLE")
+
+    @patch("blasto_node.licensing._post")
+    def test_requests_during_a_checkin_share_it(self, post):
+        started, answer = Event(), Event()
+
+        def slow(*_):
+            started.set()
+            answer.wait(5)
+            return {"signed": signed()}
+
+        post.side_effect = slow
+        with ThreadPoolExecutor(20) as pool:
+            first = pool.submit(self.manager.status, periodic=True)
+            self.assertTrue(started.wait(5))
+            others = [pool.submit(self.manager.status, periodic=True) for _ in range(19)]
+            while pool._work_queue.qsize():
+                pass
+            Event().wait(0.1)
+            answer.set()
+            self.assertTrue(all(result.result(5)["valid"] for result in [first, *others]))
+        post.assert_called_once()
 
     @patch("urllib.request.build_opener")
     def test_transient_checkin_preserves_cache(self, opener):

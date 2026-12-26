@@ -16,7 +16,7 @@ import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
-import { heartbeat, recoverOfflineWorkers } from "./health"
+import { heartbeat, recoverLeases, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
 import { allows, decide, holds, verdict } from "./blasto-policy"
 import { checkpointKey, scopeId } from "./state_sync"
@@ -247,8 +247,19 @@ function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
   delete j.node_id
+  delete j.lost_lease
   if (j.status === "running") j.status = "waiting"
 }
+// Remember a lease that ran out on its own, so that the worker can still deliver a finished result.
+function expire(j: Data, now: number) {
+  const { status, lease_id, node_id, lease_expires_at: expires } = j
+  const { keep, at } = verdict<{ keep: boolean, at: number }>("lostLease", { status, lease_id, expires, now })
+  release(j)
+  if (keep) j.lost_lease = { lease_id, node_id, at }
+}
+const acceptsLate = (j: Data, node: string, d: Data, now: number) => !!j.lost_lease && allows("lateCompletion", {
+  status: j.status, current: j.lease_id, lost: j.lost_lease, lease_id: d.lease_id, node_id: node, now,
+})
 
 function modelState({ models, active_requests = 0 }: Data) {
   valid(Array.isArray(models) && models.every(modelId))
@@ -1172,6 +1183,48 @@ export class Fleet {
     if (claim) return claim.job.owner_user_id ?? "owner"
   }
 
+  completionOwner(token: string, digest: string, d: Data) {
+    const owner = this.claimOwner(token, digest, d)
+    if (owner) return owner
+    const { s } = this.read()
+    this.restore(s)
+    const entry = s.tokens[token.split(".")[0]]
+    if (!entry?.node_id || !equal(digest, entry.hash) || s.nodes[entry.node_id]?.revoked) return
+    const now = Date.now() / 1000
+    for (const queue of Object.values<Data>(s.queues ?? {})) for (const j of Object.values<Data>(queue)) {
+      const job = { ...j }
+      if (leaseExpired(job.lease_expires_at, now)) expire(job, now)
+      if (acceptsLate(job, entry.node_id, d, now)) return j.owner_user_id ?? "owner"
+    }
+  }
+
+  // Deleted jobs leave a short record, so that a poll in flight gets an answer instead of a 404.
+  private bury(s: Data, pid: string, job: Data, id: string = job.task_id) {
+    const now = Date.now()
+    const { cancelled, expires, keep } = verdict<{ cancelled: boolean, expires: number, keep: number }>("jobTombstone",
+      { status: job.status, now })
+    const live = Object.entries<Data>(s.tombstones ?? {})
+      .filter(([key, row]) => key !== pid + "/" + id && allows("tombstoneLive", { expires: row.expires, now }))
+    s.tombstones = Object.fromEntries([...live, [pid + "/" + id, { owner_user_id: job.owner_user_id ?? "owner",
+      previous_status: job.status, cancelled, deleted: now, expires }]].slice(-keep))
+  }
+
+  buryJobs(pid: string, jobs: Data[]) {
+    const { s } = this.read()
+    for (const job of jobs) this.bury(s, pid, job)
+    this.write(JSON.stringify(s))
+  }
+
+  tombstone(pid: string, id: string, current: string) {
+    const { s } = this.read()
+    const key = pid + "/" + id
+    const row: Data | undefined = Object.hasOwn(s.tombstones ?? {}, key) ? s.tombstones[key] : undefined
+    if (!row || !allows("tombstoneLive", { expires: row.expires, now: Date.now() }) || !this.jobAccess(current, s)(row, pid)) return
+    return { task_id: id, project: pid, status: "deleted", deleted: true, cancelled: row.cancelled,
+      previous_status: row.previous_status, events: [],
+      deleted_at: new Date(row.deleted).toISOString(), expires_at: new Date(row.expires).toISOString() }
+  }
+
   jobAccess(current: string, s = this.read().s) {
     const users = this.get("users") ?? {}
     const projects = Object.hasOwn(users, current) ? users[current].projects : {}
@@ -1213,8 +1266,8 @@ export class Fleet {
       const now = Date.now() / 1000
       const ttl = this.ttl()
       const all = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
-      recoverOfflineWorkers(s, all, now, ttl, release)
-      for (const j of all) if (leaseExpired(j.lease_expires_at, now)) release(j)
+      recoverOfflineWorkers(s, all, now, ttl, expire, release)
+      for (const j of all) if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
       const after = JSON.stringify(s)
       if (after !== before) this.write(after)
     }
@@ -1522,11 +1575,11 @@ export class Fleet {
     const manual = method === "POST" && path.match(/^\/api\/workers\/([\w.-]+)\/recover$/)
     if (manual && (!safe(manual[1]) || !nodes[manual[1]])) return failure(404)
     if (worker?.[2] === "heartbeat") {
-      if (now - nodes[name].last_heartbeat >= ttl) recoverOfflineWorkers(s, all, now, ttl, release)
+      if (now - nodes[name].last_heartbeat >= ttl) recoverOfflineWorkers(s, all, now, ttl, expire, release)
       heartbeat(nodes[name], d, now)
     }
     if (worker?.[2] === "claim") nodes[name].last_heartbeat = now
-    const health = recoverOfflineWorkers(s, all, now, ttl, release, manual ? manual[1] : undefined)
+    const health = recoverOfflineWorkers(s, all, now, ttl, expire, release, manual ? manual[1] : undefined)
     if (manual || (method === "GET" && path === "/api/health/fleet")) {
       const scopes = new Set(all.filter(j => allowed(j, j.project ?? "default")).map(scopeId))
       const events = health.events.map((event: Data) => ({
@@ -1541,7 +1594,7 @@ export class Fleet {
         j.model = null
       }
       j.title ||= taskTitle(j.prompt ?? "", j.task_id)
-      if (leaseExpired(j.lease_expires_at, now)) release(j)
+      if (leaseExpired(j.lease_expires_at, now)) expire(j, now)
       if (j.model && ["waiting", "paused", "stopped", "needs_human"].includes(j.status)) {
         const uid = j.owner_user_id ?? "owner"
         const config = uid === "owner" ? s.config : Object.hasOwn(s.user_configs ?? {}, uid) ? s.user_configs[uid] : defaults
@@ -1634,7 +1687,7 @@ export class Fleet {
         max_jobs:
           legacy.max_jobs +
           listing.reduce((a, n) => a + (n.role === "worker" && n.status === "online" ? nodes[n.node_id].max_concurrency : 0), 0),
-        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, attachments, ...rest }) =>
+        jobs: [...synced, ...scoped.map(({ events, patch, report, tasks, attachments, lost_lease, ...rest }) =>
           ({ ...rest, resolved: resolved(c, rest) }))],
       })
     }
@@ -1644,7 +1697,8 @@ export class Fleet {
       if (!allowed(j, pid)) return fail(404)
       if (method === "GET") {
         ensureReview(j, "fleet/" + pid + "/" + j.task_id)
-        return visible({ ...j, resolved: resolved(c, j) })
+        const { lost_lease, ...job } = j
+        return visible({ ...job, resolved: resolved(c, j) })
       }
       if (method === "POST" && ["resume", "answer"].includes(match[2]) &&
           new Trust(s, j.owner_user_id ?? "owner", now).paused(j)) throw new Reject("paused")
@@ -1652,6 +1706,7 @@ export class Fleet {
         const text = d.text.trim()
         valid(text)
         if (j.status !== "waiting") return fail(409)
+        delete j.lost_lease // an older result would miss these instructions
         j.additions = [...(j.additions ?? []), { text, added_at: new Date().toISOString() }]
         return json({ ok: true })
       }
@@ -1659,7 +1714,8 @@ export class Fleet {
       if (match[2] !== "answer") {
         const status = transition(match[2], j.status)
         if (status === "deleted") {
-          delete jobs[match[1]]
+          this.bury(s, pid, j, match[1])
+          delete jobs[match[1]] // a worker that runs it sees its lease is gone and stops
           return json({ ok: true })
         }
         if (j.status === "needs_human") delete j.human_answer // it was to another question
@@ -1691,7 +1747,7 @@ export class Fleet {
           if (r.worker === id || r.server === id) delete s.reservations[k]
         for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
         if (s.file_secrets) delete s.file_secrets[id]
-        for (const j of running) if (j.node_id === id) release(j)
+        recoverLeases("manual", id, all, now, expire, release)
         return json({ ok: true })
       }
       nodes[id].paused = decision.paused === true
@@ -1825,7 +1881,7 @@ export class Fleet {
         if (r.worker === id || r.server === id) delete s.reservations[k]
       for (const k in tokens) if (tokens[k].node_id === id) delete tokens[k]
       if (s.file_secrets) delete s.file_secrets[id]
-      for (const j of running) if (j.node_id === id) release(j)
+      recoverLeases("manual", id, all, now, expire, release)
       return json({ ok: true })
     }
     if (worker || register) {
@@ -2024,6 +2080,7 @@ export class Fleet {
             throw e
           }
           delete j.submission_id
+          delete j.lost_lease
           delete j.deferred_at
           if (j.workspace_affinity) homes[j.workspace_affinity] = name
           const lease = { node_id: name, lease_id: crypto.randomUUID(), lease_expires_at: now + ttl }
@@ -2038,7 +2095,7 @@ export class Fleet {
         }
       return json({ task: null })
     }
-    const job = own.find((j) => j.lease_id === d.lease_id)
+    const job = own.find((j) => j.lease_id === d.lease_id) ?? all.find((j) => acceptsLate(j, name, d, now))
     if (!job) return fail(409)
     valid(["review", "needs_human", "blocked", "waiting", "completed"].includes(d.status))
     if (d.status === "needs_human") {

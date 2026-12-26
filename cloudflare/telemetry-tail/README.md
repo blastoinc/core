@@ -1,6 +1,8 @@
 # Blasto Cloudflare telemetry
 
-`blasto-cf-telemetry-tail` collects failed and slow Worker invocations from live tails and a five-minute [GraphQL Analytics poll](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/). Blasto filters, redacts and fingerprints samples before sending bounded batches to Core unified intake. Errors can also signal configured Core circuit breakers.
+`blasto-cf-telemetry-tail` collects failed and slow Worker invocations from live tails and a five-minute [GraphQL Analytics poll](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/). Blasto filters, redacts and fingerprints samples before sending them to Core unified intake. Errors can also signal configured Core circuit breakers.
+
+Equal failures become one event with a count. Each isolate sends one request at a time, at least a second apart, and waits for `Retry-After` when Core is busy. Nothing is stored, so samples that still wait are lost when Cloudflare ends the isolate. Deploy Core before this Worker, because an older Core counts each group once.
 
 ## Configuration
 

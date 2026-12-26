@@ -24,6 +24,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from http.client import HTTPException
 from io import BytesIO
 from pathlib import Path
@@ -37,7 +38,7 @@ from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
 from .presets import MODEL_ALIASES, SPEED_MODES, canonical_pick, migrate_config
 from .contract import DATABASE_OPTIONS, metadata
-from .health import claimable, heartbeat, recover_offline_workers, worker_metrics
+from .health import claimable, heartbeat, recover_leases, recover_offline_workers, worker_metrics
 from .state_sync import latest_checkpoint, save_checkpoint, scope_id
 from .storage import Storage
 from .storage_policy import check_worker_storage_policy
@@ -183,6 +184,7 @@ class LocalJob:
 
     task_id: str
     reviews: dict
+    deleted: dict | None = None
 
 
 @dataclass
@@ -225,8 +227,15 @@ CHECKPOINT_RETRY_BUDGET_S = 1.5
 CHECKPOINT_TIMEOUT_S = 5
 RETRY_BASE_S = 0.4
 RETRY_CAP_S = 8.0
+# Core refused the same completion this often: send less of it, and give up only after as many more refusals.
 COMPLETE_RETRIES = 8
-COMPLETE_RETRY_WINDOW_S = 60.0
+# How long to offer a finished result after Core stopped listing its lease.
+COMPLETE_RETRY_WINDOW_S = 900.0
+# Core accepts a result after its lease expired for this long, unless the job moved on.
+LATE_COMPLETION_S = 86400
+# How long a deleted job still answers polls, and how many are kept.
+TOMBSTONE_S = 600
+TOMBSTONES = 500
 TRUNCATED = "...[truncated]"
 
 
@@ -764,10 +773,44 @@ def digest(token):
 
 
 def release(job):
-    for key in ("lease_id", "lease_expires_at", "node_id"):
+    for key in ("lease_id", "lease_expires_at", "node_id", "lost_lease"):
         job.pop(key, None)
     if job["status"] == "running":
         job["status"] = "waiting"
+
+
+def expire(job, now):
+    """Release a lease that ran out on its own. Remember it, so the worker can still deliver a finished result.
+    Keep in sync with lostLease in cloudflare/blasto/fleet.blasto."""
+    lost = {"lease_id": job["lease_id"], "node_id": job.get("node_id"), "at": min(now, job.get("lease_expires_at", now))} if (
+        job["status"] == "running" and job.get("lease_id")) else None
+    release(job)
+    if lost:
+        job["lost_lease"] = lost
+
+
+def accepts_late(job, node_id, lease_id, now):
+    """Keep in sync with lateCompletion in cloudflare/blasto/fleet.blasto."""
+    lost = job.get("lost_lease")
+    return bool(lost and lease_id and job["status"] == "waiting" and not job.get("lease_id")
+                and (lost["lease_id"], lost["node_id"]) == (lease_id, node_id) and now - lost["at"] < LATE_COMPLETION_S)
+
+
+def deleted_job(task_id, project, status, at):
+    """Describe a deleted job for a client that still polls it, or None when that happened too long ago."""
+    if time.time() >= at + TOMBSTONE_S:
+        return None
+    day = [datetime.fromtimestamp(v, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+           for v in (at, at + TOMBSTONE_S)]
+    return dict(task_id=task_id, project=project, status="deleted", deleted=True,
+                cancelled=status in ("waiting", "running", "paused", "needs_human"), previous_status=status,
+                events=[], deleted_at=day[0], expires_at=day[1])
+
+
+def deleted_local(record):
+    """The local store already keeps a deleted job's record, without its earlier status."""
+    gone = deleted_job(record.task_id, "default", None, datetime.fromisoformat(record.updated_at).timestamp())
+    return gone and {k: v for k, v in gone.items() if k not in ("cancelled", "previous_status")}
 
 
 def lease_providers(state, store, node, project, job, *, announce=False):
@@ -1170,11 +1213,11 @@ class Fleet:
             now = time.time()
             queues = state.get("queues") or {"default": state.get("jobs", {})}
             jobs = [job for queue in queues.values() for job in queue.values()]
-            recover_offline_workers(state, jobs, now, self.ttl, release)
+            recover_offline_workers(state, jobs, now, self.ttl, expire, release)
             released = 0
             for job in jobs:
                 if job.get("status") == "running" and job.get("lease_expires_at", now + 1) <= now:
-                    release(job)
+                    expire(job, now)
                     released += 1
             after = json.dumps(state, allow_nan=False)
             if before != after:
@@ -1730,11 +1773,11 @@ class Fleet:
         if worker and worker[2] == "heartbeat":
             # A late heartbeat cannot renew leases that expired while the worker was away.
             if now - nodes[node_id]["last_heartbeat"] >= self.ttl:
-                recover_offline_workers(s, all_jobs, now, self.ttl, release)
+                recover_offline_workers(s, all_jobs, now, self.ttl, expire, release)
             heartbeat(nodes[node_id], data, now)
         if worker and worker[2] == "claim":
             nodes[node_id]["last_heartbeat"] = now
-        health = recover_offline_workers(s, all_jobs, now, self.ttl, release, manual[1] if manual else None)
+        health = recover_offline_workers(s, all_jobs, now, self.ttl, expire, release, manual[1] if manual else None)
         if manual or (method == "GET" and path == "/api/health/fleet"):
             return metadata() | health | {"providers": catalog_for_user(queue_config(s, current))}
         for j in all_jobs:
@@ -1742,7 +1785,7 @@ class Fleet:
             if not j.get("title"):
                 j["title"] = task_title(j.get("prompt", ""), j["task_id"])
             if j.get("lease_expires_at", now + 1) <= now:
-                release(j)
+                expire(j, now)
             if j.get("model") and j["status"] in ("waiting", "paused", "stopped", "needs_human"):
                 uid = j.get("owner_user_id", "owner")
                 owner_cfg = s["config"] if uid == "owner" else s.get("user_configs", {}).get(uid, {})
@@ -1887,7 +1930,7 @@ class Fleet:
                             if k in jobs or (current == "owner" and k not in queues[pid])},
                 "jobs": [
                     {k: v for k, v in reviews.present(j, pid, entries).items()
-                     if k not in ("events", "patch", "report", "tasks", "attachments")}
+                     if k not in ("events", "patch", "report", "tasks", "attachments", "lost_lease")}
                     | {"resolved": resolved_route(config, j)}
                     for j in jobs.values()
                 ],
@@ -1896,7 +1939,8 @@ class Fleet:
         if match and match[1] in jobs:
             j = jobs[match[1]]
             if method == "GET":
-                return reviews.present(j, pid, entries) | {"resolved": resolved_route(queue_config(s, current), j)}
+                shown = {k: v for k, v in j.items() if k != "lost_lease"}
+                return reviews.present(shown, pid, entries) | {"resolved": resolved_route(queue_config(s, current), j)}
             if method != "POST" or not match[2]:
                 raise ValueError()
             if match[2] in ("answer", "resume") and trust.Trust(s, j.get("owner_user_id", "owner"), now).paused(j):
@@ -1907,6 +1951,7 @@ class Fleet:
                     raise ValueError()
                 if j["status"] != "waiting":
                     raise Conflict()
+                j.pop("lost_lease", None)  # an older result would miss these instructions
                 j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
                 return {"ok": True}
             if match[2] != "answer":
@@ -1914,7 +1959,13 @@ class Fleet:
                 if status == "deleted":
                     entries.pop(match[1], None)
                     s.get("checkpoints", {}).pop(scope_id(j), None)
-                    del queues[pid][match[1]]
+                    del queues[pid][match[1]]  # a worker that runs it sees its lease is gone and stops
+                    key = pid + "/" + match[1]
+                    kept = [(k, v) for k, v in s.get("tombstones", {}).items()
+                            if k != key and now < v["deleted"] + TOMBSTONE_S]
+                    kept.append((key, dict(owner_user_id=j.get("owner_user_id", "owner"), previous_status=j["status"],
+                                           deleted=now)))
+                    s["tombstones"] = dict(kept[-TOMBSTONES:])
                     return {"ok": True}
                 if j["status"] == "needs_human":  # any earlier answer was to another question
                     j.pop("human_answer", None)
@@ -1925,10 +1976,20 @@ class Fleet:
                 raise ValueError()
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
             return {"ok": True}
+        gone = match and match[1] not in queues[pid] and s.get("tombstones", {}).get(pid + "/" + match[1])
+        gone = gone and visible(dict(gone, project=pid)) and deleted_job(
+            match[1], pid, gone["previous_status"], gone["deleted"]) or None
+        local = pid == "default" and current == "owner"
+        if gone and method == "POST" and match[2] == "delete":
+            record = StateStore(self.root).load(match[1]) if local else None
+            if not record or record.status == "deleted":
+                return {"ok": True}
+        if gone and method == "GET" and not match[2] and not local:
+            return gone
         if match and (pid != "default" or current != "owner" or match[1] in queues[pid]):
             return 404, {}, ""
         if match and method == "GET" and not match[2]:
-            return LocalJob(match[1], entries)
+            return LocalJob(match[1], entries, gone)
         drop = ((method == "DELETE" and re.fullmatch(r"/api/nodes/([\w.-]+)", path))
                 or (method == "POST" and re.fullmatch(r"/api/nodes/([\w.-]+)/delete", path)))
         if drop:
@@ -1948,9 +2009,7 @@ class Fleet:
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
             s.get("file_secrets", {}).pop(name, None)
-            for j in running:
-                if j["node_id"] == name:
-                    release(j)
+            recover_leases("manual", name, all_jobs, now, expire, release)
             return {"ok": True}
         if method != "POST":
             return None
@@ -2086,9 +2145,7 @@ class Fleet:
                 if tokens[tid].get("node_id") == name:
                     del tokens[tid]
             s.get("file_secrets", {}).pop(name, None)
-            for j in running:
-                if j["node_id"] == name:
-                    release(j)
+            recover_leases("manual", name, all_jobs, now, expire, release)
             return {"ok": True}
         if worker or path == "/api/nodes/register":
             for name, metric in data.get("provider_metrics", {}).items():
@@ -2315,6 +2372,7 @@ class Fleet:
                     except trust.Reject:
                         continue
                     j.pop("submission_id", None)
+                    j.pop("lost_lease", None)
                     j.pop("deferred_at", None)
                     if workspace:
                         homes[workspace] = node_id
@@ -2335,7 +2393,8 @@ class Fleet:
                         claimed = claimed | {"checkpoint_scope": scope_id(j)}
                     return dict(task=claimed, **{k: j[k] for k in ("lease_id", "node_id", "lease_expires_at")})
             return {"task": None}
-        j = next((j for j in own if j["lease_id"] == data["lease_id"]), None)
+        j = (next((j for j in own if j["lease_id"] == data["lease_id"]), None)
+             or next((j for j in all_jobs if accepts_late(j, node_id, data["lease_id"], now)), None))
         if not j:
             raise Conflict()
         if data["status"] not in ("review", "needs_human", "blocked", "waiting", "completed"):
@@ -2613,9 +2672,10 @@ class NodeClient:
 
     def next_delay(self, ttl):
         """Honor the control plane's check-in hint while idle, within a third of the lease TTL."""
-        delay = min(self.args.poll_interval, ttl / 3, 1 if self.active else self.args.poll_interval)
+        busy = self.active or self.pending_completes
+        delay = min(self.args.poll_interval, ttl / 3, 1 if busy else self.args.poll_interval)
         hint = self.check_in
-        if self.active or self.update_result or not isinstance(hint, dict):
+        if busy or self.update_result or not isinstance(hint, dict):
             return delay
         interval, jitter = hint.get("interval_seconds"), hint.get("jitter_seconds", 0)
         if type(interval) not in (int, float) or type(jitter) not in (int, float) or not (interval > 0 and jitter >= 0):
@@ -2813,8 +2873,26 @@ class Worker(NodeClient):
             return self._execute(job, runner, cancel)
         except GitError as exc:
             return {"status": "blocked", "error": scrub(str(exc))}
+        except Exception as exc:
+            # Exception text can hold paths or credentials. The type and status say enough.
+            reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+            logging.warning("Task %s failed on this worker: %s", job.get("id"), reason)
+            return {"status": "blocked", "error": t("worker_run_failed", reason=reason)}
         finally:
             shutil.rmtree(runner.state.root / "repos", ignore_errors=True)  # the lease's own clone, see clone()
+
+    def patient(self, call, cancel):
+        """Read from Core while it is busy. The lease stays valid, so wait instead of failing the task."""
+        attempt = 0
+        while True:
+            try:
+                return call()
+            except (HTTPError, OSError) as exc:
+                if isinstance(exc, HTTPError) and not is_transient_http(exc.code, http_error_payload(exc)):
+                    raise
+                attempt += 1
+                if cancel.wait(retry_wait(attempt, base=self.args.poll_interval, cap=30)):
+                    raise
 
     def clone(self, job, runner, token):
         """Return an up to date clone of the job's repo.
@@ -2850,7 +2928,7 @@ class Worker(NodeClient):
             clone = not has_git or not origin.replace(":", "/").endswith("/" + job["repo"])
             if clone and origin and github_repo(runner.repo):  # bound to another repository
                 return {"status": "blocked", "error": "Checkout does not match selected repository"}
-        lease = fetch_node_secrets(self.api, job, with_providers=True)
+        lease = self.patient(lambda: fetch_node_secrets(self.api, job, with_providers=True), cancel)
         env = lease["env"]
         github_token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
         isolated = bool(job.get("bot_id") or job.get("intake_id")) or job.get("owner_user_id", "owner") != "owner"
@@ -2882,8 +2960,13 @@ class Worker(NodeClient):
         credentials.owner_user_id = job.get("owner_user_id", "owner")
         credentials.host_cli_login = credentials.owner_user_id == "owner"
         if scope := job.get("checkpoint_scope"):
-            previous = self.api("state/checkpoints/" + scope + "/latest")
-            task.prompt += "\nPrevious run context:\n" + str(previous.get("context_summary", ""))
+            try:
+                previous = self.patient(lambda: self.api("state/checkpoints/" + scope + "/latest"), cancel)
+            except HTTPError as exc:  # the task can still run without the earlier context
+                logging.warning("No earlier context for task %s: HTTP %s", job["id"], exc.code)
+                previous = {}
+            if previous.get("context_summary"):
+                task.prompt += "\nPrevious run context:\n" + str(previous["context_summary"])
             if previous.get("diff"):
                 task.prompt += "\nPrevious workspace diff:\n" + previous["diff"]
         job["git_ref"] = sha
@@ -2923,10 +3006,32 @@ class Worker(NodeClient):
                 result["pr_error"] = "Could not open GitHub PR. Check credentials and repository settings."
         return credentials.clean(result)
 
+    def deliver(self, metrics):
+        """Report finished tasks first. A slow or failing heartbeat must not hold their results back."""
+        for lid, (future, directory, _) in list(self.active.items()):
+            if not future.done():
+                continue
+            stream = events.recent(directory)
+            result = (
+                {"status": "blocked", "error": t("worker_run_failed", reason=type(future.exception()).__name__)}
+                if future.exception()
+                else future.result()
+            )
+            self.checkpoint(lid, stream, result)
+            self.failures = self.failures + 1 if result["status"] == "blocked" else 0
+            self.pending_completes[lid] = dict(
+                payload=bound_complete_payload(dict(result, lease_id=lid, provider_metrics=metrics)),
+                attempts=0, refused=0, next_at=0, lost_at=None, events=stream, shrunk=False,
+            )
+            del self.active[lid]
+        for lid, pending in list(self.pending_completes.items()):
+            self.retry_complete(lid, pending)
+
     def tick(self):
         if not self.version:
             self.reload()
         metrics = merge_config(self.runner.router.metrics(), self.quota)
+        self.deliver(metrics)
         streams = {lid: events.recent(directory) for lid, (_, directory, _) in self.active.items()}
         for lid, pending in self.pending_completes.items():
             streams.setdefault(lid, pending.get("events") or [])
@@ -2962,32 +3067,19 @@ class Worker(NodeClient):
         self.licensed_until = time.monotonic() + hb["ttl"]
         self.update_result = None
         self.check_in = None if hb.get("draining") else hb.get("check_in")
-        for lid, pending in list(self.pending_completes.items()):
-            if lid not in hb["lease_ids"]:
-                self.drop_pending_complete(lid)
-            else:
-                self.retry_complete(lid, pending)
+        for lid, pending in self.pending_completes.items():
+            # Core accepts a finished result after its lease expired, and answers 409 when the job moved on.
+            if lid in hb["lease_ids"]:
+                pending["lost_at"] = None
+            elif pending["lost_at"] is None:
+                pending["lost_at"] = time.monotonic()
         for lid, (future, _, cancel) in list(self.active.items()):
-            if lid not in hb["lease_ids"]:
-                cancel.set()
-            elif future.done():
-                result = (
-                    {"status": "blocked", "error": "Worker execution failed"}
-                    if future.exception()
-                    else future.result()
-                )
-                self.checkpoint(lid, streams[lid], result)
-                self.failures = self.failures + 1 if result["status"] == "blocked" else 0
-                self.pending_completes[lid] = dict(
-                    payload=bound_complete_payload(dict(result, lease_id=lid, provider_metrics=metrics)),
-                    attempts=0, next_at=0, started=time.monotonic(), events=streams[lid], shrunk=False,
-                )
-                del self.active[lid]
-                self.retry_complete(lid, self.pending_completes[lid])
-                continue
-            else:
+            if future.done():
+                continue  # deliver() reports it next, even when its lease is gone
+            if lid in hb["lease_ids"]:
                 self.checkpoint(lid, streams[lid])
                 continue
+            cancel.set()
             self.sessions.pop(lid, None)
             del self.active[lid]
         if hb.get("draining"):
@@ -3048,21 +3140,30 @@ class Worker(NodeClient):
             if exc.code == 409:
                 self.drop_pending_complete(lid)
                 return
-            if not is_transient_http(exc.code, payload) and not pending.get("shrunk"):
-                pending["payload"] = shrink_complete_payload(pending["payload"])
-                pending["shrunk"] = True
-                pending["next_at"] = 0
+            if exc.code != 402 and (exc.code < 500 and exc.code not in (408, 429)):
+                self.refuse_complete(lid, pending, is_safety_blocked(exc.code, payload))
                 return
-            self.defer_complete(lid, pending)
+            self.defer_complete(lid, pending)  # Core is busy, or the license needs attention
             return
         except OSError:
             self.defer_complete(lid, pending)
             return
         self.drop_pending_complete(lid)
 
+    def refuse_complete(self, lid, pending, blocked):
+        """Core or its gateway refused this payload. Send less of it, and give up only when that fails too."""
+        pending["refused"] += 1
+        if not pending["shrunk"] and (not blocked or pending["refused"] >= COMPLETE_RETRIES):
+            pending.update(payload=shrink_complete_payload(pending["payload"]), shrunk=True, refused=0, next_at=0)
+        elif pending["shrunk"] and pending["refused"] >= COMPLETE_RETRIES:
+            logging.warning("Dropping refused completion for lease %s after %s attempts", lid, pending["attempts"])
+            self.drop_pending_complete(lid)
+        else:
+            self.defer_complete(lid, pending)
+
     def defer_complete(self, lid, pending):
-        age = time.monotonic() - pending.get("started", time.monotonic())
-        if pending["attempts"] >= COMPLETE_RETRIES or age >= COMPLETE_RETRY_WINDOW_S:
+        """Keep the result while Core lists the lease. Dropping it would run the whole task again."""
+        if pending["lost_at"] is not None and time.monotonic() - pending["lost_at"] >= COMPLETE_RETRY_WINDOW_S:
             logging.warning("Dropping undelivered completion for lease %s after %s attempts", lid, pending["attempts"])
             self.drop_pending_complete(lid)
             return

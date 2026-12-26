@@ -1,4 +1,5 @@
-// Tail and Analytics share one bounded input and one delivery plan per invocation.
+// Tail and Analytics share one bounded input. Equal failures become one event with a count, and one
+// slow, paced queue per isolate delivers them, so a failing fleet can never flood Core.
 interface Policy {
     scripts: string[]; slow_wall_ms: u32; slow_cpu_ms: u32;
     max_batch: u32; max_events: u32; scan: u32; lookback_ms: u32;
@@ -18,14 +19,21 @@ interface Attributes {
 interface Event {
     service: string; severity_hint: string; route: string; status_code: u32;
     duration_ms: i64; cpu_time_ms: i64; message: string; exception_class: string;
-    logs: string; attributes: Attributes;
+    logs: string; occurrences: i64; attributes: Attributes;
 }
-interface Signal { bot_id: string; service: string; source: string; signal: string; }
-interface Batch { events: Event[]; signals: Signal[]; }
+interface Signal { bot_id: string; service: string; source: string; signal: string; count: i64; }
+interface Merge { pending: Event[]; events: Event[]; }
+interface Queue { events: Event[]; dropped: i64; }
+interface Take { policy: Policy; events: Event[]; }
+interface Batch { events: Event[]; signals: Signal[]; rest: Event[]; }
+interface Turn { now: i64; started: i64; progress: i64; next_at: i64; lease: i64; own: boolean; poll: boolean; }
+interface Move { action: string; wait_ms: i64; next_at: i64; lease: i64; }
+interface Reply { kind: string; status: u32; retry_after: i64; failures: i64; jitter: i64; }
+interface Pace { action: string; wait_ms: i64; failures: i64; }
 interface Core { protocol: string; credentials: boolean; token: boolean; }
 interface Source { account: boolean; token: boolean; scripts: u32; }
 interface Delivery { kind: string; status: u32; }
-interface Plan { batches: Batch[]; accepted: u32; }
+interface Plan { events: Event[]; accepted: i64; }
 
 function route(request: string): string {
     if (request === "GET /health") { return "health"; }
@@ -165,24 +173,108 @@ function fingerprint(service: string, kind: string, status: u32, path: string, m
     return "cf_" + hash.toString();
 }
 
-function batch_decision(accepted: u32, pending: u32, max_events: u32, max_batch: u32): string {
-    if (accepted >= max_events) { return "drop"; }
-    if (pending + 1 >= max_batch || accepted + 1 >= max_events) { return "flush"; }
-    return "keep";
+// One failure keeps one entry however often it happens. The first text stays, and the numbers add up.
+function same(a: Event, b: Event): boolean {
+    return a.attributes.fingerprint === b.attributes.fingerprint && a.service === b.service &&
+        a.attributes.outcome === b.attributes.outcome;
+}
+
+function joined(a: Event, b: Event): Event {
+    const x = a.attributes;
+    const y = b.attributes;
+    const event: Event = {
+        service: a.service, severity_hint: a.severity_hint, route: a.route, status_code: a.status_code,
+        duration_ms: Math.max(a.duration_ms, b.duration_ms), cpu_time_ms: Math.max(a.cpu_time_ms, b.cpu_time_ms),
+        message: a.message, exception_class: a.exception_class, logs: a.logs,
+        occurrences: Math.min(1000, a.occurrences + b.occurrences),
+        attributes: { outcome: x.outcome, errors: x.errors + y.errors, requests: x.requests + y.requests,
+            source: x.source, kind: x.kind, fingerprint: x.fingerprint,
+            timestamp: y.timestamp > x.timestamp ? y.timestamp : x.timestamp },
+    };
+    return event;
+}
+
+/// Add events to the ones that wait. Keep at most room different ones and count what does not fit.
+function combine(pending: Event[], events: Event[], room: u32): Queue {
+    let kept = pending;
+    let dropped: i64 = 0;
+    for (const e of events) {
+        let at: u32 = 0;
+        while (at < kept.length && !same(kept[at], e)) { at++; }
+        if (at < kept.length) { kept[at] = joined(kept[at], e); }
+        else if (at < room) { kept.push(e); }
+        else { dropped += e.occurrences; }
+    }
+    const queue: Queue = { events: kept, dropped: dropped };
+    return queue;
+}
+
+/// The next upload, and its breaker signals per service and kind of failure. Core counts up to 1,000
+/// failures per signal, so a larger total takes several.
+function take(input: Take): Batch {
+    const events = input.events.slice(0, input.policy.max_batch);
+    let signals: Signal[] = [];
+    for (const e of events) {
+        const signal = breaker_signal(e.attributes.kind, e.attributes.outcome);
+        if (signal === "none") { continue; }
+        let at: u32 = 0;
+        while (at < signals.length && (signals[at].service !== e.service || signals[at].signal !== signal ||
+            signals[at].count >= 1000)) { at++; }
+        const earlier: i64 = at < signals.length ? signals[at].count : 0;
+        let left: i64 = earlier + e.occurrences;
+        while (left > 0) {
+            const hit: Signal = { bot_id: e.service, service: e.service, source: "pulse", signal: signal,
+                count: Math.min(1000, left) };
+            if (at < signals.length) { signals[at] = hit; } else { signals.push(hit); }
+            at = signals.length;
+            left -= hit.count;
+        }
+    }
+    const batch: Batch = { events: events, signals: signals, rest: input.events.slice(events.length, input.events.length) };
+    return batch;
+}
+
+/// Decide whether to send now, wait or leave the rest for a later run. One tail run delivers at a time,
+/// for up to 25 seconds, and leaves the rest in the shared outbox. Nothing keeps the rest of a poll, so a
+/// poll goes on while Core accepts its requests, and gives up 25 seconds after the last one. A request
+/// reserves the next 11 seconds, so no isolate has two open, and the reservation ends by itself when a
+/// run is cut off.
+function turn(t: Turn): Move {
+    const wait = Math.max(0, t.next_at - t.now);
+    let action = wait > 0 ? "wait" : "send";
+    const since = t.poll ? t.progress : t.started;
+    if (t.now + wait > since + 25000 || (!t.own && t.lease > t.now)) { action = "leave"; }
+    const move: Move = { action: action, wait_ms: wait, next_at: action === "send" ? t.now + 11000 : t.next_at,
+        lease: t.now + wait + 12000 };
+    return move;
+}
+
+/// Send at most one request a second. Repeat only what Core surely did not record: 429, or 503 with
+/// Retry-After. Without that header, repeat a 429 twice. Drop anything else that failed. After every
+/// failure wait for Retry-After, or twice as long as before, up to a minute.
+function pace(r: Reply): Pace {
+    const d: Delivery = { kind: r.kind, status: r.status };
+    if (delivered(d)) {
+        const next: Pace = { action: "next", wait_ms: 1000, failures: 0 };
+        return next;
+    }
+    const failures = Math.min(6, r.failures + 1);
+    let wait: i64 = 1000;
+    for (let i: i64 = 0; i < failures; i++) { wait = Math.min(60000, wait * 2); }
+    const refused = r.status === 429 || (r.status === 503 && r.retry_after > 0);
+    if (refused && r.retry_after > 0) { wait = Math.min(3600, r.retry_after) * 1000; }
+    const again = refused && (r.retry_after > 0 || failures < 3);
+    const result: Pace = { action: again ? "retry" : "drop", wait_ms: wait + Math.max(0, Math.min(999, r.jitter)), failures: failures };
+    return result;
 }
 
 function plan(input: Input): Plan {
     const p = input.policy;
-    let batches: Batch[] = [];
-    let events: Event[] = [];
-    let signals: Signal[] = [];
-    let accepted: u32 = 0;
+    let found: Event[] = [];
     for (const s of input.samples) {
-        const decision = batch_decision(accepted, events.length, p.max_events, p.max_batch);
-        if (decision === "drop") { break; }
         // Core and its safety gateway are also producers. Never tail our own writes.
         const destination = s.path.stripSuffix("/");
-        if (destination === "/api/intake/telemetry" || destination === "/api/trust/breakers/signals") { continue; }
+        if (["/api/intake/telemetry","/v1/intake/telemetry","/api/trust/breakers/signals"].includes(destination)) { continue; }
         if (s.script === "" || s.script.bytes() > 128 || s.script === "blasto-cf-telemetry-tail" || redact(s.script) !== s.script) { continue; }
         if (input.source === "cf_analytics" && !p.scripts.includes(s.script)) { continue; }
 
@@ -202,30 +294,16 @@ function plan(input: Input): Plan {
         const event: Event = {
             service: s.script, severity_hint: severity(kind, s.outcome),
             route: path, status_code: s.status, duration_ms: s.wall_ms, cpu_time_ms: s.cpu_ms,
-            exception_class: name, message: message, logs: logs,
+            exception_class: name, message: message, logs: logs, occurrences: 1,
             attributes: { outcome: redact(s.outcome), source: input.source, errors: s.errors, requests: s.requests,
                 kind: kind, timestamp: s.timestamp,
                 fingerprint: fingerprint(s.script, kind, s.status, path, name + " " + message) },
         };
-        events.push(event);
-        const signal = breaker_signal(kind, s.outcome);
-        if (signal !== "none") {
-            const hit: Signal = { bot_id: s.script, service: s.script, source: "pulse", signal: signal };
-            signals.push(hit);
-        }
-        accepted += 1;
-        if (decision === "flush") {
-            const batch: Batch = { events: events, signals: signals };
-            batches.push(batch);
-            events = events.slice(0, 0);
-            signals = signals.slice(0, 0);
-        }
+        found.push(event);
     }
-    if (events.length > 0) {
-        const last: Batch = { events: events, signals: signals };
-        batches.push(last);
-    }
-    const result: Plan = { batches: batches, accepted: accepted };
+    const none: Event[] = [];
+    const merged = combine(none, found, p.max_events);
+    const result: Plan = { events: merged.events, accepted: i64(found.length) - merged.dropped };
     return result;
 }
 
@@ -284,11 +362,6 @@ test(fingerprint("w","exception",0,"/items/2","Failed 42") === fingerprint("w","
 test((fingerprint("w","http_5xx",500,"/","") !== fingerprint("w","http_5xx",501,"/","")) === true);
 test((fingerprint("a","exception",0,"/","") !== fingerprint("b","exception",0,"/","")) === true);
 test(fingerprint("w","exception",0,"/","token=a") === fingerprint("w","exception",0,"/","token=b"));
-test(batch_decision(0,0,3,2) === "keep");
-test(batch_decision(1,1,3,2) === "flush");
-test(batch_decision(2,0,3,2) === "flush");
-test(batch_decision(3,0,3,2) === "drop");
-
 function sampleCore(protocol: string, credentials: boolean, token: boolean): boolean {
     const core: Core = { protocol: protocol, credentials: credentials, token: token };
     return coreReady(core);
@@ -301,6 +374,64 @@ function sampleDelivery(kind: string, status: u32): boolean {
     const d: Delivery = { kind: kind, status: status };
     return delivered(d);
 }
+function sampleTurn(now: i64, next_at: i64, lease: i64, own: boolean): string {
+    const t: Turn = { now: now, started: 100000, progress: now, next_at: next_at, lease: lease, own: own, poll: false };
+    const m = turn(t);
+    return [m.action, m.wait_ms.toString(), m.next_at.toString(), m.lease.toString()].join(" ");
+}
+function samplePollTurn(now: i64, progress: i64, next_at: i64): string {
+    const t: Turn = { now: now, started: 100000, progress: progress, next_at: next_at, lease: 0, own: true, poll: true };
+    const m = turn(t);
+    return m.action + " " + m.wait_ms.toString();
+}
+function sampleSignals(counts: i64[]): string {
+    let events: Event[] = [];
+    for (const n of counts) {
+        const event: Event = { service: "w", severity_hint: "high", route: "", status_code: 500, duration_ms: 0,
+            cpu_time_ms: 0, message: "", exception_class: "", logs: "", occurrences: n,
+            attributes: { outcome: "ok", errors: 0, requests: 1, source: "cf_tail", kind: "http_5xx",
+                fingerprint: "cf_" + n.toString(), timestamp: "" } };
+        events.push(event);
+    }
+    const env: Map<string,string> = new Map();
+    const input: Take = { policy: policy(env), events: events };
+    return take(input).signals.map(s => s.count.toString()).join(" ");
+}
+function samplePace(kind: string, status: u32, retry_after: i64, failures: i64): string {
+    const r: Reply = { kind: kind, status: status, retry_after: retry_after, failures: failures, jitter: 7 };
+    const p = pace(r);
+    return [p.action, p.wait_ms.toString(), p.failures.toString()].join(" ");
+}
+test(sampleTurn(100000, 0, 0, false) === "send 0 111000 112000");
+test(sampleTurn(100000, 101000, 0, false) === "wait 1000 101000 113000");
+test(sampleTurn(100000, 0, 100001, false) === "leave 0 0 112000");
+test(sampleTurn(100000, 0, 100001, true) === "send 0 111000 112000");
+test(sampleTurn(100000, 0, 100000, false) === "send 0 111000 112000");
+test(sampleTurn(110000, 125000, 0, true) === "wait 15000 125000 137000");
+test(sampleTurn(110000, 125001, 0, true) === "leave 15001 125001 137001");
+test(sampleTurn(125001, 0, 0, true) === "leave 0 0 137001");
+test(samplePollTurn(125001, 124001, 0) === "send 0");
+test(samplePollTurn(200000, 199000, 200500) === "wait 500");
+test(samplePollTurn(200000, 180000, 205000) === "wait 5000");
+test(samplePollTurn(200000, 180000, 205001) === "leave 5001");
+test(samplePollTurn(125001, 100000, 0) === "leave 0");
+test(sampleSignals([600, 400]) === "1000");
+test(sampleSignals([600, 600]) === "1000 200");
+test(sampleSignals([1000, 1000, 1000]) === "1000 1000 1000");
+test(sampleSignals([600, 600, 900]) === "1000 1000 100");
+test(samplePace("events", 200, 0, 4) === "next 1000 0");
+test(samplePace("signal", 404, 0, 0) === "next 1000 0");
+test(samplePace("events", 429, 9, 0) === "retry 9007 1");
+test(samplePace("events", 429, 9, 6) === "retry 9007 6");
+test(samplePace("events", 429, 99999, 0) === "retry 3600007 1");
+test(samplePace("events", 429, 0, 0) === "retry 2007 1");
+test(samplePace("events", 429, 0, 1) === "retry 4007 2");
+test(samplePace("events", 429, 0, 2) === "drop 8007 3");
+test(samplePace("events", 503, 5, 0) === "retry 5007 1");
+test(samplePace("events", 503, 0, 0) === "drop 2007 1");
+test(samplePace("events", 0, 0, 4) === "drop 32007 5");
+test(samplePace("events", 401, 0, 9) === "drop 60007 6");
+test(samplePace("signal", 500, 30, 0) === "drop 2007 1");
 test(sampleCore("https:", false, true) === true);
 test(sampleCore("http:", false, true) === false);
 test(sampleCore("https:", true, true) === false);
@@ -328,9 +459,18 @@ function main(op: string, value: string): void {
     } else if (op === "source") {
         const source: Source = JSON.parse(value);
         console.log(sourceReady(source));
-    } else if (op === "delivery") {
-        const delivery: Delivery = JSON.parse(value);
-        console.log(delivered(delivery));
+    } else if (op === "merge") {
+        const input: Merge = JSON.parse(value);
+        console.log(JSON.stringify(combine(input.pending, input.events, 100)));
+    } else if (op === "take") {
+        const input: Take = JSON.parse(value);
+        console.log(JSON.stringify(take(input)));
+    } else if (op === "turn") {
+        const input: Turn = JSON.parse(value);
+        console.log(JSON.stringify(turn(input)));
+    } else if (op === "pace") {
+        const input: Reply = JSON.parse(value);
+        console.log(JSON.stringify(pace(input)));
     } else if (op === "plan") {
         const input: Input = JSON.parse(value);
         console.log(JSON.stringify(plan(input)));

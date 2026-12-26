@@ -1,5 +1,5 @@
-import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl } from "./intake.blasto";
-import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
+import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
@@ -28,11 +28,12 @@ import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, 
 import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
-import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, leaseTerm, auditLimit } from "./trust.blasto";
+import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
 function route(request: string): string {
     if (request === "GET /api/capabilities") { return "capabilities"; }
     if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
     if (request === "OPTIONS /api/waitlist" || request === "OPTIONS /api/v1/waitlist") { return "preflight"; }
+    if (request === "POST /api/intake/telemetry" || request === "POST /v1/intake/telemetry") { return "telemetry"; }
     return "state";
 }
 
@@ -65,6 +66,10 @@ test(route("GET /api/capabilities") === "capabilities");
 test(route("POST /api/v1/waitlist") === "join");
 test(route("OPTIONS /api/waitlist") === "preflight");
 test(route("GET /api/waitlist") === "state");
+test(route("POST /api/intake/telemetry") === "telemetry");
+test(route("POST /v1/intake/telemetry") === "telemetry");
+test(route("GET /api/intake/telemetry") === "state");
+test(route("POST /api/intake/bugs") === "state");
 test(origin("https://a-1.localhost:123") === true);
 test(origin("http://127.0.0.1") === true);
 test(origin("http://localhost.example") === false);
@@ -1475,6 +1480,73 @@ test(clientRecord("{\"\":\"o6\",\"/client_id\":\"s1:c\",\"/app\":\"s4:vibe\",\"/
 test(clientUris("{\"\":\"o2\",\"/redirects\":\"t\",\"/uris\":\"a0\"}") === true);
 test(clientUris("{\"\":\"o2\",\"/redirects\":\"f\",\"/uris\":\"a1\",\"/uris/0\":\"o2\",\"/uris/0/uri\":\"t\",\"/uris/0/url\":\"z\"}") === false);
 test(clientUris("{\"\":\"o2\",\"/redirects\":\"f\",\"/uris\":\"a1\",\"/uris/0\":\"o2\",\"/uris/0/uri\":\"s24:https://[::ffff:1.2.3.4]\",\"/uris/0/url\":\"o9\",\"/uris/0/url/protocol\":\"s6:https:\",\"/uris/0/url/hostname\":\"s16:[::ffff:102:304]\",\"/uris/0/url/port\":\"s0:\",\"/uris/0/url/pathname\":\"s1:/\",\"/uris/0/url/origin\":\"s24:https://[::ffff:102:304]\",\"/uris/0/url/credentials\":\"f\",\"/uris/0/url/search\":\"f\",\"/uris/0/url/hash\":\"f\",\"/uris/0/url/bare\":\"t\"}") === true);
+test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:running\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
+test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:waiting\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
+test(jobTombstone("{\"\":\"o2\",\"/status\":\"s11:needs_human\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
+test(jobTombstone("{\"\":\"o2\",\"/status\":\"s6:paused\",\"/now\":\"i1000\"}") === "{\"cancelled\":true,\"expires\":601000,\"keep\":500}");
+test(jobTombstone("{\"\":\"o2\",\"/status\":\"s6:review\",\"/now\":\"i1000\"}") === "{\"cancelled\":false,\"expires\":601000,\"keep\":500}");
+test(jobTombstone("{\"\":\"o2\",\"/status\":\"s7:blocked\",\"/now\":\"i1000\"}") === "{\"cancelled\":false,\"expires\":601000,\"keep\":500}");
+test(tombstoneLive("{\"\":\"o2\",\"/expires\":\"i601000\",\"/now\":\"i600999\"}") === true);
+test(tombstoneLive("{\"\":\"o2\",\"/expires\":\"i601000\",\"/now\":\"i601000\"}") === false);
+test(tombstoneLive("{\"\":\"o1\",\"/now\":\"i1\"}") === false);
+test(tombstoneLive("{\"\":\"o2\",\"/expires\":\"s6:601000\",\"/now\":\"i1\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === true);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n86449.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === true);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n86450.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s6:paused\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:stopped\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s6:review\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o6\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\",\"/current\":\"s1:b\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:b\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s5:other\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
+test(lateCompletion("{\"\":\"o4\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"i100\"}") === false);
+test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s0:\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s0:\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"i50\"}") === false);
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":50.5}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n1800000000.123\",\"/now\":\"n1800000121.5\"}") === "{\"keep\":true,\"at\":1800000000.123}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n150.5\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":100.5}");
+test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":100.5}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"z\",\"/now\":\"n100.5\"}") === "{\"keep\":true,\"at\":100.5}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:stopped\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o4\",\"/status\":\"s7:running\",\"/lease_id\":\"s0:\",\"/expires\":\"n50.5\",\"/now\":\"n100.5\"}") === "{\"keep\":false,\"at\":0}");
+test(lostLease("{\"\":\"o3\",\"/status\":\"s7:running\",\"/lease_id\":\"s1:a\",\"/expires\":\"n50.5\"}") === "{\"keep\":false,\"at\":0}");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\":\"f\"}") === "automatic");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"t\",\"/revoked\":\"f\"}") === "none");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"f\",\"/drained\":\"f\",\"/revoked\":\"t\"}") === "none");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"f\",\"/revoked\":\"f\"}") === "manual");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"t\",\"/revoked\":\"f\"}") === "manual");
+test(recoveryMode("{\"\":\"o3\",\"/forced\":\"t\",\"/drained\":\"t\",\"/revoked\":\"t\"}") === "manual");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s9:automatic\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "expire");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "release");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s1:n\"}") === "release");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s9:automatic\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s1:n\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s5:other\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s5:other\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s1:n\",\"/status\":\"s6:review\",\"/node_id\":\"s1:n\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s4:none\",\"/worker\":\"s1:n\",\"/status\":\"s7:running\",\"/node_id\":\"s1:n\"}") === "keep");
+test(recoverLease("{\"\":\"o4\",\"/mode\":\"s6:manual\",\"/worker\":\"s0:\",\"/status\":\"s7:waiting\",\"/lost_by\":\"s0:\"}") === "keep");
+test(telemetryAdmission("{\"\":\"o1\",\"/now\":\"i50000\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":50000,\"count\":1},\"total\":{\"start\":50000,\"count\":1}}");
+test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52000\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i19\",\"/total\":\"o2\",\"/total/start\":\"i49000\",\"/total/count\":\"i39\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":50000,\"count\":20},\"total\":{\"start\":49000,\"count\":40}}");
+test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52001\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i49000\",\"/total/count\":\"i20\"}") === "{\"allowed\":false,\"retry_after\":8,\"user\":{\"start\":50000,\"count\":20},\"total\":{\"start\":49000,\"count\":20}}");
+test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i52000\",\"/user\":\"o2\",\"/user/start\":\"i52000\",\"/user/count\":\"i0\",\"/total\":\"o2\",\"/total/start\":\"i43000\",\"/total/count\":\"i40\"}") === "{\"allowed\":false,\"retry_after\":1,\"user\":{\"start\":52000,\"count\":0},\"total\":{\"start\":43000,\"count\":40}}");
+test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i60000\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i50000\",\"/total/count\":\"i40\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":60000,\"count\":1},\"total\":{\"start\":60000,\"count\":1}}");
+test(telemetryAdmission("{\"\":\"o3\",\"/now\":\"i100\",\"/user\":\"o2\",\"/user/start\":\"i50000\",\"/user/count\":\"i20\",\"/total\":\"o2\",\"/total/start\":\"i50000\",\"/total/count\":\"i40\"}") === "{\"allowed\":true,\"retry_after\":0,\"user\":{\"start\":100,\"count\":1},\"total\":{\"start\":100,\"count\":1}}");
+test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i0\",\"/open\":\"i3\"}") === 0);
+test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i0\",\"/open\":\"i4\"}") === 1);
+test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i1000\",\"/open\":\"i0\"}") === 0);
+test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i3001\",\"/open\":\"i0\"}") === 3);
+test(telemetryEdge("{\"\":\"o3\",\"/now\":\"i1000\",\"/until\":\"i9999999\",\"/open\":\"i0\"}") === 60);
+test(signalCount("{}") === 1);
+test(signalCount("{\"\":\"z\"}") === 1);
+test(signalCount("{\"\":\"i1000\"}") === 1000);
+test(signalCount("{\"\":\"i0\"}") === 0);
+test(signalCount("{\"\":\"i1001\"}") === 0);
+test(signalCount("{\"\":\"i-1\"}") === 0);
+test(signalCount("{\"\":\"s1:5\"}") === 0);
+test(signalCount("{\"\":\"n1.5\"}") === 0);
+test(signalCount("{\"\":\"t\"}") === 0);
 
 function main(op: string, value: string): void {
     if (op === "intakePath") { console.log(intakePath(value)); }
@@ -1498,6 +1570,11 @@ function main(op: string, value: string): void {
     else if (op === "claimableNode") { console.log(claimableNode(value)); }
     else if (op === "leaseExpiredFlag") { console.log(leaseExpiredFlag(value)); }
     else if (op === "leaseAlarmDeadline") { console.log(leaseAlarmDeadline(value)); }
+    else if (op === "jobTombstone") { console.log(jobTombstone(value)); }
+    else if (op === "tombstoneLive") { console.log(tombstoneLive(value)); }
+    else if (op === "lateCompletion") { console.log(lateCompletion(value)); }
+    else if (op === "telemetryAdmission") { console.log(telemetryAdmission(value)); }
+    else if (op === "telemetryEdge") { console.log(telemetryEdge(value)); }
     else if (op === "switcherBuild") { console.log(switcherBuild(value)); }
     else if (op === "switcherOrigin") { console.log(switcherOrigin(value)); }
     else if (op === "switcherSibling") { console.log(switcherSibling(value)); }
@@ -1505,6 +1582,9 @@ function main(op: string, value: string): void {
     else if (op === "fillOwnerApps") { console.log(fillOwnerApps(value)); }
     else if (op === "withdrawOwnerApps") { console.log(withdrawOwnerApps(value)); }
     else if (op === "ownerRole") { console.log(ownerRole(value)); }
+    if (op === "lostLease") { console.log(lostLease(value)); }
+    if (op === "recoveryMode") { console.log(recoveryMode(value)); }
+    if (op === "recoverLease") { console.log(recoverLease(value)); }
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }
     if (op === "theme") { console.log(theme(value)); }
@@ -1714,6 +1794,7 @@ function main(op: string, value: string): void {
     if (op === "trustRoute") { console.log(trustRoute(value)); }
     if (op === "trustStop") { console.log(trustStop(value)); }
     if (op === "breakerRule") { console.log(breakerRule(value)); }
+    if (op === "signalCount") { console.log(signalCount(value)); }
     if (op === "leaseTerm") { console.log(leaseTerm(value)); }
     if (op === "auditLimit") { console.log(auditLimit(value)); }
 }
