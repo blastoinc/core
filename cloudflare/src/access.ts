@@ -134,7 +134,7 @@ export class Access {
     // How a caller completes MFA must work before it. Only the first method needs no proof of an earlier one.
     const { decision, project, permissions } = verdict<{ decision: string; project?: string; permissions: string[] }>(
       "authorize", { method, path, project: pid, user: user.id, service: kind === "service",
-        permitted: status.permitted || kind === "app", // idp.ts checked the second factor of the app's session
+        app: kind === "app", permitted: status.permitted,
         verified: status.verified, enrolled: user.mfa.length > 0, owner: user.core_role === "owner" })
     if (decision === "mfa") throw new Refused("MFA required", 403, { mfa: status })
     if (decision === "exempt") return // handle() decides per user
