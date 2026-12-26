@@ -1,7 +1,7 @@
 // What a job needs from a worker, what a worker reports and when routing picks the model.
 import {
     parsed, text, yes, given, unset, isText, isNull, isNumber, isFlag, isRecord, isWhole, whole, isList, units, item, truthy, listHas,
-    onlyTexts, safeId, numeric, quoted
+    onlyTexts, safeId, numeric, quoted, onlyFields, plainId, hasSpace, hasControl, trimmedSize, choice
 } from "./facts.blasto";
 
 export function versionText(value: string): boolean {
@@ -122,4 +122,38 @@ export function routeCandidates(value: string): string {
         first = false;
     }
     return "{\"primary\":" + primaryJson + "],\"pool\":" + poolJson + "],\"policy\":" + quoted(policy) + "}";
+}
+
+/// A label people can read: not blank, 100 characters at most and no control characters.
+export function voiceLabel(m: Map<string,string>, key: string): boolean {
+    return isText(m, key) && trimmedSize(m, key) > 0 && trimmedSize(m, key) <= 100 && !hasControl(text(m, key));
+}
+
+/// Voice settings before defaults. The bridge shortens a list of models to its first place, because
+/// voiceModel judges each one.
+export function voiceSettings(value: string): boolean {
+    const m = parsed(value);
+    if (!onlyFields(m, "", "default_model conversation_mode models")) { return false; }
+    if (!unset(m, "/conversation_mode")) {
+        if (!onlyFields(m, "/conversation_mode", "enabled")) { return false; }
+        if (given(m, "/conversation_mode/enabled") && !isFlag(m, "/conversation_mode/enabled")) { return false; }
+    }
+    return unset(m, "/models") || (isList(m, "/models") && units(m, "/models") > 0);
+}
+
+/// One voice model: `given` is what was sent, `model` the same entry with every default filled in.
+export function voiceModel(value: string): boolean {
+    const m = parsed(value);
+    if (!onlyFields(m, "/given", "id label provider model family speed voice")) { return false; }
+    if (!plainId(text(m, "/model/id")) || !plainId(text(m, "/model/provider"))) { return false; }
+    const name = text(m, "/model/model");
+    if (name === "" || units(m, "/model/model") > 200 || name.startsWith("-") || hasSpace(name)) { return false; }
+    return voiceLabel(m, "/model/label") && voiceLabel(m, "/model/family") &&
+        choice(m, "/model/speed", "fast standard deep") && (isNull(m, "/model/voice") || voiceLabel(m, "/model/voice"));
+}
+
+/// Every model has its own ID and the default is one of them. The bridge counts them.
+export function voiceChoice(value: string): boolean {
+    const m = parsed(value);
+    return whole(m, "/models", 0) > 0 && whole(m, "/ids", 0) === whole(m, "/models", 0) && yes(m, "/found");
 }

@@ -21,7 +21,7 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, smartRouting, routeCandidates } from "./workers.blasto";
+import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
@@ -688,6 +688,34 @@ test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/toke
 test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/token\":\"f\",\"/password\":\"f\",\"/app_password\":\"f\",\"/username\":\"f\",\"/from\":\"f\",\"/smtp_host\":\"t\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"t\",\"/default_from\":\"f\"}") === true);
 test(waitlistIds("{\"\":\"o1\",\"/ids\":\"a5\",\"/ids/0\":\"s2:r0\",\"/ids/1\":\"s2:r1\",\"/ids/2\":\"s2:r2\",\"/ids/3\":\"s2:zz\",\"/ids/4\":\"s2:r0\"}") === true);
 test(waitlistIds("{\"\":\"o1\"}") === false);
+test(voiceSettings("{\"\":\"o0\"}") === true);
+test(voiceSettings("{\"\":\"o3\",\"/default_model\":\"s1:x\",\"/conversation_mode\":\"o1\",\"/conversation_mode/enabled\":\"t\",\"/models\":\"a1\",\"/models/0\":\"i1\"}") === true);
+test(voiceSettings("{\"\":\"o2\",\"/conversation_mode\":\"z\",\"/models\":\"z\"}") === true);
+test(voiceSettings("{\"\":\"a0\"}") === false);
+test(voiceSettings("{\"\":\"o1\",\"/other\":\"i1\"}") === false);
+test(voiceSettings("{\"\":\"o1\",\"/conversation_mode\":\"o1\",\"/conversation_mode/enabled\":\"i1\"}") === false);
+test(voiceSettings("{\"\":\"o1\",\"/conversation_mode\":\"o1\",\"/conversation_mode/realtime\":\"t\"}") === false);
+test(voiceSettings("{\"\":\"o1\",\"/conversation_mode\":\"o1\",\"/conversation_mode/default_voice\":\"s4:Sage\"}") === false);
+test(voiceSettings("{\"\":\"o1\",\"/models\":\"a0\"}") === false);
+test(voiceSettings("{\"\":\"o1\",\"/models\":\"o0\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === true);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"s4:Sage\"}") === true);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o2\",\"/given/id\":\"s4:mine\",\"/given/realtime\":\"t\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"z\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s2:-x\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s3:a b\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s6:--flag\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:a b\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s201:mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s1: \",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s101:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s4:warp\",\"/model/voice\":\"z\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"s3:a\\tb\"}") === false);
+test(voiceModel("{\"\":\"o2\",\"/given\":\"o1\",\"/given/id\":\"s4:mine\",\"/model\":\"o7\",\"/model/id\":\"s4:mine\",\"/model/provider\":\"s5:local\",\"/model/model\":\"s3:tts\",\"/model/label\":\"s4:mine\",\"/model/family\":\"s5:Other\",\"/model/speed\":\"s8:standard\",\"/model/voice\":\"i1\"}") === false);
+test(voiceChoice("{\"\":\"o3\",\"/models\":\"i2\",\"/ids\":\"i2\",\"/found\":\"t\"}") === true);
+test(voiceChoice("{\"\":\"o3\",\"/models\":\"i2\",\"/ids\":\"i1\",\"/found\":\"t\"}") === false);
+test(voiceChoice("{\"\":\"o3\",\"/models\":\"i1\",\"/ids\":\"i1\",\"/found\":\"f\"}") === false);
+test(voiceChoice("{\"\":\"o3\",\"/models\":\"i0\",\"/ids\":\"i0\",\"/found\":\"t\"}") === false);
 test(cleanupRule("schedules") === "{\"remove\":[\"interval\",\"event\"]}");
 test(cleanupRule("config") === "{\"drop\":[\"policy\",\"default_providers\"],\"reload\":true}");
 test(cleanupRule("coordinator") === "{\"set\":{\"auto_pr\":true}}");
@@ -1954,5 +1982,8 @@ function main(op: string, value: string): void {
     if (op === "signalCount") { console.log(signalCount(value)); }
     if (op === "leaseTerm") { console.log(leaseTerm(value)); }
     if (op === "auditLimit") { console.log(auditLimit(value)); }
+    if (op === "voiceSettings") { console.log(voiceSettings(value)); }
+    if (op === "voiceModel") { console.log(voiceModel(value)); }
+    if (op === "voiceChoice") { console.log(voiceChoice(value)); }
     if (op === "cleanupRule") { console.log(cleanupRule(value)); }
 }
