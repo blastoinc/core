@@ -73,17 +73,18 @@ export async function create(c: Context, data: Data, user: User | null, session:
   const ttl = Number(ask("qrTtl", "v1")) || TTL_S
   const challengeId = random(24), expires = now + ttl
   if (mode === "link") {
-    const code = random(32)
+    const code = random(32), hashed = await hash(code)
+    // Read the saved codes after hashing, so a code redeemed meanwhile stays used.
     c.fleet.put(STORE, { ...c.fleet.get(STORE), [challengeId]: {
-      mode: "link", expires, user_id: user!.id, code: await hash(code), core: coreUrl(c.origin),
+      mode: "link", expires, user_id: user!.id, code: hashed, core: coreUrl(c.origin),
       consumed: false, amr: provenAmr(c.access, user, session, verified),
     } })
     const qrUriValue = qrUri(c.origin, "link", { code })
     return json({ challengeId, qrUri: qrUriValue, qrSvg: svg(qrUriValue), expiresAt: iso(expires) })
   }
-  const pollToken = random(32)
+  const pollToken = random(32), poll = await hash(pollToken)
   c.fleet.put(STORE, { ...c.fleet.get(STORE), [challengeId]: {
-    mode: "approve", expires, poll: await hash(pollToken), core: coreUrl(c.origin), consumed: false, approved: false,
+    mode: "approve", expires, poll, core: coreUrl(c.origin), consumed: false, approved: false,
   } })
   const qrUriValue = qrUri(c.origin, "approve", { challenge: challengeId })
   return json({ challengeId, pollToken, qrUri: qrUriValue, qrSvg: svg(qrUriValue), expiresAt: iso(expires) })

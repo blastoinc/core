@@ -65,3 +65,18 @@ test("login form, association files and QR login", async t => {
   assert.equal((await approved.json()).status, "approved")
   assert.match(approved.headers.get("Set-Cookie") || "", /blasto_core=/)
 })
+
+test("a code used while another one is created stays used", async () => {
+  const code = buildSync({ stdin: { contents: 'export { create } from "./src/qr_login"', resolveDir: import.meta.dirname + "/.." },
+    bundle: true, alias, external: ["cloudflare:workers"], format: "esm", write: false }).outputFiles[0].text
+  const { create } = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"))
+  const now = Math.floor(Date.now() / 1000)
+  for (const mode of ["link", "approve"]) {
+    const saved = { qr_challenges: { used: { mode: "link", expires: now + 60 } } }
+    const fleet = { get: key => saved[key], put: (key, value) => { saved[key] = value } }
+    const created = create({ fleet, origin, access: { status: () => ({}) } }, { mode }, { id: "owner" }, null, "", now)
+    saved.qr_challenges = {} // Another request redeems the first code while this one hashes its own.
+    const { challengeId } = await (await created).json()
+    assert.deepEqual(Object.keys(saved.qr_challenges), [challengeId])
+  }
+})
