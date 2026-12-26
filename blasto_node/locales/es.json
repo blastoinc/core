@@ -888,6 +888,7 @@
   "hint_airtable": "Cree un token de acceso personal en el centro de desarrollo de Airtable y elija las bases que puede usar.",
   "system": "Sistema",
   "coding_in_vibe": "Los proyectos, el trabajo de programación y sus máquinas están en Blasto Vibe.",
+  "get_blasto_node": "Obtener Blasto Node / Añadir una máquina",
   "open_vibe": "Abrir las máquinas en Blasto Vibe",
   "not_saved_conflict": "No se guardó. Ese nombre o ID ya existe o alguien más cambió el elemento.",
   "pr_open": "Abierta",

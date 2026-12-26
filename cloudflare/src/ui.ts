@@ -137,6 +137,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button><button class="nav-item" data-open="waitlist">[[waitlist]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
+<p><a class="btn btn-secondary" href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[get_blasto_node]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
@@ -169,6 +170,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
 </details>
 <p><button class="btn btn-primary" id="save">[[save_settings]]</button> <span class="form-status" role="status"></span> <small id="saved"></small></p></article>
+<details class="advanced"><summary>[[server_ai]] · [[voice_ai_models]]</summary>
 <article><h2>[[server_ai]]</h2>
 <form class="row" id="workersAi">
 <label>[[server_account]]<input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}"></label>
@@ -180,6 +182,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="voiceModels" class="rows"></div>
 <div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label></div>
 <small id="voiceStatus" role="status"></small></article>
+</details>
 <article><h2>[[email_delivery]]</h2>
 <button class="btn btn-secondary" id="guideOpen">[[reopen_setup_walkthrough]]</button>
 <p>[[email_provider_help]]</p>
@@ -209,6 +212,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" id="mailTest">[[send_test_email]]</button></div><p role="status" id="mailResult"></p>
 <h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
 <p>[[security_alerts_and_account_recovery_emails]]</p></article>
+<details class="advanced"><summary>[[system_context]] · [[source_control]]</summary>
 <article id="systemContext">
 <div class="row"><h2>[[system_context]]</h2><label><input type="checkbox" id="ctxAuto"> [[learn_from_successful_jobs]]</label></div>
 <p>[[shared_across_all_projects_pinned_entries]]</p>
@@ -230,6 +234,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" type="button" id="vRepoCreateBtn">[[create_repository]]</button></div>
 <small id="vBound"></small>
 <pre id="vDetail" role="status"></pre></article>
+</details>
 <article id="license">
 <h2>[[license_trial]]</h2>
 <p id="licenseStatus" aria-live="polite"></p>
@@ -1915,13 +1920,14 @@ async function showGuide(change){
 onAction($('guideDismiss'),()=>showGuide({dismissed:true}))
 onAction($('guideOpen'),async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()},{pendingLabel:t('loading')})
 onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
-const showMailServer=()=>{$('mailAdvanced').open=$('mailProvider').value==='smtp'}
-$('mailProvider').onchange=showMailServer
+const defaultMailTransport=provider=>provider==='microsoft'?'graph':(provider==='apple'||provider==='smtp'?'smtp':'api')
+const showMailServer=()=>{$('mailAdvanced').open=$('mailTransport').value==='smtp'}
+$('mailProvider').onchange=()=>{$('mailTransport').value=defaultMailTransport($('mailProvider').value);showMailServer()}
 async function mailSettings(){
   const [status,prefs]=await Promise.all([api('email/status'),api('notifications/email/preferences')])
   const config=status.config||{}
   $('mailProvider').value=config.provider||status.provider||'cloudflare'
-  $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
+  $('mailTransport').value=config.transport||defaultMailTransport($('mailProvider').value)
   showMailServer()
   $('mailFrom').value=config.from||''
   $('mailFromName').value=config.from_name||''
