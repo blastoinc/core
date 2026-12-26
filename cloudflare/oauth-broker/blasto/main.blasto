@@ -49,6 +49,11 @@ function denial(reply: string): string {
     return reply === "error" ? "provider" : "access_denied";
 }
 
+/// QuickBooks names the company in its redirect, and Core needs it for every request. Forward digits only.
+function company(value: string): boolean {
+    return value.startsWith("quickbooks ") && value.chars() <= 43 && matches(value.stripPrefix("quickbooks "), "0123456789");
+}
+
 function challenge(value: string): boolean {
     return value.chars() === 43 && matches(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 }
@@ -109,6 +114,11 @@ test(sampleClaims(101.0, "github") === false);
 test(denial("code") === "");
 test(denial("error") === "provider");
 test(denial("none") === "access_denied");
+test(company("quickbooks 9130357") === true);
+test(company("quickbooks 91/../2") === false);
+test(company("quickbooks ") === false);
+test(company("google 9130357") === false);
+test(company("quickbooks 111111111111111111111111111111111") === false);
 
 function main(op: string, value: string): void {
     if (op === "route") { console.log(route(value)); }
@@ -122,5 +132,6 @@ function main(op: string, value: string): void {
         const state: Claims = JSON.parse(value);
         console.log(claims(state));
     } else if (op === "denial") { console.log(denial(value)); }
+    else if (op === "company") { console.log(company(value)); }
     else if (op === "health") { console.log("{\"ok\":true,\"service\":\"blasto-oauth-broker\"}"); }
 }

@@ -216,7 +216,7 @@ test("refresh applies new access, keeps the list after a failure and ignores sta
   assert.equal(key("k", { ctrlKey: true }), true)
 })
 
-async function connections(t, lang = "en") {
+async function connections(t, lang = "en", listed, accounts, tested) {
   const messages = JSON.parse(read("../blasto_node/locales/" + lang + ".json"))
   const markup = source.match(/<article id="blastoHub">[\s\S]*?<\/dialog>\n<\/article>/)[0].replace(/\[\[(\w+)\]\]/g, (_, key) => messages[key])
   const { window } = new JSDOM(markup, { url: "https://core.test", runScripts: "outside-only" })
@@ -232,7 +232,11 @@ async function connections(t, lang = "en") {
     accounts: { accounts: [{ id: "cf", provider: "cloudflare", account_label: "Work", auth_mode: "api_key", health: "unknown" }] },
     custom: { custom: [] },
   }
-  Object.assign(window, { messages, locale: lang, calls, t: key => messages[key] ?? key, notice() {}, $: id => window.document.getElementById(id),
+  if (listed) replies.providers = listed
+  if (accounts) replies.accounts = { accounts }
+  if (tested) replies["accounts/cf/test"] = tested
+  const notices = []
+  Object.assign(window, { messages, locale: lang, calls, t: key => messages[key] ?? key, notice: text => notices.push(text), $: id => window.document.getElementById(id),
     api: async (path, body, method) => { calls.push([path, body, method]); return replies[path.replace("connectors/", "")] ?? {} } })
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
@@ -243,7 +247,7 @@ async function connections(t, lang = "en") {
     "function onSave(form,task){form.onsubmit=event=>{event.preventDefault();return task()}}",
     hub, "window.ready=loadHub()"].join("\n"))
   await window.ready
-  return { window, document: window.document, calls, messages }
+  return { window, document: window.document, calls, messages, notices }
 }
 
 test("each service is its own card with grouped buttons", async t => {
@@ -298,4 +302,121 @@ test("only Cloudflare asks for an Account ID, and it can be added later", async 
   field("hubType").value = "webhook"
   field("hubType").onchange()
   assert.equal(field("hubPassword").placeholder, "Signing secret")
+})
+
+test("services with several details get one labeled input each, in both languages", async t => {
+  const catalog = JSON.parse(read("../blasto_node/catalog.json"))
+  const several = catalog.filter(item => item.fields)
+  for (const lang of ["en", "es"]) {
+    const accounts = [{ id: "a1", provider: "aws", account_label: "Work", auth_mode: "api_key", health: "ok", settings: { region: "eu-west-1" },
+      credential_fields: ["access_key_id", "secret_access_key", "session_token"] },
+      { id: "z1", provider: "azure", account_label: "Cloud", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
+        credential_fields: ["client_secret"] },
+      { id: "z2", provider: "azure", account_label: "Pasted", auth_mode: "api_key", health: "ok", settings: { tenant_id: "t", client_id: "c" },
+        credential_fields: ["token"] },
+      { id: "j1", provider: "jira", account_label: "Tickets", auth_mode: "api_key", health: "ok", credential_fields: ["token"] },
+      { id: "s1", provider: "shopify", account_label: "Store", auth_mode: "api_key", health: "ok", credential_fields: ["token"] },
+      { id: "d1", provider: "zendesk", account_label: "Support", auth_mode: "api_key", health: "ok", credential_fields: ["token"] }]
+    const { window, document, calls, messages } = await connections(t, lang, { categories: [...new Set(several.map(item => item.category))],
+      providers: several }, accounts)
+    const field = id => document.getElementById(id)
+    const inputs = () => Object.fromEntries([...field("hubFields").querySelectorAll("label:not(.row)")].map((label, i) =>
+      [label.firstChild.textContent, label.querySelector("input,select,textarea")]))
+    const open = (scope, name, button) => [...document.querySelectorAll(scope + " .provider")]
+      .find(card => card.querySelector("b").textContent === name).querySelector(button).click()
+    const submit = () => field("hubForm").onsubmit(new window.Event("submit"))
+    const sent = () => JSON.parse(JSON.stringify(calls.filter(([, body]) => body).at(-1)))
+
+    for (const item of several) {
+      open("#hubProviders", item.display_name, "button:last-child")
+      assert.equal(field("hubHint").textContent, messages["hint_" + item.provider])
+      assert.equal(field("hubPassword").hidden, true)
+      const shown = inputs()
+      assert.equal(Object.keys(shown).length, item.fields.length)
+      for (const label of Object.keys(shown)) assert.doesNotMatch(label, /^field_|_/)
+      Object.values(shown).forEach((input, i) => {
+        const { secret, multiline } = item.fields[i]
+        if (secret && !multiline) assert.equal(input.type, "password")
+      })
+    }
+
+    // A new connection names what is missing instead of sending it.
+    open("#hubProviders", "Jira", "button:last-child")
+    calls.length = 0
+    await assert.rejects(submit(), error => error.message === messages.hub_field_missing)
+    assert.equal(calls.length, 0)
+    const [site, email, token] = Object.values(inputs())
+    site.value = "acme.atlassian.net"; email.value = "a@example.com"; token.value = "test_token_123"
+    await submit()
+    assert.deepEqual(sent().slice(0, 2), ["connectors/accounts", { account_label: "Jira", provider: "jira",
+      settings: { site: "acme.atlassian.net", email: "a@example.com" }, credentials: { token: "test_token_123" } }])
+
+    // Saved details can be changed later. Blank secrets stay, and optional ones can be removed.
+    open("#hubAccounts", "Work", "button:nth-child(2)")
+    const [id, secret, region, session] = Object.values(inputs())
+    assert.deepEqual([id.value, secret.value, region.value, session.value], ["", "", "eu-west-1", ""])
+    assert.equal(id.placeholder, messages.saved_leave_blank_to_keep)
+    region.value = ""
+    field("hubFields").querySelector("[type=checkbox]").checked = true
+    await submit()
+    assert.deepEqual(sent(), ["connectors/accounts/a1", { account_label: "Work", provider: "aws", settings: { region: "" },
+      credentials: { session_token: null } }, "PATCH"])
+
+    // A pasted access token replaces the app registration.
+    open("#hubAccounts", "Cloud", "button:nth-child(2)")
+    Object.values(inputs()).at(-1).value = "test_token_123"
+    await submit()
+    assert.deepEqual(sent()[1].credentials, { client_secret: null, token: "test_token_123" })
+
+    // The saved tenant and client IDs do not turn a pasted token back into an app registration.
+    open("#hubAccounts", "Pasted", "button:nth-child(2)")
+    field("hubName").value = "Renamed"
+    await submit()
+    assert.deepEqual(sent(), ["connectors/accounts/z2", { account_label: "Renamed", provider: "azure",
+      settings: { tenant_id: "t", client_id: "c" } }, "PATCH"])
+
+    // A Jira access token saved without a site and an email can be renamed. Filling in one of them needs both.
+    open("#hubAccounts", "Tickets", "button:nth-child(2)")
+    field("hubName").value = "Issues"
+    await submit()
+    assert.deepEqual(sent(), ["connectors/accounts/j1", { account_label: "Issues", provider: "jira", settings: {} }, "PATCH"])
+    open("#hubAccounts", "Tickets", "button:nth-child(2)")
+    Object.values(inputs())[0].value = "acme.atlassian.net"
+    calls.length = 0
+    await assert.rejects(submit(), error => error.message === messages.hub_field_missing)
+    assert.equal(calls.length, 0)
+
+    // A store or Zendesk address set on the server stays in use until one is typed here.
+    for (const [id, provider, label, name] of [["s1", "shopify", "Store", "domain"], ["d1", "zendesk", "Support", "subdomain"]]) {
+      const edit = async (address, token) => {
+        open("#hubAccounts", label, "button:nth-child(2)")
+        const shown = Object.values(inputs())
+        assert.equal(shown[0].value, "")
+        field("hubName").value = "Renamed"
+        shown[0].value = address; shown.at(-1).value = token
+        await submit()
+        return sent()
+      }
+      const body = { account_label: "Renamed", provider, settings: {} }
+      assert.deepEqual(await edit("", ""), ["connectors/accounts/" + id, body, "PATCH"])
+      assert.deepEqual((await edit("", "test_token_123"))[1], { ...body, credentials: { token: "test_token_123" } })
+      assert.deepEqual((await edit("own", ""))[1], { ...body, settings: { [name]: "own" } })
+      // A new connection still needs the address.
+      open("#hubProviders", several.find(item => item.provider === provider).display_name, "button:last-child")
+      Object.values(inputs()).at(-1).value = "test_token_123"
+      calls.length = 0
+      await assert.rejects(submit(), error => error.message === messages.hub_field_missing)
+      assert.equal(calls.length, 0)
+    }
+  }
+})
+
+test("a passed test shows its note, and saved keys have everyday labels", async t => {
+  const { window, document, messages, notices } = await connections(t, "en", undefined, undefined, { note: "Only sends emails" })
+  await document.querySelector("#hubAccounts button").onclick()
+  assert.deepEqual(notices, ["Only sends emails"])
+  const catalog = JSON.parse(read("../blasto_node/catalog.json"))
+  window.eval(source.match(/const keyLabel=.*/)[0].replace("const keyLabel", "window.keyLabel"))
+  for (const key of catalog.flatMap(item => item.env_vars)) assert.doesNotMatch(window.keyLabel(key), /_/, key)
+  assert.equal(window.keyLabel("AWS_SECRET_ACCESS_KEY"), messages.field_secret_access_key)
 })

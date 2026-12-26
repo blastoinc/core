@@ -165,6 +165,8 @@ For new work in Blasto Vibe, keep automatic routing or choose a configured provi
 
 Core rejects a prompt that leaves the selected model no room to reply with HTTP 413 and code `CONTEXT_LIMIT_EXCEEDED`, including the estimated tokens and the limit. Set `options.context_window` on a provider to state its actual window, for example `{"model":"qwen3","options":{"context_window":131072}}`. Update workers first, because older versions reject this option.
 
+For chat requests that go through Core, including Help, Core shortens the copy it sends to the provider: it minifies JSON, trims blank space and replaces repeated names, paths and links with short aliases when that saves tokens. The stored prompt stays unchanged, and aliases in a reply are expanded. Coding CLIs and direct worker calls are not affected.
+
 ### Global settings and local overrides
 
 **Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use Advanced JSON for provider models, Codex `options.reasoning_effort`, Claude `options.effort`, routes, fallback, stream limits and coordinator settings. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:
@@ -328,7 +330,7 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 ### Source control across products
 
-In **Connections & Secrets → Saved Keys**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket requires a bearer access token. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
+In **Connections & Secrets → Saved Keys**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket needs an access token here. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
 
 Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
 
