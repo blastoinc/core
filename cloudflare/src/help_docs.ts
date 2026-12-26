@@ -1,5 +1,6 @@
 import { allows, urlFacts } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { compressMessages, expandText } from "./prompt_compression"
 import { scrub } from "./redaction"
 import { canonicalModel } from "./routing"
 import { metadata } from "./contract"
@@ -79,9 +80,12 @@ export async function ask(env: Env, identity: string, language: Language, data: 
     const config = JSON.parse(env[`BLASTO_AI_${suffix}`] ?? "")
     if (["openai", "anthropic"].includes(config.provider))
       config.model = canonicalModel(config.model, config.provider, config.endpoint)
-    const content = JSON.stringify({ index: articles.map(a => [a.id, a.title]),
-      articles: hits.map(a => ({ ...a, body: [...a.body].slice(0, 6000).join("") })), conversation })
-    const answer = await complete(config, system, content)
+    const context = { index: articles.map(a => [a.id, a.title]),
+      articles: hits.map(a => ({ ...a, body: [...a.body].slice(0, 6000).join("") })) }
+    // The articles come first and never change, so provider prompt caches keep matching.
+    const { messages: [, ...turns], aliases } = compressMessages([{ role: "system", content: JSON.stringify(context) },
+      ...conversation])
+    const answer = await complete(config, system, JSON.stringify({ ...context, conversation: turns }), aliases)
     return { ...result, answer, ai_configured: true, provider: config.provider, model: config.model }
   } catch (e) {
     // A policy runtime failure is a service failure, not a reason to fall back to excerpts.
@@ -92,7 +96,7 @@ export async function ask(env: Env, identity: string, language: Language, data: 
   }
 }
 
-async function complete(config: Record<string, string>, system: string, content: string) {
+async function complete(config: Record<string, string>, system: string, content: string, aliases: string[]) {
   const { provider, api_key: key, account_id: account } = config
   const address = provider === "local" ? config.endpoint : config.endpoint ?? "https://api.openai.com/v1/chat/completions"
   const model = typeof config.model === "string" ? config.model.trim() : ""
@@ -120,8 +124,8 @@ async function complete(config: Record<string, string>, system: string, content:
   if (!response.ok) throw new Error()
   const data = await response.json<{ content: { text: string }[], result: { response: string },
     choices: { message: { content: string } }[] }>()
-  const answer = clean(provider === "anthropic" ? data.content[0].text :
-    provider === "workers_ai" ? data.result.response : data.choices[0].message.content, 4000)
+  const answer = clean(expandText(provider === "anthropic" ? data.content[0].text :
+    provider === "workers_ai" ? data.result.response : data.choices[0].message.content, aliases), 4000)
   if (key && answer.includes(key)) throw new Error()
   return scrub(answer)
 }

@@ -7,7 +7,7 @@ import { roleCatalog, appAccess, permissions, accessChange, credentialChange, ke
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
-import { contextLimits, safePaths } from "./limits.blasto";
+import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
@@ -424,6 +424,54 @@ test(safePaths("[\"//\"]") === "0");
 test(safePaths("[\"//h\",\"\",\"/a\",\"a b:c\"]") === "0111");
 test(safePaths("[\":x\",\"a b:c\",\"/\\\\h\",\"../a\",\"..\",\"a..\",\"C:\\\\x\"]") === "1100010");
 test(safePaths("[\"a..\",\"a+.-1:z\",\"/\\\\h\",\"a..\",\"a..\",\"..a\",\"a\\n:b\",\"\",\"a\",\"..\",\"\",\"//\",\"../a\",\"..a\",\":x\",\"a\",\"\\\\\\\\h\",\"a\\n/../x\"]") === "100111111010011100");
+test(compressPrompt("[\"user\",\"a  \\n\\n\\n\\nb\\t\"]") === "~0~a\n\nb");
+test(compressPrompt("[\"system\",\"s  \",\"user\",\"Worktree:\\n{\\\"a.py\\\": \\\"x  = 1\\\\n\\\", \\\"n\\\": [1, 2.5, null]}\\n\"]") === "~0~s  ~0~Worktree:\n{\"a.py\":\"x  = 1\\n\",\"n\":[1,2.5,null]}\n");
+test(compressPrompt("[\"user\",\"{\\n  \\\"a\\\": [ ],\\n  \\\"b\\\": {}\\n}\"]") === "~0~{\"a\":[],\"b\":{}}");
+test(compressPrompt("[\"user\",\"{not json}  \\n[1, 2\"]") === "~0~{not json}\n[1, 2");
+test(compressPrompt("[\"user\",\"[01, 2]\"]") === "");
+test(compressPrompt("[\"user\",\"```\\nx  \\n\\n\\n```\\ny  \"]") === "~0~```\nx  \n\n\n```\ny");
+test(compressPrompt("[\"user\",\"- ```\\n  x  \\n\\n\\n  ```\\ny  \"]") === "~0~- ```\n  x  \n\n\n  ```\ny");
+test(compressPrompt("[\"user\",\"> 1. ```\\n>    x  \\n\\n\\n>    ```\\ny  \"]") === "~0~> 1. ```\n>    x  \n\n\n>    ```\ny");
+test(compressPrompt("[\"user\",\"- ```\\n  first\\n ```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n ``` \"]") === "");
+test(compressPrompt("[\"user\",\"1. ```\\n   first\\n  ```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n  ``` \"]") === "");
+test(compressPrompt("[\"user\",\"> - ```\\n>   first\\n>  ```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n>  ``` \"]") === "");
+test(compressPrompt("[\"user\",\"-\\t```\\n    x  \\n\\n\\n    ```\\ny  \"]") === "~0~-\t```\n    x  \n\n\n    ```\ny");
+test(compressPrompt("[\"user\",\"    ```\\n    example\\n\\n```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n```\"]") === "");
+test(compressPrompt("[\"user\",\">     ```\\n>     example\\n>\\n> ```\\n> first  \\n>\\n>\\n> second  \\n> ```\"]") === "");
+test(compressPrompt("[\"user\",\"    ```\\nThen run:\\n\\n```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n```\"]") === "");
+test(compressPrompt("[\"user\",\">     ```\\n> Then run:\\n>\\n> ```\\n> value = \\\"\\\"\\\"first  \\n>\\n>\\n> second  \\n> \\\"\\\"\\\"\\n> ```\"]") === "");
+test(compressPrompt("[\"user\",\"- Note:\\n\\n      ```\\nThen run:\\n\\n```\\nvalue = \\\"\\\"\\\"first  \\n\\n\\nsecond  \\n\\\"\\\"\\\"\\n```\"]") === "");
+test(compressPrompt("[\"user\",\">     ```\\n>     example\\n>\\n> 1.  Run:\\n>\\n>     ```\\n>     first  \\n>\\n>\\n>     second  \\n>     ```\"]") === "");
+test(compressPrompt("[\"user\",\"1.  Run:\\n\\n    ```\\nuse x  \\n```\\n\\n\\nafter  \\n\"]") === "~0~1.  Run:\n\n    ```\nuse x  \n```\n\nafter\n");
+test(compressPrompt("[\"user\",\"`a  \\nb  `\\n\\nc  \"]") === "~0~`a  \nb  `\n\nc");
+test(compressPrompt("[\"user\",\"diff --git a/x b/x\\n \\n \\n+y  \"]") === "");
+test(compressPrompt("[\"user\",\"diff --git a/x b/x\\n-open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\\n+open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\\n-open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\\n+open(https://docs.blasto.dev/guides/workers/registration?tab=install#requirements)\"]") === "");
+test(compressPrompt("[\"user\",\"same line\\nsame line  \\nsame line\"]") === "~0~same line\nsame line\nsame line");
+test(compressPrompt("[\"user\",\" \\n\\n\"]") === "");
+test(compressPrompt("[\"user\",\"a  ~\"]") === "");
+test(compressPrompt("[\"user\",\"plain\"]") === "");
+test(compressPrompt("[\"system\",\"See https://docs.blasto.dev/guides/workers/registration?tab=install#requirements\",\"user\",\"Open https://docs.blasto.dev/guides/workers/registration?tab=install#requirements, then https://docs.blasto.dev/guides/workers/registration?tab=install#requirements and https://docs.blasto.dev/guides/workers/registration?tab=install#requirements.\"]") === "https://docs.blasto.dev/guides/workers/registration?tab=install#requirements~0~See https://docs.blasto.dev/guides/workers/registration?tab=install#requirements~0~Aliases, use the full text in replies: ~1~=https://docs.blasto.dev/guides/workers/registration?tab=install#requirements\nOpen ~1~, then ~1~ and ~1~.");
+test(compressPrompt("[\"user\",\"https://docs.blasto.dev/guides/workers/registration?tab=install#requirements\\nhttps://docs.blasto.dev/guides/workers/registration?tab=install#requirements\\nhttps://docs.blasto.dev/guides/workers/registration?tab=install#requirements\\nhttps://docs.blasto.dev/guides/workers/registration?tab=install#requirements\"]") === "");
+test(compressPrompt("[\"assistant\",\"Open https://docs.blasto.dev/guides/workers/registration?tab=install#requirements, then https://docs.blasto.dev/guides/workers/registration?tab=install#requirements and https://docs.blasto.dev/guides/workers/registration?tab=install#requirements.\"]") === "");
+test(compressPrompt("[\"user\",\"Use `https://docs.blasto.dev/guides/workers/registration?tab=install#requirements`\\nor `https://docs.blasto.dev/guides/workers/registration?tab=install#requirements`\\nor `https://docs.blasto.dev/guides/workers/registration?tab=install#requirements`\"]") === "");
+test(compressPrompt("[\"user\",\"Fix:  \\n\\n\\n    v = \\\"\\\"\\\"a  \\n\\n\\n    b\\\"\\\"\\\"  \\n\\n\\nc  \"]") === "~0~Fix:\n\n    v = \"\"\"a  \n\n\n    b\"\"\"  \n\nc");
+test(compressPrompt("[\"user\",\"a  \\n    b  \"]") === "~0~a\n    b");
+test(compressPrompt("[\"user\",\"\\tx  \\n\\n    [1, 2]  \"]") === "");
+test(compressPrompt("[\"user\",\"[1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20]\"]") === "");
+test(compressPrompt("[\"user\",\"x 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef 1.2345678901234567E+10 0x1234567890abcdef\"]") === "");
+test(compressPrompt("[\"user\",\"a  \\n\\n\\nb\",\"~\"]") === "");
+test(compressPrompt("[\"user\",\"a  \\ud800\"]") === "");
+test(compressPrompt("[\"user\",\"a\\\\ud800  \"]") === "~0~a\\ud800");
+test(compressPrompt("[" + "\"user\",\"a  \",".repeat(512) + "\"user\",\"a  \"]") === "");
+test(expandReply("[\"all\",\"~1~, ~2~ and ~3~\",\"lease\",\"worker\"]") === "\nlease, worker and ~3~");
+test(expandReply("[\"all\",\"~2~1~ ~~1~~\",\"a\",\"b\"]") === "\nb1~ ~a~");
+test(expandReply("[\"part\",\"x ~1\",\"a\"]") === "~1\nx ");
+test(expandReply("[\"part\",\"x ~1~ ~\",\"a\"]") === "~\nx a ");
+test(expandReply("[\"all\",\"x ~1\",\"a\"]") === "\nx ~1");
+test(expandReply("[\"part\",\"x ~a\",\"a\"]") === "\nx ~a");
+test(expandReply("[\"part\",\"~123\",\"a\"]") === "\n~123");
+test(expandReply("[\"all\",\"~1~\\ud800\",\"a\"]") === "");
+test(expandReply("[\"all\",\"~1~" + "x".repeat(899900) + "\",\"" + "a".repeat(200) + "\"]") === "");
 test(objectKey("a") === true);
 test(objectKey("") === false);
 test(objectKey("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") === true);
@@ -1199,6 +1247,8 @@ function main(op: string, value: string): void {
     if (op === "shareRole") { console.log(shareRole(value)); }
     if (op === "contextLimits") { console.log(contextLimits(value)); }
     if (op === "safePaths") { console.log(safePaths(value)); }
+    if (op === "compressPrompt") { console.log(compressPrompt(value)); }
+    if (op === "expandReply") { console.log(expandReply(value)); }
     if (op === "storageTarget") { console.log(storageTarget(value)); }
     if (op === "storagePolicy") { console.log(storagePolicy(value)); }
     if (op === "storageConfig") { console.log(storageConfig(value)); }

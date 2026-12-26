@@ -1,5 +1,6 @@
-// The model context ceiling and attachment paths. src/context_limit.ts counts the characters
-// of a prompt and never sends the prompt itself.
+// The model context ceiling, attachment paths and prompt compression. src/context_limit.ts counts
+// the characters of a prompt and never sends the prompt itself. src/prompt_compression.ts sends
+// the copy that is about to go to a provider.
 import { parsed, text, amount, isNumber } from "./facts.blasto";
 
 export function digitAt(value: string, at: i64): boolean {
@@ -87,4 +88,618 @@ export function safePaths(value: string): string {
     let out = "";
     for (const path of paths) { out += relative(path) ? "1" : "0"; }
     return out;
+}
+
+// Prompt compression. Keep in sync with blasto_node/prompt_compression.py.
+// A program run gets 1,000,000 loop turns and a list or map 1,024 items. The byte limits below
+// keep the worst input inside them, so both runtimes make the same choice. Text that cannot get
+// shorter gives an empty answer. Only a broken program fails, and that fails the request.
+
+/// Whether JSON.parse can read this list of strings: no half of a surrogate pair, which the bridge
+/// sends as an escape, and at most 1,024 items.
+export function readable(value: string): boolean {
+    const bare = value.replaceAll("\\\\", "").replaceAll("\\\"", "");
+    return !bare.includes("\\ud") && bare.chars() - bare.replaceAll("\"", "").chars() <= 2048;
+}
+
+/// Whether a line is indented by four columns or more.
+export function deepLine(line: string): boolean {
+    return line.startsWith("    ") || line.startsWith("\t") || line.startsWith(" \t") || line.startsWith("  \t") || line.startsWith("   \t");
+}
+
+/// A code fence: its backticks, or 0 when none is open, the > markers before it, and the columns from
+/// low and before high where a line can close it. It is fresh when the next line can still change low.
+export interface Fence { ticks: i64; quotes: i64; low: i64; high: i64; fresh: boolean; }
+
+/// The length of the list item marker that starts this text, or 0. It uses no loop turns.
+export function listMarker(text: string): i64 {
+    const word = text.slice(0, 11).replaceAll("\t", " ");
+    const size = i64(word.indexOf(" ") ?? 0);
+    if (size === 1) { return "-+*".includes(word.slice(0, 1)) ? 1 : 0; }
+    if (size === 0 || !".)".includes(word.slice(size - 1, size))) { return 0; }
+    const rest = word.slice(0, size - 1).replaceAll("0", "").replaceAll("1", "").replaceAll("2", "").replaceAll("3", "").replaceAll("4", "")
+        .replaceAll("5", "").replaceAll("6", "").replaceAll("7", "").replaceAll("8", "").replaceAll("9", "");
+    return rest === "" ? size : 0;
+}
+
+/// The column after these spaces, tabs and > markers. A tab goes to the next multiple of four. It
+/// swaps each four columns for four # signs, so it uses no loop turns.
+export function columnAfter(column: i64, text: string): i64 {
+    const past = column % 4;
+    const odd: string[] = JSON.parse("[\"\\u0000\",\"\\u000b\"]"); // Blasto has no escapes for these two spaces
+    const blank = text.replaceAll(">", " ").replaceAll("\r", " ").replaceAll(odd[0], " ").replaceAll(odd[1], " ");
+    const full = (" ".repeat(past) + blank).replaceAll("    ", "####").replaceAll("   \t", "####")
+        .replaceAll("  \t", "####").replaceAll(" \t", "####").replaceAll("\t", "####");
+    return column - past + full.chars();
+}
+
+/// 1 for text behind this many > markers that is indented by less than four columns, 2 for text behind
+/// fewer markers, and 0 for any other line.
+export function dedented(quotes: i64, line: string): i64 {
+    const text = line.replaceAll(">", " ").trimStart();
+    const lead = line.slice(0, line.chars() - text.chars());
+    const at = lead.includes(">") ? lead.trimEnd().chars() : 0;
+    const column = columnAfter(0, lead.slice(0, at));
+    const space = lead.slice(at, lead.chars());
+    const start = at > 0 && (space.startsWith(" ") || space.startsWith("\t")) ? column + 1 : column;
+    const marks = lead.chars() - lead.replaceAll(">", "").chars();
+    if (text === "" || marks > quotes) { return 0; }
+    if (marks < quotes) { return 2; }
+    return columnAfter(column, space) - start < 4 ? 1 : 0;
+}
+
+/// The open list items: the text up to the last > marker with spaces for list markers, a # at the column
+/// of each item's text, counted from the text of the quote, and whether the line before is blank.
+export interface Lists { quote: string; items: string; blank: boolean; }
+
+/// The list items that are open after this line, which is within a code fence or not. Any other quote ends
+/// the items, and so does text left of theirs. When it is unclear whether a marker starts an item, it
+/// starts none, which keeps more text as it is.
+export function listsAfter(lists: Lists, line: string, within: boolean): Lists {
+    let quote = lists.quote;
+    let items = lists.items;
+    let rest = line;
+    let prefix = "";
+    let column: i64 = 0;
+    let start: i64 = 0;
+    let end: i64 = 0; // The column after the last marker
+    for (let level = 0; level < 4; level++) { // More would only make the program slow
+        const text = rest.replaceAll(">", " ").trimStart();
+        const lead = rest.slice(0, rest.chars() - text.chars());
+        const at = lead.includes(">") ? lead.trimEnd().chars() : 0;
+        const space = lead.slice(at, lead.chars());
+        if (at > 0 || level === 0) {
+            const next = prefix + lead.slice(0, at);
+            if (next !== quote) {
+                quote = next;
+                items = "";
+            }
+            column = columnAfter(column, lead.slice(0, at));
+            start = at > 0 && (space.startsWith(" ") || space.startsWith("\t")) ? column + 1 : column;
+        }
+        if (text === "") { return { quote: quote, items: items, blank: level === 0 }; }
+        column = columnAfter(column, space);
+        const depth = column - start;
+        if (level > 0 && at === 0) {
+            if (column - end > 4) { break; } // Indented code in the item
+            items = items.slice(0, depth).padEnd(depth) + "#";
+        }
+        const ended = items.slice(depth + 1, items.chars()).includes("#");
+        items = items.slice(0, depth + 1);
+        rest = rest.slice(lead.chars(), rest.chars());
+        const size = listMarker(rest);
+        if (within || size === 0 || quote.includes("    ") || quote.includes("\t")) { break; }
+        if (depth >= 4 && !items.slice(depth - 3, items.chars()).includes("#")) { break; }
+        // Only some markers start a list right after text. A line like * * * is a rule.
+        const marker = rest.slice(0, size);
+        const bare = rest.replaceAll(" ", "").replaceAll("\t", "").trim();
+        if (level === 0 && !lists.blank && !ended && size > 1 && marker !== "1." && marker !== "1)") { break; }
+        if (bare.chars() > 2 && bare.replaceAll(marker, "") === "") { break; }
+        prefix += lead + " ".repeat(size);
+        column += size;
+        end = column;
+        rest = rest.slice(size, rest.chars());
+    }
+    return { quote: quote, items: items, blank: false };
+}
+
+/// The code fence that is open after this line, given the items from listsAfter. It can follow list and quote markers. Only a line of
+/// at least as many backticks closes it, behind as many > markers and in its columns. In a list item,
+/// low is the column of the item's text. A fence line that leaves the quote or list item could close the
+/// block or open another, so nothing closes after it. Columns count from the text of the quote.
+/// A fence indented by four columns without a marker is in an item above or is only text in indented
+/// code. In an item, dedented text on the next line, while it is fresh, shows a block that closes at any
+/// column. Otherwise low is four. Outside an item, low is the column of the fence. Later dedented text can
+/// start an item with a fence of its own. Only a quote hides that its code is indented, so nothing closes there.
+export function fenceAfter(before: Fence, line: string, items: string): Fence {
+    let fence = before;
+    const ticked = line.includes("```");
+    if (fence.ticks > 0 && fence.low >= 4) {
+        const left = dedented(fence.quotes, line);
+        const closes = fence.fresh && left === 1 && !ticked;
+        if (!closes && fence.quotes > 0 && left > 0) { fence = { ticks: fence.ticks, quotes: 0, low: 0, high: 0, fresh: false }; }
+        else { fence = { ticks: fence.ticks, quotes: fence.quotes, low: closes ? 0 : fence.low, high: fence.high, fresh: false }; }
+    }
+    if (!ticked) { return fence; }
+    const head = i64(line.indexOf("```") ?? 0);
+    let rest = line.slice(0, head);
+    let quotes: i64 = 0;
+    let start: i64 = 0;
+    let column: i64 = 0;
+    let first: i64 = -1; // The column of the first list marker
+    let left = false;    // Whether a new list item starts left of the open fence
+    let found = false;
+    for (let level = 0; level < 100; level++) {
+        const text = rest.replaceAll(">", " ").trimStart();
+        const lead = rest.slice(0, rest.chars() - text.chars());
+        const marks = lead.chars() - lead.replaceAll(">", "").chars();
+        let space = lead;
+        if (marks > 0) {
+            quotes += marks;
+            if (fence.ticks > 0 && quotes > fence.quotes) { return fence; }
+            const at = lead.trimEnd().chars();
+            column = columnAfter(column, lead.slice(0, at));
+            space = lead.slice(at, lead.chars());
+            start = space.startsWith(" ") || space.startsWith("\t") ? column + 1 : column;
+            first = -1;
+        }
+        column = columnAfter(column, space);
+        rest = rest.slice(lead.chars(), rest.chars());
+        if (rest === "") {
+            found = true;
+            break;
+        }
+        const size = listMarker(rest);
+        if (first < 0) { first = column - start; }
+        if (size === 0 || (fence.ticks > 0 && first >= fence.low)) { return fence; }
+        left = true;
+        column += size;
+        rest = rest.slice(size, rest.chars());
+    }
+    if (!found) { return fence; }
+    const bare = line.slice(head, line.chars()).trim();
+    const other = bare.replaceAll("`", "").chars();
+    const ticks = bare.chars() - other;
+    if (!bare.startsWith("`".repeat(ticks))) { return fence; }
+    column -= start;
+    if (fence.ticks === 0) {
+        if (first >= 0) { return { ticks: ticks, quotes: quotes, low: column, high: column + 4, fresh: false }; }
+        if (column < 4) { return { ticks: ticks, quotes: quotes, low: 0, high: 4, fresh: false }; }
+        const listed = items.slice(column - 3, items.chars()).includes("#");
+        return { ticks: ticks, quotes: quotes, low: listed ? 4 : column, high: 1000000, fresh: listed };
+    }
+    if (left || quotes < fence.quotes || column < fence.low) { return { ticks: ticks, quotes: 0, low: 0, high: 0, fresh: false }; }
+    if (other > 0 || ticks < fence.ticks || column >= fence.high) { return fence; }
+    return { ticks: 0, quotes: 0, low: 0, high: 0, fresh: false };
+}
+
+/// The number of backticks around the inline code that is open after this line, or 0. Only a run of
+/// exactly as many closes it. A backslash escapes a backtick outside code. A blank line ends the code.
+export function codeAfter(open: i64, line: string): i64 {
+    if (line.trim() === "") { return 0; }
+    if (!line.includes("`")) { return open; }
+    let code = open;
+    let run: i64 = 0;
+    let escaped = false;
+    const text = line + "\n";
+    const size = text.chars();
+    for (let at: i64 = 0; at < size; at += 8192) {
+        const page = text.slice(at, at + 8192);
+        for (let start: i64 = 0; start < page.chars(); start += 64) {
+            const block = page.slice(start, start + 64);
+            for (let i = 0; i < block.length; i++) {
+                const c = block.charAt(i);
+                if (c === "`" && !escaped) {
+                    run += 1;
+                    continue;
+                }
+                if (run > 0) {
+                    if (code === 0) { code = run; }
+                    else if (code === run) { code = 0; }
+                    run = 0;
+                }
+                escaped = c === "\\" && code === 0 && !escaped;
+            }
+        }
+    }
+    return code;
+}
+
+/// Markdown code indented by four columns. Gives 2 when this line is such code or a blank line after
+/// it, 1 when the next line can start some, and 0 after other text, which an indented line continues.
+export function indentAfter(indent: i64, line: string): i64 {
+    if (line.trim() === "") { return indent === 2 ? 2 : 1; }
+    return indent > 0 && deepLine(line) ? 2 : 0;
+}
+
+/// true, false, null or a number.
+export function jsonAtom(atom: string): boolean {
+    if (atom === "true" || atom === "false" || atom === "null") { return true; }
+    let part = "start";
+    for (let i = 0; i < atom.length; i++) {
+        const c = atom.charAt(i);
+        if (c >= "0" && c <= "9") {
+            if (part === "zero") { return false; }
+            if (part === "start" || part === "minus") { part = c === "0" ? "zero" : "whole"; }
+            else if (part === "point") { part = "fraction"; }
+            else if (part === "e" || part === "sign") { part = "exponent"; }
+        }
+        else if (c === "-" && part === "start") { part = "minus"; }
+        else if (c === "." && (part === "zero" || part === "whole")) { part = "point"; }
+        else if ((c === "e" || c === "E") && (part === "zero" || part === "whole" || part === "fraction")) { part = "e"; }
+        else if ((c === "+" || c === "-") && part === "e") { part = "sign"; }
+        else { return false; }
+    }
+    return part === "zero" || part === "whole" || part === "fraction" || part === "exponent";
+}
+
+/// Read one line of a JSON value and drop the spaces outside its strings. The state is what may
+/// come next, then the open brackets: v value, e value or ], k key, f key or }, d done, : or ,
+/// Gives the new state, a line break and the shorter line, or nothing when this is not JSON.
+export function jsonLine(state: string, line: string): string {
+    let want = state.slice(0, 1);
+    let stack = state.slice(1, 200);
+    let out = "";
+    let atom = "";
+    let quoted = false;
+    let escaped = false;
+    const text = line + "\n";
+    const size = text.chars();
+    for (let at: i64 = 0; at < size; at += 8192) {
+        const page = text.slice(at, at + 8192);
+        for (let start: i64 = 0; start < page.chars(); start += 64) {
+            const block = page.slice(start, start + 64);
+            for (let i = 0; i < block.length; i++) {
+                const c = block.charAt(i);
+                if (quoted) {
+                    if (c < " ") { return ""; }
+                    out += c;
+                    if (escaped) { escaped = false; }
+                    else if (c === "\\") { escaped = true; }
+                    else if (c === "\"") { quoted = false; }
+                    continue;
+                }
+                const space = " \t\r\n".includes(c);
+                if (!space && !"\"{}[]:,".includes(c)) {
+                    if (atom.length >= 64) { return ""; }
+                    atom += c;
+                    continue;
+                }
+                const value = want === "v" || want === "e";
+                if (atom !== "") {
+                    if (!value || !jsonAtom(atom)) { return ""; }
+                    out += atom;
+                    atom = "";
+                    want = ",";
+                }
+                if (space) { continue; }
+                const ready = want === "v" || want === "e";
+                if (c === "\"") {
+                    if (want === "k" || want === "f") { want = ":"; }
+                    else if (ready) { want = ","; }
+                    else { return ""; }
+                    quoted = true;
+                }
+                else if (c === "{" || c === "[") {
+                    if (!ready || stack.length >= 100) { return ""; }
+                    stack += c;
+                    want = c === "{" ? "f" : "e";
+                }
+                else if (c === "}" || c === "]") {
+                    const pair = c === "}" ? "{" : "[";
+                    if (!stack.endsWith(pair) || (want !== "," && want !== (c === "}" ? "f" : "e"))) { return ""; }
+                    stack = stack.stripSuffix(pair);
+                    want = stack === "" ? "d" : ",";
+                }
+                else if (c === ":") {
+                    if (want !== ":") { return ""; }
+                    want = "v";
+                }
+                else {
+                    if (want !== ",") { return ""; }
+                    want = stack.endsWith("{") ? "k" : "v";
+                }
+                out += c;
+            }
+        }
+    }
+    return want + stack + "\n" + out;
+}
+
+/// Drop trailing spaces, extra blank lines and the spaces of whole-line JSON values. Code, diffs
+/// and JSON strings stay as they are, and so does every line with text.
+export function squeezeText(text: string): string {
+    let out = "";
+    let state = "";  // Of the JSON value being read
+    let packed = ""; // Its shorter form
+    let tried = "";  // The same lines as ordinary text, for a value that turns out not to be JSON
+    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0, fresh: false };
+    let lists: Lists = { quote: "", items: "", blank: true };
+    let open: i64 = 0;
+    let blank = false;
+    let diff = false;
+    let indent: i64 = 1;
+    let gap = "";    // Blank lines that stay when more indented code follows
+    let line = "";
+    const all = text + "\n";
+    const size = all.chars();
+    for (let at: i64 = 0; at < size; at += 32000) {
+        const page = all.slice(at, at + 32000);
+        for (let start: i64 = 0; start < page.chars(); start += 1000) {
+            const parts: string[] = page.slice(start, start + 1000).split("\n");
+            for (let i: u32 = 0; i < parts.length; i++) {
+                line += parts[i];
+                if (i + 1 === parts.length) { break; }
+                const bare = line.trim();
+                const within = fence.ticks > 0;
+                indent = diff || within ? 2 : indentAfter(indent, line);
+                if (gap !== "" && bare !== "") {
+                    if (indent !== 2) { gap = "\n"; }
+                    if (state === "") { out += gap; }
+                    else { tried += gap; }
+                    gap = "";
+                }
+                if (state === "" && indent !== 2 && open === 0 && (bare.startsWith("{") || bare.startsWith("["))) { state = "v"; }
+                let plain = "\n" + line;
+                if (!diff) {
+                    lists = listsAfter(lists, line, within);
+                    fence = fenceAfter(fence, line, lists.items);
+                }
+                if (diff || within || fence.ticks > 0) {
+                    blank = false;
+                    open = 0;
+                    indent = 2;
+                }
+                else if (line.startsWith("diff --git ")) { diff = true; }
+                else if (indent === 2) {
+                    if (bare === "") {
+                        gap += plain;
+                        plain = "";
+                    }
+                    blank = false;
+                    open = 0;
+                }
+                else if (bare === "") {
+                    plain = blank ? "" : "\n";
+                    blank = true;
+                    open = 0;
+                }
+                else {
+                    const code = open;
+                    open = codeAfter(open, line);
+                    blank = false;
+                    if (code === 0 && open === 0) { plain = "\n" + line.trimEnd(); }
+                }
+                if (state === "") { out += plain; }
+                else {
+                    tried += plain;
+                    const next = jsonLine(state, line);
+                    const cut = i64(next.indexOf("\n") ?? 0);
+                    state = next.slice(0, cut);
+                    packed += next.slice(cut + 1, next.chars());
+                    if (state === "" || state === "d") {
+                        if (state === "d") {
+                            out += "\n" + packed;
+                            open = 0;
+                            blank = false;
+                            indent = 0;
+                        }
+                        else { out += tried; }
+                        state = "";
+                        packed = "";
+                        tried = "";
+                    }
+                }
+                line = "";
+            }
+        }
+    }
+    if (gap !== "") { gap = "\n"; }
+    const result = (out + tried + gap).stripPrefix("\n");
+    return result.trim() === "" ? text : result;
+}
+
+export function aliasChar(c: string): boolean {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || "_./:@-".includes(c);
+}
+
+/// Whether a token is only a number: digits with signs, points and exponents, or hex, binary or octal.
+/// A + ends a token, so 1.5E of 1.5E+10 counts too. In JSON a number has no quotes to hold an alias.
+export function numberToken(token: string): boolean {
+    const bare = token.toLowerCase().stripPrefix(":").stripPrefix("-").stripPrefix("0b").stripPrefix("0o").replaceAll("e", "");
+    return bare.startsWith("0x") || bare === bare.toUpperCase();
+}
+
+/// A name, path or link in one line. With no aliases yet, list the names worth counting. Otherwise
+/// give the text with its aliases. A name alone on its line stays: whole lines are never aliased.
+export function aliasLine(line: string, aliases: Map<string,string>): string {
+    const listing = aliases.size === 0;
+    const whole = line.chars() <= 200 ? line.trim() : "";
+    let out = "";
+    let token = "";
+    let size: i64 = 0;
+    let link = false;
+    let escape = false;
+    let skip = 0; // The digits of a \u escape
+    const text = line + "\n";
+    const length = text.chars();
+    for (let at: i64 = 0; at < length; at += 8192) {
+        const page = text.slice(at, at + 8192);
+        for (let start: i64 = 0; start < page.chars(); start += 64) {
+            const block = page.slice(start, start + 64);
+            for (let i = 0; i < block.length; i++) {
+                const c = block.charAt(i);
+                if (escape || skip > 0) {
+                    if (escape) { skip = c === "u" ? 4 : 0; }
+                    else { skip -= 1; }
+                    escape = false;
+                    if (!listing) { out += c; }
+                    continue;
+                }
+                if (aliasChar(c) || (link && "?=&%#+".includes(c))) {
+                    token += c;
+                    size += 1;
+                    if (size <= 8 && (token === "http://" || token === "https://")) { link = true; }
+                    continue;
+                }
+                if (size > 0) {
+                    const name = token.stripSuffix(":").stripSuffix(".");
+                    const count = name.chars();
+                    const fits = count >= 12 && size <= 200 && token !== whole && !numberToken(token);
+                    if (listing) { if (fits) { out += name + " "; } }
+                    else if (fits) { out += (aliases.get(name) ?? name) + token.slice(count, size); }
+                    else { out += token; }
+                    token = "";
+                    size = 0;
+                    link = false;
+                }
+                escape = c === "\\";
+                if (!listing) { out += c; }
+            }
+        }
+    }
+    return out.stripSuffix("\n");
+}
+
+/// aliasLine for every line without code or a diff. Diffs start and end as in squeezeText.
+export function aliasText(text: string, aliases: Map<string,string>): string {
+    const listing = aliases.size === 0;
+    let out = "";
+    let fence: Fence = { ticks: 0, quotes: 0, low: 0, high: 0, fresh: false };
+    let lists: Lists = { quote: "", items: "", blank: true };
+    let open: i64 = 0;
+    let diff = false;
+    let indent: i64 = 1;
+    let line = "";
+    const all = text + "\n";
+    const size = all.chars();
+    for (let at: i64 = 0; at < size; at += 32000) {
+        const page = all.slice(at, at + 32000);
+        for (let start: i64 = 0; start < page.chars(); start += 1000) {
+            const parts: string[] = page.slice(start, start + 1000).split("\n");
+            for (let i: u32 = 0; i < parts.length; i++) {
+                line += parts[i];
+                if (i + 1 === parts.length) { break; }
+                const within = fence.ticks > 0;
+                const code = open;
+                if (!diff) {
+                    lists = listsAfter(lists, line, within);
+                    fence = fenceAfter(fence, line, lists.items);
+                    diff = !within && fence.ticks === 0 && line.startsWith("diff --git ");
+                }
+                indent = within || fence.ticks > 0 ? 2 : indentAfter(indent, line);
+                open = indent === 2 ? 0 : codeAfter(open, line);
+                const kept = diff || indent === 2 || code > 0 || line.includes("`") || line.chars() < 12;
+                if (!listing) { out += "\n"; }
+                if (!kept) { out += aliasLine(line, aliases); }
+                else if (!listing) { out += line; }
+                line = "";
+            }
+        }
+    }
+    return out.stripPrefix("\n");
+}
+
+/// Shorten the provider's copy of a chat. The input lists each role and its text, then a ~ when any
+/// part of the messages contains one, such as a tool call. The answer holds the aliased names, then
+/// the texts, separated by ~0~, which no text can contain. It is empty when the messages should go
+/// out as they are. System texts never change, so provider prompt caches keep matching, and the one
+/// legend goes into the first user message after them.
+export function compressPrompt(value: string): string {
+    if (value.bytes() > 200000 || value.includes("~") || !readable(value)) { return ""; }
+    const items: string[] = JSON.parse(value);
+    const none = new Map<string,string>();
+    let texts: string[] = [];
+    let words = "";
+    let before: i64 = 0;
+    let user: i64 = -1;
+    for (let i: u32 = 0; i + 1 < items.length; i += 2) {
+        const role = items[i];
+        const text = items[i + 1];
+        before += text.chars();
+        if (role === "system" || role === "developer") { texts.push(text); continue; }
+        if (role === "user" && user < 0) { user = i64(texts.length); }
+        const next = squeezeText(text);
+        words += aliasText(next, none);
+        texts.push(next);
+    }
+    const counts = new Map<string,i64>();
+    let word = "";
+    for (let at: i64 = 0; at < words.chars(); at += 1000) {
+        const parts: string[] = words.slice(at, at + 1000).split(" ");
+        for (let i: u32 = 0; i < parts.length; i++) {
+            word += parts[i];
+            if (i + 1 === parts.length) { break; }
+            if (counts.has(word) || counts.size < 1000) { counts.set(word, (counts.get(word) ?? 0) + 1); }
+            word = "";
+        }
+    }
+    // Four characters count as one token and a marker as three. The legend repeats each name once.
+    let ranked: string[] = [];
+    for (const [name, count] of counts) {
+        const cost = (name.chars() + 3) / 4;
+        const gain = count * (cost - 3) - (cost + 5);
+        if (gain > 0) { ranked.push((1000000 - gain).toString().padStart(7, "0") + name); }
+    }
+    let gained: i64 = 0;
+    let names: string[] = [];
+    let legend = "Aliases, use the full text in replies:";
+    const aliases = new Map<string,string>();
+    for (const entry of ranked.sort().slice(0, 24)) {
+        const name = entry.slice(7, entry.chars());
+        gained += 1000000 - i64(entry.slice(0, 7));
+        names.push(name);
+        aliases.set(name, `~${names.length}~`);
+        legend += ` ~${names.length}~=${name}`;
+    }
+    const aliased = user >= 0 && gained > 10;
+    let after: i64 = 0;
+    let result = aliased ? names.join(" ") : "";
+    for (let i: u32 = 0; i < texts.length; i++) {
+        const role = items[i * 2];
+        let text = texts[i];
+        if (aliased && role !== "system" && role !== "developer") { text = aliasText(text, aliases); }
+        if (aliased && i64(i) === user) { text = legend + "\n" + text; }
+        after += text.chars();
+        result += "~0~" + text;
+    }
+    return after < before ? result : "";
+}
+
+/// Put the full text back for each alias in a reply. The input lists "all" or "part", the text and
+/// the aliased names. The answer is what to hold back until the next part arrives, a line break
+/// and the text. It is empty when the reply is too large or unreadable and should stay as it is.
+export function expandReply(value: string): string {
+    if (value.bytes() > 900000 || !readable(value)) { return ""; }
+    const items: string[] = JSON.parse(value);
+    const names = new Map<string,string>();
+    for (let i: u32 = 2; i < items.length; i++) { names.set((i - 1).toString(), items[i]); }
+    const text = items[1];
+    let out = "";
+    let size: i64 = 0;
+    let part = "";
+    let marked = false; // A marker sign is waiting for its other half
+    const length = text.chars();
+    for (let at: i64 = 0; at < length; at += 32000) {
+        const page = text.slice(at, at + 32000);
+        for (let start: i64 = 0; start < page.chars(); start += 1000) {
+            const parts: string[] = page.slice(start, start + 1000).split("~");
+            for (let i: u32 = 0; i < parts.length; i++) {
+                part += parts[i];
+                if (i + 1 === parts.length) { break; }
+                const full = marked ? names.get(part) ?? "" : "";
+                const next = full !== "" ? full : (marked ? "~" : "") + part;
+                marked = full === "";
+                size += next.bytes();
+                if (size > 900000) { return ""; }
+                out += next;
+                part = "";
+            }
+        }
+    }
+    const tail = (marked ? "~" : "") + part;
+    if (size + tail.bytes() > 900000) { return ""; }
+    let digits = marked && part.length <= 2;
+    if (digits) { for (let i = 0; i < part.length; i++) { digits = digits && digitAt(part, i64(i)); } }
+    return items[0] === "part" && digits ? tail + "\n" + out : "\n" + out + tail;
 }
