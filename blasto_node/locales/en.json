@@ -908,6 +908,7 @@
   "hint_airtable": "Create a personal access token in the Airtable Builder Hub and choose the bases it can use.",
   "system": "System",
   "coding_in_vibe": "Projects, coding work and coding machines are in Blasto Vibe.",
+  "get_blasto_node": "Get Blasto Node / Add a machine",
   "open_vibe": "Open Blasto Vibe",
   "not_saved_conflict": "Not saved. That name or ID is taken, or someone else changed the item.",
   "pr_open": "Open",
