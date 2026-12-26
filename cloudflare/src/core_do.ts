@@ -27,6 +27,8 @@ import {
 } from "./auth"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
+import { association } from "./well_known"
+import { handles as qrHandles, isPublic as qrPublic, route as qrRoute } from "./qr_login"
 import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
 import { DurableObject } from "cloudflare:workers"
 
@@ -428,6 +430,8 @@ export class ForemanState extends DurableObject<Env> {
     let path = invoke("intakePath", url.pathname)
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
+    const known = get && association(path, this.env as unknown as Record<string, string | undefined>)
+    if (known) return Response.json(known, { headers: { "Cache-Control": "no-store" } })
     const post = request.method === "POST"
     if (this.env.BLASTO_DATABASE && !this.databaseChecked) {
       this.databaseChecked = true
@@ -523,7 +527,7 @@ export class ForemanState extends DurableObject<Env> {
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
-      if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+      if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
       // Check for room before the license check-in, the body and the state, which all cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
@@ -532,7 +536,8 @@ export class ForemanState extends DurableObject<Env> {
       }
       if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-            "/api/auth/sso/backchannel-logout"].includes(path)) {
+            "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
+            "/api/auth/qr/approve"].includes(path)) {
         const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
         if (blocked) return blocked
         this.fleet.license = await this.licensing.periodicStatus(lang)
@@ -547,7 +552,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
         throw new TypeError()
-      const readOnly = get && path !== "/api/updates/status"
+      const readOnly = get && path !== "/api/updates/status" && path !== "/api/auth/qr/status"
       if (!readOnly && path !== "/api/trust/dry-run") this.initialize()
       if ((trust || schedules || bundles || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
       const pid = url.searchParams.get("project") || body.project || "default"
@@ -707,6 +712,8 @@ export class ForemanState extends DurableObject<Env> {
         savePreference(this.fleet, current, { theme_preference })
         return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
       }
+      if (qrHandles(request.method, path))
+        return await qrRoute(provider, request, body, caller?.user ?? null, session, verified)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
         // Do not consume two invites while concurrent requests await Admin.
         const claiming = post && path === "/auth/setup"

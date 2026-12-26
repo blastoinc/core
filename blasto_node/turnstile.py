@@ -16,6 +16,8 @@ WINDOW_S = 900
 LIMITS = {
     "/auth/login": 20,
     "/authorize": 20,
+    "/api/auth/qr/create": 20,
+    "/api/auth/qr/redeem": 20,
     "/api/auth/forgot-password": 8,
     "/api/auth/reset-password": 10,
     "/api/auth/verify-email/request": 10,

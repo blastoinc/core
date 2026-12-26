@@ -1298,7 +1298,8 @@
         "mfa_totp",
         "mfa_webauthn",
         "mfa_passkey",
-        "user_management"
+        "user_management",
+        "qr_login"
       ],
       "envelope": {
         "success_fields": [
@@ -1420,6 +1421,30 @@
           "path": "/api/auth/token",
           "auth": "bearer_or_session",
           "notes": "Implemented in both runtimes. Owner only. Creates an API token, or revokes it when revoke is true."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/qr/create",
+          "auth": "none",
+          "notes": "Implemented in both runtimes. Blasto QR Login Protocol v=1. mode link requires a signed-in session and returns challengeId, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=link&code=<code>, qrSvg and expiresAt. mode approve is unauthenticated and returns challengeId, pollToken, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=approve&challenge=<challengeId>, qrSvg and expiresAt. Codes last 180 seconds, are cryptographically random and single use. The signed-in Core security page shows Link a device (QR code). The signed-out login page shows Sign in with QR code."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/qr/redeem",
+          "auth": "none",
+          "notes": "Implemented in both runtimes. Unauthenticated. Consumes a mode link code once and returns baseUrl, coreUrl, email, displayName, avatarUrl and tokens with accessToken, refreshToken and expiresAt. Optional clientId binds the tokens to that built-in app client."
+        },
+        {
+          "method": "POST",
+          "path": "/api/auth/qr/approve",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. A signed-in user approves a pending mode approve challengeId."
+        },
+        {
+          "method": "GET",
+          "path": "/api/auth/qr/status",
+          "auth": "none",
+          "notes": "Implemented in both runtimes. Requires header X-QR-Poll-Token. Returns status pending, approved or expired. On approved, returns the session payload once, sets the Core session cookie and consumes the challenge. Optional clientId binds any returned tokens to that built-in app client."
         },
         {
           "method": "GET",
@@ -2808,6 +2833,18 @@
           "path": "/.well-known/jwks.json",
           "auth": "none",
           "notes": "Implemented. RS256 public signing key."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/apple-app-site-association",
+          "auth": "none",
+          "notes": "Implemented in both runtimes. JSON webcredentials.apps defaults to 4A65AJT797.dev.blasto.botsApp, 4A65AJT797.dev.blasto.vibeApp, 4A65AJT797.dev.blasto.pulseMobile and 4A65AJT797.dev.blasto.command.center.mobile. BLASTO_APPLE_APP_IDS overrides the list so password managers match this Core URL."
+        },
+        {
+          "method": "GET",
+          "path": "/.well-known/assetlinks.json",
+          "auth": "none",
+          "notes": "Implemented in both runtimes. Android Digital Asset Links for the four Blasto apps. Defaults are dev.blasto.botsApp, dev.blasto.vibeApp, dev.blasto.pulseMobile and dev.blasto.command.center.mobile. BLASTO_ANDROID_PACKAGES and BLASTO_ANDROID_SHA256 override package names and signing certificate fingerprints."
         },
         {
           "method": "GET",

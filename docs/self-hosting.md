@@ -304,6 +304,8 @@ unset, the switcher falls back to the sibling origin on the same environment,
 including `https://command.blasto.dev` for Command Center. Admin requires operator
 access. Its public URL also configures license check-ins.
 
+Password managers match this Core address when the sign-in form uses username and current-password fields. Core also serves `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`. Override the Apple app IDs with `BLASTO_APPLE_APP_IDS`, and the Android package names and certificate fingerprints with `BLASTO_ANDROID_PACKAGES` and `BLASTO_ANDROID_SHA256`.
+
 The dashboard reads `GET /api/app-switcher` on sign-in, after MFA, on foreground
 resume and on the `blasto:entitlements` window event. The signed license and any
 Core or Command Center `product_scopes` determine the product list. The 9-dot
