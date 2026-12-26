@@ -16,7 +16,7 @@ This repository requires `coverage_check` and `require_spec`. A pull request tha
 
 ## Blasto sources
 
-Comments and top-level `test(...)` assertions in `.blasto` files are ignored. Some policies receive a path after the Worker bridge removes its prefix, such as `GET policy` for `/api/updates/policy`. When you add a policy like that, add its file and prefix to `MOUNTS` in `scripts/blastospec_coverage.py`. In a spec with a `base`, keys under `routes` are relative to that base.
+Comments and top-level `test(...)` assertions in `.blasto` files are ignored. Absolute `http://` and `https://` URLs, and API paths concatenated onto a host, are upstream addresses rather than Core routes. Some policies receive a path after the Worker bridge removes its prefix, such as `GET policy` for `/api/updates/policy`. When you add a policy like that, add its file and prefix to `MOUNTS` in `scripts/blastospec_coverage.py`. In a spec with a `base`, keys under `routes` are relative to that base.
 
 Run `python3 scripts/test_blastospec_coverage.py` after changing the script. The workflow runs it before the check.
 

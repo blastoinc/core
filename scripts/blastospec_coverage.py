@@ -162,11 +162,17 @@ def blasto_routes(text):
     for m in re.finditer(QUOTE + "(" + METHODS + r") (/?[^\"'\x60\s]+|/)" + QUOTE, code):
         if m.group(2) in METHODS.split("|"):  # A list of methods, such as "GET POST".
             continue
+        if re.match(r"https?:", m.group(2)):  # An upstream URL, such as "GET https://api.example.test".
+            continue
         found.append((m.group(1), m.group(2)))
     for m in re.finditer(r"@(" + METHODS + r")\(\s*" + QUOTE + path + QUOTE, code, re.I):
         found.append((m.group(1).upper(), m.group(2)))
     # An API path counts wherever it appears, so a new way to compare or match paths is not skipped.
+    # A path concatenated onto a host, as in base + "/api/v1/validate", is an upstream URL.
     for m in re.finditer(QUOTE + r"(/(?:api|v1)/[^\"'\x60\s]*)" + QUOTE, code):
+        before = code[:m.start()].rstrip()
+        if before.endswith(("+", "?", ":")):
+            continue
         found.append(("", m.group(1)))
     # Other paths need a path comparison or a match arm. A lone "/" there checks for an empty path.
     for pattern in [name + r"\s*===?\s*" + QUOTE + path + QUOTE, QUOTE + path + QUOTE + r"\s*===?\s*" + name,
