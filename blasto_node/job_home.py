@@ -101,7 +101,8 @@ def _write_secret(dest, data):
     os.chmod(dest, 0o600)
 
 
-def _atomic_write_secret(dest, data):
+def _atomic_write_secret(dest, data, mtime_ns):
+    """Replace dest and keep the time the data was refreshed, so later jobs can compare it."""
     dest = Path(dest)
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(dest.parent, 0o700)
@@ -112,6 +113,7 @@ def _atomic_write_secret(dest, data):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        os.utime(tmp, ns=(mtime_ns, mtime_ns))
         os.replace(tmp, dest)
         os.chmod(dest, 0o600)
     except Exception:
@@ -243,6 +245,7 @@ def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None)
             continue
         try:
             data = job_file.read_bytes()
+            refreshed = job_file.stat().st_mtime_ns
         except OSError:
             continue
         if not data:
@@ -256,19 +259,10 @@ def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None)
                 if current == data:
                     os.chmod(dest, 0o600)
                     continue
-                # Another job already wrote a newer refresh. Keep that host copy.
-                if (
-                    original is not None
-                    and current is not None
-                    and current != original
-                    and current != data
-                ):
-                    try:
-                        if dest.stat().st_mtime >= job_file.stat().st_mtime:
-                            continue
-                    except OSError:
-                        continue
-                _atomic_write_secret(dest, data)
+                # The host copy changed during this job. Keep it when it was refreshed later.
+                if current is not None and current != original and dest.stat().st_mtime_ns >= refreshed:
+                    continue
+                _atomic_write_secret(dest, data, refreshed)
         except OSError:
             _LOG.warning("Could not save refreshed %s login files", provider)
 

@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -271,6 +272,44 @@ class IsolatedCliHomeTests(unittest.TestCase):
         payload = json.loads(dest.read_text())
         self.assertIn(payload["claudeAiOauth"]["accessToken"], {"one", "two", "claude-login"})
         self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+
+    def test_newest_refresh_wins_in_any_finishing_order(self):
+        self._write_host_login()
+        logins = {"claude": (".claude", ".credentials.json"), "codex": (".codex", "auth.json")}
+        for provider, parts in logins.items():
+            for order in (("older", "newer"), ("newer", "older")):
+                for signed_in in (True, False):
+                    with self.subTest(provider=provider, order=order, signed_in=signed_in):
+                        dest = self.host.joinpath(*parts)
+                        dest.write_text('{"token":"original"}')
+                        copied = {dest: dest.read_bytes()} if signed_in else {}
+                        if not signed_in:
+                            dest.unlink()
+                        now = time.time()
+                        for token in order:
+                            home = self.host / f"job-{token}"
+                            job_file = home.joinpath(*parts)
+                            job_file.parent.mkdir(parents=True, exist_ok=True)
+                            job_file.write_text(json.dumps({"token": token}))
+                            # Both jobs refreshed before either one finished.
+                            refreshed = now - (20 if token == "older" else 10)
+                            os.utime(job_file, (refreshed, refreshed))
+                            persist_cli_logins(home, provider=provider, allow_host_login=True, copied=copied)
+                        self.assertEqual(json.loads(dest.read_text()), {"token": "newer"})
+                        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+
+    def test_login_on_the_host_during_a_job_is_kept(self):
+        self._write_host_login()
+        dest = self.host / ".claude" / ".credentials.json"
+        copied = {dest: dest.read_bytes()}
+        job_file = self.host / "job" / ".claude" / ".credentials.json"
+        job_file.parent.mkdir(parents=True)
+        job_file.write_text('{"token":"job"}')
+        refreshed = time.time() - 10
+        os.utime(job_file, (refreshed, refreshed))
+        dest.write_text('{"token":"host"}')
+        persist_cli_logins(self.host / "job", provider="claude", allow_host_login=True, copied=copied)
+        self.assertEqual(dest.read_text(), '{"token":"host"}')
 
     def test_unrelated_provider_does_not_receive_cli_logins(self):
         self._write_host_login()
