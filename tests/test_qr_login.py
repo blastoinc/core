@@ -16,6 +16,7 @@ from blasto_node.fleet import Denied, Fleet
 from blasto_node.qr_svg import svg
 from blasto_node.ui import LOGIN, server
 from blasto_node import auth, well_known
+from blasto_node.rbac import Refused
 
 
 class FormParser(HTMLParser):
@@ -84,7 +85,7 @@ class QrLoginTests(unittest.TestCase):
         created = self.bearer("/api/auth/qr/create", {"mode": "link"}, who["token"]) if "token" in who else self.call(
             "/api/auth/qr/create", {"mode": "link"}, who["cookie"])
         code = created[1]["qrUri"].split("code=")[1]
-        return self.call("/api/auth/qr/redeem", {"code": code, "clientId": "vibe-mobile"})[1]["tokens"]
+        return self.call("/api/auth/qr/redeem", {"code": code, "clientId": who.get("client", "vibe-mobile")})[1]["tokens"]
 
     def test_tokens_belong_to_the_named_app(self):
         for client, audience in (("quick-desktop", "quick-desktop"), ("", "bots-mobile"), ("other-app", None)):
@@ -133,6 +134,69 @@ class QrLoginTests(unittest.TestCase):
             self.assertEqual(self.approve(token), (401, "pending"))
         self.fleet.handle("PATCH", "/api/users/sam", {"active": False}, "Bearer offline-test", BASE, "", origin=BASE)
         self.assertEqual(self.approve(token), (401, "pending"))
+
+    def work(self, token, method, path, data=None):
+        """Return the answer to a request with an app's token, or 401 when Core does not accept the token."""
+        try:
+            answer = self.fleet.handle(method, path, data or {}, "Bearer " + token, BASE, "", origin=BASE, ip="203.0.113.8")
+        except Denied:
+            return 401
+        return 401 if isinstance(answer, tuple) and answer[0] == 401 else answer
+
+    def test_forge_token_sends_work(self):
+        forge = self.link(cookie=self.cookie, client="quick-desktop")["accessToken"]
+        self.assertIn("providers", self.work(forge, "GET", "/api/ai/models"))
+        job = "/api/jobs/" + self.work(forge, "POST", "/api/tasks/submit", {"prompt": "Draw a clock", "kind": "code"})["task_ids"][0]
+        self.assertEqual(self.work(forge, "GET", job)["prompt"], "Draw a clock")
+        self.assertEqual(self.work(forge, "POST", job + "/append", {"text": "Make it blue"}), {"ok": True})
+        with patch("blasto_node.fleet.github", return_value={"repos": []}) as github:
+            self.assertEqual(self.work(forge, "GET", "/api/github/repos")["repos"], [])
+            self.assertEqual(self.work(forge, "POST", "/api/github/repos", {"name": "clock"})["repos"], [])
+            self.assertEqual(github.call_count, 2)
+        for method, path in (
+            ("GET", "/api/auth/me"), ("GET", "/api/users"), ("GET", "/api/state"), ("GET", "/api/config"), ("POST", "/api/config"),
+            ("POST", "/api/ai/models"), ("POST", job), ("POST", job + "/delete"), ("POST", job + "/stop"), ("POST", job + "/answer"),
+            ("POST", "/api/connectors/oauth/github/start"), ("POST", "/api/github/pulls/merge"), ("POST", "/api/auth/token"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.work(forge, method, path), 401)
+        other = self.link(cookie=self.cookie)["accessToken"]
+        renewed = self.call("/token", {"client_id": "quick-desktop", "grant_type": "refresh_token",
+                                       "refresh_token": self.link(cookie=self.cookie, client="quick-desktop")["refreshToken"]})
+        for token in (other, renewed["id_token"], renewed["refresh_token"], forge + "x", "a.b.c"):
+            self.assertEqual(self.work(token, "GET", "/api/ai/models"), 401)
+            self.assertEqual(self.work(token, "POST", "/api/tasks/submit", {"prompt": "No"}), 401)
+        with patch("blasto_node.idp.time.time", return_value=time.time() + 301):
+            self.assertEqual(self.work(forge, "GET", "/api/ai/models"), 401)
+        self.call("/revoke", {"token": forge})
+        self.assertEqual(self.work(forge, "GET", "/api/ai/models"), 401)
+
+    def test_forge_token_follows_user_access(self):
+        sam = {"username": "sam", "password": secrets.token_hex()}
+        self.bearer("/api/users", {"id": "sam", "email": "sam@example.org", "core_role": "member",
+                                    "projects": {"default": "viewer"}, **sam}, "offline-test")
+        cookie = self.call("/auth/login", sam)[2].split(";")[0]
+        forge = self.link(cookie=cookie, client="quick-desktop")["accessToken"]
+        shared = self.work(self.link(cookie=self.cookie, client="quick-desktop")["accessToken"],
+                         "POST", "/api/tasks/submit", {"prompt": "Shared"})["task_ids"][0]
+        # Sam may read the default project, not change it, and has no role in another one.
+        self.assertEqual(self.work(forge, "GET", "/api/jobs/" + shared)["prompt"], "Shared")
+        with self.assertRaises(Refused):
+            self.work(forge, "GET", f"/api/jobs/{shared}?project=other")
+        for method, path in (("POST", "/api/tasks/submit"), ("POST", "/api/github/repos"), ("POST", f"/api/jobs/{shared}/append")):
+            with self.assertRaises(Refused):
+                self.work(forge, method, path, {"prompt": "No", "name": "no", "text": "No"})
+        self.assertIn("providers", self.work(forge, "GET", "/api/ai/models"))
+        self.fleet.handle("PUT", "/api/mfa/policy", {"mode": "required"}, "Bearer offline-test", BASE, "", origin=BASE)
+        self.assertEqual(self.work(forge, "GET", "/api/ai/models"), 401)
+        # A session that passed its second factor works without another code.
+        live = auth.live_session
+        with patch("blasto_node.idp.access.mfa_status", return_value={"permitted": False, "enrolled": True}), \
+                patch("blasto_node.idp.auth.live_session", side_effect=lambda s, sid: {**live(s, sid), "amr": ["pwd", "mfa"]}):
+            self.assertIn("providers", self.work(forge, "GET", "/api/ai/models"))
+        self.fleet.handle("PUT", "/api/mfa/policy", {"mode": "optional"}, "Bearer offline-test", BASE, "", origin=BASE)
+        self.fleet.handle("PATCH", "/api/users/sam", {"active": False}, "Bearer offline-test", BASE, "", origin=BASE)
+        self.assertEqual(self.work(forge, "GET", "/api/ai/models"), 401)
 
     def test_link_requires_session(self):
         denied = self.call("/api/auth/qr/create", {"mode": "link"})

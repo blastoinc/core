@@ -198,7 +198,7 @@ async function callingClient(c: Context, request: Request, data: Data) {
 // Sessions and claims
 
 /** A session with its user and what they may do in an app now, or null if any part of it was withdrawn. */
-function resolve(c: Context, sid: unknown, app: string) {
+function resolve(c: Pick<Context, "fleet" | "access">, sid: unknown, app: string) {
   const session = liveSession(c.fleet, sid), user = session && c.access.users()[session.user_id]
   if (!session || !user) return null
   const access = appAccess(user, app), mfa = c.access.status(user, "")
@@ -240,11 +240,18 @@ function claims(c: Context, found: Resolved, surface: string) {
 }
 
 /** The user and session behind a Blasto app's own access token, or null unless Blasto lets it act on this route. */
-export async function appSession(c: Context, route: string, bearer: string) {
+export async function appSession(c: Pick<Context, "fleet" | "access">, route: string, bearer: string, rule = "qrAppToken") {
   const token = bearer ? await verify(c.fleet, bearer, "access") : null
   const found = token && resolve(c, token.sid, token.app)
-  return allows("qrAppToken", { route, valid: !!token, builtin: !!token && Object.hasOwn(BUILTIN, token.azp),
+  return allows(rule, { route, client: token?.azp ?? "", valid: !!token, builtin: !!token && Object.hasOwn(BUILTIN, token.azp),
     active: !!found, match: !!found && found.user.id === token.sub }) ? found : null
+}
+
+/** The caller behind Forge's access token on a work request. resolve() has already applied the MFA policy to its session. */
+export async function appCaller(c: Pick<Context, "fleet" | "access">, route: string, bearer: string): Promise<Caller | null> {
+  if (bearer.split(".").length !== 3) return null // A worker or personal token, not one that Core signed.
+  const found = await appSession(c, route, bearer, "forgeToken")
+  return found && { user: found.user, kind: "app" }
 }
 
 const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")

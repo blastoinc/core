@@ -466,6 +466,7 @@ export class ForemanState extends DurableObject<Env> {
       const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request))
       const local: Caller | null = existing || bearer ? null
         : session && !token ? { user: this.access.users()[session.user_id], kind: "session" } : await sso.identify(this.fleet,this.access,token || sessionCookie(request))
+          ?? await idp.appCaller({ fleet: this.fleet, access: this.access }, request.method + " " + path, token)
       const signed = existing || (!token && local?.user.id === "owner")
       const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
         || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")

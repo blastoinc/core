@@ -1149,7 +1149,7 @@ class Fleet:
                        if node.get("role") not in ("model_server", "file_server")
                        and node_status(node, now, self.ttl) == "online"}
 
-    def identify(self, state, auth, cookies, assertion):
+    def identify(self, state, auth, cookies, assertion, method="", path=""):
         owner = state.get("owner")
         admin = environment.api_token()
         service = bool(admin and hmac.compare_digest(auth.encode(), ("Bearer " + admin).encode()))
@@ -1160,7 +1160,7 @@ class Fleet:
         session = not bearer and (item["user_id"] == "owner" if item else browser_auth.signed_in(owner, cookies, assertion))
         token = auth[7:] if bearer else browser_auth.session_cookie(cookies)
         return (access.identify(state, auth, service, session) or access.session_caller(state, item)
-                or sso.identify(state, token))
+                or sso.identify(state, token) or idp.app_caller(state, method, path, auth))
 
     def authorize(self, auth, cookies, assertion="", method="GET", path="/api/update/check", mfa="", user_id=""):
         state = self.peek()
@@ -1424,7 +1424,8 @@ class Fleet:
         local_token = auth[7:] if auth.startswith("Bearer ") else browser_auth.session_cookie(cookies)
         local = None
         if not signed and not bearer:
-            local = access.session_caller(s, login if not auth.startswith("Bearer ") else None) or sso.identify(s, local_token)
+            local = access.session_caller(s, login if not auth.startswith("Bearer ") else None) or sso.identify(s, local_token) \
+                or idp.app_caller(s, method, path, auth)
         if local and local.user["id"] == "owner" and not auth.startswith("Bearer "):
             signed = True
         if idp.handles(path):

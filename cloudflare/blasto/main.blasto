@@ -12,7 +12,7 @@ import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
+import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
@@ -1021,6 +1021,32 @@ test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/va
 test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"f\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
 test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"f\",\"/match\":\"t\"}") === false);
 test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"f\"}") === false);
+test(forgeRoute("GET /api/ai/models") === true);
+test(forgeRoute("POST /api/tasks/submit") === true);
+test(forgeRoute("GET /api/github/repos") === true);
+test(forgeRoute("POST /api/github/repos") === true);
+test(forgeRoute("GET /api/jobs/job-1") === true);
+test(forgeRoute("POST /api/jobs/job-1/append") === true);
+test(forgeRoute("POST /api/ai/models") === false);
+test(forgeRoute("GET /api/jobs/") === false);
+test(forgeRoute("GET /api/jobs") === false);
+test(forgeRoute("POST /api/jobs//append") === false);
+test(forgeRoute("POST /api/jobs/job-1") === false);
+test(forgeRoute("GET /api/jobs/job-1/append") === false);
+test(forgeRoute("POST /api/jobs/job-1/delete") === false);
+test(forgeRoute("POST /api/jobs/job-1/append/x") === false);
+test(forgeRoute("DELETE /api/jobs/job-1") === false);
+test(forgeRoute("POST /api/github/pulls/merge") === false);
+test(forgeRoute("POST /api/connectors/oauth/github/start") === false);
+test(forgeRoute("GET /api/auth/me") === false);
+test(forgeRoute("") === false);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s18:GET /api/ai/models\",\"/client\":\"s13:quick-desktop\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === true);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s18:GET /api/ai/models\",\"/client\":\"s12:vibe-desktop\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s24:POST /api/auth/qr/create\",\"/client\":\"s13:quick-desktop\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s18:GET /api/ai/models\",\"/client\":\"s13:quick-desktop\",\"/valid\":\"f\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s18:GET /api/ai/models\",\"/client\":\"s13:quick-desktop\",\"/valid\":\"t\",\"/builtin\":\"f\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s18:GET /api/ai/models\",\"/client\":\"s13:quick-desktop\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"f\",\"/match\":\"t\"}") === false);
+test(forgeToken("{\"\":\"o6\",\"/route\":\"s18:GET /api/ai/models\",\"/client\":\"s13:quick-desktop\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"f\"}") === false);
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s4:link\",\"/signed\":\"t\"}") === "ok");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s4:link\",\"/signed\":\"f\"}") === "401");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s7:approve\",\"/signed\":\"f\"}") === "ok");
@@ -2010,6 +2036,7 @@ function main(op: string, value: string): void {
     if (op === "qrClients") { console.log(qrClients(value)); }
     if (op === "qrSurface") { console.log(qrSurface(value)); }
     if (op === "qrAppToken") { console.log(qrAppToken(value)); }
+    if (op === "forgeToken") { console.log(forgeToken(value)); }
     if (op === "qrCreate") { console.log(qrCreate(value)); }
     if (op === "qrRedeem") { console.log(qrRedeem(value)); }
     if (op === "qrApprove") { console.log(qrApprove(value)); }
