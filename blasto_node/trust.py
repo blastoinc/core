@@ -154,6 +154,10 @@ class Trust:
     def paused(self, ctx):
         return bool(self.state.get("trust_global")) or any(matches(s, ctx) for s in self.rows("stops"))
 
+    def stopped_at(self):
+        """When everything of this user was stopped last. It stays known after the stop has ended."""
+        return max(self.state.get("trust_stopped_at", 0), self.db.get("stopped_at", 0))
+
     def usage(self, ctx, delta=None, record=False, *, observed=False):
         change = metrics(delta if delta is not None else {})
         headroom, alerts, updates = [], [], []
@@ -358,6 +362,10 @@ class Trust:
     def pause(self, stop):
         drained = dict(jobs=0, approvals=0, leases=0)
         global_stop = stop["scope"] == "global"
+        if global_stop:
+            self.state["trust_stopped_at"] = self.now
+        elif stop["scope"] != "bot":
+            self.db["stopped_at"] = self.now
         if global_stop:
             self.state["trust_global"] = stop
         elif not find(self.rows("stops"), stop["id"]):

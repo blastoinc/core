@@ -1,6 +1,6 @@
 // Core releases and the deployment that installs one. src/update.ts calls GitHub and saves the job.
 import {
-    parsed, text, yes, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf
+    parsed, text, yes, isFlag, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf
 } from "./facts.blasto";
 
 /// Comparable parts of a plain release version such as v1.2.3 with up to four numbers.
@@ -69,6 +69,72 @@ export function deployRun(value: string): string {
     if (text(m, "/status") !== "completed") { return "running"; }
     if (text(m, "/conclusion") !== "success") { return "failed"; }
     return amount(m, "/age", 0.0) > 120000.0 ? "stale" : "rollout";
+}
+
+// Updates of the whole stack. src/stack_updates.ts stores what the installer on the customer's computer reports. Keep in step
+// with blasto_node/stack_updates.py. Core only passes on one of three words, and the installer decides what it may install.
+export function stackRoute(request: string): string {
+    if (request === "GET /api/update/stack") { return "view"; }
+    if (request === "POST /api/update/stack") { return "ask"; }
+    if (request === "PUT /api/update/stack/settings") { return "settings"; }
+    return request === "POST /api/update/stack/report" ? "report" : "";
+}
+
+/// Only the installation token may report, and the switch is yes or no. "ok", "forbidden" or "invalid".
+export function stackAllowed(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/route") === "report" && !yes(m, "/service")) { return "forbidden"; }
+    return text(m, "/route") === "settings" && !isFlag(m, "/automatic") ? "invalid" : "ok";
+}
+
+export function stackVersion(version: string): boolean {
+    const parts: string[] = version.split(".");
+    return parts.length === 3 && parts.every(part => part.length < 7 && numeric(part));
+}
+
+export function stackReport(value: string): boolean {
+    const m = parsed(value);
+    for (const key of ["/undo", "/offered"]) {
+        if (text(m, key) !== "" && !stackVersion(text(m, key))) { return false; }
+    }
+    const handled = text(m, "/handled");
+    return stackVersion(text(m, "/installed")) && ["cloudflare", "on-premise"].includes(text(m, "/target")) &&
+        ["idle", "checking", "updating", "undoing"].includes(text(m, "/state")) &&
+        ["", "download", "backup", "core", "admin", "bots", "pulse", "vibe", "command-center", "verify", "restore"].includes(text(m, "/step")) &&
+        ["", "updateUndone", "updateNoUndo", "undoIncomplete", "updateBusy", "dockerMissing", "dockerStopped", "agentSignIn", "failed"].includes(text(m, "/problem")) &&
+        handled.chars() <= 64 && (handled === "" || alnum(handled, "-"));
+}
+
+/// The computer asks every half minute. Its last contact is saved only every five minutes, so allow for that.
+export function stackConnected(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/agent") && amount(m, "/age", 900000.0) <= 720000.0;
+}
+
+/// Why a button cannot be used now, or "ok".
+export function stackAction(value: string): string {
+    const m = parsed(value);
+    const action = text(m, "/action");
+    if (!["update", "undo", "check"].includes(action)) { return "invalid"; }
+    if (!yes(m, "/connected")) { return "away"; }
+    if (yes(m, "/requested") || text(m, "/state") !== "idle") { return "busy"; }
+    if (action === "update" && !yes(m, "/available")) { return "current"; }
+    return action === "undo" && text(m, "/undo") === "" ? "nothing" : "ok";
+}
+
+/// A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later. An emergency stop
+/// since the request, also one that has ended, cancels it.
+export function stackPending(value: string): boolean {
+    const m = parsed(value);
+    const age = amount(m, "/age", 3600001.0);
+    if (yes(m, "/paused") || amount(m, "/stopAge", 1.0e15) <= age) { return false; }
+    return text(m, "/id") !== "" && text(m, "/id") !== text(m, "/handled") && age <= 3600000.0;
+}
+
+/// During an emergency stop the computer does not update by itself either.
+export function stackAutomatic(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/automatic") && !yes(m, "/paused");
 }
 
 // Coordinated component updates. src/component_updates.ts calls the adapters and stores the state.

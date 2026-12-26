@@ -40,6 +40,7 @@ import { Fleet, transition } from "./fleet"
 import { workerReport } from "./routing"
 import { taskTitle } from "./titles"
 import { API, Busy, ComponentUpdates } from "./component_updates"
+import { StackUpdates, stackPath } from "./stack_updates"
 import { Updater } from "./update"
 import { ensureReview, type ReviewJob } from "./review"
 
@@ -95,6 +96,7 @@ export class ForemanState extends DurableObject<Env> {
   private remote?: Remote
   private browser: BrowserSessions
   private updater: Updater
+  private stack: StackUpdates
   private licensing: Licensing
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   private synced = new Map<string, Record<string, unknown>>()
@@ -114,6 +116,7 @@ export class ForemanState extends DurableObject<Env> {
     this.licensing = new Licensing(env, ctx.storage)
     this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
+    this.stack = new StackUpdates(this.fleet)
     this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
   }
@@ -836,6 +839,8 @@ export class ForemanState extends DurableObject<Env> {
         if (response.ok && !get) this.broadcast()
         return response
       }
+      if (path === stackPath || path.startsWith(stackPath + "/"))
+        return this.stack.handle(request.method + " " + path, body, caller?.kind === "service", lang, current)
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat")

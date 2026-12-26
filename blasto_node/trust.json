@@ -40,7 +40,8 @@
     ["POST", "workspaces/[^/]+/reset", "data.delete"],
     ["POST", "nodes/container", "deploy.prod"],
     ["POST", "email/(event|test)", "email.send"],
-    ["POST", "(updates/(rollout|rollback|workers/[^/]+/rollback)|update|recovery/restore)", "deploy.prod"],
+    ["POST", "(updates/(rollout|rollback|workers/[^/]+/rollback)|update(/stack)?|recovery/restore)", "deploy.prod"],
+    ["PUT", "update/stack/settings", "deploy.prod"],
     ["DELETE", ".*", "data.delete"]
   ]
 }
