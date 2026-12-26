@@ -1,6 +1,7 @@
 """Per-job HOME directories for isolated CLI runs."""
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -133,7 +134,7 @@ def _credential_lock(path):
     try:
         os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        yield fd
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
@@ -233,6 +234,15 @@ def _host_bytes(path):
         return None
 
 
+def _digest(data):
+    return hashlib.sha256(data).hexdigest().encode()
+
+
+def _saved_by_job(lock, data):
+    """True when a job wrote this login. The lock file keeps the digest of the last one."""
+    return os.pread(lock, 64, 0) == _digest(data)
+
+
 def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None):
     """Write refreshed CLI login files back to the host before the job home is deleted."""
     if not allow_host_login or provider not in ("codex", "claude"):
@@ -254,14 +264,19 @@ def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None)
         if original is not None and data == original:
             continue
         try:
-            with _credential_lock(dest):
+            with _credential_lock(dest) as lock:
                 current = _host_bytes(dest)
                 if current == data:
                     os.chmod(dest, 0o600)
                     continue
-                # The host copy changed during this job. Keep it when it was refreshed later.
-                if current is not None and current != original and dest.stat().st_mtime_ns >= refreshed:
-                    continue
+                if current != original:
+                    # Only another job's older refresh may be replaced. Otherwise the owner
+                    # signed out, signed in or switched accounts during this job.
+                    if current is None or not _saved_by_job(lock, current):
+                        continue
+                    if dest.stat().st_mtime_ns >= refreshed:
+                        continue
+                os.pwrite(lock, _digest(data), 0)
                 _atomic_write_secret(dest, data, refreshed)
         except OSError:
             _LOG.warning("Could not save refreshed %s login files", provider)

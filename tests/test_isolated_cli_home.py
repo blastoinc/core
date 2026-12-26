@@ -298,18 +298,46 @@ class IsolatedCliHomeTests(unittest.TestCase):
                         self.assertEqual(json.loads(dest.read_text()), {"token": "newer"})
                         self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
 
-    def test_login_on_the_host_during_a_job_is_kept(self):
+    def test_owner_choice_on_the_host_during_a_job_is_kept(self):
         self._write_host_login()
-        dest = self.host / ".claude" / ".credentials.json"
-        copied = {dest: dest.read_bytes()}
-        job_file = self.host / "job" / ".claude" / ".credentials.json"
-        job_file.parent.mkdir(parents=True)
-        job_file.write_text('{"token":"job"}')
-        refreshed = time.time() - 10
-        os.utime(job_file, (refreshed, refreshed))
-        dest.write_text('{"token":"host"}')
-        persist_cli_logins(self.host / "job", provider="claude", allow_host_login=True, copied=copied)
-        self.assertEqual(dest.read_text(), '{"token":"host"}')
+        logins = {"claude": (".claude", ".credentials.json"), "codex": (".codex", "auth.json")}
+        # Signed out (file gone), signed out (login removed from the file), switched accounts.
+        for provider, parts in logins.items():
+            for choice in (None, "{}", '{"token":"other-account"}'):
+                for earlier_save in (False, True):
+                    with self.subTest(provider=provider, choice=choice, earlier_save=earlier_save):
+                        dest = self.host.joinpath(*parts)
+                        dest.write_text('{"token":"original"}')
+                        copied = {dest: dest.read_bytes()}
+                        tokens = ["first", "second"] if earlier_save else ["second"]
+                        for token in tokens:
+                            if token == "second":
+                                dest.unlink()
+                                if choice is not None:
+                                    dest.write_text(choice)
+                            home = self.host / f"job-{token}"
+                            job_file = home.joinpath(*parts)
+                            job_file.parent.mkdir(parents=True, exist_ok=True)
+                            job_file.write_text(json.dumps({"token": token}))
+                            # The job refreshed its login after the owner's change.
+                            later = time.time() + 10
+                            os.utime(job_file, (later, later))
+                            persist_cli_logins(home, provider=provider, allow_host_login=True, copied=copied)
+                            if token == "first":
+                                self.assertEqual(json.loads(dest.read_text()), {"token": "first"})
+                        self.assertEqual(dest.read_text() if dest.exists() else None, choice)
+
+    def test_sign_out_during_a_running_job_is_kept(self):
+        self._write_host_login()
+        host = self.host / ".codex" / "auth.json"
+        code = (
+            "from pathlib import Path; import os\n"
+            f"Path({str(host)!r}).unlink()\n"
+            "(Path(os.environ['CODEX_HOME']) / 'auth.json').write_text('{\"tokens\":{\"access\":\"new\"}}')\n"
+        )
+        result = self._run_script(CodexProvider(ProviderConfig("codex")), code)
+        self.assertTrue(result.ok, result.error)
+        self.assertFalse(host.exists())
 
     def test_unrelated_provider_does_not_receive_cli_logins(self):
         self._write_host_login()
