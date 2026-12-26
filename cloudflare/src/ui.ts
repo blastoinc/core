@@ -137,6 +137,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button><button class="nav-item" data-open="waitlist">[[waitlist]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
+<p><a class="btn btn-secondary" href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[get_blasto_node]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
@@ -1918,13 +1919,14 @@ async function showGuide(change){
 onAction($('guideDismiss'),()=>showGuide({dismissed:true}))
 onAction($('guideOpen'),async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()},{pendingLabel:t('loading')})
 onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
-const showMailServer=()=>{$('mailAdvanced').open=$('mailProvider').value==='smtp'}
-$('mailProvider').onchange=showMailServer
+const defaultMailTransport=provider=>provider==='microsoft'?'graph':(provider==='apple'||provider==='smtp'?'smtp':'api')
+const showMailServer=()=>{$('mailAdvanced').open=$('mailTransport').value==='smtp'}
+$('mailProvider').onchange=()=>{$('mailTransport').value=defaultMailTransport($('mailProvider').value);showMailServer()}
 async function mailSettings(){
   const [status,prefs]=await Promise.all([api('email/status'),api('notifications/email/preferences')])
   const config=status.config||{}
   $('mailProvider').value=config.provider||status.provider||'cloudflare'
-  $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
+  $('mailTransport').value=config.transport||defaultMailTransport($('mailProvider').value)
   showMailServer()
   $('mailFrom').value=config.from||''
   $('mailFromName').value=config.from_name||''
