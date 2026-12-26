@@ -166,6 +166,17 @@ class LicenseTests(unittest.TestCase):
         self.assertFalse(self.manager.status()["valid"])
 
     @patch("blasto_node.licensing._post")
+    def test_machine_claim_clears_cached_grant(self, post):
+        post.return_value = {"ok": True, "signed": signed()}
+        self.assertTrue(self.manager.status()["valid"])
+        post.return_value = {"ok": False, "code": "machine_already_claimed"}
+        denied = self.manager.status()
+        self.assertEqual(denied["code"], "MACHINE_ALREADY_CLAIMED")
+        self.assertNotIn("signed", LicenseManager(self.root).cache)
+        post.side_effect = TimeoutError()
+        self.assertEqual(self.manager.status()["code"], "LICENSE_UNAVAILABLE")
+
+    @patch("blasto_node.licensing._post")
     def test_registration_distinguishes_denial_from_outage(self, post):
         os.environ["BLASTO_CORE_SAFETY_REQUIRED"] = "false"
         with patch("blasto_node.ui.ThreadingHTTPServer") as factory:

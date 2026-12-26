@@ -133,16 +133,16 @@ const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control"
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
 function usageWindow(record: Data | undefined, now: number) {
   const day = utcDay(now)
-  const daily = record?.day === day && Number.isInteger(record.daily) ? record.daily : 0
-  const burst = (Array.isArray(record?.burst) ? record.burst : []).filter((t: unknown) =>
-    typeof t === "number" && now - t < 600_000)
+  const daily = Number(decide("freePremiumDaily", { day, saved_day: record?.day, daily: record?.daily }))
+  const burst = (Array.isArray(record?.burst) ? record.burst : []).filter((stamp: unknown) =>
+    typeof stamp === "number" && holds("freePremiumLive", now + " " + stamp))
   return { day, daily, burst }
 }
 function concurrentJobs(queues: Data) {
   let count = 0
   for (const queue of Object.values<Data>(queues ?? {}))
     for (const job of Object.values<Data>(queue ?? {}))
-      if (job?.status === "waiting" || job?.status === "running") count++
+      if (holds("freePremiumActive", String(job?.status ?? ""))) count++
   return count
 }
 const apiProviders = ["openrouter", "openai_compatible", "workers_ai", "model_server"]
@@ -1473,11 +1473,12 @@ export class Fleet {
     return this.env.LICENSE_TENANT_ID?.trim() || "owner"
   }
 
-  private freeLimit(s: Data, adding: number, lang: Language) {
+  private freeLimit(s: Data, adding: number, lang: Language, concurrentOnly = false) {
     if (!this.license || !allows("freePremium", this.license)) return
     const tenant = this.tenantId(), now = Date.now()
     const usage = usageWindow(s.free_premium_usage?.[tenant], now)
-    const verdict = verdictLimit(this.license, usage, concurrentJobs(s.queues), adding)
+    const verdict = verdictLimit(this.license, concurrentOnly ? { day: usage.day, daily: 0, burst: [] } : usage,
+      concurrentJobs(s.queues), adding)
     if (verdict.allow) return
     return Response.json({ ok: false, code: "FREE_PREMIUM_LIMIT", error: t("free_premium_limit", lang) },
       { status: 402, headers: { "Cache-Control": "no-store" } })
@@ -1487,8 +1488,8 @@ export class Fleet {
     if (!this.license || !allows("freePremium", this.license)) return
     const tenant = this.tenantId(), now = Date.now()
     const usage = usageWindow(s.free_premium_usage?.[tenant], now)
-    usage.daily += adding
-    for (let i = 0; i < adding; i++) usage.burst.push(now)
+    usage.daily = Number(decide("freePremiumAdd", { daily: usage.daily, adding }))
+    usage.burst = verdict<number[]>("freePremiumBurst", { now, adding, burst: usage.burst })
     s.free_premium_usage = { ...(s.free_premium_usage ?? {}), [tenant]: usage }
   }
 
@@ -1777,11 +1778,17 @@ export class Fleet {
           return json({ ok: true })
         }
         if (j.status === "needs_human") delete j.human_answer // it was to another question
+        if (status === "waiting") {
+          const blocked = this.freeLimit(s, 1, lang, true)
+          if (blocked) return blocked
+        }
         release(j) // the worker sees its lease is gone and kills the agent
         Object.assign(j, { status, error: null })
         return json({ ok: true })
       }
       valid(j.status === "needs_human" && d.answer.trim())
+      const blocked = this.freeLimit(s, 1, lang, true)
+      if (blocked) return blocked
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })
     }

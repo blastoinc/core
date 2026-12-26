@@ -233,6 +233,8 @@ class LicenseManager:
             now = time.time()
             claimed = license_claim((data or {}).get("code") if isinstance(data, dict) else None)
             if claimed:
+                if not candidate and "checked" in saved:
+                    self._save(dict(scope=scope, activated=saved.get("activated")))
                 return _state("online", claimed["status"], False, code=claimed["code"])
             if data is None:
                 if not cached or checked > now + CLOCK_SKEW_SECONDS or now >= until:

@@ -1,6 +1,6 @@
 // Blasto Free caps, machine-hash shape and claimed-computer license denials.
 // src/fleet.ts counts queued jobs. src/licensing.ts forwards the hash.
-import { parsed, text, isRecord, isWhole, whole } from "./facts.blasto";
+import { parsed, text, isRecord, isWhole, whole, units } from "./facts.blasto";
 
 /// A SHA-256 digest as 64 lowercase hex characters.
 export function machineHash(value: string): boolean {
@@ -55,4 +55,61 @@ export function freePremiumLimit(value: string): string {
         return "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}";
     }
     return "{\"allow\":true}";
+}
+
+/// Keep the daily count only when the saved UTC day is still current.
+export function freePremiumDaily(value: string): string {
+    const m = parsed(value);
+    const day = text(m, "/day");
+    if (day !== "" && day === text(m, "/saved_day") && isWhole(m, "/daily")) {
+        return whole(m, "/daily", 0).toString();
+    }
+    return "0";
+}
+
+/// A burst stamp still counts when it is less than 10 minutes old.
+export function freePremiumLive(value: string): boolean {
+    const parts = value.split(" ");
+    if (parts.length !== 2) { return false; }
+    const now = float(parts[0]) ?? 0.0;
+    const stamp = float(parts[1]) ?? 0.0;
+    return stamp > 0.0 && now - stamp < 600000.0;
+}
+
+/// Waiting and running jobs count toward the concurrent cap.
+export function freePremiumActive(status: string): boolean {
+    return status === "waiting" || status === "running";
+}
+
+/// Add newly queued jobs to the daily count.
+export function freePremiumAdd(value: string): string {
+    const m = parsed(value);
+    let adding = whole(m, "/adding", 1);
+    if (adding < 1) { adding = 1; }
+    return (whole(m, "/daily", 0) + adding).toString();
+}
+
+/// Keep live burst stamps and append `adding` copies of now.
+export function freePremiumBurst(value: string): string {
+    const m = parsed(value);
+    const now = whole(m, "/now", 0);
+    let adding = whole(m, "/adding", 0);
+    if (adding < 0) { adding = 0; }
+    const count = units(m, "/burst");
+    let json = "[";
+    let kept: i64 = 0;
+    for (let i: i64 = 0; i < count; i++) {
+        const stamp = whole(m, "/burst/" + i.toString(), 0);
+        if (stamp > 0 && now - stamp < 600000) {
+            if (kept > 0) { json = json + ","; }
+            json = json + stamp.toString();
+            kept++;
+        }
+    }
+    for (let j: i64 = 0; j < adding; j++) {
+        if (kept > 0) { json = json + ","; }
+        json = json + now.toString();
+        kept++;
+    }
+    return json + "]";
 }

@@ -109,10 +109,11 @@ def register_payload(payload):
     return dict(payload, machine_hash=digest) if digest else payload
 
 
-def free_limit_reply(license, state, adding, lang, now):
+def free_limit_reply(license, state, adding, lang, now, concurrent_only=False):
     tenant = os.getenv("LICENSE_TENANT_ID", "").strip() or "owner"
     usage = usage_window((state.get("free_premium_usage") or {}).get(tenant), now)
-    verdict = free_premium_limit(license, daily=usage["daily"], burst=len(usage["burst"]),
+    verdict = free_premium_limit(license, daily=0 if concurrent_only else usage["daily"],
+                                 burst=0 if concurrent_only else len(usage["burst"]),
                                  concurrent=concurrent_jobs(state.get("queues")), adding=adding)
     if verdict.get("allow"):
         return None
@@ -1132,6 +1133,13 @@ class Fleet:
         self.frames = {}
         self.ttl = ttl
         self._upload = None
+        self._license = None
+
+    def license_snapshot(self):
+        if self._license is None:
+            from .licensing import LicenseManager
+            self._license = LicenseManager(self.root).status(periodic=True)
+        return self._license
 
     def peek(self):
         path = self.root / "fleet.json"  # replaced atomically, so no lock is needed to read
@@ -1314,8 +1322,9 @@ class Fleet:
             self._write_state(path, json.dumps(state, allow_nan=False))
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None, ip=""):
+               lang=None, surface="", *, _tick=None, ip="", license=None):
         path = self.root / "fleet.json"
+        self._license = license
         self._upload = data if isinstance(data, (bytes, bytearray)) else None
         if self._upload is not None:
             data = {}
@@ -2041,11 +2050,18 @@ class Fleet:
                     return {"ok": True}
                 if j["status"] == "needs_human":  # any earlier answer was to another question
                     j.pop("human_answer", None)
+                if status == "waiting":
+                    blocked = free_limit_reply(self.license_snapshot(), s, 1, lang, now, True)
+                    if blocked:
+                        return blocked
                 release(j)  # the worker sees its lease is gone and kills the agent
                 j.update(status=status, error=None)
                 return {"ok": True}
             if j["status"] != "needs_human" or not data["answer"].strip():
                 raise ValueError()
+            blocked = free_limit_reply(self.license_snapshot(), s, 1, lang, now, True)
+            if blocked:
+                return blocked
             j.update(human_answer={"answer": data["answer"]}, status="waiting")
             return {"ok": True}
         gone = match and match[1] not in queues[pid] and s.get("tombstones", {}).get(pid + "/" + match[1])
@@ -2177,8 +2193,8 @@ class Fleet:
                 tasks.append(task)
             if not tasks:
                 raise ValueError()
-            from .licensing import LicenseManager
-            blocked = free_limit_reply(LicenseManager(self.root).status(), s, len(tasks), lang, now)
+            license = self.license_snapshot()
+            blocked = free_limit_reply(license, s, len(tasks), lang, now)
             if blocked:
                 return blocked
             apply_dependencies(tasks, data)
@@ -2200,8 +2216,7 @@ class Fleet:
                     del queues[pid][task.id]["speed_mode"]
             policy.queued(pid, [queues[pid][task.id] for task in tasks], data)
             from .free_premium import free_premium
-            from .licensing import LicenseManager
-            if free_premium(LicenseManager(self.root).status()):
+            if free_premium(license):
                 record_free_usage(s, len(tasks), now)
             return {
                 "task_ids": [task.id for task in tasks],

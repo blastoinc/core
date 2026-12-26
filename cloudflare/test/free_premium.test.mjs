@@ -40,6 +40,32 @@ test("Blasto Free concurrent cap returns FREE_PREMIUM_LIMIT", async t => {
   assert.equal(blocked.error, "You reached today's free limit. It resets at midnight UTC. Upgrade to keep going.")
 })
 
+test("resume respects the Blasto Free concurrent cap", async t => {
+  const api = server(t, { ok: true, signed: signed({ plan: "free", entitlements: { products: ["core"] } }) })
+  await api("/api/tasks/submit", { id: "a", prompt: "work" })
+  await api("/api/tasks/submit", { id: "b", prompt: "work" })
+  await api("/api/jobs/a/pause", {})
+  await api("/api/tasks/submit", { id: "c", prompt: "work" })
+  const blocked = await api("/api/jobs/a/resume", {}, { status: 402 })
+  assert.equal(blocked.code, "FREE_PREMIUM_LIMIT")
+})
+
+test("answer respects the Blasto Free concurrent cap", async t => {
+  const api = server(t, { ok: true, signed: signed({ plan: "free", entitlements: { products: ["core"] } }) })
+  const { token } = await api("/api/nodes/tokens", {})
+  await api("/api/nodes/register", { node_id: "n1", providers: ["codex"] },
+    { headers: { Authorization: "Bearer " + token } })
+  await api("/api/tasks/submit", { id: "ask", prompt: "work" })
+  const lease = await api("/api/nodes/n1/claim", {}, { headers: { Authorization: "Bearer " + token } })
+  await api("/api/nodes/n1/complete", { lease_id: lease.lease_id, status: "needs_human", human_question: "Which?" },
+    { headers: { Authorization: "Bearer " + token } })
+  await api("/api/tasks/submit", { id: "b", prompt: "work" })
+  await api("/api/tasks/submit", { id: "c", prompt: "work" })
+  const blocked = await api("/api/jobs/ask/answer", { answer: "blue" }, { status: 402 })
+  assert.equal(blocked.code, "FREE_PREMIUM_LIMIT")
+  assert.equal((await api("/api/jobs/ask")).status, "needs_human")
+})
+
 test("node register stores a machine hash and rejects a bad one", async t => {
   const api = server(t)
   const { token } = await api("/api/nodes/tokens", {})

@@ -89,3 +89,32 @@ class QueueTests(RepoTestCase):
                 self.assertEqual(body["code"], "FREE_PREMIUM_LIMIT")
                 self.assertEqual(body["error"],
                                  "You reached today's free limit. It resets at midnight UTC. Upgrade to keep going.")
+
+    def test_resume_respects_concurrent_cap(self):
+        free = {"valid": True, "plan": "free", "entitlements": {"products": ["core"]}}
+        with patch("blasto_node.licensing.LicenseManager.status", return_value=free):
+            self.api("tasks/submit", {"id": "a", "prompt": "work"})
+            self.api("tasks/submit", {"id": "b", "prompt": "work"})
+            self.api("jobs/a/pause", {})
+            self.api("tasks/submit", {"id": "c", "prompt": "work"})
+            with self.assertRaises(HTTPError) as blocked:
+                self.api("jobs/a/resume", {})
+            self.assertEqual(blocked.exception.code, 402)
+            self.assertEqual(json.load(blocked.exception)["code"], "FREE_PREMIUM_LIMIT")
+
+    def test_answer_respects_concurrent_cap(self):
+        free = {"valid": True, "plan": "free", "entitlements": {"products": ["core"]}}
+        with patch("blasto_node.licensing.LicenseManager.status", return_value=free):
+            token = self.api("nodes/tokens", {})["token"]
+            self.api("nodes/register", {"node_id": "n1", "providers": ["codex"]}, token)
+            self.api("tasks/submit", {"id": "ask", "prompt": "work"})
+            lease = self.api("nodes/n1/claim", {}, token)
+            self.api("nodes/n1/complete", dict(lease_id=lease["lease_id"], status="needs_human",
+                                               human_question="Which?"), token)
+            self.api("tasks/submit", {"id": "b", "prompt": "work"})
+            self.api("tasks/submit", {"id": "c", "prompt": "work"})
+            with self.assertRaises(HTTPError) as blocked:
+                self.api("jobs/ask/answer", {"answer": "blue"})
+            self.assertEqual(blocked.exception.code, 402)
+            self.assertEqual(json.load(blocked.exception)["code"], "FREE_PREMIUM_LIMIT")
+            self.assertEqual(self.api("jobs/ask")["status"], "needs_human")

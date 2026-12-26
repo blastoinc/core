@@ -6,7 +6,7 @@ import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
-import { machineHash, licenseClaim, freePremium, freePremiumLimit } from "./free_premium.blasto";
+import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
@@ -265,6 +265,15 @@ test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i50\",\"/
 test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i0\",\"/burst\":\"i10\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
 test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i0\",\"/burst\":\"i0\",\"/concurrent\":\"i2\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
 test(freePremiumLimit("{\"\":\"o6\",\"/plan\":\"s4:team\",\"/entitlements\":\"o1\",\"/entitlements/free_premium_caps\":\"o3\",\"/entitlements/free_premium_caps/daily_jobs\":\"i2\",\"/entitlements/free_premium_caps/burst_jobs_10m\":\"i2\",\"/entitlements/free_premium_caps/max_concurrent_jobs\":\"i2\",\"/daily\":\"i2\",\"/burst\":\"i0\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
+test(freePremiumDaily("{\"\":\"o3\",\"/day\":\"s10:2026-12-26\",\"/saved_day\":\"s10:2026-12-26\",\"/daily\":\"i7\"}") === "7");
+test(freePremiumDaily("{\"\":\"o3\",\"/day\":\"s10:2026-12-26\",\"/saved_day\":\"s10:2026-12-25\",\"/daily\":\"i7\"}") === "0");
+test(freePremiumLive("1000000 400001") === true);
+test(freePremiumLive("1000000 400000") === false);
+test(freePremiumActive("waiting") === true);
+test(freePremiumActive("running") === true);
+test(freePremiumActive("paused") === false);
+test(freePremiumAdd("{\"\":\"o2\",\"/daily\":\"i4\",\"/adding\":\"i2\"}") === "6");
+test(freePremiumBurst("{\"\":\"o3\",\"/now\":\"i1000000\",\"/adding\":\"i1\",\"/burst\":\"a2\",\"/burst/0\":\"i400001\",\"/burst/1\":\"i400000\"}") === "[400001,1000000]");
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s5:RS256\",\"/kid\":\"t\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === true);
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s4:none\",\"/kid\":\"t\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === false);
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s5:RS256\",\"/kid\":\"f\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === false);
@@ -1728,6 +1737,11 @@ function main(op: string, value: string): void {
     if (op === "licenseClaim") { console.log(licenseClaim(value)); }
     if (op === "freePremium") { console.log(freePremium(value)); }
     if (op === "freePremiumLimit") { console.log(freePremiumLimit(value)); }
+    if (op === "freePremiumDaily") { console.log(freePremiumDaily(value)); }
+    if (op === "freePremiumLive") { console.log(freePremiumLive(value)); }
+    if (op === "freePremiumActive") { console.log(freePremiumActive(value)); }
+    if (op === "freePremiumAdd") { console.log(freePremiumAdd(value)); }
+    if (op === "freePremiumBurst") { console.log(freePremiumBurst(value)); }
     if (op === "tenantUser") { console.log(tenantUser(value)); }
     if (op === "tenantRoute") { console.log(tenantRoute(value)); }
     if (op === "shareRole") { console.log(shareRole(value)); }

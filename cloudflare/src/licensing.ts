@@ -86,6 +86,7 @@ async function post(env: Env, url: string, action: string, body: object): Promis
       if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
       if (response.status === 402 && action === "checkin") return { ok: false, signed: body.signed }
     } catch (error) {
+      if (isBlastoRuntimeError(error)) throw error
       if (response.status === 402 && action === "checkin") return { valid: false }
       const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
       if (holds("licenseUnavailable", reason)) return null
@@ -98,6 +99,7 @@ async function post(env: Env, url: string, action: string, body: object): Promis
     if (ask("licenseClaim", String(body.code ?? ""))) return { ok: false, code: body.code }
     return body
   } catch (error) {
+    if (isBlastoRuntimeError(error)) throw error
     const reason = error instanceof SyntaxError ? "malformed_json" : "read_error"
     if (holds("licenseUnavailable", reason)) return null
     throw error
@@ -214,6 +216,8 @@ export class Licensing {
       const data = cache.recent ? null : await post(this.env, url, "checkin", checkin)
       const current = Date.now()
       if (data?.code && ask("licenseClaim", data.code)) {
+        if (!candidate && saved?.checked !== undefined)
+          await this.storage.put("blasto-license", { scope, activated })
         return this.failure(state("online", data.code === "machine_already_claimed" ?
           "machine_already_claimed" : "machine_transfer_cooldown")).body
       }
