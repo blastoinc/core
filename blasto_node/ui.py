@@ -35,7 +35,7 @@ from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user
 from .access import THEME_PATH, users_of
 from .switcher import ICONS, switcher
 from .rbac import Refused
-from .system_context import BASE, failure
+from .system_context import BASE, CAPABILITIES as CONTEXT, failure
 from .updater import SelfUpdater
 from .workspaces import WorkspaceManager
 
@@ -106,7 +106,7 @@ def snapshot(runner, exclude=()):
             )
         m.update(active_jobs=active[n], cooldown_remaining_s=providers[n]["cooldown_s"])
     return {
-        "capabilities": ["system_context"],
+        "capabilities": CONTEXT,
         "provider_metrics": metrics,
         "version": __version__,
         "providers": providers,
@@ -433,7 +433,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 public = path in ("/auth/setup", "/api/auth/password") or idp.handles(path)
                 lang = self.language(public=True) if public else None
-                if path.startswith("/api/help/"):
+                if path.startswith(("/api/help/", BASE)):
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
                 elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH):
                     lang = self.language()
@@ -512,6 +512,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if result is None:
                     return False
                 self.send(result, "text/csv" if path == "/api/trust/audit/export" and isinstance(result, str)
+                          else "text/markdown" if path == BASE + "/export" and isinstance(result, str)
                           else "application/json")
             except trust.Reject as exc:
                 code, body, _ = exc.response(self.language())

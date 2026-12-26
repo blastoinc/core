@@ -11,7 +11,7 @@ import type { Language } from "./languages"
 import { t } from "./i18n"
 import { info } from "./remote_desktop"
 import { API } from "./component_updates"
-import { autoLearnFromJob } from "./system_context"
+import { autoLearnFromJob, contextCapabilities } from "./system_context"
 import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
@@ -513,6 +513,16 @@ export class Fleet {
   }
   put(id: string, value: unknown) {
     this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
+  }
+
+  get contextSecret() { return this.env.BLASTO_CONNECTOR_KEY }
+
+  commitContext(writes: Map<string, Data>, actor: string, action: string, ids: string[]) {
+    this.ctx.storage.transactionSync(() => {
+      for (const [key, value] of writes) this.put(key, value)
+      if (action) this.trust(actor, "api", policy =>
+        policy.audit("context.global." + action, "completed", {}, { ids }))
+    })
   }
 
   private clearKey(id: string) {
@@ -1738,7 +1748,7 @@ export class Fleet {
         counts[j.status] = (counts[j.status] ?? 0) + 1
       }
       return visible({
-        ...legacy, ...info, project: pid, counts, capabilities: ["system_context", ...info.capabilities, ...API.capabilities],
+        ...legacy, ...info, project: pid, counts, capabilities: [...contextCapabilities, ...info.capabilities, ...API.capabilities],
         paused: s.paused || legacy.paused,
         nodes: listing,
         providers: { ...legacy.providers, ...providers() },

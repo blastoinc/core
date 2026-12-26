@@ -167,7 +167,8 @@ def _needs(method, path, pid):
             return pid, ("fleet:manage",)
         case ["admin", "sso", "clients" | "sessions", *_]:
             return pid, ("settings:write",)
-        case ["rbac", _] | ["auth", "me"]:
+        case ["rbac", _] | ["auth", "me"] | ["context", "system", *_]:
+            # System context applies its scope-specific authorization after MFA.
             return pid, ()
         case ["mfa", "policy"]:
             return pid, () if read else ("mfa:policy",)

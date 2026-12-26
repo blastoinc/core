@@ -2,17 +2,22 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { rmSync, writeFileSync } from "node:fs"
-import "./fixtures/program.mjs"
+import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const { text } = buildSync({ entryPoints: ["src/system_context.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0]
-const { systemContext, autoLearnFromJob } = await import("data:text/javascript;base64," + Buffer.from(text).toString("base64"))
+const { systemContext, autoLearnFromJob, buildContextPrompt } =
+  await import("data:text/javascript;base64," + Buffer.from(text).toString("base64"))
 
-function context() {
-  const storage = new Map()
+function context(storage = new Map(), current, role) {
   const store = { get: k => storage.get(k), put: (k, v) => storage.set(k, v) }
   return async (method = "GET", path = "", body, status = 200) => {
-    const response = systemContext(store, method, new URL("https://core.test/api/context/system" + path), body)
+    const url = new URL("https://core.test/api/context/system" + path)
+    const response = await systemContext(store, method, url, body, current, role)
+    if (response.headers.get("content-type")?.startsWith("text/markdown")) {
+      assert.equal(response.status, status)
+      return response.text()
+    }
     const result = await response.json()
     assert.equal(response.status, status, JSON.stringify(result))
     assert.equal(result.api_version, "2026-12-22")
@@ -21,12 +26,17 @@ function context() {
   }
 }
 
-test("mobile source IDs survive upgrades", async () => {
+test("legacy, mobile and desktop source IDs round trip and unknown sources are rejected", async () => {
   const api = context()
-  for (const client of ["bots-mobile", "vibe-mobile", "bots-app", "vibe-app"]) {
+  for (const client of ["core", "vibe", "bots", "bots-mobile", "vibe-mobile", "bots-app", "vibe-app",
+    "pulse", "command-center", "pulse-mobile", "pulse-app", "command-center-mobile", "command-center-app",
+    "core-desktop", "vibe-desktop", "bots-desktop", "pulse-desktop", "command-center-desktop"]) {
     const entry = { content: client, source_service: client }
     assert.equal((await api("POST", "/learn", { entry })).learned[0].source_service, client)
   }
+  await api("POST", "/learn", { entry: { content: "no", source_service: "unknown" } }, 400)
+  await api("POST", "/sync", { source_service: "unknown", entries: [] }, 400)
+  await api("GET", "?source_service=unknown", undefined, 400)
 })
 
 test("settings gate automatic learning and preserve explicit normalized upserts", async () => {
@@ -42,7 +52,7 @@ test("settings gate automatic learning and preserve explicit normalized upserts"
   assert.equal((await api("GET", "?category=interest")).entries.length, 0)
 })
 
-test("sync keeps pins, propagates forgets and rejects stale resurrection", async () => {
+test("sync propagates newer unpins and forgets and rejects stale resurrection", async () => {
   const api = context()
   const { learned: [first] } = await api("POST", "/learn", { entry: { content: "Run tests" } })
   const path = "/" + first.id
@@ -50,7 +60,7 @@ test("sync keeps pins, propagates forgets and rejects stale resurrection", async
   const incoming = { ...entry, id: "peer", version: 3, pinned: false }
   const merged = await api("POST", "/sync", { entries: [incoming], revision: 2 })
   assert.equal(merged.delta[0].id, first.id)
-  assert.equal(merged.delta[0].pinned, true)
+  assert.equal(merged.delta[0].pinned, false)
   const deleted = await api("DELETE", path)
   assert.equal(deleted.entry.pinned, false)
   assert.equal(deleted.forgotten, true)
@@ -72,15 +82,322 @@ test("invalid batches do not partially apply", async () => {
   assert.equal((await api()).revision, 0)
 })
 
+const legacy = {
+  id: "same", category: "convention", content: "Use two spaces", source_service: "vibe", source_ref: "",
+  confidence: 1, pinned: false, active: true, updated_at: "2026-01-01T00:00:00Z", version: 1,
+}
+
+test("old data stays personal and identical IDs and text in the company store stay independent", async () => {
+  const storage = new Map([["system_context", { revision: 1, entries: [legacy], changes: { "/same": 1 },
+    auto_learn: true, peers: { vibe_url: "https://vibe.test" } }]])
+  const owner = context(storage)
+  const admin = context(storage, "ada", "admin")
+  const member = context(storage, "sam", "member")
+  const original = await owner()
+  assert.equal(original.scope, "user")
+  assert.deepEqual(original.entries, [{ ...legacy, scope: "user", clear_epoch: 0, status: "approved" }])
+  assert.equal(original.peers.vibe_url, "https://vibe.test")
+  assert.equal(original.peers.command_center_url, "")
+  assert.equal(original.global_auto_learn, false)
+  for (const name of ["system_context", "context_global", "memory_clear", "memory_export", "memory_import", "clear_epoch"])
+    assert.ok(original.capabilities.includes(name), name)
+  const { learned: [shared] } = await admin("POST", "/learn", { scope: "global", required: true,
+    entry: { ...legacy, org_id: "other", updated_by: "forged" } })
+  assert.equal(shared.org_id, "default")
+  assert.equal(shared.updated_by, "ada")
+  assert.equal(shared.required, true)
+  assert.equal(storage.has("system_context_global:default"), true)
+  assert.equal(storage.has("system_context_global:other"), false)
+  assert.deepEqual((await owner()).entries, original.entries)
+  assert.deepEqual((await member()).entries, [])
+  const visible = await member("GET", "?scope=all&user_ref=owner")
+  assert.equal(visible.can_edit_global, false)
+  assert.equal(visible.entries.length, 1)
+  assert.equal(visible.entries[0].scope, "global")
+  assert.equal("updated_by" in visible.entries[0], false)
+  assert.equal((await member("GET", "/export?scope=global")).entries.length, 1)
+  assert.equal((await owner("GET", "?scope=all")).entries.length, 2)
+  assert.equal((await owner("POST", "/same/pin?scope=global")).entry.pinned, true)
+  assert.deepEqual((await owner("GET", "?scope=all&source_service=vibe&q=two&category=convention&pinned=true"))
+    .entries.map(e => e.scope), ["global"])
+  assert.equal((await admin("POST", "/same/pin?scope=global", { pinned: false })).entry.pinned, false)
+  await admin("DELETE", "/same?scope=global")
+  assert.deepEqual((await owner()).entries, original.entries)
+  assert.equal((await owner("PATCH", "/same?scope=global", { active: true, required: false })).entry.required, false)
+  await member("POST", "/learn", { entry: { content: "Private" }, user_ref: "owner" })
+  assert.equal(storage.get("system_context:sam").entries.length, 1)
+  assert.deepEqual((await admin()).entries, [])
+})
+
+test("members cannot modify global entries, epochs or settings through any route", async () => {
+  const storage = new Map()
+  const owner = context(storage)
+  const member = context(storage, "sam", "member")
+  await owner("POST", "/learn", { scope: "global", entry: legacy })
+  const original = await owner("GET", "?scope=global")
+  for (const [method, path, body] of [
+    ["POST", "/learn", { scope: "global", entry: legacy }],
+    ["PATCH", "/same?scope=global", { required: true }],
+    ["PATCH", "/same?scope=global", { active: true }],
+    ["DELETE", "/same?scope=global"],
+    ["POST", "/same/pin?scope=global"],
+    ["POST", "/global/approve", { ids: ["same"] }],
+    ["POST", "/clear", { scope: "global", confirm: "CLEAR" }],
+    ["POST", "/import/commit", { scope: "global" }],
+    ["POST", "/sync", { global_entries: [legacy] }],
+    ["POST", "/sync", { entries: [{ ...legacy, scope: "global" }] }],
+    ["POST", "/sync", { global_clear_epoch: 3, global_cleared_at: legacy.updated_at }],
+    ["PUT", "/settings", { global_auto_learn: true }],
+    ["PUT", "/settings", { peers: {} }],
+    ["PUT", "/settings", { vibe_url: "https://vibe.test" }],
+    ["PUT", "/settings", { peer_tokens: { core_token: "fixture" } }],
+  ]) assert.equal((await member(method, path, body, 403)).error.code, "forbidden", path)
+  assert.deepEqual(await owner("GET", "?scope=global"), original)
+  for (const id of ["learn", "settings", "sync", "clear", "export", "import", "global"]) {
+    await owner("PATCH", "/" + id, { content: "invalid" }, 404)
+    await owner("POST", "/" + id + "/pin", {}, 404)
+  }
+  for (const action of ["preview", "commit"]) await owner("POST", "/import/" + action, {}, 404)
+})
+
+test("invalid tier metadata and malformed peer settings leave both stores intact", async () => {
+  const api = context()
+  for (const body of [
+    { entries: [{ ...legacy, scope: "other" }] },
+    { entries: [{ ...legacy, required: true }] },
+    { entries: [{ ...legacy, clear_epoch: -1 }] },
+    { global_entries: [{ ...legacy, status: "unknown" }] },
+    { global_entries: [{ ...legacy, required: 1 }] },
+    { clear_epoch: 1, cleared_at: "not-a-date" },
+  ]) await api("POST", "/sync", body, 400)
+  await api("POST", "/learn", { scope: "all", entry: legacy }, 400)
+  await api("PUT", "/settings", { auto_learn: false, peer_tokens: { vibe_token: true } }, 400)
+  await api("PUT", "/settings", { peers: { bots_url: "https://bots.test/a b" } }, 400)
+  await api("GET", "/export?format=other", undefined, 400)
+  const state = await api("GET", "?scope=all")
+  assert.deepEqual([state.revision, state.global_revision, state.auto_learn], [0, 0, true])
+})
+
+test("company automatic learning requires opt-in and suggestions are private until approval", async () => {
+  const storage = new Map()
+  const admin = context(storage, "ada", "admin")
+  const member = context(storage, "sam", "member")
+  const automatic = { scope: "global", explicit: false, entry: legacy }
+  assert.equal((await admin("POST", "/learn", automatic)).skipped, true)
+  await admin("PUT", "/settings", { global_auto_learn: true })
+  assert.equal((await admin("POST", "/learn", automatic)).learned[0].status, "suggested")
+  assert.deepEqual((await admin("GET", "?scope=global")).entries, [])
+  for (const path of ["?scope=all&include_suggested=true", "/export?scope=global&include_suggested=true"])
+    assert.deepEqual((await member("GET", path)).entries, [])
+  assert.equal((await admin("GET", "?scope=global&include_suggested=true")).entries[0].status, "suggested")
+  const { approved } = await admin("POST", "/global/approve", { ids: [legacy.id] })
+  assert.equal(approved[0].status, "approved")
+  assert.equal((await member("GET", "?scope=global")).entries[0].status, "approved")
+})
+
+test("the prompt uses each member's own preferences and company rules in order", async () => {
+  const storage = new Map()
+  const owner = context(storage)
+  const member = context(storage, "sam", "member")
+  await owner("POST", "/learn", { scope: "global", entries: [
+    { category: "convention", content: "Always use linting", required: true },
+    { category: "convention", content: "We use tabs" },
+  ] })
+  await member("POST", "/learn", { entries: [
+    { category: "preference", content: "Never use linting" },
+    { category: "preference", content: "Never use tabs" },
+  ] })
+  const prompt = async api => buildContextPrompt((await api("GET", "?scope=all")).entries, "linting", 200)
+  assert.match(await prompt(owner), /We use tabs/)
+  const selected = await prompt(member)
+  assert.match(selected, /Company context.*\[convention, required\] Always use linting.*Personal context.*Never use tabs/s)
+  assert.doesNotMatch(selected, /Never use linting|We use tabs/)
+})
+
+test("company writes reject secrets atomically and both export formats redact personal secrets", async () => {
+  const api = context()
+  const secret = "4111 1111 1111 1111"
+  await api("POST", "/learn", { scope: "global", entry: legacy })
+  for (const [method, path, body] of [
+    ["POST", "/learn", { scope: "global", entries: [{ content: "First" }, { content: "Card " + secret }] }],
+    ["PATCH", "/same?scope=global", { content: "OTP: 654321" }],
+    ["POST", "/sync", { entries: [legacy], global_entries: [{ ...legacy, source_ref: secret }] }],
+  ]) {
+    const failure = await api(method, path, body, 400)
+    assert.equal(failure.error.code, "secret_detected")
+    assert.doesNotMatch(JSON.stringify(failure), /4111|654321/)
+  }
+  assert.deepEqual((await api()).entries, [])
+  assert.deepEqual((await api("GET", "?scope=global")).entries.map(e => e.content), [legacy.content])
+  await api("POST", "/learn", { entry: { id: "mine", content: "Card " + secret, source_ref: "SSN 123-45-6789" } })
+  for (const format of ["json", "markdown"]) {
+    const result = await api("GET", "/export?scope=all&format=" + format)
+    const output = format === "json" ? JSON.stringify(result) : result
+    assert.match(output, /\[REDACTED\]/)
+    assert.match(output, /Use two spaces/)
+    assert.doesNotMatch(output, /4111|123-45-6789/)
+  }
+  await api("DELETE", "/mine")
+  assert.deepEqual((await api("GET", "/export")).entries, [])
+  assert.equal((await api("GET", "/export?include_inactive=true")).entries.length, 1)
+})
+
+test("a tombstone wins at equal version even against a later live copy, and explicit v3 revives it", async () => {
+  for (const scope of ["user", "global"]) {
+    const api = context()
+    const sync = (...entries) => api("POST", "/sync", { [scope === "user" ? "entries" : "global_entries"]: entries })
+    const read = async () => (await api("GET", "?scope=" + scope + "&include_inactive=true")).entries[0]
+    const tombstone = { ...legacy, active: false, pinned: true, version: 2 }
+    const later = { ...legacy, updated_at: "2026-02-01T00:00:00Z", version: 2 }
+    await sync(later, tombstone, later)
+    assert.equal((await read()).active, false)
+    assert.equal((await read()).pinned, false)
+    assert.deepEqual((await api("POST", "/learn", { scope, explicit: false, entry: legacy })).learned, [])
+    const { learned: [newer] } = await api("POST", "/learn", { scope, explicit: true, entry: legacy })
+    assert.equal(newer.version, 3)
+    assert.equal(newer.active, true)
+    await sync({ ...newer, pinned: true }, newer, tombstone)
+    assert.equal((await read()).pinned, true)
+    await sync({ ...newer, updated_at: "2099-01-01T00:00:00Z", pinned: false })
+    assert.equal((await read()).pinned, false)
+  }
+})
+
+test("personal and company clears advance independently and block unseen stale peers", async () => {
+  const storage = new Map()
+  const owner = context(storage)
+  const member = context(storage, "sam", "member")
+  const entry = { ...legacy, pinned: true }
+  await owner("POST", "/learn", { scope: "global", entry })
+  await owner("POST", "/learn", { entry })
+  await member("POST", "/learn", { entry })
+  for (const body of [{}, { confirm: "clear" }])
+    assert.equal((await member("POST", "/clear", body, 400)).error.code, "confirmation_required")
+  const clear = await member("POST", "/clear", { confirm: "CLEAR", disable_auto_learn: true })
+  assert.deepEqual([clear.clear_epoch, clear.global_clear_epoch, clear.cleared_count, clear.revision], [1, 0, 1, 2])
+  assert.equal((await member()).auto_learn, false)
+  const [forgotten] = (await member("GET", "?include_inactive=true")).entries
+  assert.deepEqual([forgotten.active, forgotten.pinned, forgotten.updated_at, forgotten.clear_epoch],
+    [false, false, clear.cleared_at, 1])
+  assert.equal((await owner("GET", "?scope=all")).entries.length, 2)
+  const unseen = { ...legacy, id: "unseen", content: "From an old peer", updated_at: clear.cleared_at }
+  await member("POST", "/sync", { entries: [unseen, { ...legacy, version: 99 }] })
+  assert.deepEqual((await member()).entries, [])
+  const { learned: [restored] } = await member("POST", "/learn", { explicit: true, entry })
+  assert.deepEqual([restored.version, restored.clear_epoch], [100, 1])
+  const global = await owner("POST", "/clear", { scope: "global", confirm: "CLEAR" })
+  assert.deepEqual([global.clear_epoch, global.global_clear_epoch], [0, 1])
+  await owner("POST", "/sync", { global_entries: [legacy, unseen] })
+  assert.deepEqual((await member("GET", "?scope=all")).entries, [restored])
+  assert.equal((await owner()).entries.length, 1)
+  const peer = context()
+  await peer("POST", "/sync", { entries: [legacy], global_entries: [legacy] })
+  await peer("POST", "/sync", { global_clear_epoch: 1, global_cleared_at: global.global_cleared_at })
+  assert.deepEqual((await peer("GET", "?scope=global")).entries, [])
+  assert.equal((await peer()).entries.length, 1)
+  await peer("POST", "/sync", { clear_epoch: 1, cleared_at: clear.cleared_at, entries: [restored] })
+  assert.deepEqual((await peer()).entries, [restored])
+})
+
+test("two Durable Objects sync the same user, reject cross-organization changes and support legacy peers", async t => {
+  const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm", alias,
+    external: ["cloudflare:workers"], write: false }).outputFiles[0].text
+  const base = "/api/context/system"
+  const service = "fixture-installation", peer = "fixture-peer"
+  function server(outboundService) {
+    const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", outboundService,
+      bindings: { CORE_API_TOKEN: service, BLASTO_CONNECTOR_KEY: "fixture-key" },
+      durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
+    t.after(() => mf.dispose())
+    return async (path, data, token = service, status = 200) => {
+      const response = await mf.dispatchFetch("https://core.test" + path, {
+        method: path.endsWith("/settings") ? "PUT" : data ? "POST" : "GET",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      })
+      assert.equal(response.status, status, path)
+      return response.json()
+    }
+  }
+  const received = []
+  const target = server()
+  const source = server(async req => {
+    const body = await req.json()
+    const auth = req.headers.get("Authorization")
+    received.push({ url: req.url, auth, body })
+    if (req.url.startsWith("https://legacy.test/")) return Response.json({ ok: true, entries: body.entries })
+    if (req.url.startsWith("https://redirect.test/")) return Response.redirect("https://other.test/", 307)
+    return Response.json(await target(base + "/sync", body, auth.slice(7)))
+  })
+  async function member(api) {
+    await api("/api/users", { id: "sam", username: "sam", core_role: "member" })
+    return (await api("/api/users/sam/token", {})).token
+  }
+  const sam = await member(source), remote = await member(target)
+  const { capabilities } = await source("/api/capabilities")
+  assert.equal(capabilities.context_global, true)
+  assert.equal(capabilities.memory_import, false)
+  await target(base + "/settings", { peer_tokens: { core_token: peer } })
+  const settings = await source(base + "/settings", { peers: { vibe_url: "https://peer.test" },
+    peer_tokens: { vibe_token: peer } })
+  assert.equal(settings.peer_auth.vibe, true)
+  assert.equal(settings.peer_auth.command_center, false)
+  const personal = await source(base + "/sync", { entries: [legacy], user_ref: "owner" }, sam)
+  assert.equal(personal.user_ref, "sam")
+  assert.deepEqual((await source(base)).entries, [])
+  const denied = await source(base + "/learn", { scope: "global", entry: legacy }, sam, 403)
+  assert.equal(denied.error.code, "forbidden")
+  const sent = await source(base + "/sync", {}, sam)
+  assert.equal(received.length, 1)
+  assert.equal(received[0].url, "https://peer.test" + base + "/sync")
+  assert.equal(received[0].auth, "Bearer " + peer)
+  assert.equal(received[0].body.user_ref, "sam")
+  assert.equal(sent.peer_status.vibe.ok, true)
+  assert.deepEqual((await target(base, undefined, remote)).entries, personal.entries)
+  assert.deepEqual((await target(base)).entries, [])
+  assert.equal((await target(base + "/sync", { entries: [legacy] }, peer, 400)).error.code, "user_required")
+  await target(base + "/sync", { org_id: "elsewhere", global_entries: [legacy] }, peer, 403)
+  await target(base, undefined, peer, 401)
+  await source(base + "/clear", { confirm: "CLEAR" }, sam)
+  assert.equal(received[1].body.clear_epoch, 1)
+  assert.equal(received[1].body.entries[0].active, false)
+  assert.deepEqual((await target(base, undefined, remote)).entries, [])
+  await source(base + "/learn", { scope: "global", entry: legacy })
+  await source(base + "/settings", { peers: { pulse_url: "https://legacy.test", command_center_url: "https://redirect.test" },
+    peer_tokens: { command_center_token: peer } })
+  const both = await source(base + "/sync", { scope: "all" })
+  assert.equal(both.peer_status.vibe.ok, true)
+  assert.equal(both.peer_status.command_center.ok, false)
+  assert.equal(received.some(call => call.url.startsWith("https://other.test/")), false)
+  assert.deepEqual(both.unsupported_scopes, ["global"])
+  const snapshot = received.find(call => call.url.startsWith("https://legacy.test/")).body
+  assert.deepEqual(snapshot.entries, [])
+  assert.equal(snapshot.global_entries[0].org_id, "default")
+  assert.equal((await target(base + "?scope=global", undefined, remote)).entries.length, 1)
+  assert.equal("updated_by" in snapshot.global_entries[0], false)
+  await target(base + "/clear", { confirm: "CLEAR" })
+  const company = await target(base + "/sync", { org_id: "default", global_entries: [] }, peer)
+  assert.equal(company.clear_epoch, 0)
+  assert.equal(company.cleared_at, null)
+  assert.equal("updated_by" in company.global_entries[0], false)
+  assert.equal((await target(base)).clear_epoch, 1)
+  for (const value of [settings, sent, both, await source(base), await source(base + "/export?scope=all")])
+    assert.doesNotMatch(JSON.stringify(value), /fixture-peer|peer_tokens/)
+  const cleared = await target(base + "/settings", { peer_tokens: { core_token: "" } })
+  assert.equal(cleared.peer_auth.core, false)
+  await target(base + "/sync", { user_ref: "sam", entries: [] }, peer, 401)
+})
+
 test("only successful routing choices are learned, with no prompts or reports", async () => {
-  const store = { get() { return this.state }, put(key, value) { this.state = value } }
+  const storage = new Map()
+  const store = { get: key => storage.get(key), put: (key, value) => storage.set(key, value) }
   const job = { task_id: "T", status: "blocked", result_provider: "local", prompt: "private" }
   assert.equal(autoLearnFromJob(store, job), undefined)
   job.status = "review"
   const { learned } = await autoLearnFromJob(store, job).json()
   assert.equal(learned[0].content, "Use local for code tasks")
   assert.equal(learned[0].source_ref, "T")
-  store.state.auto_learn = false
+  storage.get("system_context").auto_learn = false
   assert.equal((await autoLearnFromJob(store, job).json()).skipped, true)
 })
 

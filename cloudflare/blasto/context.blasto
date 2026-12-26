@@ -1,18 +1,104 @@
-// Shared system context rules. src/system_context.ts stores the entries and their revisions.
+// Company and personal context. The host retains credentials and supplies only matching
+// evidence, normalized search results, timestamps and the metadata for one entry at a time.
 import {
-    parsed, text, yes, isText, isFlag, isNumber, amount, whole, filled, choice, methodOf, pathOf, isNull, isRecord
+    parsed, text, yes, given, isText, isFlag, amount, whole, filled, choice, methodOf, pathOf,
+    onlyFields, textList, quoted, units, item
 } from "./facts.blasto";
 
-/// The action comes from the path. An empty action is the collection itself.
 export function contextRoute(request: string): string {
     const method = methodOf(request);
     const action = pathOf(request);
     if (method === "GET" && action === "") { return "list"; }
+    if (method === "GET" && action === "export") { return "export"; }
     if (method === "PUT" && action === "settings") { return "settings"; }
-    if (action !== "" && method === "PATCH") { return "edit"; }
-    if (action !== "" && method === "DELETE") { return "forget"; }
-    if (method === "POST" && (action === "learn" || action === "sync")) { return action; }
+    if (method === "POST") {
+        if (action === "learn" || action === "sync" || action === "clear") { return action; }
+        if (action === "global/approve") { return "approve"; }
+        if (action === "import/preview" || action === "import/commit") { return "reserved"; }
+    }
+    const id = action.stripSuffix("/pin");
+    if (id === "" || id.includes("/") || ["learn", "settings", "sync", "clear", "export", "import", "global"].includes(id)) {
+        return "missing";
+    }
+    if (action !== id) { return method === "POST" ? "pin" : "missing"; }
+    if (method === "PATCH") { return "edit"; }
+    if (method === "DELETE") { return "forget"; }
     return "missing";
+}
+
+export function globalContextAdmin(value: string): boolean {
+    return choice(parsed(value), "/core_role", "owner admin");
+}
+
+export function contextSource(m: Map<string,string>, key: string): boolean {
+    return choice(m, key, "core vibe bots vibe-mobile bots-mobile vibe-app bots-app pulse command-center pulse-mobile pulse-app command-center-mobile command-center-app core-desktop vibe-desktop bots-desktop pulse-desktop command-center-desktop");
+}
+
+export function contextFlag(m: Map<string,string>, key: string): boolean {
+    return !given(m, key) || isFlag(m, key);
+}
+
+export function contextCount(m: Map<string,string>, key: string): boolean {
+    return !given(m, key) || whole(m, key, 0 - 1) >= 0;
+}
+
+/// Decide which stores a request can address before loading either user's entries.
+/// A configured peer is a sync-only credential. A personal credential cannot delegate.
+export function contextPlan(value: string): string {
+    const m = parsed(value);
+    const route = text(m, "/route");
+    const sync = route === "sync";
+    const read = route === "list" || route === "export";
+    const peer = sync && yes(m, "/peer");
+    const service = sync && yes(m, "/service");
+    const admin = yes(m, "/admin");
+    const invalid = "{\"error\":\"invalid_request\"}";
+    const denied = "{\"error\":\"forbidden\"}";
+    const missing = "{\"error\":\"not_found\"}";
+    if (route === "missing") { return missing; }
+    if (yes(m, "/peer") && !sync) { return denied; }
+    if (given(m, "/scope") && !choice(m, "/scope", read || sync ? "user global all" : "user global")) { return invalid; }
+    let scope = text(m, "/scope");
+    if (route === "approve") { scope = "global"; }
+    if (scope === "" && route === "learn" && yes(m, "/globalItems")) { scope = "global"; }
+    let company = scope === "global" || scope === "all";
+    let personal = scope !== "global";
+    if (sync) {
+        company = company || yes(m, "/globalItems") || yes(m, "/globalPayload");
+        if (company) { personal = scope === "all" || yes(m, "/personalPayload"); }
+        if (company && (peer || given(m, "/org_id")) && text(m, "/org_id") !== "default") { return denied; }
+    }
+    const sharedSettings = route === "settings" && (given(m, "/global_auto_learn") || given(m, "/peers") ||
+        given(m, "/tokens") || yes(m, "/legacyUrls"));
+    if ((company && !read || sharedSettings) && !admin && !peer && !service) { return denied; }
+    if (route === "reserved") { return missing; }
+    if (route === "clear" && text(m, "/confirm") !== "CLEAR") { return "{\"error\":\"confirmation_required\"}"; }
+    if (route === "approve" && !textList(m, "/ids")) { return invalid; }
+    if (!contextFlag(m, "/disable_auto_learn") || !contextFlag(m, "/auto_learn") ||
+        !contextFlag(m, "/global_auto_learn") || !contextFlag(m, "/explicit") || !contextFlag(m, "/required") ||
+        !contextCount(m, "/revision") || !contextCount(m, "/global_revision")) { return invalid; }
+    if (given(m, "/source_service") && !contextSource(m, "/source_service")) { return invalid; }
+    if (given(m, "/filterPin") && !choice(m, "/filterPin", "true false")) { return invalid; }
+    if (route === "export" && given(m, "/format") && !choice(m, "/format", "json markdown")) { return invalid; }
+    if (route === "settings") {
+        if (given(m, "/peers") && !onlyFields(m, "/peers", "core_url vibe_url bots_url pulse_url command_center_url")) { return invalid; }
+        if (given(m, "/tokens") && !onlyFields(m, "/tokens", "core_token vibe_token bots_token pulse_token command_center_token")) { return invalid; }
+        for (const name of ["core", "vibe", "bots", "pulse", "command_center"]) {
+            const key = "/tokens/" + name + "_token";
+            if (given(m, key) && !yes(m, key)) { return invalid; }
+        }
+    }
+    const useRef = (peer || service) && personal && given(m, "/user_ref");
+    if (personal && (peer || service) && (useRef ? !filled(m, "/user_ref") : peer || !yes(m, "/owner"))) {
+        return "{\"error\":\"user_required\"}";
+    }
+    const push = route === "clear" || (sync && !peer && !yes(m, "/snapshot"));
+    const automatic = route === "learn" && (yes(m, "/suggestions") ||
+        (!yes(m, "/explicit") && (!company || given(m, "/explicit"))));
+    scope = company ? personal ? "all" : "global" : "user";
+    // A global-only peer has no user identity. Do not load the owner's personal metadata.
+    const loadUser = !peer || personal;
+    return `{"scope":"${scope}","personal":${personal},"company":${company},"loadUser":${loadUser},"useRef":${useRef},"automatic":${automatic},"push":${push}}`;
 }
 
 export function contextEntry(value: string): boolean {
@@ -20,33 +106,184 @@ export function contextEntry(value: string): boolean {
     const at = text(m, "/updated_at");
     const stem = at.endsWith("Z") ? at.stripSuffix("Z") : at.endsWith("+00:00") ? at.stripSuffix("+00:00") : "";
     const confidence = amount(m, "/confidence", 0.0 - 1.0);
+    const company = text(m, "/scope") === "global";
     return filled(m, "/id") && filled(m, "/content") && isText(m, "/source_ref") &&
         choice(m, "/category", "background interest preference convention project_learning goal") &&
-        choice(m, "/source_service", "core vibe bots vibe-mobile bots-mobile vibe-app bots-app") &&
-        isFlag(m, "/active") && isFlag(m, "/pinned") && confidence >= 0.0 && confidence <= 1.0 &&
-        whole(m, "/version", 0) > 0 && stem.includes("T") && yes(m, "/parses");
+        contextSource(m, "/source_service") && (!given(m, "/scope") || choice(m, "/scope", "user global")) &&
+        contextFlag(m, "/required") && (company || !given(m, "/required")) &&
+        (!given(m, "/status") || choice(m, "/status", company ? "approved suggested" : "approved")) &&
+        contextCount(m, "/clear_epoch") && isFlag(m, "/active") && isFlag(m, "/pinned") &&
+        confidence >= 0.0 && confidence <= 1.0 && whole(m, "/version", 0) > 0 && stem.includes("T") && yes(m, "/parses");
 }
 
-/// Merge a synced entry: the higher version wins, then the later time, then an active entry.
-/// An older entry is skipped, and so is an equal one that changes no pin.
+/// Never let an old snapshot roll back the local clear watermark.
+export function contextEpoch(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/local")) { return yes(m, "/disable") ? "disable" : "clear"; }
+    const epoch = whole(m, "/epoch", 0);
+    const incoming = whole(m, "/incoming", 0);
+    if (!contextCount(m, "/incoming") || (incoming > 0 && !yes(m, "/utc")) || (incoming === 0 && yes(m, "/dated"))) { return "invalid"; }
+    if (incoming > epoch || (incoming > 0 && incoming === epoch && amount(m, "/time", 0.0) > amount(m, "/previous", 0.0))) {
+        return "advance";
+    }
+    return "keep";
+}
+
+export function beforeClear(m: Map<string,string>, key: string): boolean {
+    return whole(m, key + "/clear_epoch", 0) < whole(m, "/epoch", 0) &&
+        amount(m, key + "/time", 0.0) <= amount(m, "/cleared", 0.0);
+}
+
+/// Apply the clear watermark first. A forgotten entry wins at equal version regardless
+/// of time. For the same state compare version, time, then pin. Only live winners can be pinned.
 export function contextMerge(value: string): string {
     const m = parsed(value);
+    const active = yes(m, "/new/active") && !beforeClear(m, "/new");
+    const previous = yes(m, "/old/active") && !beforeClear(m, "/old");
     let order = amount(m, "/new/version", 0.0) - amount(m, "/old/version", 0.0);
+    if (order === 0.0 && active !== previous) { order = previous ? 1.0 : 0.0 - 1.0; }
     if (order === 0.0) { order = amount(m, "/new/time", 0.0) - amount(m, "/old/time", 0.0); }
-    if (order === 0.0 && yes(m, "/new/active") !== yes(m, "/old/active")) { order = yes(m, "/old/active") ? 1.0 : 0.0 - 1.0; }
-    const pinned = yes(m, "/new/active") && (yes(m, "/new/pinned") || yes(m, "/old/pinned"));
-    const keep = order > 0.0 || (order === 0.0 && pinned !== yes(m, "/old/pinned"));
+    const pinned = active && yes(m, "/new/pinned");
+    const keep = order > 0.0 || (order === 0.0 && pinned && !yes(m, "/old/pinned"));
+    if (given(m, "/epoch")) {
+        const epoch = yes(m, "/new/active") && !active ? whole(m, "/epoch", 0) : whole(m, "/new/clear_epoch", 0);
+        return `{"save":${keep},"pinned":${pinned},"active":${active},"clear_epoch":${epoch}}`;
+    }
     return `{"save":${keep},"pinned":${pinned}}`;
 }
 
-/// A peer service address without credentials, query or fragment.
+/// Decide local transitions from metadata. Only an explicit write may revive memory.
+export function contextWrite(value: string): string {
+    const m = parsed(value);
+    const route = text(m, "/route");
+    const company = yes(m, "/company");
+    const found = given(m, "/old");
+    const invalid = "{\"error\":\"invalid_request\"}";
+    if (company && yes(m, "/secret")) { return "{\"error\":\"secret_detected\"}"; }
+    if (given(m, "/scope") && text(m, "/scope") !== (company ? "global" : "user")) { return invalid; }
+    if (given(m, "/status") && !choice(m, "/status", company ? "suggested approved" : "approved")) { return invalid; }
+    if (!contextFlag(m, "/required") || (!company && given(m, "/required")) || !contextCount(m, "/clear_epoch")) { return invalid; }
+    if (route === "sync") { return yes(m, "/complete") ? "{}" : invalid; }
+    if (given(m, "/source_service") && !contextSource(m, "/source_service")) { return invalid; }
+    const learn = route === "learn";
+    const automatic = learn && (yes(m, "/automatic") || text(m, "/status") === "suggested");
+    const skip = "{\"skip\":true}";
+    if (automatic && !yes(m, "/enabled")) { return "{\"skip\":true,\"disabled\":true}"; }
+    if (automatic && (yes(m, "/forgottenMatch") || found && (!yes(m, "/old/active") || company))) { return skip; }
+    if (route === "approve" && (text(m, "/old/status") !== "suggested" || !yes(m, "/old/active"))) { return skip; }
+    if (route === "sweep" && !beforeClear(m, "/old")) { return skip; }
+    const clearing = route === "clear" || route === "sweep";
+    if (clearing && !yes(m, "/old/active")) { return skip; }
+    const forgotten = route === "forget" || clearing;
+    const status = learn ? (company && automatic ? "suggested" : "approved") :
+        route === "approve" ? "approved" : text(m, "/old/status");
+    const active = !forgotten && (given(m, "/active") ? yes(m, "/active") : learn || yes(m, "/old/active"));
+    const pinned = active && (given(m, "/pinned") ? yes(m, "/pinned") : route === "pin" || yes(m, "/old/pinned"));
+    if (!contextFlag(m, "/active") || !contextFlag(m, "/pinned")) { return invalid; }
+    const version = whole(m, "/old/version", 0) + 1;
+    return `{"active":${active},"pinned":${pinned},"version":${version},"status":"${status}"}`;
+}
+
+export function contextVisible(value: string): boolean {
+    const m = parsed(value);
+    if (text(m, "/status") !== "approved" && !(yes(m, "/admin") && yes(m, "/suggested"))) { return false; }
+    return (yes(m, "/active") || yes(m, "/inactive")) && yes(m, "/matches") &&
+        (!filled(m, "/source") || text(m, "/source") === text(m, "/source_service")) &&
+        (!filled(m, "/filterCategory") || text(m, "/filterCategory") === text(m, "/category")) &&
+        (!given(m, "/pin") || yes(m, "/pinned") === (text(m, "/pin") === "true"));
+}
+
+/// A peer service address without credentials, query or fragment. Do not dispatch
+/// credentials or snapshots over plain HTTP beyond a local development service.
 export function peerUrl(value: string): boolean {
     const m = parsed(value);
     const protocol = text(m, "/protocol");
-    return (protocol === "http:" || protocol === "https:") && !yes(m, "/credentials") && !yes(m, "/search") && !yes(m, "/hash");
+    const local = choice(m, "/hostname", "localhost 127.0.0.1 [::1]");
+    return (protocol === "http:" && (!yes(m, "/dispatch") || local) || protocol === "https:") &&
+        filled(m, "/hostname") && text(m, "/port") !== "0" && !yes(m, "/malformed") && !yes(m, "/credentials") && !yes(m, "/search") && !yes(m, "/hash");
 }
 
 export function learnsFromJob(value: string): boolean {
     const m = parsed(value);
     return yes(m, "/provider") && choice(m, "/status", "review completed");
+}
+
+/// Only a matching configured credential can open the peer sync path.
+/// Older responses without any company metadata support personal sync only.
+export function contextPeer(value: string): string {
+    const m = parsed(value);
+    if (given(m, "/route")) { return text(m, "/route") === "sync" && yes(m, "/match") ? "peer" : "deny"; }
+    if (!yes(m, "/success")) { return "failed"; }
+    return yes(m, "/company") && (!yes(m, "/supported") || yes(m, "/unsupported")) ? "personal" : "ok";
+}
+
+/// Only the digit count and Luhn sum of a possible payment card reach the policy.
+export function contextCard(value: string): boolean {
+    const m = parsed(value);
+    const size = whole(m, "/size", 0);
+    return size >= 13 && size <= 19 && whole(m, "/sum", 1) % 10 === 0;
+}
+
+/// The bridge normalizes case, accents and punctuation. Match the first object
+/// phrase only, leaving unrecognized statements complementary.
+export function contextTopic(words: string): string {
+    for (const prefix of ["always use ", "never use ", "we use ", "i prefer ", "use "]) {
+        if (!words.startsWith(prefix)) { continue; }
+        let topic = "";
+        for (const word of words.stripPrefix(prefix).split(" ")) {
+            if (["for", "in", "on", "with", "when", "to", "instead", "and", "but"].includes(word)) { break; }
+            topic += (topic === "" ? "" : " ") + word;
+        }
+        return topic;
+    }
+    return "";
+}
+
+/// A matching exclusion hides only a personal preference or convention, or a
+/// non-required company convention. Topics never apply to unrelated categories.
+export function contextMemory(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/active") || (given(m, "/status") && text(m, "/status") !== "approved")) { return "null"; }
+    const company = text(m, "/scope") === "global";
+    const required = company && yes(m, "/required");
+    const convention = text(m, "/category") === "convention";
+    const topic = choice(m, "/category", "preference convention") ? contextTopic(text(m, "/words")) : "";
+    let key = "";
+    let exclude = "";
+    if (topic !== "") {
+        if (required) { exclude = "user:" + topic; }
+        else if (!company) { key = "user:" + topic; exclude = "global:" + topic; }
+        else if (convention) { key = "global:" + topic; }
+    }
+    // Match Blasto Bots' pinned, rule, query and confidence weights.
+    const stop = "the and for are was were with this that from have has you your what when where which how can could would should about into does did not but all any our out use please file files los las del con por para que una uno como cual este esta esto son fue sus sobre puede favor archivo archivos".split(" ");
+    let score = amount(m, "/confidence", 0.0);
+    for (let i: i64 = 0; i < units(m, "/matches") && score < 20.0; i++) {
+        const word = text(m, item("/matches", i));
+        if (word.chars() > 1 && !stop.includes(word)) { score += 2.0; }
+    }
+    if (yes(m, "/pinned")) { score += 100.0; }
+    const words = " " + text(m, "/words") + " ";
+    for (const rule of ["always", "never", "must", "siempre", "nunca", "debe"]) {
+        if (convention || words.includes(" " + rule + " ")) { score += 4.0; break; }
+    }
+    return `{"company":${company},"required":${required},"key":${quoted(key)},"exclude":${quoted(exclude)},"score":${score}}`;
+}
+
+/// Reserve 40% for company data and 60% for personal data, then offer any
+/// remaining space to both. Charge the header only for a nonempty block.
+export function contextBudget(value: string): string {
+    const m = parsed(value);
+    const budget = whole(m, "/budget", 0);
+    const share = budget * 2 / 5;
+    const limit = yes(m, "/spill") ? budget - whole(m, "/other", 0) : yes(m, "/company") ? share : budget - share;
+    let used = whole(m, "/used", 0);
+    let flags = "";
+    for (let i: i64 = 0; i < units(m, "/costs"); i++) {
+        const cost = whole(m, item("/costs", i), 0) + (used === 0 ? whole(m, "/header", 0) : 0);
+        const keep = used + cost <= limit;
+        if (keep) { used += cost; }
+        flags += keep ? "1" : "0";
+    }
+    return `{"used":${used},"flags":"${flags}"}`;
 }
