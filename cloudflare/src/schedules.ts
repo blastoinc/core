@@ -37,7 +37,7 @@ export function nextRun(trigger: Data, now: number) {
   }
   const day = 86400000, [hour, minute] = trigger.time.split(":").map(Number)
   const today = Math.floor(wall(now) / day) * day
-  const last = today + (trigger.kind === "weekly" ? 10 : 3) * day
+  const last = today + (trigger.kind === "weekly" ? 16 : 3) * day
   for (let date = today; date <= last; date += day) {
     const target = date + (hour * 60 + minute) * 60000
     const matches = [target - day, target, target + day].map(ms => target + ms - wall(ms))

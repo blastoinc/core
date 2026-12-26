@@ -134,6 +134,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(next_run(weekly, monday), "2026-03-09T09:00:00.000Z")
         self.assertEqual(next_run(weekly, datetime.fromisoformat("2026-03-09T10:00Z").timestamp()),
                          "2026-03-16T09:00:00.000Z")
+        skipped = dict(kind="weekly", time="02:30", timezone="America/New_York", weekday=0)
+        self.assertEqual(next_run(skipped, datetime.fromisoformat("2027-03-07T07:31Z").timestamp()),
+                         "2027-03-21T06:30:00.000Z")
         for trigger in [dict(kind="interval", every_seconds=59), dict(kind="interval", every_minutes=True),
                         dict(kind="daily", time="25:00"), dict(kind="daily", time="09:00", timezone="Bad/Zone"),
                         dict(kind="event", event_type="test", filter=[])]:

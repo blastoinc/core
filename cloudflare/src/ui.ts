@@ -351,6 +351,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
 <label id="scheduleWeekdayWrap" hidden>[[schedule_weekday]] <select id="scheduleWeekday"><option value="0">[[weekday_0]]</option><option value="1">[[weekday_1]]</option><option value="2">[[weekday_2]]</option><option value="3">[[weekday_3]]</option><option value="4">[[weekday_4]]</option><option value="5">[[weekday_5]]</option><option value="6">[[weekday_6]]</option></select></label></span>
 <input type="hidden" id="scheduleZone"></div>
+<p hidden id="scheduleLegacy"></p>
 <p class="row"><button class="btn btn-primary" id="scheduleSave">[[save_changes]]</button>
 <button class="btn btn-secondary" type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
@@ -963,16 +964,18 @@ function appSwitcher(){
 const switcherUI=appSwitcher()
 
 const schedulesPath='v1/schedules'
-let editingSchedule, scheduleRequest=0, lastSchedules=''
+let editingSchedule, scheduleRequest=0, lastSchedules='', keepLegacyTrigger=false
 function scheduleFields(){
   const kind=$('scheduleKind').value
-  $('scheduleDaily').hidden=$('scheduleTime').disabled=false
-  $('scheduleWeekdayWrap').hidden=$('scheduleWeekday').disabled=kind!=='weekly'
-  $('scheduleZone').value=Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
+  $('scheduleDaily').hidden=$('scheduleTime').disabled=keepLegacyTrigger
+  $('scheduleWeekdayWrap').hidden=$('scheduleWeekday').disabled=keepLegacyTrigger||kind!=='weekly'
+  $('scheduleLegacy').hidden=!keepLegacyTrigger
+  $('scheduleZone').value=keepLegacyTrigger?(editingSchedule?.trigger?.timezone||'UTC'):(Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC')
 }
 function scheduleEditor(record){
   editingSchedule=record
   const trigger=record?.trigger
+  keepLegacyTrigger=!!record&&trigger?.kind!=='daily'&&trigger?.kind!=='weekly'
   $('scheduleName').value=record?.name||''
   const target=record?.project||project, names=new Map([[target,target],...projectList.map(p=>[p.id,p.name])])
   $('scheduleProject').replaceChildren(...Array.from(names,([id,name])=>new Option(name,id)))
@@ -984,19 +987,20 @@ function scheduleEditor(record){
   $('scheduleTime').value=trigger?.time||'09:00'
   $('scheduleWeekday').value=String(trigger?.weekday??1)
   $('scheduleZone').value=trigger?.timezone||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
+  $('scheduleLegacy').textContent=keepLegacyTrigger?triggerSummary(trigger):''
   $('scheduleError').textContent=''
   BlastoUI.setFormDirty($('scheduleForm'),false)
   scheduleFields()
   $('scheduleForm').hidden=false
   $('scheduleName').focus()
 }
-$('scheduleKind').onchange=scheduleFields
+$('scheduleKind').onchange=()=>{keepLegacyTrigger=false;scheduleFields()}
 $('scheduleNew').onclick=()=>scheduleEditor()
 $('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true;BlastoUI.setFormDirty($('scheduleForm'),false)}
 onSave($('scheduleForm'),async()=>{
   const record=editingSchedule, kind=$('scheduleKind').value
   const zone=$('scheduleZone').value||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-  const trigger=kind==='weekly'?{kind,time:$('scheduleTime').value,timezone:zone,weekday:Number($('scheduleWeekday').value)}:
+  const trigger=keepLegacyTrigger?record.trigger:kind==='weekly'?{kind,time:$('scheduleTime').value,timezone:zone,weekday:Number($('scheduleWeekday').value)}:
     {kind:'daily',time:$('scheduleTime').value,timezone:zone}
   const task={...record?.task,prompt:$('schedulePrompt').value}
   if($('scheduleSpeed').value)task.speed_mode=$('scheduleSpeed').value
@@ -1767,6 +1771,7 @@ const remoteError=notify
 async function refreshRemote(selected=''){
   const {sessions}=await api(remotePath)
   $('remoteList').replaceChildren(new Option(t('choose_session'),''),...sessions.map(s=>new Option(s.worker+' · '+(s.title||s.app_name||s.mode)+' · '+s.controller,s.id)))
+  if(!selected&&sessions[0])selected=sessions[0].id
   $('remoteList').value=selected
   await selectRemote()
 }
@@ -2090,15 +2095,16 @@ function openVoice(m){
 }
 $('newVoice').onclick=()=>openVoice()
 onSave($('voiceForm'),async()=>{
+  const current=voice.models.find(m=>m.id===voiceId)
   const entry={id:$('voiceId').value,label:$('voiceLabel').value.trim()||$('voiceId').value,provider:$('voiceProvider').value,
     model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:mSpeed(voiceId),
-    voice:$('voiceName').value.trim()||null,realtime:true}
+    voice:$('voiceName').value.trim()||null,realtime:current?current.realtime??true:true}
   if(!voiceId&&voice.models.some(m=>m.id===entry.id))throw Error(t('that_id_is_taken'))
   await saveVoice({models:voiceId?voice.models.map(m=>m.id===voiceId?entry:m):[...voice.models,entry]})
   $('voiceDialog').close()
 },{track:false,errorBox:$('voiceForm').querySelector('.minus'),pendingLabel:t('saving'),successLabel:t('saved')})
 $('voiceEnabled').onchange=()=>
-  saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked,realtime:true,barge_in:true,default_voice:null}})
+  saveVoice({conversation_mode:{...voice.conversation_mode,enabled:$('voiceEnabled').checked}})
 const mfaNames={totp:t('authenticator_app'),security_key:t('security_key'),passkey:t('passkey')}
 let projectList=[], users=[], roles, mfaPolicy, me='', editingUser=null
 const userTitle=u=>u.display_name||u.username||u.email

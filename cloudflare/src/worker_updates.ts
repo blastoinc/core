@@ -43,13 +43,7 @@ const versions = (values: Data, manifest = false) => refuse(decide("rolloutVersi
 export function validatePolicy(fields: Data) {
   const p: Data = object(fields) ? { ...defaults, ...fields } : fields
   refuse(decide("rolloutPolicy", p))
-  Object.assign(p, { mode: "auto", channel: "stable", rollback_on_failure: true, staged_rollout: true,
-    rollout_waves: [...defaults.rollout_waves], wave_interval_seconds: defaults.wave_interval_seconds,
-    start_jitter_seconds: defaults.start_jitter_seconds, circuit_breaker: true,
-    breaker_min_samples: defaults.breaker_min_samples, breaker_failure_percent: defaults.breaker_failure_percent,
-    breaker_health_percent: defaults.breaker_health_percent, breaker_rollback_percent: defaults.breaker_rollback_percent,
-    breaker_server_error_percent: defaults.breaker_server_error_percent,
-    breaker_server_load_percent: defaults.breaker_server_load_percent })
+  Object.assign(p, verdict("rolloutLock", p))
   return p
 }
 
@@ -316,13 +310,8 @@ export function run(s: Data, running: Data[], now: number, route = "status", dat
   const u = s.worker_updates ??= { policy: { ...defaults }, overrides: {}, manifest: { stable: {}, beta: {} },
     workers: {}, history: [], sequence: 0 }
   // State saved before staged rollouts lacks these fields.
-  u.policy = { ...defaults, ...u.policy, mode: "auto", channel: "stable", rollback_on_failure: true, staged_rollout: true,
-    rollout_waves: [...defaults.rollout_waves], wave_interval_seconds: defaults.wave_interval_seconds,
-    start_jitter_seconds: defaults.start_jitter_seconds, circuit_breaker: true,
-    breaker_min_samples: defaults.breaker_min_samples, breaker_failure_percent: defaults.breaker_failure_percent,
-    breaker_health_percent: defaults.breaker_health_percent, breaker_rollback_percent: defaults.breaker_rollback_percent,
-    breaker_server_error_percent: defaults.breaker_server_error_percent,
-    breaker_server_load_percent: defaults.breaker_server_load_percent }
+  u.policy = { ...defaults, ...u.policy }
+  Object.assign(u.policy, verdict("rolloutLock", u.policy))
   u.rollouts ??= {}
   u.results ??= []
   const ok = { ok: true, api_version: "1" }

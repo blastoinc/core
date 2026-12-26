@@ -111,6 +111,11 @@ export function rolloutPolicy(value: string): string {
     return maintenanceWindow(m, "/maintenance_window") ? "" : "maintenance_window";
 }
 
+/// Locked rollout defaults. Saved or requested values for these fields are replaced.
+export function rolloutLock(value: string): string {
+    return "{\"mode\":\"auto\",\"channel\":\"stable\",\"rollback_on_failure\":true,\"staged_rollout\":true,\"rollout_waves\":[1,10,25,50,100],\"wave_interval_seconds\":3600,\"start_jitter_seconds\":300,\"circuit_breaker\":true,\"breaker_min_samples\":5,\"breaker_failure_percent\":25,\"breaker_health_percent\":25,\"breaker_rollback_percent\":25,\"breaker_server_error_percent\":10,\"breaker_server_load_percent\":90}";
+}
+
 /// The first invalid field of a worker's own report, or nothing.
 export function updateReport(value: string): string {
     const m = parsed(value);

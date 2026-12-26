@@ -7,7 +7,7 @@
     "name": "BLASTO_DATABASE",
     "values": ["hyperdrive_mysql", "d1"],
     "unset": "Keep the service's existing store.",
-    "precedence": "A configuration saved in the dashboard wins."
+    "precedence": "The installer chooses hyperdrive_mysql. The dashboard shows the saved choice as read-only. A configuration already saved in Core stays in force."
   },
   "options": {
     "hyperdrive_mysql": {
