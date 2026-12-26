@@ -39,6 +39,7 @@ from .switcher import ICONS, switcher
 from .rbac import Refused
 from .system_context import BASE, CAPABILITIES as CONTEXT, failure
 from . import memory_import
+from .stack_updates import PATH as STACK_PATH, StackUpdates
 from .updater import SelfUpdater
 from .workspaces import WorkspaceManager
 
@@ -160,6 +161,11 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         httpd.shutdown()
 
     components = ComponentUpdates(runner.state.root)
+    def stops(user):
+        policy = trust.Trust(fleet.peek(), user, time.time())
+        return policy.paused({}), policy.stopped_at()
+
+    stack = StackUpdates(runner.state.root / "stack_updates.json", stops=stops)
     updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
 
     class Handler(BaseHTTPRequestHandler):
@@ -343,7 +349,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 params = dict(parse_qsl(self.path.partition("?")[2]))
                 command = trust.control(path, self.command, data or {}, params)
                 if command and (path.startswith(("/api/workspaces/", "/api/browser/", "/api/recovery/"))
-                                or path in ("/api/update", "/api/updates/rollback")
+                                or path in ("/api/update", STACK_PATH, STACK_PATH + "/settings", "/api/updates/rollback")
                                 or path == "/api/updates/rollout" and not any(
                                     k in data for k in ("scope", "worker_ids", "force", "dry_run"))):
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
@@ -397,6 +403,17 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                             "MACHINE_ALREADY_CLAIMED", "MACHINE_TRANSFER_COOLDOWN"):
                         state = license_denied(state, self.language())
                     self.send(state or {}, code=200 if state else 404)
+                    return True
+                if path == STACK_PATH or path.startswith(STACK_PATH + "/"):
+                    current = fleet.authorize(authorization, cookies, assertion, self.command, path,
+                                              auth.mfa_header(self.headers), uid)
+                    if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
+                        raise trust.Reject("forbidden")
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
+                    if self.command != "GET" and caller.kind == "token" and caller.user.get("token_surface"):
+                        raise trust.Reject("carplay_forbidden")
+                    code, result = stack.handle(self.command, path, data, caller.kind == "service", self.language(), current)
+                    self.send(result, code=code)
                     return True
                 if path == "/api/update" or path.startswith("/api/update/"):
                     self.update(path, cookies)
@@ -1627,7 +1644,12 @@ dialog form>.row:last-child{justify-content:flex-end}
 <select hidden id="remoteLogin" aria-label="[[saved_login]]"></select>
 </div></article></details></section>
 <section data-page="system" hidden>
-<article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
+<article id="stackCard" hidden><h2>[[stack_title]] <span hidden class="badge" id="stackBadge">[[update_available]]</span></h2>
+<p id="stackInfo"></p><p id="stackStatus" role="status"></p>
+<div class="row"><button class="btn btn-primary" id="stackUpdate">[[stack_update]]</button><button class="btn btn-secondary" id="stackCheck">[[check_for_updates]]</button><button class="btn btn-secondary" id="stackUndo" hidden></button></div>
+<p id="stackAway"><small>[[stack_away]]</small></p>
+<label><input type="checkbox" id="stackAutomatic"> [[stack_automatic]]</label><p><small>[[stack_automatic_help]]</small></p></article>
+<article id="controlPlane"><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
 <div class="row"><button class="btn btn-secondary" id="updateCheck">[[check_for_updates]]</button><button class="btn btn-primary" id="updateStart" disabled>[[update_control_plane]]</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article>
 <details class="advanced" id="systemAdvanced"><summary>[[advanced_system]]</summary>
@@ -2427,8 +2449,55 @@ async function watchUpdate(){
   updating=false
   await checkUpdate(true)
 }
+// The apps of a customer install move to a new release together. The computer that installed them does the work.
+let stack, stackTimer
+const stackApps={core:'Blasto Core',admin:'Blasto Admin',bots:'Blasto Bots',pulse:'Blasto Pulse',vibe:'Blasto Vibe','command-center':'Blasto Command Center'}
+function stackProgress(s){
+  if(s.requested)return t('stack_waiting')
+  if(s.state==='idle')return s.problem?t('stack_problem_'+s.problem):''
+  if(s.state==='updating'&&stackApps[s.step])return t('stack_step_app',{app:stackApps[s.step]})
+  return t(s.state==='updating'&&['download','backup','verify'].includes(s.step)?'stack_step_'+s.step:'stack_'+s.state)
+}
+function showStack(s){
+  stack=s
+  $('stackCard').hidden=!s.known
+  $('controlPlane').hidden=s.known
+  if(!s.known)return
+  const busy=!!s.requested||s.state!=='idle'
+  $('stackInfo').textContent=t('stack_installed',{version:s.installed})+' '+
+    (s.available?t('stack_available',{version:s.offered}):s.offered?t('stack_current'):'')
+  $('stackStatus').textContent=stackProgress(s)
+  $('stackBadge').hidden=!s.available
+  $('stackAway').hidden=s.connected
+  $('stackUndo').hidden=!s.undo
+  $('stackUndo').textContent=t('stack_undo',{version:s.undo})
+  $('stackAutomatic').checked=s.automatic
+  for(const [id,ready] of [['stackUpdate',s.available],['stackUndo',!!s.undo],['stackCheck',true]])allow($(id),s.connected&&!busy&&ready)
+  watchStack(busy)
+}
+// Core itself restarts during an update, so a failed look only means to look again.
+function watchStack(busy){
+  clearTimeout(stackTimer)
+  if(busy)stackTimer=setTimeout(()=>stackPanel().catch(()=>watchStack(true)),5000)
+}
+// False stands for an account without the permission, which need not ask again.
+async function stackPanel(){
+  try{showStack(await api('update/stack'))}catch(error){
+    if(error.status===403)stack=false
+    throw error
+  }
+}
+const stackAsk=action=>api('update/stack',{action}).then(showStack)
+onAction($('stackCheck'),()=>stackAsk('check'),{pendingLabel:t('checking')})
+onAction($('stackUpdate'),()=>confirm(t('stack_confirm_update',{version:stack.offered}))&&stackAsk('update'),{pendingLabel:t('working_label')})
+onAction($('stackUndo'),()=>confirm(t('stack_confirm_undo',{version:stack.undo}))&&stackAsk('undo'),{pendingLabel:t('working_label')})
+$('stackAutomatic').onchange=event=>api('update/stack/settings',{automatic:event.target.checked},'PUT').then(showStack,error=>{
+  event.target.checked=stack.automatic
+  notify(error)
+})
 async function updatePanel(){
   const progress=async()=>{if(!updating&&showUpdate(await api('update/status')))await watchUpdate()}
+  stackPanel().catch(()=>{}) // Without the permission the card stays hidden.
   await Promise.all([checkUpdate(),progress()])
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
@@ -2592,6 +2661,8 @@ async function refresh(){
   if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
   if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
+  // The computer that updates the stack can come back at any time.
+  if(stack!==false)stackPanel().catch(()=>{})
   await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
   const log=$('recoveries')

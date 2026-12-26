@@ -105,6 +105,8 @@ export class Trust {
   paused(ctx: Data) {
     return !!this.state.trust_global || this.rows("stops").some(s => matches(s, ctx))
   }
+  /** When everything of this user was stopped last, in seconds. It stays known after the stop has ended. */
+  stoppedAt(): number { return Math.max(this.state.trust_stopped_at ?? 0, this.db.stopped_at ?? 0) }
   usage(ctx: Data, delta?: Data, record = false, observed = false): { headroom: Data[], alerts: Data[], frozen: boolean } {
     const change = metrics(delta ?? {}), headroom: Data[] = [], alerts: Data[] = [], updates: Data = {}
     const caps: { row: Data, factor: number, used: number, next: number, ceiling: number }[] = []
@@ -305,6 +307,8 @@ export class Trust {
 
   private pause(stop: Data) {
     const drained = { jobs: 0, approvals: 0, leases: 0 }, global = stop.scope === "global"
+    if (global) this.state.trust_stopped_at = this.now
+    else if (stop.scope !== "bot") this.db.stopped_at = this.now
     if (global) this.state.trust_global = stop
     else if (!find(this.rows("stops"), stop.id)) this.append("stops", stop)
     for (const [key, db] of Object.entries<Data>(this.state.trust ?? {})) {

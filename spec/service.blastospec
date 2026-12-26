@@ -2315,6 +2315,30 @@
           "notes": "Implemented. Checks GitHub releases for blastoinc/core. The Cloudflare Worker prefers the CORE_RELEASES_TOKEN secret with read-only Contents access, then a Connections and Secrets GitHub token for project default. It does not retry the GitHub API anonymously. A missing or unauthorized token returns an actionable error instead of an unauthenticated GitHub 403 or 404."
         },
         {
+          "method": "GET",
+          "path": "/api/update/stack",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. The customer install as its installer reports it: known, installed, target, offered, available, undo, connected, state, step, problem, requested and automatic. known is false when no installer has reported, and the System page then shows only the Core version."
+        },
+        {
+          "method": "POST",
+          "path": "/api/update/stack",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Takes action update, undo or check with settings:write. Core only leaves the word for the computer that installed the stack, which picks it up within half a minute. Counts as deploy.prod in the trust registry, like the switch below. An emergency stop refuses it, drops a waiting request and holds automatic updates back. Returns 409 when that computer does not answer, something already runs or there is nothing to do. A request that nobody picks up expires after an hour."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/update/stack/settings",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Takes automatic as a boolean. Off by default."
+        },
+        {
+          "method": "POST",
+          "path": "/api/update/stack/report",
+          "auth": "bearer",
+          "notes": "Implemented in both runtimes. Only for the installation token. blastoinc/stack-installer sends installed, target and undo, and its background program also agent, offered, state, step, problem and handled every 30 seconds. Returns request, with id and action or null, and automatic. Core never connects to that computer, and never sends it an address, a version or a command."
+        },
+        {
           "method": "POST",
           "path": "/api/sync/heartbeat",
           "auth": "bearer_or_session",
