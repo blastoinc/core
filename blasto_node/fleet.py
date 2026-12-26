@@ -1533,6 +1533,9 @@ class Fleet:
             return 200, {"theme_preference": theme}, access.theme_cookie(theme, base)
         if qr_login.handles(method, path):
             user = caller.user if caller else None
+            if not user and (method, path) in qr_login.SIGNED:
+                # An app may also use the access token Core gave it.
+                user, login = idp.app_session(s, base, auth) or (None, login)
             amr = (login or {}).get("amr") if login else None
             return qr_login.route(s, method, path, query, data, base, user, poll_token, now, amr,
                                   access.session_token(mfa, cookies), login)

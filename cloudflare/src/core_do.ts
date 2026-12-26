@@ -519,7 +519,7 @@ export class ForemanState extends DurableObject<Env> {
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
-      if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+      if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config" || qrHandles(request.method, path))))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
       // Check for room before the body and the state, which cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
@@ -697,8 +697,11 @@ export class ForemanState extends DurableObject<Env> {
         savePreference(this.fleet, current, { theme_preference })
         return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
       }
-      if (qrHandles(request.method, path))
-        return await qrRoute(provider, request, body, caller?.user ?? null, session, verified)
+      if (qrHandles(request.method, path)) {
+        // An app may also use the access token Core gave it.
+        const app = caller ? null : await idp.appSession(provider, request.method + " " + path, token)
+        return await qrRoute(provider, request, body, app?.user ?? caller?.user ?? null, app?.session ?? session, verified)
+      }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
         // Two setups at once must not both create an owner.
         const claiming = post && path === "/auth/setup"
