@@ -456,7 +456,7 @@ export class ForemanState extends DurableObject<Env> {
       const bearer = (!!apiToken && equal(auth, "Bearer " + apiToken))
         || (!!owner?.token && equal(digest, owner.token))
       const apiClient = token && path.startsWith("/api/")
-      const session = apiClient ? null : await cookieSession(this.fleet, owner, request)
+      let session = apiClient ? null : await cookieSession(this.fleet, owner, request)
       const existing = !apiClient && (session ? session.user_id === "owner" : await signedIn(owner, request))
       const local: Caller | null = existing || bearer ? null
         : session && !token ? { user: this.access.users()[session.user_id], kind: "session" } : await sso.identify(this.fleet,this.access,token || sessionCookie(request))
@@ -464,7 +464,16 @@ export class ForemanState extends DurableObject<Env> {
       const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
         || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
       const verified = mfaToken ? await hash(mfaToken) : ""
-      const caller = this.access.identify(token && digest, bearer, signed) ?? local
+      let caller = this.access.identify(token && digest, bearer, signed) ?? local
+      let appSession = false
+      if (!caller && token && (path === "/api/auth/qr/create" || path === "/api/auth/qr/approve")) {
+        const found = await idp.accessSession(this.fleet, this.access, token)
+        if (found) {
+          caller = { user: found.user, kind: "session" }
+          session = found.session
+          appSession = true
+        }
+      }
       let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
         ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")
       if (get && path === "/api/capabilities") return reply(metadata)
@@ -578,7 +587,9 @@ export class ForemanState extends DurableObject<Env> {
           }
           return result
         }
-        this.access.authorize(caller, request.method, path, pid, verified)
+        // The access token already proved a live session, app access and MFA.
+        if (!(appSession && (path === "/api/auth/qr/create" || path === "/api/auth/qr/approve")))
+          this.access.authorize(caller, request.method, path, pid, verified)
         if (bound && !get && !trust) throw new Reject("carplay_forbidden")
         const key = path.match(/^\/api\/ai\/keys\/(global|user)\/([\w.-]+)$/)
         if (key) {

@@ -43,9 +43,9 @@ class QrLoginTests(unittest.TestCase):
         login = self.call("/auth/login", self.owner)
         self.cookie = login[2].split(";")[0]
 
-    def call(self, path, data=None, cookie="", method=None, poll=""):
+    def call(self, path, data=None, cookie="", method=None, poll="", auth=""):
         return self.fleet.handle(method or ("GET" if data is None else "POST"), path, data or {},
-                                 "", BASE, cookie, origin=BASE, ip="203.0.113.8", poll_token=poll)
+                                 auth, BASE, cookie, origin=BASE, ip="203.0.113.8", poll_token=poll)
 
     def test_link_code_is_single_use(self):
         created = self.call("/api/auth/qr/create", {"mode": "link"}, self.cookie)
@@ -78,6 +78,20 @@ class QrLoginTests(unittest.TestCase):
 
     def test_link_requires_session(self):
         denied = self.call("/api/auth/qr/create", {"mode": "link"})
+        self.assertEqual(denied[0], 401)
+
+    def test_access_token_can_approve(self):
+        created = self.call("/api/auth/qr/create", {"mode": "link", "clientId": "bots-mobile"}, self.cookie)
+        code = created[1]["qrUri"].split("code=")[1]
+        redeemed = self.call("/api/auth/qr/redeem", {"code": code, "clientId": "bots-mobile"})
+        token = redeemed[1]["tokens"]["accessToken"]
+        self.assertTrue(token)
+        pending = self.call("/api/auth/qr/create", {"mode": "approve"})
+        approved = self.call("/api/auth/qr/approve", {"challengeId": pending[1]["challengeId"]},
+                             auth="Bearer " + token)
+        self.assertEqual(approved[0], 200)
+        denied = self.call("/api/auth/qr/approve", {"challengeId": pending[1]["challengeId"]},
+                           auth="Bearer not-a-token")
         self.assertEqual(denied[0], 401)
 
 

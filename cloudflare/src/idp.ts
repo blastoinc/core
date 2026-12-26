@@ -240,6 +240,14 @@ function claims(c: Context, found: Resolved, surface: string) {
 
 const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
 
+/** The live user and session of a Core access token, or null. The token's role is not trusted. */
+export async function accessSession(fleet: Fleet, access: Access, token: string) {
+  const claims = token ? await verify(fleet, token, "access") : null
+  if (!claims || typeof claims.sid !== "string" || typeof claims.app !== "string" || typeof claims.sub !== "string") return null
+  const found = resolve({ fleet, access } as Context, claims.sid, claims.app)
+  return found && found.user.id === claims.sub ? found : null
+}
+
 /** Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app. */
 export async function qrTokens(c: Context, user: User, session: Session, surface = "mobile", client_id = "") {
   const all = await clients(c.fleet, c.env)

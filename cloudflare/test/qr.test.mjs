@@ -72,6 +72,14 @@ test("login form, association files and QR login", async t => {
     { "X-QR-Poll-Token": pending.pollToken })
   assert.equal((await approved.json()).status, "approved")
   assert.match(approved.headers.get("Set-Cookie") || "", /blasto_core=/)
+
+  const linkedAgain = await (await request("/api/auth/qr/create", { mode: "link", clientId: "bots-mobile" }, session)).json()
+  const linkCode = new URL(linkedAgain.qrUri.replace("blasto://", "https://")).searchParams.get("code")
+  const app = await (await request("/api/auth/qr/redeem", { code: linkCode, clientId: "bots-mobile" })).json()
+  assert.ok(app.tokens.accessToken)
+  const next = await (await request("/api/auth/qr/create", { mode: "approve" })).json()
+  await request("/api/auth/qr/approve", { challengeId: next.challengeId }, { Authorization: "Bearer " + app.tokens.accessToken })
+  await request("/api/auth/qr/approve", { challengeId: next.challengeId }, { Authorization: "Bearer not-a-token" }, 401)
 })
 
 test("a code used while another one is created stays used", async () => {

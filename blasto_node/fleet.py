@@ -1451,6 +1451,12 @@ class Fleet:
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
         caller = None if path.startswith("/auth/") else (scheduled or access.identify(s, auth, bearer, signed) or local)
+        app_session = False
+        if (not caller and auth.startswith("Bearer ")
+                and path in ("/api/auth/qr/create", "/api/auth/qr/approve")):
+            found = idp.access_session(s, base, auth[7:])
+            if found:
+                login, caller, app_session = found[0], access.Caller(found[1], "session"), True
         current = current_user(caller, user_id)
         if store is not None:
             store.request_user_id = current
@@ -1488,7 +1494,9 @@ class Fleet:
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
             verified = access.session_token(mfa, cookies)
-            access.authorize(s, caller, method, path, pid, verified, now)
+            # The access token already proved a live session, app access and MFA.
+            if not (app_session and path in ("/api/auth/qr/create", "/api/auth/qr/approve")):
+                access.authorize(s, caller, method, path, pid, verified, now)
             if path.startswith("/api/ai/keys/global/") and current != caller.user["id"]:
                 raise Refused(t("trust_forbidden", lang))
             params = {k: v[0] for k, v in parse_qs(query).items()}
