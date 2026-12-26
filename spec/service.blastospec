@@ -297,7 +297,22 @@
     },
     {
       "id": "tenant-isolation",
-      "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Shared resources are limited to platform OAuth application configuration (including oauth.blasto.dev), public health and capability metadata and server-side use of designated organization AI API defaults. Never share another user's credentials.",
+      "rule": "Each user has an isolated tenant by default. Cross-user access requires an explicit share or space membership checked by server-side RBAC. In both runtimes only service or installation API bearers may select X-Blasto-User-Id. Reject empty IDs, control characters, slashes, backslashes, double dots and IDs over 128 characters. Personal tokens and sessions always use their authenticated identity. Legacy records belong to owner. Connector accounts, custom connections, Apple snapshots, OAuth states, PKCE verifiers and tokens, provider keys and defaults, Workers AI, Core vaults, 1Password, remote desktop and browser sessions, workspaces, AI provider configurations, model and voice selections, language and email preferences are private per user. New users start from clean defaults. Explicit project shares and RBAC project grants can expose jobs but never credentials. A browser view token permits only its session stream. Worker tokens issued to non-owner tenants can claim only that tenant’s jobs. Worker leases resolve credentials for the job owner. Connection OAuth callbacks recover the initiating tenant from single-use state and the matching browser cookie. A conflicting authenticated identity cannot consume the flow. Shared resources are limited to platform OAuth application configuration (including oauth.blasto.dev), public health and capability metadata, approved company context and server-side use of designated organization AI API defaults. Never share another user's credentials.",
+      "severity": "must"
+    },
+    {
+      "id": "system-context-scope",
+      "rule": "Keep personal system context in each user's system_context.json or system_context:<user> (system_context for owner). Existing entries default to scope user, status approved and clear_epoch 0. Keep company context separately at org_context/<org_id>.json under the installation root or system_context_global:<org_id>. Core sets org_id to default and records updated_by for admins only. Never promote personal entries automatically. Core owners and admins manage global entries and peer settings. Trusted peers in the same organization can sync global changes. Deny member writes with 403 forbidden. Reject secrets and personal email or phone details on global writes with 400 secret_detected. Audit changes without content.",
+      "severity": "must"
+    },
+    {
+      "id": "system-context-merge",
+      "rule": "Match entries within a scope only. First treat a live entry with an older clear_epoch and updated_at at or before cleared_at as forgotten. Higher version wins. At equal versions a tombstone wins regardless of timestamp. For equal versions in the same state prefer later updated_at, then pinned. Never pin a tombstone. Automatic learning cannot revive one. An explicit re-add or restore advances the version at the current epoch.",
+      "severity": "must"
+    },
+    {
+      "id": "system-context-prompt",
+      "rule": "Select active approved entries only. Present company then personal context as data below system and safety rules. Allocate 40% and 60% of the memory budget respectively and lend unused budget to the other scope. Rank by pin, relevance and recency. On matching preference or convention topics a required company rule wins. Otherwise personal choices override company conventions. Other categories are complementary.",
       "severity": "must"
     },
     {
@@ -2337,7 +2352,12 @@
         "system_learned_context",
         "bidirectional_sync",
         "context_pin",
-        "context_forget"
+        "context_forget",
+        "context_global",
+        "memory_clear",
+        "memory_export",
+        "memory_import",
+        "clear_epoch"
       ],
       "envelope": {
         "success_fields": [
@@ -2362,7 +2382,34 @@
           "method": "GET",
           "path": "/api/context/system",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Lists system context entries, revision and settings."
+          "request_fields": {
+            "scope": { "type": "string", "default": "user", "description": "user, global or all" },
+            "source_service": { "type": "string", "description": "core, vibe, bots, vibe-mobile, bots-mobile, vibe-app, bots-app, pulse, command-center, pulse-mobile, pulse-app, command-center-mobile, command-center-app, core-desktop, vibe-desktop, bots-desktop, pulse-desktop or command-center-desktop. Unknown sources are invalid." },
+            "category": { "type": "string" },
+            "pinned": { "type": "boolean" },
+            "q": { "type": "string" },
+            "include_inactive": { "type": "boolean", "default": false },
+            "include_forgotten": { "type": "boolean", "default": false, "description": "Legacy alias for include_inactive." },
+            "include_suggested": { "type": "boolean", "default": false, "description": "Admins only." }
+          },
+          "response_fields": {
+            "api_version": { "type": "string", "description": "2026-12-22 on system context routes." },
+            "scope": { "type": "string" },
+            "can_edit_global": { "type": "boolean" },
+            "entries": { "type": "array", "description": "id, category, content, source_service, source_ref, confidence, pinned, active, updated_at, version and optional scope (user or global), status (approved or suggested), clear_epoch (default 0). Global entries also have server-set org_id, required (default false) and admin-visible updated_by." },
+            "revision": { "type": "integer" },
+            "global_revision": { "type": "integer" },
+            "clear_epoch": { "type": "integer", "default": 0 },
+            "cleared_at": { "type": "string|null", "description": "UTC time of the last personal clear." },
+            "global_clear_epoch": { "type": "integer", "default": 0 },
+            "global_cleared_at": { "type": "string|null", "description": "UTC time of the last company clear." },
+            "auto_learn": { "type": "boolean", "default": true },
+            "global_auto_learn": { "type": "boolean", "default": false },
+            "peers": { "type": "object" },
+            "peer_auth": { "type": "object", "description": "Token presence booleans for core, vibe, bots, pulse and command_center." },
+            "capabilities": { "type": "array", "description": "system_context, context_global, memory_clear, memory_export, memory_import and clear_epoch. Discovery reports memory_import false until import ships." }
+          },
+          "notes": "Implemented. Members can read their own personal entries and approved company entries. The all scope combines both. Reserve learn, settings, sync, clear, export, import and global before matching entry IDs."
         },
         {
           "method": "PUT",
@@ -2374,37 +2421,123 @@
           "method": "POST",
           "path": "/api/context/system/sync",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Merges entries and returns changes for synchronization."
+          "request_fields": {
+            "source_service": { "type": "string" },
+            "scope": { "type": "string", "default": "user" },
+            "revision": { "type": "integer", "default": 0 },
+            "entries": { "type": "array", "description": "Personal entries only for legacy peers." },
+            "clear_epoch": { "type": "integer", "default": 0 },
+            "cleared_at": { "type": "string|null" },
+            "user_ref": { "type": "string", "description": "Core user ID (sub). Only authenticated service or peer tokens can select it. Omission on personal peer sync requires an owner sender, otherwise 400 user_required." },
+            "global_entries": { "type": "array" },
+            "global_clear_epoch": { "type": "integer", "default": 0 },
+            "global_cleared_at": { "type": "string|null" },
+            "org_id": { "type": "string", "description": "Must match the verified organization for global peer sync." }
+          },
+          "response_fields": {
+            "entries": { "type": "array" },
+            "global_entries": { "type": "array" },
+            "merged_count": { "type": "integer" },
+            "delta": { "type": "array" },
+            "peer_status": { "type": "object" },
+            "unsupported_scopes": { "type": "array" }
+          },
+          "notes": "Implemented. Merge snapshots or request peer sync. The answer to a snapshot is Core's own merged snapshot of the requested scopes, not a bare acknowledgement: entries with user_ref, clear_epoch and cleared_at for personal memory, and global_entries with org_id, global_clear_epoch and global_cleared_at for company memory. Without a snapshot, Core sends its own to each configured peer, then validates and merges each reply before it reports that peer as ok. A reply needs entries (or delta), a matching user_ref (only the owner accepts a reply without one) and, for company memory, a matching org_id. An invalid reply changes nothing and reports ok false. merged_count then counts the entries received from peers. A clear sends snapshots and merges no reply. Send configured peer tokens as Authorization: Bearer <peer_token>. Only admins and trusted peers in the same organization may submit global changes. A session always uses its own personal store. Report global as unsupported for legacy peers."
         },
         {
           "method": "POST",
           "path": "/api/context/system/{id}/pin",
           "auth": "bearer_or_session",
-          "notes": "Planned: not implemented as of commit 7ccd181."
+          "request_fields": {
+            "scope": { "type": "string", "default": "user" },
+            "pinned": { "type": "boolean", "default": true }
+          },
+          "notes": "Implemented. Pin or unpin one entry. The scope query selects user or global."
         },
         {
           "method": "DELETE",
           "path": "/api/context/system/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Marks an entry as forgotten for synchronization."
+          "request_fields": { "scope": { "type": "string", "default": "user" } },
+          "notes": "Implemented. Forget one entry in the selected scope and retain an unpinned tombstone for sync."
         },
         {
           "method": "POST",
           "path": "/api/context/system/learn",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Learns one or more entries."
+          "request_fields": {
+            "scope": { "type": "string", "default": "user" },
+            "entry": { "type": "object" },
+            "entries": { "type": "array" },
+            "required": { "type": "boolean", "default": false, "description": "Global entries only." },
+            "explicit": { "type": "boolean", "description": "Defaults to false for personal and true for global. New automatic global entries require global_auto_learn and stay suggested until approval." }
+          },
+          "notes": "Implemented. Learn one or more entries in the selected scope. Only an explicit request may restore a forgotten entry."
         },
         {
           "method": "PUT",
           "path": "/api/context/system/settings",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Updates automatic learning."
+          "request_fields": {
+            "auto_learn": { "type": "boolean" },
+            "global_auto_learn": { "type": "boolean" },
+            "peers": { "type": "object", "description": "core_url, vibe_url, bots_url, pulse_url and command_center_url default to empty strings." },
+            "peer_tokens": { "type": "object", "description": "core_token, vibe_token, bots_token, pulse_token and command_center_token. An empty string removes a token. Never return, log or export tokens." }
+          },
+          "notes": "Implemented. auto_learn is personal. Global learning, peers and peer tokens require an owner or admin. Unspecified keys keep their values. Encrypt peer tokens at rest. Dispatch only over HTTPS or loopback HTTP and never follow redirects."
         },
         {
           "method": "PATCH",
           "path": "/api/context/system/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Edits an entry, including its pinned status."
+          "request_fields": {
+            "scope": { "type": "string", "default": "user" },
+            "required": { "type": "boolean", "description": "Global only." }
+          },
+          "notes": "Implemented. Edit category, content, confidence, active or pinned in the selected scope. Set active to true to restore."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/clear",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "scope": { "type": "string", "default": "user" },
+            "confirm": { "type": "string", "required": true, "description": "Send CLEAR or receive 400 confirmation_required." },
+            "disable_auto_learn": { "type": "boolean", "default": false }
+          },
+          "response_fields": { "cleared_count": { "type": "integer" }, "peer_status": { "type": "object" } },
+          "notes": "Implemented. Advance only the selected scope's epoch and UTC clearance time. Unpin and forget each active entry, advancing its version and the scope revision once per entry. Push the snapshot to peers."
+        },
+        {
+          "method": "GET",
+          "path": "/api/context/system/export",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "scope": { "type": "string", "default": "user", "description": "user, global or all" },
+            "format": { "type": "string", "default": "json", "description": "json or markdown" },
+            "include_inactive": { "type": "boolean", "default": false }
+          },
+          "notes": "Implemented. Redact secrets from JSON or Markdown exports. Members may export approved company entries."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/global/approve",
+          "auth": "bearer_or_session",
+          "request_fields": { "ids": { "type": "array", "required": true } },
+          "response_fields": { "approved": { "type": "array" } },
+          "notes": "Implemented. Owners and admins can approve suggested company entries."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/import/preview",
+          "auth": "bearer_or_session",
+          "notes": "Planned: reserved for external memory import preview."
+        },
+        {
+          "method": "POST",
+          "path": "/api/context/system/import/commit",
+          "auth": "bearer_or_session",
+          "notes": "Planned: reserved for external memory import commit. Global import requires an owner or admin."
         }
       ]
     },

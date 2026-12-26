@@ -23,3 +23,37 @@ def scrub(value):
     if isinstance(value, list):
         return [scrub(v) for v in value]
     return value
+
+
+# These additional rules apply only to shared context and exported copies.
+_CONTEXT_SECRET = re.compile(
+    r"\b[a-z][a-z0-9+.-]{0,31}://[^\s/:@]*:[^\s/@]+@\S*"
+    r"""|\bapi\s+key["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&}]+)"""
+    r"|(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"
+    r"|(?:\b|_)(?:(?:bank[\s_-]*)?(?:account|acct|routing)|bank|aba)"
+    r"""(?:[\s_-]*(?:number|num|no))?\b\.?["']?(?:\s*(?:is\b|[:=#-]))?\s*["']?\d(?:[ -]?\d){3,}"""
+    r"|(?:\b|_)(?:otp|totp|2fa|mfa|passcode|one[\s_-]*time|verification|authentication|security)"
+    r"""(?:[\s_-]*(?:code|passcode|password|pin))?\b["']?(?:\s*(?:is\b|[:=#-]))?\s*["']?"""
+    r"""(?:\d(?:[ -]?\d){3,}\b|(?=[a-z-]*\d)[a-z\d-]{4,12}\b)""",
+    re.I,
+)
+_CARD = re.compile(r"(?<!\w)(?<![a-fA-F\d]{4}-)\d(?:[ -]?\d){12,18}(?!\w|-[a-fA-F\d]{4})", re.A)
+_CONTACT = re.compile(
+    r"(?<![\w.+%-])[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b"
+    r"|(?<!\w)(?<![a-f\d]{4}-)(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-]?)\d{3}[ .-]?\d{4}(?!\w)"
+    r"|(?<!\w)\+\d(?:[ .()-]{0,3}\d){7,14}(?!\w)",
+    re.I,
+)
+
+
+def _mask_card(match):
+    digits = [int(c) for c in reversed(match[0]) if c.isdigit()]
+    # Luhn doubles alternating digits starting at the second digit from the right.
+    total = sum(digits[::2]) + sum(2 * n - (9 if n >= 5 else 0) for n in digits[1::2])
+    return match[0] if total % 10 else MASK
+
+
+def redact_context(text, company=False):
+    """Redact context without changing how other event sinks handle numbers."""
+    value = _CARD.sub(_mask_card, _CONTEXT_SECRET.sub(MASK, scrub(text)))
+    return _CONTACT.sub(MASK, value) if company else value

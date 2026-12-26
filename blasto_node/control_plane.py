@@ -12,7 +12,7 @@ from dataclasses import asdict
 from socket import gethostname
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
-from . import USER_AGENT, environment
+from . import USER_AGENT, environment, tenants
 from .auth import mfa_header, session_cookie
 from .browser import Refused
 from .connections import SecretStore, make_redactor, redact
@@ -20,10 +20,11 @@ from .events import event_sink
 from .trust import CAPABILITIES as TRUST
 from .fleet import collect_worker_telemetry, detect_worker_capabilities, select_worker
 from .human import answer, append, now
+from .i18n import t
 from .remote_desktop import INFO
 from .sources import digest
 from .component_updates import Busy, READ, WRITE
-from .system_context import BASE, SystemContextStore, failure
+from .system_context import BASE, ORG_ID, ContextError, SystemContextStore, failure, sync_scope
 from .ui import artifacts, control, snapshot
 
 
@@ -47,18 +48,46 @@ def component_request(updates, fleet, method, path, body, headers, base):
         raise Conflict() from exc
 
 
-def system_context_route(root, method, path, query, data):
+def system_context_route(root, method, path, query, data, *, caller, current, auth, role, audit, received, lang):
     action = unquote(path[len(BASE):].removeprefix("/"))
+
+    def error(code, status):
+        return status, failure(code, t("context_" + code, lang)), ""
+
     try:
-        return SystemContextStore(root).request(method, action, data, dict(parse_qsl(query)))
-    except KeyError:
-        return 400, failure("invalid_request", "Missing context field"), ""
+        sync = method == "POST" and action == "sync"
+        peer = None
+        if not caller:
+            if sync and auth.startswith("Bearer "):
+                peer = SystemContextStore(root).peer(auth[7:])
+            if not peer:
+                return error("unauthorized", 401)
+        actor = "peer:" + peer if peer else current
+        service = caller is not None and caller.kind == "service"
+        if sync and (peer or service):
+            scope = sync_scope(data)
+            if peer and scope != "user" and data.get("org_id") != ORG_ID:
+                return error("forbidden", 403)
+            if scope != "global":
+                if "user_ref" in data:
+                    try:
+                        current = tenants.validate_user_id(data["user_ref"])
+                    except ValueError:
+                        return error("user_required", 400)
+                elif peer or current != "owner":
+                    return error("user_required", 400)
+        store = SystemContextStore(root, current=current, core_role=role, actor=actor,
+                                   audit=lambda verb, ids: audit(actor, verb, ids), received=received)
+        return store.request(method, action, data, dict(parse_qsl(query, keep_blank_values=True)),
+                             lang=lang, defer=True, peer=bool(peer), service=service)
+    except ContextError as exc:
+        return error(exc.code, exc.status)
     except LookupError:
-        return 404, failure("not_found", "Context entry or endpoint not found"), ""
+        return error("not_found", 404)
     except (TypeError, ValueError):
-        return 400, failure("invalid_request", "Invalid system context request"), ""
+        return error("invalid_request", 400)
     except OSError:
-        return 500, failure("storage_error", "Cannot access system context"), ""
+        return error("storage_error", 500)
 
 
 def fetch_node_secrets(api, job, *, with_providers=False):

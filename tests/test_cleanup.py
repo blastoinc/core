@@ -86,7 +86,8 @@ class CleanupTests(unittest.TestCase):
             "revision": 1, "entries": [], "changes": {}, "auto_learn": True,
             "peers": {"core_url": "", "vibe_url": "https://vibe.test", "bots_url": ""},
         }))
-        self.assertNotIn("peers", context.request("GET"))
+        # Only the organization has peers now. A retired personal address is removed, not used.
+        self.assertEqual(set(context.request("GET")["peers"].values()), {""})
         self.assertNotIn("peers", json.loads(context.path.read_text()))
         self.assertTrue(clean_context({"peers": {}}))
         self.assertFalse(clean_context({}))

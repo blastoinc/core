@@ -9,7 +9,7 @@ import { Hub, meta } from "./connectors"
 import { render, t } from "./i18n"
 import { normalizeLanguage, resolveLanguage, type Language } from "./languages"
 import { info, Remote } from "./remote_desktop"
-import { contextError, contextPath, systemContext } from "./system_context"
+import { contextError, contextPath, contextPeerName, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
 import { versioned } from "./assets"
@@ -501,7 +501,7 @@ export class ForemanState extends DurableObject<Env> {
       if (connector && !admin && !scoped) return Response.json({ ...meta, error: t("hub_auth", lang) }, { status: 401 })
       if (!get && (signed || (local && !token) || path.startsWith("/auth/")) && request.headers.get("Origin") !== url.origin) {
         if (connector) return Response.json({ ...meta, error: t("hub_origin", lang) }, { status: 403 })
-        return context ? contextError(403, "forbidden", "Invalid origin") : refuse(403)
+        return context ? contextError(403, "forbidden", t("hub_origin", lang)) : refuse(403)
       }
       // Ending a broker session also ends the app sessions that came from it.
       const orphans = () => endSessions(this.fleet, s => !!s.sso && !liveSession(this.fleet, s.sid))
@@ -527,8 +527,9 @@ export class ForemanState extends DurableObject<Env> {
       const viewer = get && path.startsWith("/api/browser/sessions/") && url.searchParams.has("view_token")
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
-      if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config" || qrHandles(request.method, path))))
-        return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
+      const contextPeer = context && !caller && token && contextPeerName(this.fleet, request.method, url, digest)
+      if (!admin && !contextPeer && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config" || qrHandles(request.method, path))))
+        return context ? contextError(401, "unauthorized", t("context_unauthorized", lang)) : refuse(401)
       // Check for room before the license check-in, the body and the state, which all cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
         const wait = this.telemetry.admit(current)
@@ -554,6 +555,7 @@ export class ForemanState extends DurableObject<Env> {
         throw new TypeError()
       const readOnly = get && path !== "/api/updates/status" && path !== "/api/auth/qr/status"
       if (!readOnly && path !== "/api/trust/dry-run") this.initialize()
+      if (contextPeer) return await systemContext(this.fleet, request.method, url, body, current, "member", true, lang, "peer:" + contextPeer)
       if ((trust || schedules || bundles || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
       const pid = url.searchParams.get("project") || body.project || "default"
       const bound = caller?.kind === "token" ? caller.user.token_surface : undefined
@@ -662,13 +664,8 @@ export class ForemanState extends DurableObject<Env> {
           return refuse(405)
         }
         if (context) {
-          const env = this.env as Env & Record<string, string | undefined>
-          ;(globalThis as Record<string, unknown>).BLASTO_CONTEXT_PEERS = {
-            core_url: env.BLASTO_PUBLIC_URL || env.FOREMAN_PUBLIC_URL || env.CORE_URL || "",
-            vibe_url: env.VIBE_PUBLIC_URL || env.VIBE_URL || "",
-            bots_url: env.BOTS_PUBLIC_URL || env.BOTS_URL || "",
-          }
-          return systemContext(this.fleet, request.method, url, body, current)
+          const role = current === caller.user.id ? caller.user.core_role : this.access.users()[current]?.core_role ?? "member"
+          return await systemContext(this.fleet, request.method, url, body, current, role, caller.kind === "service" && "service", lang)
         }
         if (get && path === "/api/app-switcher") {
           const state = await this.licensing.periodicStatus()

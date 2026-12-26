@@ -47,6 +47,11 @@ class Checkpoint(TypedDict, total=False):
 
 
 class Capabilities(TypedDict):
+    context_global: bool
+    memory_clear: bool
+    memory_export: bool
+    memory_import: bool
+    clear_epoch: bool
     unified_intake: bool
     dual_scored_queues: bool
     schedules: bool
@@ -118,6 +123,7 @@ def database_choice(config):
 
 def metadata() -> Metadata:
     return dict(api_version="2026-12-22", service="core", ok=True, capabilities=dict(
+        context_global=True, memory_clear=True, memory_export=True, memory_import=False, clear_epoch=True,
         unified_intake=True, dual_scored_queues=True,
         schedules=True, schedules_api_version="v1",
         trust_guardrails=TRUST,

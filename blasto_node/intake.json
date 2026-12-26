@@ -292,6 +292,11 @@
       "name": "context",
       "paths": [
         "/api/context/system",
+        "/api/context/system/clear",
+        "/api/context/system/export",
+        "/api/context/system/global/approve",
+        "/api/context/system/import/commit",
+        "/api/context/system/import/preview",
         "/api/context/system/learn",
         "/api/context/system/settings",
         "/api/context/system/sync",

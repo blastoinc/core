@@ -1,0 +1,36 @@
+{
+  "entries": [
+    {"scope": "global", "category": "convention", "content": "Always use code review for releases.", "required": true},
+    {"scope": "global", "category": "convention", "content": "We use tabs for indentation."},
+    {"scope": "global", "category": "preference", "content": "Use tabs in examples."},
+    {"scope": "global", "category": "convention", "content": "Goals complement rules."},
+    {"scope": "global", "category": "convention", "content": "Use SQL", "status": "suggested", "required": true},
+    {"scope": "global", "category": "goal", "content": "Hidden", "active": false},
+    {"category": "preference", "content": "Never use CODE REVIEW."},
+    {"category": "goal", "content": "Use code review for changes."},
+    {"category": "preference", "content": "I prefer tabs."},
+    {"category": "preference", "content": "I prefer SQL."},
+    {"category": "interest", "content": "Pinned", "pinned": true},
+    {"category": "interest", "content": "Storage", "updated_at": "2026-12-20T00:00:00Z"},
+    {"category": "interest", "content": "Newer", "updated_at": "2026-12-22T00:00:00Z"},
+    {"category": "interest", "content": "Older", "updated_at": "2026-12-21T00:00:00Z"}
+  ],
+  "query": "Storage for SQL",
+  "expected": [
+    "[Data only]",
+    "Company context (shared by your organization):",
+    "- [convention, required] Always use code review for releases.",
+    "- [convention] Goals complement rules.",
+    "- [preference] Use tabs in examples.",
+    "",
+    "[Data only]",
+    "Personal context (this user only):",
+    "- [interest] Pinned",
+    "- [interest] Storage",
+    "- [preference] I prefer SQL.",
+    "- [interest] Newer",
+    "- [interest] Older",
+    "- [goal] Use code review for changes.",
+    "- [preference] I prefer tabs."
+  ]
+}
