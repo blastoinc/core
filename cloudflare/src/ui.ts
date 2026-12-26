@@ -618,7 +618,7 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
-  if(r.status===402)switcherUI.suspend()
+  if(r.status===402){const denied=r.clone?await r.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')switcherUI.suspend()}
   if(r.status===401){
     switcherUI.clear()
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
@@ -1024,7 +1024,7 @@ function appSwitcher(){
     try{
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
-      if(response.status===402)return suspend()
+      if(response.status===402){const denied=response.clone?await response.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')return suspend()}
       if(response.status===401)clear()
       // Another failure keeps the last list, or every app before the first answer.
       if(!response.ok){last=0;return}
@@ -2213,6 +2213,11 @@ async function licensePanel(action='status',data){
       note.textContent=''
       if(action==='status')return
       throw Error(t('license_suspended'))
+    }
+    if(s.code==='MACHINE_ALREADY_CLAIMED'||s.code==='MACHINE_TRANSFER_COOLDOWN'){
+      note.textContent=s.error||t(s.code==='MACHINE_ALREADY_CLAIMED'?'machine_already_claimed':'machine_transfer_cooldown')
+      if(action==='status')return
+      throw Error(note.textContent)
     }
     if(action!=='status'&&!s.valid)throw Error('Blasto Admin · '+s.status.replaceAll('_',' '))
     $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+

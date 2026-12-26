@@ -48,6 +48,7 @@ from .model_servers import BACKENDS, endpoint_url, model_id, model_state, probe_
 from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
+from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
 from . import ai_keys, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
@@ -61,6 +62,70 @@ from .rbac import Refused, has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 from .system_context import BASE, failure, record_job
+
+def _read_uuid(command, pattern):
+    try:
+        text = subprocess.check_output(command, timeout=2, stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(pattern, text)
+    return match[1].strip() if match else None
+
+
+def machine_hash():
+    """Hash the OS hardware UUID locally. The raw UUID never leaves this machine."""
+    system = platform.system().lower()
+    names = {"darwin": "macos", "windows": "windows", "linux": "linux"}
+    os_name = names.get(system)
+    if not os_name:
+        return None
+    uuid = None
+    if os_name == "macos":
+        uuid = _read_uuid(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                          r'"IOPlatformUUID"\s*=\s*"([^"]+)"')
+    elif os_name == "windows":
+        uuid = _read_uuid(["reg", "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid", "/reg:64"],
+                          r"MachineGuid\s+REG_SZ\s+(\S+)")
+    else:
+        for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                uuid = Path(path).read_text().strip()
+            except OSError:
+                uuid = None
+            if uuid:
+                break
+    if not uuid or uuid.lower() in {"none", "unknown", "0" * 32}:
+        return None
+    return hashlib.sha256(f"blasto-machine-v1:{os_name}:{uuid.lower()}".encode()).hexdigest()
+
+
+class FreeLimit(Exception):
+    def __init__(self, reply):
+        self.reply = reply
+
+
+def register_payload(payload):
+    digest = machine_hash()
+    return dict(payload, machine_hash=digest) if digest else payload
+
+
+def free_limit_reply(license, state, adding, lang, now):
+    tenant = os.getenv("LICENSE_TENANT_ID", "").strip() or "owner"
+    usage = usage_window((state.get("free_premium_usage") or {}).get(tenant), now)
+    verdict = free_premium_limit(license, daily=usage["daily"], burst=len(usage["burst"]),
+                                 concurrent=concurrent_jobs(state.get("queues")), adding=adding)
+    if verdict.get("allow"):
+        return None
+    return 402, {"ok": False, "code": "FREE_PREMIUM_LIMIT", "error": t("free_premium_limit", lang)}, ""
+
+
+def record_free_usage(state, adding, now):
+    tenant = os.getenv("LICENSE_TENANT_ID", "").strip() or "owner"
+    usage = usage_window((state.get("free_premium_usage") or {}).get(tenant), now)
+    usage["daily"] += adding
+    usage["burst"].extend([now] * adding)
+    state.setdefault("free_premium_usage", {})[tenant] = usage
+
 
 DEFAULT = {
     "providers": {
@@ -1231,8 +1296,10 @@ class Fleet:
         # Delegated tenants may have no local login. Never retain a bearer or session.
         principal = access.Caller(user or users["owner"], "service")
         try:
-            self.dispatch(state, store, "POST", "/api/tasks/submit", body, "", "", user_id=uid,
+            result = self.dispatch(state, store, "POST", "/api/tasks/submit", body, "", "", user_id=uid,
                           scheduled=principal)
+            if isinstance(result, tuple) and result[0] == 402:
+                raise FreeLimit(result)
         except (Refused, Denied, Conflict):
             raise trust.Reject("forbidden") from None
 
@@ -1287,6 +1354,8 @@ class Fleet:
                 else:
                     result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
                                            origin, mfa, user_id, lang, surface, ip=ip)
+            except FreeLimit as error:
+                result = error.reply
             except trust.Reject as error:
                 result = error.response(user_language(state, store.request_user_id) or lang)
 
@@ -1692,6 +1761,8 @@ class Fleet:
             def submit(body):
                 result = self.dispatch(s, store, "POST", "/api/tasks/submit", body, auth, base,
                                        cookies, assertion, origin, mfa, user_id, lang, surface)
+                if isinstance(result, tuple) and result[0] == 402:
+                    raise FreeLimit(result)
                 if not isinstance(result, dict) or result.get("task_ids") != [body["id"]]:
                     raise ValueError()
 
@@ -2106,6 +2177,10 @@ class Fleet:
                 tasks.append(task)
             if not tasks:
                 raise ValueError()
+            from .licensing import LicenseManager
+            blocked = free_limit_reply(LicenseManager(self.root).status(), s, len(tasks), lang, now)
+            if blocked:
+                return blocked
             apply_dependencies(tasks, data)
             for task in tasks:
                 if task.id in queues[pid]:
@@ -2124,6 +2199,10 @@ class Fleet:
                 if task.speed_mode is None:
                     del queues[pid][task.id]["speed_mode"]
             policy.queued(pid, [queues[pid][task.id] for task in tasks], data)
+            from .free_premium import free_premium
+            from .licensing import LicenseManager
+            if free_premium(LicenseManager(self.root).status()):
+                record_free_usage(s, len(tasks), now)
             return {
                 "task_ids": [task.id for task in tasks],
                 "routes": [{"task_id": task.id, **(resolved_route(config, queues[pid][task.id]) or {})} for task in tasks],
@@ -2166,12 +2245,19 @@ class Fleet:
                 raise Denied()
             entry.update(node_id=node_id, role=role)
             keep_paused = node_id in nodes and not nodes[node_id].get("revoked") and held(nodes[node_id])
+            machine = data.get("machine_hash")
+            if machine is not None and not machine_hash_ok(machine):
+                raise ValueError()
             if role == "model_server":
                 nodes[node_id] = dict(model_server(data, now), paused=keep_paused)
+                if machine:
+                    nodes[node_id]["machine_hash"] = machine
                 return {"ok": True, "config_version": s["config_version"]}
             if role == "file_server":
                 strings(data.get("labels", []))
                 nodes[node_id] = dict(file_server(data, now), paused=keep_paused)
+                if machine:
+                    nodes[node_id]["machine_hash"] = machine
                 s.setdefault("file_secrets", {})[node_id] = token
                 return {"ok": True, "config_version": s["config_version"]}
             strings(data["providers"])
@@ -2222,6 +2308,10 @@ class Fleet:
                 if key in nodes.get(node_id, {}) and not nodes[node_id].get("revoked"):
                     node[key] = nodes[node_id][key]
             heartbeat(node, data, now)
+            if machine:
+                node["machine_hash"] = machine
+            elif nodes.get(node_id, {}).get("machine_hash") and not nodes[node_id].get("revoked"):
+                node["machine_hash"] = nodes[node_id]["machine_hash"]
             nodes[node_id] = dict(node, node_id=node_id, role=role)
             return {"ok": True, "config_version": s["config_version"]}
         if not worker:
@@ -2729,10 +2819,10 @@ class ModelServer(NodeClient):
         args = self.args
         state = probe_backend(args.probe_url or args.endpoint_url, args.backend)
         if not self.version:
-            registered = self.api("nodes/register", dict(
+            registered = self.api("nodes/register", register_payload(dict(
                 node_id=self.name, role="model_server", endpoint_url=args.endpoint_url, backend=args.backend,
                 max_concurrency=args.max_concurrency, labels=list(filter(None, args.labels.split(","))), **state,
-            ))
+            )))
             self.version = registered["config_version"]
         return self.api(self.prefix + "heartbeat", state)["ttl"]
 
@@ -2748,10 +2838,10 @@ class FileServer(NodeClient):
     def tick(self):
         args = self.args
         if not self.version:
-            registered = self.api("nodes/register", dict(
+            registered = self.api("nodes/register", register_payload(dict(
                 node_id=self.name, role="file_server", endpoint_url=self.endpoint_url,
                 labels=list(filter(None, args.labels.split(","))),
-            ))
+            )))
             self.version = registered["config_version"]
         return self.api(self.prefix + "heartbeat", {"catch_up": True})["ttl"]
 
@@ -2827,7 +2917,7 @@ class Worker(NodeClient):
         self.capabilities = discover_toolchains(cfg.max_jobs, len(self.active))
         self.api(
             "nodes/register",
-            {
+            register_payload({
                 **self.capabilities,
                 "node_id": self.name,
                 "hostname": socket.gethostname(),
@@ -2843,7 +2933,7 @@ class Worker(NodeClient):
                 "max_concurrency": cfg.max_jobs,
                 "provider_metrics": self.quota,
                 **self.report(runner),
-            },
+            }),
         )
         if hasattr(self, "runner"):
             for name, old in self.runner.router.states.items():

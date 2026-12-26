@@ -18,6 +18,8 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .free_premium import license_claim, machine_hash_ok
+
 
 CLOCK_SKEW_SECONDS = 300
 
@@ -32,6 +34,12 @@ def _state(mode, status, valid=False, **fields):
 
 def admin_url():
     return (os.getenv("ADMIN_PUBLIC_URL") or os.getenv("BLASTO_ADMIN_URL") or "https://admin.blasto.dev").rstrip("/")
+
+
+def _machine_hash():
+    from .fleet import machine_hash
+    digest = machine_hash()
+    return digest if machine_hash_ok(digest) else None
 
 
 def suspended(state):
@@ -94,11 +102,14 @@ def _post(url, action, body):
         with urllib.request.build_opener(NoRedirect).open(request, timeout=5) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
+        try:
+            payload = json.loads(exc.read())
+        except (OSError, ValueError, http.client.HTTPException):
+            payload = {}
+        if isinstance(payload, dict) and license_claim(payload.get("code")):
+            return {"ok": False, "code": payload.get("code")}
         if exc.code == 402 and action == "checkin":
-            try:
-                return {"ok": False, "signed": json.loads(exc.read()).get("signed")}
-            except (OSError, http.client.HTTPException):
-                return {"valid": False}
+            return {"ok": False, "signed": payload.get("signed") if isinstance(payload, dict) else None}
         if 300 <= exc.code < 400 or exc.code in (408, 429) or exc.code >= 500:
             raise
         return {"valid": False}
@@ -162,6 +173,8 @@ class LicenseManager:
             state = self._check(periodic=periodic)
             if state["status"] == "unavailable":
                 return dict(state, code="LICENSE_UNAVAILABLE")
+            if state.get("code") in ("MACHINE_ALREADY_CLAIMED", "MACHINE_TRANSFER_COOLDOWN"):
+                return state
             return state if state["valid"] else suspended(state)
 
     def activate(self, key):
@@ -209,12 +222,18 @@ class LicenseManager:
                 body = {"license_key": key}
                 if tenant:
                     body["tenant_id"] = tenant
+                digest = _machine_hash()
+                if digest:
+                    body["machine_hash"] = digest
                 try:
                     data = _post(url, "checkin", body) or {}
                 except OSError:
                     mode = "grace"
                     invalid = _state("online", "unavailable")
             now = time.time()
+            claimed = license_claim((data or {}).get("code") if isinstance(data, dict) else None)
+            if claimed:
+                return _state("online", claimed["status"], False, code=claimed["code"])
             if data is None:
                 if not cached or checked > now + CLOCK_SKEW_SECONDS or now >= until:
                     return invalid

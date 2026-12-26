@@ -257,7 +257,17 @@ bytecode without source files. Bytecode and bundled JavaScript can still be insp
 Core sends the Admin-issued HMAC license key as `license_key` in a JSON
 POST to `/api/v1/licenses/checkin` at `ADMIN_PUBLIC_URL` (default
 https://admin.blasto.dev). Set `LICENSE_TENANT_ID` to send `tenant_id`
-and require the signed tenant to match.
+and require the signed tenant to match. When a worker has registered a
+`machine_hash`, Core also sends that 64-character digest. The standalone
+runtime hashes the local machine identity before check-in. The raw
+hardware UUID never leaves the machine.
+
+A Blasto Free license may include `entitlements.free_premium_caps`.
+Missing fields default to 50 jobs per UTC day, 10 jobs in 10 minutes and
+2 jobs at once. Passing a cap returns HTTP 402 with code
+`FREE_PREMIUM_LIMIT`. If Admin reports that this computer already used
+Blasto Free with another account, Core returns HTTP 402 with code
+`MACHINE_ALREADY_CLAIMED`.
 
 Set `LICENSE_ED25519_PUBLIC_KEY` to the base64url-encoded SPKI DER public
 key. Core verifies Admin's `signed` manifest using the UTF-8 bytes of the

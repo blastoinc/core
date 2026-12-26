@@ -110,7 +110,7 @@ export function fire(state: Data, record: Data, now: number, manual: boolean, su
   } catch (e) {
     // A policy runtime failure must propagate so the scheduled submission is not committed as failed.
     if (isBlastoRuntimeError(e)) throw e
-    run.error = e instanceof Reject ? e.code : "invalid_request"
+    run.error = e instanceof Reject ? e.code : (e && typeof e === "object" && "code" in e ? String(e.code) : "invalid_request")
   }
   record.last_run = run
   const history = ((state.schedule_runs ??= {})[record.id] ??= [])
