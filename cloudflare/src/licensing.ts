@@ -93,6 +93,7 @@ const filled = (value: unknown) => typeof value === "string" && !!value.trim()
 
 export class Licensing {
   private pending = Promise.resolve()
+  private periodic?: Promise<State>
   constructor(private env: Env, private storage: DurableObjectStorage) {}
 
   private get url() {
@@ -108,9 +109,14 @@ export class Licensing {
   }
 
   private async periodicCheck() {
-    const check = this.pending.then(() => this.check(this.url, undefined, true))
-    this.pending = check.then(() => {}, () => {})
-    const result = await check
+    // Requests that arrive during a check-in share it. In a queue, each would wait for its own Admin timeout.
+    if (!this.periodic) {
+      const check = this.pending.then(() => this.check(this.url, undefined, true))
+      const done = () => { if (this.periodic === check) this.periodic = undefined }
+      this.periodic = check
+      this.pending = check.then(done, done)
+    }
+    const result = await this.periodic
     return result.valid ? { body: result, http: 200 } : this.failure(result)
   }
 

@@ -296,8 +296,12 @@ access. Its public URL also configures license check-ins.
 
 The dashboard reads `GET /api/app-switcher` on sign-in, after MFA, on foreground
 resume and on the `blasto:entitlements` window event. The signed license and any
-Core or Command Center `product_scopes` determine the product list. The top-left
-switcher stays visible and lists those apps in canonical order. With two or more
-destinations, use Cmd/Ctrl + K. Press Cmd/Ctrl + Enter to open the selection in a
-new tab. The destination handles sign-in through SSO. Sign out stays at the far
-right of the 56px top bar.
+Core or Command Center `product_scopes` determine the product list. The 9-dot
+switcher at the top left lists those apps in canonical order with a short
+description of each. On phones, the menu button at the top left opens the same
+list. The sign-in page, an expired session and an empty list show all six apps for
+the environment of the page. A user who can only open Core, and an installation with
+a suspended license, see no switcher. With two or more destinations, use
+Cmd/Ctrl + K. Press Cmd/Ctrl + Enter to open the selection in a new tab. The
+destination handles sign-in through SSO. Sign out stays at the far right of the
+56px top bar.

@@ -358,8 +358,10 @@ class Connectors(unittest.TestCase):
         self.assertEqual(row["provider_account_id"], account)
         row = self.api("accounts/" + ident, dict(account_label="Work"), "PATCH")["account"]
         self.assertEqual((row["account_label"], row["provider_account_id"]), ("Work", account))
-        row = self.api("accounts/" + ident, dict(account_id=""), "PATCH")["account"]
-        self.assertNotIn("provider_account_id", row)
+        for body in (dict(account_id=""), *(dict(credentials=dict(account_id=x)) for x in ("", " ", None))):
+            self.api("accounts/" + ident, dict(account_id=account), "PATCH")
+            row = self.api("accounts/" + ident, body, "PATCH")["account"]
+            self.assertNotIn("provider_account_id", row)
         # The list action still works with the empty error list that Cloudflare always sends.
         self.http.return_value = dict(success=True, errors=[], result=[dict(id=account)])
         self.api("actions/invoke", dict(account_id=ident, action="profile"))

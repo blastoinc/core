@@ -3,7 +3,7 @@ export const html = String.raw`<!doctype html>
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
-<link rel="stylesheet" href="/blasto-ui.css?v=2.0.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.1.0">
 <style>
 strong{font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
 h2{font:600 var(--blasto-text-card-title)/1.25 var(--blasto-font-heading);margin:0 0 12px}h3{font:600 16px/1.3 var(--blasto-font-heading)}
@@ -55,7 +55,7 @@ dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}dialog inp
 .rows{margin:12px 0}.identity{flex:1 1 320px;min-width:0}#accounts small,.rows small{display:block;margin:4px 0 8px}#accounts code{font-size:12px}
 #connectionForm h2,#connectionForm h3,#connectionForm p,dialog .fields h2,dialog .fields h3,dialog .fields p{margin:0}
 dialog form>.row:last-child{justify-content:flex-end}
-#credentials,#mfaPolicy{display:grid;gap:12px}#credentials textarea{min-height:60px;-webkit-text-security:disc}
+#credentials,#hubFields,#mfaPolicy{display:grid;gap:12px}#hubFields:empty{display:none}#credentials textarea,#hubFields textarea{min-height:60px;-webkit-text-security:disc}
 #mailAdvanced{flex:1 1 100%;border:0}
 #workersAi label,#opSetup label,#remoteStart label,#coreVault label{max-width:none}
 #rolloutOptions{grid-column:1/-1}#rolloutOptions .fields{margin-bottom:12px}
@@ -63,17 +63,12 @@ dialog form>.row:last-child{justify-content:flex-end}
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 [data-page] code{padding:4px}#error{padding:0 max(16px,3vw)}
 #topTools{min-width:0}.toolbar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:6px}
-.blasto-topbar-nav{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:8px}
-#signOut{margin-left:auto;flex:none}
 #navSheet nav,#navSheet #appActions{display:grid;gap:4px}
 #navSheet #appActions{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 #navSheet .sheetHead{display:flex;align-items:center;justify-content:space-between}
-@media(min-width:768px){#menu{display:none!important}}
 @media(max-width:767px){
   .layout{display:block;margin:16px auto;padding:0 max(12px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px))}
-  #sidebar,.appBar #topTools{display:none}
-  .appBar #apps{flex-shrink:1}
-  #signOut{flex:none;padding-inline:8px}
+  #sidebar,#topTools{display:none}
   input:not([type=checkbox]),select,textarea{font-size:var(--blasto-text-input-mobile)}
 }
 @media(max-width:639px){
@@ -81,61 +76,36 @@ dialog form>.row:last-child{justify-content:flex-end}
   .row>button.btn{flex:1 1 auto}
   .provider .identity,.provider .action-group{flex:1 1 100%}
 }
-/* Unified top bar: 56px sticky chrome with the app switcher, product slot and Sign out. */
-:root{--blasto-topbar-h:56px}
-header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;gap:8px;height:calc(var(--blasto-topbar-h) + env(safe-area-inset-top,0px));min-height:calc(var(--blasto-topbar-h) + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(12px,env(safe-area-inset-right,0px)) 0 max(12px,env(safe-area-inset-left,0px));background:var(--blasto-topbar-bg);box-shadow:var(--blasto-shadow-topbar);-webkit-backdrop-filter:var(--blasto-blur-topbar);backdrop-filter:var(--blasto-blur-topbar)}
-.topbar-title{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-.topbar-title::before{content:"·";margin-right:8px;color:var(--muted)}
 #license,article{scroll-margin-top:calc(var(--blasto-topbar-h) + 16px)}
-#apps{position:relative;min-width:0;flex-shrink:0;max-width:min(240px,55vw);font:500 14px/20px var(--blasto-font-body);--soft:var(--blasto-accent-soft);--hover:var(--blasto-surface-hover);--pressed:var(--blasto-bg-sunken)}
-#apps img{width:20px;height:20px;border-radius:21.875%;flex:none;box-shadow:0 0 0 1px var(--line)}
-#apps .mark{height:44px;max-width:100%;display:flex;align-items:center;gap:8px;border-radius:9999px;padding:0 10px 0 6px;font:inherit;font-weight:600;border:1px solid transparent;background:transparent;color:inherit}
-#apps button.mark{cursor:pointer}
-#apps span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#apps svg{flex:none;color:var(--muted);transition:transform 120ms}
-#apps button.mark:hover,#apps .choice:hover{background:var(--hover)}
-#apps button.mark:active,#apps .choice:active{background:var(--pressed)}
-#apps .mark[aria-expanded=true],#appMenu [aria-current]{background:var(--soft)}
-#apps .mark[aria-expanded=true] svg{transform:rotate(180deg);color:var(--accent)}
-#apps :focus-visible{outline:2px solid var(--blasto-focus);outline-offset:2px}
-#appMenu,#appJump{background:var(--blasto-surface-raised);border:1px solid var(--line);color:inherit;box-shadow:var(--blasto-shadow-overlay);overflow:auto}
-#appMenu{position:absolute;z-index:1000;left:0;top:calc(100% + 6px);width:240px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 72px);border-radius:10px;padding:6px}
-#appMenu small{display:block;padding:6px 10px 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
-#apps .choice{display:flex;align-items:center;color:inherit;text-decoration:none;padding:0 10px;gap:10px;border-radius:6px;height:44px;margin-top:2px;cursor:pointer}
-#apps .choice:focus-visible,#apps [aria-selected=true]{outline:2px solid var(--blasto-focus);outline-offset:-2px;background:var(--soft)}
-#apps [aria-current]{font-weight:600}
-#apps b{margin-left:auto;color:var(--accent);font-size:16px}
-#appMenu footer{border-top:1px solid var(--line);margin-top:6px;padding:8px 10px 2px;color:var(--muted);font-size:12px}
-#apps kbd{float:right;border:1px solid var(--muted);border-radius:4px;padding:1px 5px;font:11px/16px monospace;color:var(--muted)}
-#appJump{width:480px;max-width:calc(100vw - 32px);margin:max(48px,12vh) auto 0;padding:0;border-radius:16px;max-height:80dvh;z-index:1101}
+#appJump{width:480px;max-width:calc(100vw - 32px);margin:max(48px,12vh) auto 0;padding:0;border-radius:16px;max-height:80dvh}
 #appJump label{display:flex;flex-wrap:nowrap;align-items:center;height:48px;gap:10px;padding:0 16px;border-bottom:1px solid var(--line)}
 #appJump input{border:none;min-width:0;flex:1;padding:5px}
+#appJump kbd{border:1px solid var(--muted);border-radius:4px;padding:1px 5px;font:11px/16px monospace;color:var(--muted)}
 #appResults{padding:6px}
-#appJump .choice{gap:12px;padding:0 12px}
-#appJump [role=status]:not(:empty){text-align:center;color:var(--muted);padding:16px}
-@media(max-width:767px){#appMenu footer{display:none}}
-@media(prefers-reduced-motion:no-preference){
-  #apps button.mark{transition:background-color 120ms ease-out}
-  #appMenu:not([hidden]){animation:appMenuIn 120ms cubic-bezier(.2,0,0,1)}
-  #appJump[open]{animation:appJumpIn 140ms ease-out}
-}
-@keyframes appMenuIn{from{opacity:0;transform:translateY(-4px)}}
+#appJump [aria-selected=true]{outline:2px solid var(--blasto-focus);outline-offset:-2px;background:var(--blasto-accent-soft)}
+#appNoResults:not(:empty){text-align:center;color:var(--muted);padding:16px}
+@media(prefers-reduced-motion:no-preference){#appJump[open]{animation:appJumpIn 140ms ease-out}}
 @keyframes appJumpIn{from{opacity:0;transform:scale(.98)}}
-@media(prefers-reduced-motion:reduce){#apps svg{transition:none}}
 </style>
 </head><body>
-<header class="appBar blasto-topbar">
-<div id="apps"><button type="button" class="mark" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenu" aria-label="[[switcher_aria_label]]"><img src="/repo-icons/core.svg" alt=""><span>[[blasto_core]]</span><svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3 5 4 4 4-4"/></svg></button><div hidden id="appMenu" role="menu" aria-label="[[switcher_menu_label]]"><small>[[switcher_menu_label]]</small></div></div>
-<div class="blasto-topbar-nav"><span id="pageTitle" class="topbar-title">[[settings]]</span>
-<div id="topTools"><div id="appActions" class="toolbar">
+<header class="blasto-topbar">
+<button type="button" id="menu" class="icon-btn blasto-topbar-menu" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button>
+<div class="blasto-app-switcher"><button type="button" id="appSwitch" class="blasto-app-switcher-btn" data-blasto-app-switcher aria-label="[[switcher_aria_label]]" aria-haspopup="menu" aria-expanded="false" aria-keyshortcuts="Control+K Meta+K"></button></div>
+<a class="blasto-topbar-brand" href="/"><img src="/repo-icons/core.svg" alt=""><span class="blasto-topbar-name">[[blasto_core]]</span></a>
+<span id="pageTitle" class="blasto-topbar-title">[[settings]]</span>
+<span class="blasto-topbar-spacer"></span>
+<div id="topTools" class="blasto-topbar-actions"><div id="appActions" class="toolbar">
 <select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select>
-<a hidden id="updateHint" class="badge" href="#settings"></a><button class="btn btn-ghost" id="helpOpen" data-blasto-nav-close>[[help_name]]</button><button class="btn btn-ghost" id="theme">[[light_dark]]</button><button class="btn btn-danger" id="emergency">[[trust_pause]]</button><button class="btn btn-secondary" id="resumeTrust" hidden>[[trust_resume]]</button></div></div></div>
-<button id="menu" class="icon-btn" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button>
-<button type="button" class="btn btn-ghost" id="signOut">[[sign_out]]</button></header>
+<a hidden id="updateHint" class="badge" href="#settings"></a><button class="btn btn-ghost" id="helpOpen" data-blasto-nav-close>[[help_name]]</button><button class="btn btn-ghost" id="theme">[[light_dark]]</button><button class="btn btn-danger" id="emergency">[[trust_pause]]</button><button class="btn btn-secondary" id="resumeTrust" hidden>[[trust_resume]]</button></div></div>
+<div class="blasto-topbar-account"><button type="button" class="btn btn-ghost" id="signOut">[[sign_out]]</button></div></header>
 <div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
 <div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
+<div data-blasto-app-list></div>
 <div id="sheetPages"></div><div id="sheetTools"></div>
 <button type="button" class="nav-item" id="sheetLogout">[[sign_out]]</button></div>
+<dialog id="appJump" aria-modal="true" aria-label="[[switcher_sheet_title]]"><label><svg aria-hidden="true" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="m11 11 4 4"/></svg>
+<input id="appSearch" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="appResults" aria-label="[[switcher_search_placeholder]]" placeholder="[[switcher_search_placeholder]]"><kbd>[[switcher_escape_key]]</kbd></label>
+<div id="appResults"></div><div id="appNoResults" role="status"></div></dialog>
 <div id="connectError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="connectErrorText"></strong></div>
 <dialog id="helpPanel" aria-labelledby="helpHeading">
 <div class="row"><strong id="helpHeading">[[help_name]]</strong><small id="helpVersion"></small><button class="btn btn-secondary" id="helpClose">[[close]]</button></div>
@@ -314,12 +284,14 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 </section>
 <dialog id="hubDialog"><form id="hubForm" autocomplete="off">
 <h3 id="hubTitle"></h3>
+<p id="hubHint"></p>
 <p><input required id="hubName" aria-label="[[hub_label]]" placeholder="[[hub_label]]"></p>
 <p><select id="hubType" aria-label="[[hub_type]]"><option value="mcp">[[hub_mcp]]</option><option value="rest">[[hub_rest]]</option><option value="mail_dav">[[hub_mail_dav]]</option><option value="webhook">[[hub_webhook]]</option></select></p>
-<p><input id="hubUrl" placeholder="[[hub_url]]" aria-label="[[endpoint]]"></p>
+<p><input id="hubUrl" placeholder="[[hub_url]]" aria-label="[[hub_address]]"></p>
 <p><input id="hubEmail" type="email" placeholder="[[email]]" aria-label="[[email]]"></p>
 <p><select id="hubPreset" aria-label="[[hub_preset]]"></select></p>
 <p><input id="hubPassword" type="password" autocomplete="new-password" placeholder="[[hub_password]]" aria-label="[[hub_password]]"></p>
+<div id="hubFields"></div>
 <p id="hubAccountRow"><input id="hubAccountId" autocomplete="off" spellcheck="false" placeholder="[[hub_account_id]]" aria-label="[[hub_account_id]]" aria-describedby="hubAccountHint">
 <small id="hubAccountHint">[[hub_account_id_hint]]</small></p>
 <p><button class="btn btn-primary" id="hubSave">[[hub_connect]]</button> <button class="btn btn-secondary" type="button" id="hubCancel">[[cancel]]</button></p>
@@ -524,7 +496,7 @@ header.appBar{position:sticky;top:0;z-index:100;display:flex;align-items:center;
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
-<script src="/blasto-ui.js?v=2.0.0"></script>
+<script src="/blasto-ui.js?v=2.1.0"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -774,171 +746,88 @@ for(const button of $('nav').children)button.onclick=()=>{
 }
 const openPage=name=>$('nav').querySelector('[data-open='+name+']').click()
 function appSwitcher(){
-  const host=$('apps')
-  if(!host.firstElementChild){
-    async function refresh(){try{await fetch('/api/app-switcher',{cache:'no-store'})}catch{}}
-    refresh()
-    return {refresh,clear(){},suspend(){},logout(){}}
+  const dialog=$('appJump'), search=$('appSearch'), results=$('appResults')
+  const current={id:'core',web_url:location.origin}
+  // With no list from the server, the kit shows every app for this environment.
+  const switcher=BlastoUI.initAppSwitcher({currentApp:'core'})
+  let rows=[], selected=0, previous, revision, sequence=0, last=0, stopped=false
+  $('appSwitch').title=t('switcher_shortcut_hint')+' ('+(/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K')+')'
+  function closeJump(){
+    if(!dialog.open)return
+    dialog.close()
+    previous?.focus()
   }
-  const mark=host.querySelector('.mark')
-  const brand=document.createElement('div')
-  brand.className='mark'
-  brand.append(mark.querySelector('img').cloneNode(true), mark.querySelector('span').cloneNode(true))
-  const chevron='<svg aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m3 5 4 4 4-4"/></svg>'
-  const current={id:'core',name:brand.querySelector('span').textContent,icon_key:'core',web_url:location.origin}
-  let controls, revision, sequence=0, last=0, stopped=false
-  function shell(apps){
-    const jump=apps.length>1
-    host.innerHTML='<button type="button" class="mark" aria-haspopup="menu" aria-expanded="false" aria-controls="appMenu" aria-label="[[switcher_aria_label]]"></button>'+
-      '<div hidden id="appMenu" role="menu" aria-label="[[switcher_menu_label]]"><small>[[switcher_menu_label]]</small>'+(jump?'<footer>[[switcher_shortcut_hint]]<kbd></kbd></footer>':'')+'</div>'+
-      (jump?'<dialog id="appJump" role="dialog" aria-modal="true" aria-label="[[switcher_sheet_title]]"><label>'+
-      '<svg aria-hidden="true" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="m11 11 4 4"/></svg>'+
-      '<input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="appResults" aria-label="[[switcher_search_placeholder]]" placeholder="[[switcher_search_placeholder]]"><kbd>Esc</kbd></label>'+
-      '<div id="appResults" role="listbox" aria-label="[[switcher_menu_label]]"></div><div role="status"></div></dialog>':'')
-    host.firstElementChild.innerHTML=brand.innerHTML+chevron
+  function select(index){
+    selected=index
+    rows.forEach((row,i)=>row.setAttribute('aria-selected',String(i===index)))
+    if(!rows[index])return search.removeAttribute('aria-activedescendant')
+    search.setAttribute('aria-activedescendant',rows[index].id)
+    rows[index].scrollIntoView({block:'nearest'})
   }
-  function bind(apps){
-    controls=new AbortController()
-    const {signal}=controls
-    const trigger=host.firstElementChild, menu=$('appMenu'), dialog=$('appJump')
-    if(dialog)signal.addEventListener('abort',()=>{if(dialog.open)dialog.close()})
-    const search=dialog?.querySelector('input'), results=$('appResults')
-    if(menu.querySelector('kbd'))menu.querySelector('kbd').textContent=/Mac/.test(navigator.platform)?'⌘ K':'Ctrl K'
-    let previous, filtered, selected
-    function close(restore=true){
-      const target=dialog?.open?previous:trigger
-      if(dialog?.open)dialog.close()
-      menu.hidden=true
-      trigger.setAttribute('aria-expanded','false')
-      if(restore)target?.focus()
+  search.oninput=()=>{
+    const name=search.value.trim().toLowerCase()
+    const apps=switcher.apps.filter(app=>app.name.toLowerCase().includes(name))
+    results.hidden=!apps.length
+    rows=apps.length?BlastoUI.renderSwitcherItems(results,apps,{currentApp:'core',heading:false}):[]
+    results.setAttribute('role','listbox')
+    for(const row of rows){
+      row.id='jump-'+row.dataset.blastoApp
+      row.tabIndex=-1
+      row.setAttribute('role','option')
     }
-    function choose(app,newTab){
-      close(app.id!=='core')
-      if(app.id==='core')trigger.focus()
-      else if(newTab)window.open(app.web_url,'_blank','noopener,noreferrer')
-      else location.assign(app.web_url)
-    }
-    function row(app,quick){
-      const item=document.createElement('div'), active=app.id==='core'
-      item.className='choice'
-      item.setAttribute('role',quick?'option':'menuitemradio')
-      if(quick)item.id='jump-'+app.id
-      else{
-        item.tabIndex=-1
-        item.setAttribute('aria-checked',String(active))
-      }
-      item.innerHTML='<img alt=""><span></span>'
-      item.firstElementChild.src='/repo-icons/'+app.icon_key+'.svg'
-      item.lastElementChild.textContent=app.name
-      if(active){
-        item.setAttribute('aria-current','page')
-        item.setAttribute('aria-label',app.name+', '+t('switcher_current_badge'))
-        item.insertAdjacentHTML('beforeend','<b aria-hidden="true">✓</b>')
-      }
-      item.onmousedown=e=>e.preventDefault()
-      item.onclick=e=>choose(app,e.metaKey||e.ctrlKey)
-      item.onauxclick=e=>{if(e.button===1)choose(app,true)}
-      return item
-    }
-    const rows=apps.map(app=>row(app,false))
-    if(menu.lastElementChild&&menu.lastElementChild.tagName==='FOOTER')menu.lastElementChild.before(...rows)
-    else menu.append(...rows)
-    function open(index){
-      menu.hidden=false
-      trigger.setAttribute('aria-expanded','true')
-      rows.at(index).focus()
-    }
-    trigger.onclick=()=>menu.hidden?open(0):close()
-    trigger.onkeydown=e=>{
-      if(['ArrowDown','ArrowUp'].includes(e.key)){
-        e.preventDefault()
-        open(e.key==='ArrowUp'?-1:0)
-      }
-    }
-    function move(key,index,n){
-      if(key==='Home')return 0
-      if(key==='End')return n-1
-      if(key==='ArrowDown')return (index+1)%n
-      if(key==='ArrowUp')return (index+n-1)%n
-    }
-    menu.onkeydown=e=>{
-      const index=rows.indexOf(e.target), next=move(e.key,index,rows.length)
-      if(next!==undefined)rows[next].focus()
-      else if(e.key==='Enter'||e.key===' ')choose(apps[index],e.metaKey||e.ctrlKey)
-      else if(e.key==='Escape')close()
-      else if(e.key==='Tab'){close();return}
-      else return
-      e.preventDefault()
-    }
-    if(dialog){
-      function select(index){
-        selected=index
-        Array.from(results.children).forEach((item,i)=>item.setAttribute('aria-selected',String(i===index)))
-        const active=results.children[index]
-        if(active){
-          search.setAttribute('aria-activedescendant',active.id)
-          active.scrollIntoView({block:'nearest'})
-        }else search.removeAttribute('aria-activedescendant')
-      }
-      search.oninput=()=>{
-        filtered=apps.filter(app=>app.name.toLowerCase().includes(search.value.trim().toLowerCase()))
-        results.replaceChildren(...filtered.map(app=>row(app,true)))
-        dialog.lastElementChild.textContent=filtered.length?'':t('switcher_no_results')
-        select(0)
-      }
-      dialog.onkeydown=e=>{
-        const next=filtered.length?move(e.key,selected,filtered.length):undefined
-        if(next!==undefined)select(next)
-        else if(e.key==='Enter'&&filtered.length)choose(filtered[selected],e.metaKey||e.ctrlKey)
-        else if(e.key==='Escape')close()
-        else if(e.key==='Tab')search.focus()
-        else return
-        e.preventDefault()
-      }
-      dialog.onclick=e=>{if(e.target===dialog)close()}
-      dialog.oncancel=e=>{e.preventDefault();close()}
-      document.addEventListener('keydown',e=>{
-        if(e.defaultPrevented||e.altKey||e.shiftKey||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='k')return
-        if(document.querySelector('dialog[open]'))return
-        e.preventDefault()
-        if(!menu.hidden)close()
-        previous=document.activeElement
-        dialog.showModal()
-        search.value=''
-        search.focus()
-        search.oninput()
-      },{signal})
-    }
-    document.addEventListener('click',e=>{
-      if(!menu.hidden&&!host.contains(e.target))close()
-    },{signal})
-    document.addEventListener('keydown',e=>{
-      if(e.key==='Escape'&&!menu.hidden)close()
-    },{signal})
+    $('appNoResults').textContent=apps.length?'':t('switcher_no_results')
+    select(0)
   }
-  function clear(){
+  // Leave the list open while this tab navigates. iPhone Safari drops a link that is hidden during the tap.
+  results.onclick=event=>{
+    const row=event.target.closest('a')
+    if(row&&!BlastoUI.isSameTabNavigation(event,row))setTimeout(closeJump)
+  }
+  dialog.onkeydown=event=>{
+    const count=rows.length
+    const next=count?{Home:0,End:count-1,ArrowDown:(selected+1)%count,ArrowUp:(selected+count-1)%count}[event.key]:undefined
+    if(next!==undefined)select(next)
+    else if(event.key==='Enter'&&count){
+      if(event.metaKey||event.ctrlKey){
+        window.open(rows[selected].href,'_blank','noopener,noreferrer')
+        closeJump()
+      }else rows[selected].click()
+    }
+    else if(event.key==='Escape')closeJump()
+    else if(event.key==='Tab')search.focus()
+    else return
+    event.preventDefault()
+  }
+  dialog.onclick=event=>{if(event.target===dialog)closeJump()}
+  dialog.oncancel=event=>{event.preventDefault();closeJump()}
+  document.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.altKey||event.shiftKey||!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='k')return
+    if(switcher.apps.length<2||document.querySelector('dialog[open]'))return
+    event.preventDefault()
+    switcher.close()
+    BlastoUI.closeNavSheet()
+    previous=document.activeElement
+    dialog.showModal()
+    search.value=''
+    search.focus()
+    search.oninput()
+  })
+  function show(apps,next){
     sequence++
-    controls?.abort()
-    controls=null
-    revision=undefined
-    shell([current])
-    bind([current])
+    revision=next
+    closeJump()
+    switcher.update({apps})
   }
+  const clear=()=>show([])
   function suspend(){
-    clear()
+    show([current])
     $('licenseStatus').textContent=t('license_suspended')
     if($('license').closest('[hidden]'))openPage('general')
     $('license').scrollIntoView({block:'center'})
   }
   function display({entitled_apps:apps,revision:next}){
-    if(controls&&next!==undefined&&revision===next)return
-    const list=apps.length?apps:[current]
-    if(!list.some(app=>app.id==='core'))list.unshift(current)
-    sequence++
-    controls?.abort()
-    revision=next
-    shell(list)
-    bind(list)
+    if(next!==undefined&&revision===next)return
+    show(!apps.length||apps.some(app=>app.id==='core')?apps:[current,...apps],next)
   }
   async function refresh(force=false){
     if(stopped||(!force&&Date.now()-last<15000))return
@@ -948,12 +837,13 @@ function appSwitcher(){
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
       if(response.status===402)return suspend()
+      if(response.status===401)clear()
+      // Another failure keeps the last list, or every app before the first answer.
       if(!response.ok){last=0;return}
-      const {switcher}=await response.json()
-      if(ticket===sequence)display(switcher)
+      const {switcher:answer}=await response.json()
+      if(ticket===sequence)display(answer)
     }catch{if(ticket===sequence)last=0}
   }
-  bind([current])
   window.addEventListener('focus',()=>refresh())
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
   window.addEventListener('pagehide',clear)
@@ -1503,6 +1393,7 @@ $('autoPick').onchange=()=>{
 }
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
+const keyLabel=key=>messages['key_'+key]||(key.endsWith('_TOKEN')?t('field_token'):key.endsWith('_KEY')?t('field_api_key'):key)
 function renderConnections(){
   $('vaultFilters').hidden=connections.length<2
   if($('vaultFilters').hidden)$('connectionSearch').value=$('category').value=''
@@ -1520,7 +1411,7 @@ function renderConnections(){
     const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?t('signed_in'):t('api_key_token')
     add(info,'small',[service.display_name,mode,scope,c.status==='connected'?t('connected'):c.status].filter(Boolean).join(' · '))
     const fields=add(info,'div','');fields.className='row'
-    for(const key of c.env_vars)add(fields,'code',key+' '+c.masked_preview[key])
+    for(const key of c.env_vars)add(fields,'code',(c.provider==='custom'?key:keyLabel(key))+' '+c.masked_preview[key]).title=key
     if(!c.is_default)
       rowAction(row,t('set_default'),()=>changeConnection(c,{is_default:true}))
     add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
@@ -1578,7 +1469,8 @@ function renderCredentials(){
   for(const key of custom?['value']:s.env_vars){
     if(s.provider==='github'&&key==='GH_TOKEN')continue // alias for GITHUB_TOKEN
     const optional=s.optional.includes(key)
-    const label=add(fields,'label',custom?t('value'):key+(optional?t('optional'):''))
+    const label=add(fields,'label',custom?t('value'):keyLabel(key)+(optional?t('optional'):''))
+    label.title=custom?'':key
     // Password inputs strip line breaks from pasted keys and JSON.
     const multiline=custom||key==='GOOGLE_APPLICATION_CREDENTIALS_JSON'
     const field=add(label,multiline?'textarea':'input','')
@@ -1590,7 +1482,7 @@ function renderCredentials(){
     if(optional&&preview){
       const clear=add(fields,'label',''), box=add(clear,'input','')
       clear.className='row';box.type='checkbox'
-      clear.append(t('remove_alt')+key)
+      clear.append(t('remove_alt')+keyLabel(key))
       box.onchange=()=>field.disabled=box.checked
     }
   }
@@ -1655,6 +1547,52 @@ async function loadHub(){
  const request=(path,...args)=>api('connectors/'+path,...args)
  const {providers,categories}=await request('providers')
  const needsAccountId=p=>!!p?.env_vars?.includes('CLOUDFLARE_ACCOUNT_ID')
+ // One input for each detail a service needs. Core never sends a saved secret back, only its name.
+ const fieldLabel=(p,name)=>t(messages['field_'+p.provider+'_'+name]?'field_'+p.provider+'_'+name:'field_'+name)
+ const fieldInputs=(p,saved)=>{
+  const parent=$('hubFields');parent.replaceChildren()
+  return (p?.fields||[]).map(f=>{
+   const label=add(parent,'label',fieldLabel(p,f.name)+(f.optional?t('optional'):f.alternative?t('field_alternative'):''))
+   const input=add(label,f.options?'select':f.multiline?'textarea':'input','')
+   const kept=!!f.secret&&!!saved?.credential_fields?.includes(f.name)
+   if(f.options)input.append(...f.options.map(option=>new Option(messages['option_'+option]||option,option)))
+   else{
+    if(f.secret&&!f.multiline)input.type='password'
+    input.autocomplete=f.secret?'new-password':'off';input.spellcheck=false
+    input.placeholder=kept?t('saved_leave_blank_to_keep'):f.placeholder||''
+   }
+   const initial=f.secret?'':saved?.settings?.[f.name]||f.options?.[0]||''
+   input.value=initial
+   let remove
+   if(kept&&f.optional){
+    const row=add(parent,'label','');row.className='row'
+    remove=add(row,'input','');remove.type='checkbox'
+    row.append(t('hub_remove_saved',{field:fieldLabel(p,f.name)}))
+    remove.onchange=()=>input.disabled=remove.checked
+   }
+   return {...f,input,kept,remove,initial}
+  })
+ }
+ const readFields=(p,fields)=>{
+  const typed=f=>!!f.input.value.trim(),main=fields.filter(f=>!f.optional&&!f.alternative),other=fields.find(f=>f.alternative)
+  const blank=f=>!typed(f)&&!f.kept,changed=f=>typed(f)&&f.input.value.trim()!==f.initial
+  // A saved alternative, such as an access token, stays in use until the other details are filled in. Saved ones do not count.
+  const instead=!!other&&(typed(other)||other.kept&&main.some(blank)&&!main.some(changed))
+  // A Jira token saved without a site and an email is an access token. It stays one until either is filled in.
+  const kept=fields.some(f=>f.name==='token'&&f.kept),bare=p.provider==='jira'&&kept&&!fields.some(f=>!f.secret&&(f.initial||typed(f)))
+  // A Shopify or Zendesk connection saved without an address can use the one set on the server, so it may stay blank.
+  const fallback=kept&&{shopify:'domain',zendesk:'subdomain'}[p.provider]
+  const missing=!instead&&!bare&&main.find(f=>blank(f)&&(f.name!==fallback||f.initial))
+  if(missing){missing.input.focus();throw Error(t('hub_field_missing',{field:fieldLabel(p,missing.name)}))}
+  const settings={},credentials={}
+  for(const f of fields){
+   const value=f.input.value.trim(),unused=!!other&&!f.optional&&instead!==(f===other)
+   if(!f.secret){if(value||f.initial)settings[f.name]=value}
+   else if(f.remove?.checked||unused&&f.kept)credentials[f.name]=null
+   else if(value&&!unused)credentials[f.name]=value
+  }
+  return {settings,...(Object.keys(credentials).length?{credentials}:{})}
+ }
  const manual=(p,saved)=>{
   const mail=p&&['apple','imap_smtp'].includes(p.provider)
   const dialog=$('hubDialog'),form=$('hubForm')
@@ -1664,7 +1602,11 @@ async function loadHub(){
   $('hubName').value=saved?saved.account_label:p?p.display_name:''
   $('hubType').hidden=!!p
   $('hubEmail').hidden=!!p&&!mail
-  $('hubPassword').required=!!p&&!saved
+  $('hubHint').textContent=p?messages['hint_'+p.provider]||p.hint||'':''
+  $('hubHint').hidden=!p
+  const fields=fieldInputs(p,saved)
+  $('hubPassword').hidden=!!fields.length
+  $('hubPassword').required=!!p&&!saved&&!fields.length
   $('hubAccountRow').hidden=!needsAccountId(p)
   $('hubAccountId').value=saved?.provider_account_id||''
   $('hubSave').textContent=t(saved?'save_changes':'hub_connect')
@@ -1677,7 +1619,7 @@ async function loadHub(){
   }
   $('hubPreset').onchange=$('hubType').onchange=change;change()
   $('hubCancel').onclick=()=>dialog.close()
-  dialog.onclose=()=>form.reset()
+  dialog.onclose=()=>{form.reset();$('hubFields').replaceChildren()}
   onSave(form,async()=>{
    const type=$('hubType').value,url=$('hubUrl').value,secret=$('hubPassword').value
    const d={account_label:$('hubName').value}
@@ -1688,6 +1630,7 @@ async function loadHub(){
     if(p.presets){d.preset=$('hubPreset').value;if(d.preset==='custom')d.imap=url}
    }else{d.type=type;if(type==='mail_dav')d.imap=url;else d.url=url}
    if(secret)d.credentials=mail||(!p&&type==='mail_dav')?{app_password:secret}:!p&&type==='webhook'?{hmac_secret:secret}:{token:secret}
+   if(fields.length)Object.assign(d,readFields(p,fields))
    if(saved)await request('accounts/'+saved.id,d,'PATCH')
    else await request(p?'accounts':'custom',d)
    dialog.close()
@@ -1713,7 +1656,7 @@ async function loadHub(){
     const p=a.type?null:providers.find(p=>p.provider===a.provider)
     const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health))
     const path=kind+'/'+a.id
-    button(row,t('hub_test'),async()=>{await request(path+'/test',{});notice(t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
+    button(row,t('hub_test'),async()=>{const {note}=await request(path+'/test',{});notice(note||t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
     if(p&&a.auth_mode==='api_key')button(row,t('edit'),()=>manual(p,a))
     button(row,t('disconnect'),async()=>{await request(path,undefined,'DELETE');notice(t('disconnected'));await accounts()},'btn-danger')
    }
@@ -2728,7 +2671,7 @@ export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="lt
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
-<link rel="stylesheet" href="/blasto-ui.css?v=2.0.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.1.0">
 <style>
 main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
 h1{margin:.25em 0}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
@@ -2740,15 +2683,25 @@ main .btn{width:100%;margin:8px 0}
 #forgotToggle,#verifyToggle,#haveResetCode,#resendReset,#resetRequestBack,#resetConfirmBack,#verifyBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
 #authLinks{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
 section{margin:1.5em 0;border-top:1px solid var(--line)}
-#message:not(:empty){position:sticky;top:8px;z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
+#message:not(:empty){position:sticky;top:calc(var(--blasto-topbar-h) + 8px);z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
 .login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:var(--blasto-danger-solid);color:var(--blasto-on-danger);display:inline-flex;align-items:center;justify-content:center;font-weight:800}
 .login-error strong{font-weight:800}
 .cf-turnstile:empty{display:none}
+.sheetHead{display:flex;align-items:center;justify-content:space-between}
 </style>
-</head><body><main>
-<strong>[[blasto_core]]</strong>
-<select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select><h1 id="title"></h1>
+</head><body>
+<header class="blasto-topbar">
+<button type="button" id="menu" class="icon-btn blasto-topbar-menu" aria-label="[[menu]]" aria-controls="navSheet" aria-haspopup="dialog" aria-expanded="false">☰</button>
+<div class="blasto-app-switcher"><button type="button" id="appSwitch" class="blasto-app-switcher-btn" data-blasto-app-switcher aria-label="[[switcher_aria_label]]" aria-haspopup="menu" aria-expanded="false"></button></div>
+<a class="blasto-topbar-brand" href="/"><img src="/repo-icons/core.svg" alt=""><span class="blasto-topbar-name">[[blasto_core]]</span></a>
+<span class="blasto-topbar-spacer"></span>
+<div class="blasto-topbar-actions"><select id="language" aria-label="[[language]]"><option value="en" lang="en">English</option><option value="es" lang="es">Español</option></select></div></header>
+<div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
+<div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
+<div data-blasto-app-list></div></div>
+<main>
+<h1 id="title"></h1>
 <div id="loginError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="loginErrorText"></strong></div>
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
@@ -2837,7 +2790,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <section><h2>[[programmatic_api_token]]</h2>[[for_cli_clients_and_automation]]
 <button class="btn btn-secondary" id="rotate">[[generate_token]]</button><button class="btn btn-secondary" hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
 </main>
-<script src="/blasto-ui.js?v=2.0.0"></script>
+<script src="/blasto-ui.js?v=2.1.0"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -2880,6 +2833,12 @@ function loginFailure(err){
 }
 BlastoUI.initTheme()
 const settings=mode==='settings', setup=mode==='setup'||mode==='protected'
+BlastoUI.initNavSheet($('navSheet'))
+// Signed out, this lists every app for this environment. After sign-in it lists the apps this person can open.
+const switcher=BlastoUI.initAppSwitcher({currentApp:'core'})
+if(settings)fetch('/api/app-switcher',{cache:'no-store'}).then(async response=>{
+  if(response.ok)switcher.update({apps:(await response.json()).switcher.entitled_apps})
+}).catch(()=>{})
 $('title').textContent=settings?t('auth_security'):setup?t('set_up_blasto'):t('sign_in')
 $('submit').textContent=settings?t('update_username_and_password'):setup?t('create_owner'):t('sign_in')
 $('signin').hidden=mode!=='github'

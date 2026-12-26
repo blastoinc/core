@@ -4,22 +4,25 @@ import base64
 import hashlib
 import hmac
 import http.client
+import imaplib
 import ipaddress
 import json
 import os
 import re
 import secrets
+import smtplib
 import socket
 import tempfile
 import time
+import urllib.error
 from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlsplit
 from cryptography.fernet import Fernet
 
-from . import environment
+from . import connector_rules as rules, environment, signing
 from .connections import CATALOG, broker_url, oauth_client
 from .auth import challenge, exchange
-from .i18n import t
+from .i18n import CATALOGS, t
 
 TYPES = ["mcp", "rest", "mail_dav", "webhook"]
 META = dict(
@@ -53,11 +56,66 @@ ROUTES = {
 
 
 class ConnectorError(ValueError):
-    """A failure the user can fix. The key names its message in the catalogs."""
+    """A failure the user can fix. The key names its message in the catalogs, and the field names a label in them."""
+
+    def __init__(self, key, status=0, field=None):
+        super().__init__(key)
+        self.key, self.status, self.field = key, status, field
+
+    def text(self, lang):
+        return t(self.key, lang, status=self.status, field=t(self.field, lang) if self.field else "")
+
+
+class HttpError(ValueError):
+    """A refused request, or status 0 when nobody answered. The code and message only help the rules to explain it."""
+
+    def __init__(self, status=0, reply=None, step=""):
+        super().__init__("Request failed")
+        reply = reply if isinstance(reply, dict) else {}
+        detail = reply.get("detail")
+        codes = (reply.get("name"), detail.get("status") if isinstance(detail, dict) else None, reply.get("error"), reply.get("code"))
+        self.status, self.step = status, step
+        # A sign-in server accepted the saved credentials before the service refused this request.
+        self.exchanged = False
+        self.code = next((x for x in codes if isinstance(x, str)), "")[:200]
+        self.detail = reply["message"][:200] if isinstance(reply.get("message"), str) else ""
+
+
+class Note:
+    """A test that passed with something the user should know."""
 
     def __init__(self, key):
-        super().__init__(key)
         self.key = key
+
+
+def secrets_of(provider):
+    return [f["name"] for f in CATALOG.get(provider, {}).get("fields", []) if f.get("secret")]
+
+
+def main_secret(a, saved, given=None):
+    """Where the main secret of a pasted key is. It can be saved or sent under another name than the one in the catalog."""
+    def texts(c):
+        names = ("access_token", "token", "api_key", "api_key_secret", "auth_token")
+        return {k: isinstance(c[k], str) and bool(c[k].strip()) for k in names if k in c}
+
+    return rules.secret(dict(auth_mode=a["auth_mode"], fields=secrets_of(a["provider"]), saved=texts(saved), given=texts(given or {})))
+
+
+def tidy(a):
+    """Trim pasted keys and drop empty values."""
+    def state(v):
+        if not isinstance(v, str):
+            return "none" if v is None else "other"
+        return "text" if v.strip() else "blank" if v else "empty"
+
+    steps = rules.credentials(dict(auth_mode=a["auth_mode"], fields=secrets_of(a["provider"]),
+                                   credentials=[dict(name=k, state=state(v)) for k, v in a["credentials"].items()]))
+    a["credentials"] = {k: v.strip() if step == "trim" else v
+                        for (k, v), step in zip(a["credentials"].items(), steps) if step != "remove"}
+
+
+def label_of(provider, name):
+    return next((k for k in (f"field_{provider}_{name}", "field_" + name) if k in CATALOGS["en"]), "field_token")
 
 
 def check(ok):
@@ -104,10 +162,26 @@ def validate_url(url, allow_local=False):
     return u
 
 
-def request(method, url, headers, body=None):
+def streamed(raw):
+    """The JSON-RPC response in an event stream. A server can send empty events and notifications before it."""
+    events = [parsed(x[5:]) for x in raw.splitlines() if x.startswith(b"data:")]
+    events = [x for x in events if isinstance(x, dict)]
+    kinds = ["answer" if "result" in x or "error" in x else "message" if x else "" for x in events]
+    kind = rules.stream("answer" in kinds, "message" in kinds)
+    return events[kinds.index(kind)] if kind else {}
+
+
+def parsed(raw):
+    return json.loads(raw) if raw.lstrip().startswith((b"{", b"[")) else {}
+
+
+def request(method, url, headers, body=None, seen=None):
     u = validate_url(url)
     port = u.port or (443 if u.scheme == "https" else 80)
-    addr = socket.getaddrinfo(u.hostname, port, type=socket.SOCK_STREAM)[0][4][0]
+    try:
+        addr = socket.getaddrinfo(u.hostname, port, type=socket.SOCK_STREAM)[0][4][0]
+    except OSError:
+        raise HttpError() from None
     validate_url("http://" + ("[" + addr + "]" if ":" in addr else addr))
     conn = (
         http.client.HTTPSConnection
@@ -123,20 +197,40 @@ def request(method, url, headers, body=None):
             method, (u.path or "/") + ("?" + u.query if u.query else ""), body, headers
         )
         r = conn.getresponse()
-        check(200 <= r.status < 300)
         raw = r.read(4_000_001)
+        if not 200 <= r.status < 300:
+            try:
+                reply = parsed(raw)
+            except ValueError:
+                reply = {}
+            raise HttpError(r.status, reply)
         check(len(raw) <= 4_000_000)
+        if seen is not None:
+            seen["session"] = r.getheader("Mcp-Session-Id")
         if not raw or method == "HEAD":
             return {}
         if method in ("PROPFIND", "REPORT"):
             from .mail_adapter import multistatus
 
             return multistatus(raw)
-        if "event-stream" in r.getheader("Content-Type", ""):
-            raw = next(x[5:] for x in raw.splitlines() if x.startswith(b"data:"))
-        return json.loads(raw) if raw.lstrip().startswith((b"{", b"[")) else {}
+        return streamed(raw) if "event-stream" in r.getheader("Content-Type", "") else parsed(raw)
+    except (OSError, http.client.HTTPException):
+        raise HttpError() from None
     finally:
         conn.close()
+
+
+def sign_in(url, form, http):
+    """Ask a sign-in server for an access token."""
+    try:
+        reply = http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"}, urlencode(form).encode())
+    except HttpError as e:
+        raise HttpError(e.status, step="exchange") from None
+    token = reply.get("access_token") if isinstance(reply, dict) else None
+    found = rules.grant(200, isinstance(token, str) and bool(token.strip()))
+    if not found["ok"]:
+        raise HttpError(found["status"], step="exchange")
+    return token
 
 
 def client(provider, app):
@@ -256,14 +350,24 @@ def validate_custom(a):
         validate_url(a.get("url") or a["base_url"])
 
 
+def mailbox(*args):
+    """Use the built-in mail adapter and report its failures like those of a web service."""
+    from .mail_adapter import mail
+
+    try:
+        return mail(*args)
+    except (imaplib.IMAP4.error, smtplib.SMTPAuthenticationError):
+        raise HttpError(401) from None
+    except OSError:
+        raise HttpError() from None
+
+
 def custom(a, test, d, http):
     validate_custom(a)
     c = a["credentials"]
     url = a.get("url") or a.get("base_url")
     kind = a["type"]
     if kind == "mail_dav":
-        from .mail_adapter import mail
-
         route = "test" if test else d["action"]
         check(
             route
@@ -276,7 +380,7 @@ def custom(a, test, d, http):
                 "tasks",
             )
         )
-        return mail(a, route, "GET", d, http)
+        return mailbox(a, route, "GET", d, http)
     mode = a.get("auth_mode")
     h = {"Content-Type": "application/json", **c.get("headers", {})}
     check(
@@ -296,32 +400,15 @@ def custom(a, test, d, http):
     elif mode == "api_key":
         h["X-API-Key"] = c["api_key"]
     elif mode == "oauth2_client_credentials":
-        token = http(
-            "POST",
+        h["Authorization"] = "Bearer " + sign_in(
             c["token_url"],
-            {"Content-Type": "application/x-www-form-urlencoded"},
-            urlencode(
-                dict(
-                    grant_type="client_credentials",
-                    client_id=c["client_id"],
-                    client_secret=c["client_secret"],
-                )
-            ).encode(),
+            dict(grant_type="client_credentials", client_id=c["client_id"], client_secret=c["client_secret"]),
+            http,
         )
-        h["Authorization"] = "Bearer " + token["access_token"]
     elif c.get("token") or c.get("access_token"):
         h["Authorization"] = "Bearer " + (c.get("token") or c["access_token"])
-    method = "HEAD" if test else "POST"
+    method = "POST"
     payload = d.get("payload", d.get("input", {}))
-    if kind == "mcp":
-        method = "POST"
-        h["Accept"] = "application/json, text/event-stream"
-        payload = dict(
-            jsonrpc="2.0",
-            id=1,
-            method="tools/list" if test else "tools/call",
-            params={} if test else dict(name=d["action"], arguments=payload),
-        )
     if kind == "rest" and not test:
         action = a.get("actions", {}).get(d.get("action"))
         if not action:
@@ -339,22 +426,85 @@ def custom(a, test, d, http):
             url = url.rstrip("/") + "/" + action["path"].lstrip("/")
         else:
             check(not d.get("action"))
-    if kind == "webhook":
-        method = "POST"
     validate_url(url)
-    body = (
-        None
-        if method in ("GET", "HEAD")
-        else json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
-    )
-    if mode == "hmac" or c.get("hmac_secret"):
-        h["X-Blasto-Signature"] = (
-            "sha256="
-            + hmac.new(
-                (c.get("hmac_secret") or c["secret"]).encode(), body or b"", "sha256"
-            ).hexdigest()
+
+    def send(method, payload, *seen):
+        body = (
+            None
+            if method in ("GET", "HEAD")
+            else json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
         )
-    return redact(http(method, url, h, body), list(values(h)))
+        if mode == "hmac" or c.get("hmac_secret"):
+            h["X-Blasto-Signature"] = (
+                "sha256="
+                + hmac.new(
+                    (c.get("hmac_secret") or c["secret"]).encode(), body or b"", "sha256"
+                ).hexdigest()
+            )
+        sent = [h.get(k) or "" for k in ("Authorization", "X-Blasto-Signature", "Mcp-Session-Id")]
+        return redact(http(method, url, h, body, *seen), list(values([c, sent[0].partition(" ")[2], sent])))
+
+    if kind == "mcp":
+        return mcp(send, h, test, d.get("action"), payload)
+    if kind != "rest" or not test:
+        return send(method, payload)
+    method = "HEAD"
+    while True:
+        try:
+            return send(method, payload)
+        except HttpError as e:
+            step = rules.probe(method, e.status)
+            if step == "note":
+                return Note("hub_note_post_only")
+            if step != "GET":
+                raise
+            method = step
+
+
+def mcp(send, h, test, name, given):
+    """Open an MCP session when the server has them, then list its tools or call one."""
+    info = dict(name="Blasto Core", version=META["api_version"])
+    call = dict(
+        jsonrpc="2.0",
+        id=1,
+        method="tools/list" if test else "tools/call",
+        params={} if test else dict(name=name, arguments=given),
+    )
+    check(test or isinstance(name, str))
+    h["Accept"] = "application/json, text/event-stream"
+    seen, refused, hello = {}, None, {}
+    try:
+        hello = send("POST", dict(jsonrpc="2.0", id=0, method="initialize",
+                                  params=dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=info)), seen)
+    except HttpError as e:
+        refused = e
+    result, session = hello.get("result") if isinstance(hello, dict) else None, seen.get("session") or ""
+    chosen = rules.handshake(bool(result), refused.status if refused else 200,
+                             result.get("protocolVersion") if isinstance(result, dict) else None,
+                             dict(given=bool(session), visible=not re.search(r"[^\x21-\x7e]", session)))
+    if not chosen["version"]:
+        raise refused
+    h["MCP-Protocol-Version"] = chosen["version"]
+    if chosen["stateless"]:
+        h["Mcp-Method"] = call["method"]
+        if not test:
+            h["Mcp-Name"] = name
+        call["params"]["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": chosen["version"],
+            "io.modelcontextprotocol/clientInfo": info,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+    else:
+        if chosen["session"]:
+            h["Mcp-Session-Id"] = session
+        try:
+            send("POST", dict(jsonrpc="2.0", method="notifications/initialized"))
+        except HttpError:
+            pass  # The next request reports a server that does not answer.
+    reply = send("POST", call)
+    if not rules.tools_reply(test, isinstance(reply, dict) and bool(reply.get("error"))):
+        raise HttpError(200, step="reply")
+    return reply
 
 
 def replied(result, provider):
@@ -410,46 +560,61 @@ def operation(a, route, method, d, http):
     p = a["provider"]
     c = a["credentials"]
     if p in ("apple", "imap_smtp"):
-        from .mail_adapter import mail
-
-        return mail(a, route, method, d, http)
-    token = c.get("access_token") or c.get("token") or c.get("api_key")
-    check(token)
+        return mailbox(a, route, method, d, http)
+    token = next((x for x in map(c.get, ("access_token", "token", "api_key")) if isinstance(x, str) and x), "")
+    action = "profile" if route == "test" else d.get("action") if route == "actions/invoke" else None
+    keys = [str(c.get(k) or "") for k in secrets_of(p) if k != "service_account_json"]
+    account, key_file = signing.service_account(c.get("service_account_json"))
+    scheme = re.match(r"(bearer|bot|flyv1)\s", token, re.I)
+    plan = rules.plan(dict(
+        provider=p, auth_mode=a["auth_mode"], profile=action == "profile", settings=a.get("settings"), has=c, token=bool(token),
+        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=key_file,
+        personal=token.startswith("pk_"), pair=":" in token, scheme=scheme[1].lower() if scheme else "",
+        tenant=os.getenv("BLASTO_OAUTH_" + p.upper() + "_TENANT", ""), company=bool(d.get("company")),
+        base=os.getenv("ORIGIN_API_URL", "").rstrip("/") if p == "origin" else "",
+    ))
+    if plan["missing"]:
+        raise ConnectorError("hub_fields_needed", field=label_of(p, plan["missing"]))
+    if plan["advice"]:
+        raise ConnectorError(plan["advice"])
     # OAuth grants keep the plain profile request. Pasted tokens can lack access to it and still be valid.
     if p == "cloudflare" and route == "test" and a["auth_mode"] != "oauth":
         return verify_cloudflare(a, token, http)
+    if plan["strip"]:
+        token = token[len(plan["strip"]):].strip()
+    exchanged = False
+    if plan["exchange"] == "client_credentials":
+        token = sign_in(plan["address"], dict(
+            grant_type="client_credentials", client_id=a["settings"]["client_id"], client_secret=c["client_secret"],
+            scope=plan["scope"]), http)
+        exchanged = True
+    if plan["exchange"] == "service_account":
+        try:
+            assertion = signing.google_assertion(account, plan["scope"], plan["address"])
+        except Exception:
+            raise ConnectorError("hub_key_file_invalid") from None
+        token = sign_in(plan["address"], dict(
+            grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer", assertion=assertion), http)
+        exchanged = True
+    filled = {str(k): str(v) for k, v in c.items()} | dict(token=token)
     h = {
-        "Authorization": "Bearer " + token,
         "Content-Type": "application/json",
+        "Accept": "application/json",
         "User-Agent": "Blasto Core",
-        "Notion-Version": "2022-06-28",
+        **{k: re.sub(r"{(\w+)}", lambda m: filled[m[1]], v) for k, v in plan["headers"].items()},
     }
-    if p == "trello":
-        check(c.get("api_key"))
-        h["Authorization"] = (
-            'OAuth oauth_consumer_key="'
-            + c["api_key"]
-            + '", oauth_token="'
-            + token
-            + '"'
-        )
-    if p == "linear" and a["auth_mode"] == "api_key":
-        h["Authorization"] = token
-    if p == "shopify":
-        h["X-Shopify-Access-Token"] = token
+    if plan["basic"]:
+        h["Authorization"] = "Basic " + base64.b64encode(f"{plan['basic']}:{filled[plan['secret']]}".encode()).decode()
     ops = CATALOG[p].get("operations", {})
     body = d.get("input", {})
     if route in ("actions/invoke", "test"):
-        action = "profile" if route == "test" else d["action"]
         check(action in ("profile", "repos", "channels", "teams"))
-        url = ops[action]
+        url = action == "profile" and plan["profile"] or ops[action]
         method = "GET"
         if " " in url:
             method, url = url.split()
-        if p in ("linear", "monday"):
-            body = {
-                "query": "{ " + ("viewer" if p == "linear" else "me") + " { id name } }"
-            }
+        if plan["query"]:
+            body = {"query": plan["query"]}
         elif p == "dropbox":
             body = None
     else:
@@ -557,21 +722,25 @@ def operation(a, route, method, d, http):
 
     def sub(m):
         k = m[1]
-        if k == "tenant":
-            t = os.environ["BLASTO_OAUTH_" + p.upper() + "_TENANT"]
-            check(re.fullmatch("[a-z0-9-]+", t))
-            return t
         v = str(d.get(k, "primary" if k == "calendar_id" else ""))
         check(v and v not in (".", ".."))
         return quote(v, safe="")
 
+    if plan["from"] and plan["to"]:
+        url = url.replace(plan["from"], plan["to"])
     url = re.sub(r"{(\w+)}", sub, url)
-    result = http(
-        method, url, h, json.dumps(body).encode() if method != "GET" else None
-    )
-    if isinstance(result, dict):
-        check(replied(result, p))
-    return result
+    if plan["exchange"] == "aws":
+        h |= signing.aws_headers(url, "sts", plan["region"], c)
+    try:
+        result = http(
+            method, url, h, json.dumps(body).encode() if method != "GET" else None
+        )
+    except HttpError as e:
+        e.exchanged = exchanged
+        raise
+    if isinstance(result, dict) and not replied(result, p):
+        raise HttpError(200, result, "reply")
+    return redact(result, [token]) if token else result
 
 
 def normalize(result):
@@ -652,6 +821,12 @@ class Hub:
         row = {k: a[k] for k in FIELDS if k in a} | dict(category=category_of(a["provider"]))
         if a.get("account_id"):
             row["provider_account_id"] = a["account_id"]
+        if a.get("settings"):
+            row["settings"] = a["settings"]
+        names = secrets_of(a["provider"])
+        main = main_secret(a, a["credentials"])["field"] if names else ""
+        if saved := [k for k in names if a["credentials"].get(k) or k == main]:
+            row["credential_fields"] = saved
         return redact(
             row,
             list(values(a["credentials"])),
@@ -669,19 +844,139 @@ class Hub:
             )
         try:
             self.load()
-            result = self.run(method, path, data)
+            result = self.run(method, path, data, lang)
             if isinstance(result, tuple):
                 return result
             return META | result
         except Exception as exc:
-            key = exc.key if isinstance(exc, ConnectorError) else "hub_failure"
+            text = exc.text(lang) if isinstance(exc, ConnectorError) else t("hub_failure", lang)
             return (
                 400,
-                META | dict(error=t(key, lang)),
+                META | dict(error=text),
                 "",
             )
 
-    def run(self, m, path, d):
+    def custom_client(self, a):
+        """The OAuth client that a custom connection describes."""
+        c = a["credentials"]
+        check(a["auth_mode"] == "oauth2_pkce" and validate_url(c["token_url"]).scheme == "https")
+        o = dict(authorize=c["authorize_url"], token=c["token_url"], scope=" ".join(a["scopes"]))
+        base = (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).rstrip("/")
+        callback = base + "/api/connectors/oauth/custom/callback"
+        return c["client_id"], c.get("client_secret"), o, callback, callback
+
+    def token(self, p, connected, payload):
+        """Send one request to the token endpoint of a client and return the grant to keep."""
+        key, secret, o, *_ = connected
+        style = o.get("style")
+        basic = style in ("basic", "basic_form")
+        if not basic:
+            payload.update(client_id=key)
+            if secret:
+                payload.update(client_secret=secret)
+        try:
+            result = (
+                self.http(
+                    "POST",
+                    o["token"],
+                    {"Content-Type": "application/x-www-form-urlencoded"},
+                    urlencode(payload).encode(),
+                )
+                if p == "custom"
+                else exchange(
+                    o["token"],
+                    payload,
+                    form=style not in ("basic", "json"),
+                    basic=key + ":" + secret if basic else None,
+                )
+            )
+        except HttpError as e:
+            raise HttpError(e.status, step="refresh") from None
+        except urllib.error.HTTPError as e:
+            raise HttpError(e.code, step="refresh") from None
+        except OSError:
+            raise HttpError(step="refresh") from None
+        found = rules.grant(200, isinstance(result.get("access_token"), str) and bool(result["access_token"].strip()))
+        if not found["ok"]:
+            raise HttpError(found["status"], step="refresh")
+        grant = {k: result[k] for k in ("access_token", "refresh_token") if result.get(k)}
+        ends = rules.expiry(dict(expires_in=result.get("expires_in"), now=time.time()))["expires_at"]
+        if ends is not None:
+            grant["expires_at"] = ends
+        return grant, result
+
+    def renew(self, a, stage, status=0, retried=False):
+        """Renew a sign-in when the policy says so for this stage of a request. Returns whether it changed."""
+        c, custom_type = a["credentials"], a.get("type")
+        connected = None
+        if a["auth_mode"] == "oauth":
+            connected = client(a["provider"], self.app)
+        elif a["auth_mode"] == "oauth2_pkce":
+            validate_custom(a)
+            connected = self.custom_client(a)
+        expires = c.get("expires_at")
+        facts = dict(auth_mode=a["auth_mode"], refresh_token=bool(c.get("refresh_token")), client=bool(connected),
+                     expires_at=expires if isinstance(expires, (int, float)) else None, now=time.time(),
+                     stage=stage, status=status, retried=retried)
+        step = rules.refresh(facts)
+        if step == "none":
+            return False
+        if step == "reconnect":
+            raise ConnectorError("hub_reconnect")
+        try:
+            grant, _ = self.token("custom" if custom_type else a["provider"], connected,
+                                  dict(grant_type="refresh_token", refresh_token=c["refresh_token"]))
+        except HttpError as e:
+            if rules.refresh(facts | dict(failed=True, now=time.time())) == "none":
+                return False
+            raise self.explain(a, e) from None
+        c.pop("expires_at", None)
+        c.update(grant)
+        self.save()
+        return True
+
+    def explain(self, a, e, test=False):
+        found = rules.outcome(dict(
+            provider=a["provider"], cause=e.step, status=e.status, code=e.code, message=e.detail, test=test,
+            oauth=a["auth_mode"] in ("oauth", "oauth2_pkce"),
+            exchanged=e.exchanged))
+        return Note(found["key"]) if found["ok"] else ConnectorError(found["key"], e.status)
+
+    def attempt(self, a, test, work):
+        """Send a request with a current sign-in and explain a refusal."""
+        self.renew(a, "before")
+        retried = False
+        while True:
+            try:
+                return work()
+            except HttpError as e:
+                if self.renew(a, e.step or "service", e.status, retried):
+                    retried = True
+                    continue
+                found = self.explain(a, e, test)
+                if isinstance(found, ConnectorError):
+                    raise found from None
+                return found
+
+    def details(self, a, d):
+        """Keep the details that are not secret, such as a region, apart from the credentials."""
+        given = {}
+        for source in (d.get("credentials") or {}, d.get("settings") or {}, d):
+            for k in rules.DETAILS.get(a["provider"], []):
+                if k in source:
+                    given[k] = str(source[k]) if type(source[k]) is int else source[k]
+        for k in rules.DETAILS.get(a["provider"], []):
+            a["credentials"].pop(k, None)
+        if not given:
+            return
+        kept = rules.settings(a["provider"], given)
+        if kept["invalid"]:
+            raise ConnectorError("hub_detail_invalid", field=label_of(a["provider"], kept["invalid"]))
+        a["settings"] = {k: v for k, v in (a.get("settings", {}) | kept["settings"]).items() if v}
+        if "email" in kept["settings"]:
+            a["email"] = kept["settings"]["email"]
+
+    def run(self, m, path, d, lang="en"):
         parts = path.split("/")
         kind = parts[0]
         if kind == "oauth":
@@ -741,10 +1036,13 @@ class Hub:
                         check("snapshot" in self.db)
                         result = {}
                     else:
-                        result = (
-                            custom(a, parts[2] == "test", d, self.http)
+                        test = parts[2] == "test"
+                        result = self.attempt(
+                            a,
+                            test,
+                            lambda: custom(a, test, d, self.http)
                             if kind == "custom"
-                            else operation(a, "test", m, d, self.http)
+                            else operation(a, "test", m, d, self.http),
                         )
                     if parts[2] == "invoke":
                         return dict(
@@ -754,7 +1052,8 @@ class Hub:
                         )
                     a["health"] = "ok"
                     self.save()
-                    return dict(ok=True, health="ok", account=self.public(a))
+                    note = dict(note=t(result.key, lang)) if isinstance(result, Note) else {}
+                    return dict(ok=True, health="ok", account=self.public(a)) | note
                 check(len(parts) == 2)
                 if m == "DELETE":
                     del rows[a["id"]]
@@ -790,12 +1089,14 @@ class Hub:
                 isinstance(a["scopes"], list)
                 and all(isinstance(s, str) for s in a["scopes"])
             )
-            a["credentials"].update(d.get("credentials", {}))
+            saved, given = a["credentials"], dict(d.get("credentials") or {})
             for (
                 k
-            ) in "token api_key access_token password app_password headers hmac_secret".split():
+            ) in "token api_key access_token password app_password headers hmac_secret".split() + secrets_of(a["provider"]):
                 if k in d:
-                    a["credentials"][k] = d[k]
+                    given[k] = d[k]
+            a["credentials"] = saved | given
+            # An empty account ID removes the saved one, so read it before the empty values go.
             if a["provider"] == "cloudflare":
                 for source in (a["credentials"], d):
                     for k in ("CLOUDFLARE_ACCOUNT_ID", "account_id"):
@@ -807,6 +1108,15 @@ class Hub:
                         if value and not cloudflare_account(value):
                             raise ConnectorError("hub_account_id_invalid")
                         a["account_id"] = value or None
+            if kind == "accounts":
+                # The secret moves to the name in the catalog, and a new one also replaces a secret saved under another name.
+                main = main_secret(a, saved, given)
+                for k in main["drop"]:
+                    a["credentials"].pop(k, None)
+                if main["source"]:
+                    a["credentials"][main["field"]] = (given if main["source"] == "given" else saved)[main["name"]]
+                tidy(a)
+                self.details(a, d)
             if kind == "custom":
                 check(
                     a["auth_mode"]
@@ -857,7 +1167,7 @@ class Hub:
                     [],
                 )
             )
-        result = operation(a, route, m, d, self.http)
+        result = self.attempt(a, False, lambda: operation(a, route, m, d, self.http))
         result = redact(safe_result(result), list(values(a["credentials"])))
         return dict(result=result) if route == "actions/invoke" else normalize(result)
 
@@ -870,24 +1180,11 @@ class Hub:
             )
             a = self.db["custom"][ident]
             validate_custom(a)
-            c = a["credentials"]
-            check(
-                a["auth_mode"] == "oauth2_pkce"
-                and validate_url(c["token_url"]).scheme == "https"
-            )
-            key, secret = c["client_id"], c.get("client_secret")
-            o = dict(
-                authorize=c["authorize_url"],
-                token=c["token_url"],
-                scope=" ".join(a["scopes"]),
-            )
-            base = (
-                os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")
-            ).rstrip("/")
-            check(urlsplit(base).scheme == "https" and urlsplit(base).hostname)
-            callback = redirect = base + "/api/connectors/oauth/custom/callback"
+            connected = self.custom_client(a)
+            check(urlsplit(connected[3]).scheme == "https" and urlsplit(connected[3]).hostname)
         else:
-            key, secret, o, callback, redirect = client(p, self.app)
+            connected = client(p, self.app)
+        key, secret, o, callback, redirect = connected
         check(m == "POST" or m == "GET" and action in ("callback", "start"))
         pending = self.db["pending"]
         if action == "start":
@@ -973,58 +1270,30 @@ class Hub:
                         urlencode(params).encode(),
                     )
                 if p == "custom":
-                    for k in ("access_token", "refresh_token"):
+                    for k in ("access_token", "refresh_token", "expires_at"):
                         a["credentials"].pop(k, None)
                 else:
                     del self.db["accounts"][a["id"]]
                 self.save()
                 return dict(ok=True)
-            check(action == "refresh")
-            payload = dict(
-                grant_type="refresh_token",
-                refresh_token=a["credentials"]["refresh_token"],
-            )
-        style = o.get("style")
-        basic = style in ("basic", "basic_form")
-        if not basic:
-            payload.update(client_id=key)
-            if secret:
-                payload.update(client_secret=secret)
-        result = (
-            self.http(
-                "POST",
-                o["token"],
-                {"Content-Type": "application/x-www-form-urlencoded"},
-                urlencode(payload).encode(),
-            )
-            if p == "custom"
-            else exchange(
-                o["token"],
-                payload,
-                form=style not in ("basic", "json"),
-                basic=key + ":" + secret if basic else None,
-            )
-        )
-        check(isinstance(result["access_token"], str) and result["access_token"])
-        credentials = {
-            k: result[k] for k in ("access_token", "refresh_token") if result.get(k)
-        }
+            check(action == "refresh" and self.renew(a, "asked"))
+            return {"connector" if p == "custom" else "account": self.public(a)}
+        credentials, result = self.token(p, connected, payload)
         if p == "custom":
             a["credentials"].update(credentials)
             self.save()
             return dict(connector=self.public(a))
-        if action == "callback":
-            return self.run(
-                "POST",
-                "accounts",
-                dict(
-                    provider=p,
-                    auth_mode="oauth",
-                    credentials=credentials,
-                    account_label=flow["label"],
-                    scopes=result.get("scope", o["scope"]).split(),
-                ),
-            )
-        a["credentials"].update(credentials)
-        self.save()
-        return dict(account=self.public(a))
+        company = d.get("realmId")
+        return self.run(
+            "POST",
+            "accounts",
+            dict(
+                provider=p,
+                auth_mode="oauth",
+                credentials=credentials,
+                account_label=flow["label"],
+                scopes=result.get("scope", o["scope"]).split(),
+                # QuickBooks names the company only in this redirect.
+                **(dict(settings=dict(realm_id=company)) if rules.callback_company(p, company) else {}),
+            ),
+        )

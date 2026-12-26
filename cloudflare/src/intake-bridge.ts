@@ -3,9 +3,10 @@
 import policy from "../../blasto_node/intake.json"
 import keys from "../../blasto_node/ai_keys.json"
 import { hash } from "./auth"
+import { decide, verdict } from "./blasto-policy"
 import { invoke } from "./blasto-runtime"
 import { t } from "./i18n"
-import type { Language } from "./languages"
+import { resolveLanguage, type Language } from "./languages"
 import { scrub } from "./redaction"
 import { Reject } from "./trust"
 
@@ -110,9 +111,58 @@ export async function intakePlan(url: URL, method: string, body: Data, current: 
     expected: t("intake_expected", lang), target: t("intake_target", lang), criteria: t("intake_criteria", lang),
     build: t("intake_build", lang), triage: t("intake_triage", lang) }
   const plan = run("applyIntake", { ...common, current, now: Date.now(), nonce: crypto.randomUUID(),
-    cfg: fields(decoded.settings), events, store, copy, jobs: jobs.map(j => ({
+    cfg: fields(decoded.settings), events, seen: decoded.seen, store, copy, jobs: jobs.map(j => ({
       id: j.task_id, status: j.status, merge: j.merge_status ?? "", pr: !!j.pr })) })
   return { ...plan, uploads }
+}
+
+type Window = { start: number; count: number }
+
+/** Counts recent telemetry uploads in memory. The policy decides which ones Core has room for. */
+export class TelemetryWindow {
+  private users = new Map<string, Window>()
+  private total: Window = { start: 0, count: 0 }
+
+  /** Seconds to wait before another upload, or 0 when Core takes this one. */
+  admit(uid: string, now = Date.now()) {
+    const { allowed, retry_after, user, total } = verdict<{ allowed: boolean; retry_after: number; user: Window; total: Window }>(
+      "telemetryAdmission", { now, user: this.users.get(uid) ?? { start: 0, count: 0 }, total: this.total })
+    this.total = total
+    this.users.delete(uid)
+    this.users.set(uid, user)
+    if (this.users.size > 1000) this.users.delete(this.users.keys().next().value!)
+    return allowed ? 0 : retry_after
+  }
+}
+
+/** Refuses telemetry before it reaches the Durable Object while a sender must wait. */
+export class TelemetryEdge {
+  private senders = new Map<string, { open: number; until: number }>()
+
+  async forward(request: Request, send: () => Promise<Response>) {
+    const key = await hash([request.headers.get("Authorization"), request.headers.get("Cookie"),
+      request.headers.get("X-Blasto-User-Id")].join("\n"))
+    const sender = this.senders.get(key) ?? { open: 0, until: 0 }
+    const wait = Number(decide("telemetryEdge", { now: Date.now(), ...sender }))
+    if (wait) return telemetryBusy(wait, resolveLanguage(null, request.headers.get("Accept-Language")))
+    sender.open++
+    this.senders.set(key, sender)
+    try {
+      const response = await send()
+      const seconds = Number(response.headers.get("Retry-After"))
+      if (response.status === 429 && seconds > 0) sender.until = Date.now() + seconds * 1000
+      return response
+    } finally {
+      sender.open--
+      for (const [id, { open, until }] of this.senders)
+        if (!open && until <= Date.now()) this.senders.delete(id)
+    }
+  }
+}
+
+export function telemetryBusy(seconds: number, lang: Language) {
+  return Response.json({ ok: false, api_version: "v1", code: "rate_limited", error: t("intake_busy", lang), retry_after: seconds },
+    { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(seconds) } })
 }
 
 export async function writeUploads(plan: Data, bucket?: R2Bucket) {

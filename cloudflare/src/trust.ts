@@ -324,7 +324,7 @@ export class Trust {
       for (const job of Object.values<Data>(queue)) {
         if (!global && (job.owner_user_id ?? "owner") !== this.user) continue
         if (matches(stop, job) && ["waiting", "running", "needs_human"].includes(job.status)) {
-          for (const k of ["lease_id", "lease_expires_at", "node_id"]) delete job[k]
+          for (const k of ["lease_id", "lease_expires_at", "node_id", "lost_lease"]) delete job[k]
           job.status = "stopped"
           drained.jobs++
         }
@@ -490,10 +490,12 @@ export class Trust {
       }
       check(rule, "not_found")
       check(["pulse", "vibe"].includes(d.source))
+      const count = Number(decide("signalCount", d.count))
+      check(count > 0)
       let tripped = false
       if (!rule.open) {
         const cutoff = this.now - rule.window_seconds
-        rule.hits = [...rule.hits.filter((v: number) => v > cutoff), this.now]
+        rule.hits = [...rule.hits.filter((v: number) => v > cutoff), ...Array(count).fill(this.now)]
         if (rule.hits.length >= rule.threshold) {
           tripped = rule.open = true
           this.append("alerts", { id: uid(), at: this.at, source: d.source, rule_id: rule.id, bot_id, service, signal })

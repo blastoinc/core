@@ -1,7 +1,7 @@
 // Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
 // host authenticates the caller and applies the durable mutations this module
 // returns. Client data never selects a different node than the request path.
-import { parsed, isNumber, amount, isList, units, item, text } from "./facts.blasto";
+import { parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes } from "./facts.blasto";
 
 export interface NodeFlag {
     id: string; paused: boolean; health: string; reported: string;
@@ -115,4 +115,67 @@ export function leaseAlarmDeadline(value: string): string {
     }
     if (!found) { return ""; }
     return first.toString();
+}
+
+/// How a deleted job is remembered, so that a client still polling it learns what happened.
+/// Deleting an unfinished job also cancels it. Keep ten minutes and at most 500 records.
+export function jobTombstone(value: string): string {
+    const d = parsed(value);
+    const cancelled = choice(d, "/status", "waiting running paused needs_human");
+    const expires = whole(d, "/now", 0) + 600000;
+    return "{\"cancelled\":" + cancelled.toString() + ",\"expires\":" + expires.toString() + ",\"keep\":500}";
+}
+
+export function tombstoneLive(value: string): boolean {
+    const d = parsed(value);
+    return isWhole(d, "/expires") && isWhole(d, "/now") && whole(d, "/now", 0) < whole(d, "/expires", 0);
+}
+
+/// What a job keeps of a lease that ran out on its own. Only a running job lost one. Its worker may still
+/// deliver a finished result, counted from the moment the lease ended, or from now when that is unknown.
+export function lostLease(value: string): string {
+    const d = parsed(value);
+    if (text(d, "/status") !== "running" || !truthy(d, "/lease_id") || !isNumber(d, "/now")) {
+        return "{\"keep\":false,\"at\":0}";
+    }
+    const now = amount(d, "/now", 0.0);
+    const expires = amount(d, "/expires", now);
+    const at = expires < now ? expires : now;
+    return "{\"keep\":true,\"at\":" + at.toString() + "}";
+}
+
+/// How to recover a worker that is unhealthy, offline or named by an operator. An automatic recovery
+/// happens once, until the worker is healthy again. A manual one always applies, also to a worker that is
+/// already drained or revoked.
+export function recoveryMode(value: string): string {
+    const d = parsed(value);
+    if (yes(d, "/forced")) { return "manual"; }
+    return yes(d, "/drained") || yes(d, "/revoked") ? "none" : "automatic";
+}
+
+/// What a recovery does to one job. An automatic one lets the lease of a running job expire, so a late
+/// result still counts. A manual one releases the job, and also one that still remembers a lease this
+/// worker lost earlier, so its late result is refused.
+export function recoverLease(value: string): string {
+    const d = parsed(value);
+    const mode = text(d, "/mode");
+    const worker = text(d, "/worker");
+    if (worker === "" || !["manual", "automatic"].includes(mode)) { return "keep"; }
+    if (text(d, "/status") === "running" && text(d, "/node_id") === worker) {
+        return mode === "manual" ? "release" : "expire";
+    }
+    return mode === "manual" && text(d, "/lost_by") === worker ? "release" : "keep";
+}
+
+/// Accept a result that arrives after its lease expired. The job must still wait for a worker, and
+/// the same worker must present the lease it lost less than a day ago. A pause, stop, manual
+/// recovery or new claim clears that record, so the result is refused.
+export function lateCompletion(value: string): boolean {
+    const d = parsed(value);
+    if (text(d, "/status") !== "waiting" || given(d, "/current")) { return false; }
+    const lease = text(d, "/lost/lease_id");
+    if (lease === "" || text(d, "/lease_id") !== lease) { return false; }
+    if (text(d, "/node_id") === "" || text(d, "/lost/node_id") !== text(d, "/node_id")) { return false; }
+    if (!isNumber(d, "/lost/at") || !isNumber(d, "/now")) { return false; }
+    return amount(d, "/now", 0.0) - amount(d, "/lost/at", 0.0) < 86400.0;
 }

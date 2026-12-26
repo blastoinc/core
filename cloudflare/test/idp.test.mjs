@@ -180,6 +180,67 @@ test("Sign in on the authorize page, exchange the code with PKCE and refresh", a
   assert.equal(decode(renewed.id_token.split(".")[1]).sid, claims.sid)
 })
 
+const WEEK = 604800
+const coreCookies = response => response.headers.getSetCookie().filter(value => value.startsWith("blasto_core="))
+/** The one Core cookie of a response. Its signed expiry, attributes and age must agree. */
+function sevenDays(response) {
+  const [value, ...others] = coreCookies(response), [pair, ...attributes] = value.split("; ")
+  assert.equal(others.length, 0, "one Core cookie")
+  assert.deepEqual(attributes, ["Path=/", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=" + WEEK])
+  const expires = Number(pair.split(".")[1]) / 1000
+  assert.ok(Math.abs(expires - Date.now() / 1000 - WEEK) < 30, "the signature covers the same seven days")
+  return pair
+}
+
+test("Opening an app renews the Core cookie for the seven days that the session lasts", async t => {
+  const { request, api, authorize, query, login, sam } = await start(t)
+  const first = await request("/auth/login", { data: sam })
+  assert.match(coreCookies(first.response)[0], /; Max-Age=86400$/)
+  const verifier = randomBytes(32).toString("base64url")
+
+  // Silent and interactive redirects both carry the cookie, and it still belongs to the same session.
+  const silent = await authorize("vibe", { cookie: first.cookie, verifier, extra: { prompt: "none" } })
+  const renewed = sevenDays(silent.response)
+  assert.equal(renewed.split(".")[0], first.cookie.split(".")[0])
+  assert.ok(new URL(silent.location).searchParams.get("code"))
+  await request("/api/auth/me", { headers: { Cookie: renewed } })
+  const [session] = (await api("admin/sso/sessions")).sessions
+  assert.ok(Math.abs(session.expires - Date.now() / 1000 - WEEK) < 30)
+  sevenDays((await authorize("vibe", { cookie: renewed })).response)
+  const signed = await request("/authorize", { form: { ...query("vibe", verifier), ...sam }, status: 302 })
+  sevenDays(signed.response) // replaces the one-day cookie from the password
+
+  // An app's server redeems codes and refresh tokens. It never receives the Core cookie.
+  const redeem = (fields, headers) => request("/token", { form: { client_id: "vibe", ...fields }, headers })
+  const { client_secret } = await api("admin/sso/clients", { client_id: "vibe", rotate_secret: true })
+  const issued = await redeem({ client_secret, grant_type: "authorization_code", redirect_uri: callback("vibe"), code_verifier: verifier,
+    code: new URL(silent.location).searchParams.get("code") })
+  assert.deepEqual(coreCookies(issued.response), [])
+  const refresh = (value, headers) => redeem({ client_secret, grant_type: "refresh_token", refresh_token: value }, headers)
+  const other = await refresh(issued.body.refresh_token, { Cookie: await login(sam) }) // another session's browser
+  assert.deepEqual(coreCookies(other.response), [])
+  const own = await refresh(other.body.refresh_token, { Cookie: renewed })
+  assert.equal(sevenDays(own.response).split(".")[0], renewed.split(".")[0])
+  const grant = await redeem({ client_secret, grant_type: "password", ...sam })
+  assert.deepEqual(coreCookies(grant.response), [])
+
+  // Signing in again keeps the session, so its cookie is not cut back to one day.
+  const again = await request("/auth/login", { data: sam, headers: { Cookie: renewed } })
+  const age = Number(coreCookies(again.response)[0].match(/Max-Age=(\d+)$/)[1])
+  assert.ok(age > WEEK - 30 && age <= WEEK)
+})
+
+test("A refused request to open an app does not renew the Core cookie", async t => {
+  const { request, authorize, login, sam } = await start(t), cookie = await login(sam)
+  assert.deepEqual(coreCookies((await authorize("pulse", { cookie, status: 403 })).response), [])
+  for (const extra of [{ prompt: "none" }, { response_type: "token" }])
+    assert.deepEqual(coreCookies((await authorize("pulse", { cookie, extra })).response), [])
+  await request("/auth/logout", { data: {}, headers: { Cookie: cookie } })
+  const ended = await authorize("vibe", { cookie, extra: { prompt: "none" } })
+  assert.equal(errorOf(ended.location), "login_required")
+  assert.deepEqual(coreCookies(ended.response), [])
+})
+
 test("Authorize refuses unregistered redirects and weak requests", async t => {
   const { request, api, authorize, login, sam, token } = await start(t), cookie = await login(sam)
   for (const extra of [{ redirect_uri: "https://evil.test/auth/callback" }, { redirect_uri: callback("vibe") + "/x" },

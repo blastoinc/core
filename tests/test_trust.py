@@ -186,6 +186,12 @@ class TrustTests(unittest.TestCase):
         for source, tripped in (("pulse", False), ("vibe", True), ("pulse", False)):
             self.assertEqual(self.api("breakers/signals", dict(signal, source=source))["tripped"], tripped)
         self.assertEqual(len(self.api("breakers")["alerts"]), 1)
+        grouped = dict(signal, bot_id="other", source="pulse")
+        self.api("breakers", dict(grouped, threshold=5), "PUT")
+        for count in (0, 1001, 1.5, True, "3"):
+            self.api("breakers/signals", dict(grouped, count=count), status=400)
+        self.assertFalse(self.api("breakers/signals", dict(grouped, count=4))["tripped"])
+        self.assertTrue(self.api("breakers/signals", grouped)["tripped"])
         self.assertFalse(self.api("/nodes/cpu/heartbeat", {}, token=node)["lease_ids"])
         self.assertEqual(self.api("/jobs/t")["status"], "stopped")
         self.assertEqual(self.api("approvals?bot=b")["approvals"][0]["status"], "cancelled")

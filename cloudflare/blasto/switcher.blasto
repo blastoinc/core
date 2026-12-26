@@ -259,7 +259,8 @@ export function switcherMenu(value: string): string {
     const d: MenuIn = JSON.parse(value);
     let ids: string[] = [];
     for (const id of d.ids) { ids.push(id); }
-    if (ids.length === 0) { ids.push("core"); }
+    // Signed out, or no list from the server: show every app instead of Core alone.
+    if (ids.length === 0) { ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]; }
     if (!ids.includes("core")) {
         let next: string[] = ["core"];
         for (const id of ids) { next.push(id); }

@@ -1,0 +1,1802 @@
+{
+ "prompts": [
+  {
+   "name": "system and tool schemas stay",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "developer",
+     "content": "{ \"tools\": [ { \"name\": \"read  file\" } ] }  "
+    },
+    {
+     "role": "user",
+     "content": "Hi  \n\n\n\nthere"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "{ \"tools\": [ { \"name\": \"read  file\" } ] }  ",
+    "Hi\n\nthere"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "labeled worktree JSON keeps code",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Fix it.\nWorktree:\n{\"src/a.py\": \"def f(n):\\n    if n  == 0:  \\n        return \\\"a  b\\\"\\n\\n\\n    return 1\\n\", \"README.md\": \"# Core  \\n\\n\\n\\ntext\"}"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Fix it.\nWorktree:\n{\"src/a.py\":\"def f(n):\\n    if n  == 0:  \\n        return \\\"a  b\\\"\\n\\n\\n    return 1\\n\",\"README.md\":\"# Core  \\n\\n\\n\\ntext\"}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "pretty JSON",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Data:\n{\n  \"a\": [\n    1,\n    -2500.0,\n    true,\n    null\n  ],\n  \"b\": {\n    \"c  d\": \"e\\t f\"\n  },\n  \"é\": \"😀\"\n}\n\n\n\nDone  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Data:\n{\"a\":[1,-2500.0,true,null],\"b\":{\"c  d\":\"e\\t f\"},\"é\":\"😀\"}\n\nDone"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "escaped JSON",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{\n \"a\": \"\\u00e9 \\\"q\\\" \\\\ \\n  x\"\n}"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "{\"a\":\"\\u00e9 \\\"q\\\" \\\\ \\n  x\"}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "broken JSON stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{\"a\": 1,}\n{ \"a\" 1 }\n[ 01 ]\n[INFO]  start  \n{ \"a\": \"open"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "{\"a\": 1,}\n{ \"a\" 1 }\n[ 01 ]\n[INFO]  start\n{ \"a\": \"open"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Run:\n```python\ndef f(n):\n    if n  == 0:  \n        return \"a  b\"\n\n\n    return 1\n```  \nand `a  b`  \n\n\n\nend"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Run:\n```python\ndef f(n):\n    if n  == 0:  \n        return \"a  b\"\n\n\n    return 1\n```  \nand `a  b`\n\nend"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "diff stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Review.  \ndiff --git a/x b/x\n@@ -1,3 +1,3 @@\n \n \n-a  \n+a\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Review.\ndiff --git a/x b/x\n@@ -1,3 +1,3 @@\n \n \n-a  \n+a\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "repeated log lines stay",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Logs:\n2026-12-25T10:00:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:01:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:02:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:03:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:04:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:05:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:06:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:07:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:08:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:09:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:10:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\n2026-12-25T10:11:11Z INFO worker=blasto-worker-03 lease=lease_9f2c status=ok\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nWARN worker=blasto-worker-03 retry reason=upstream_timeout path=/api/nodes/ai-chat\nHow many?"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Aliases, use the full text in replies: ~1~=blasto-worker-03 ~2~=/api/nodes/ai-chat\nLogs:\n2026-12-25T10:00:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:01:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:02:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:03:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:04:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:05:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:06:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:07:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:08:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:09:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:10:11Z INFO worker=~1~ lease=lease_9f2c status=ok\n2026-12-25T10:11:11Z INFO worker=~1~ lease=lease_9f2c status=ok\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nWARN worker=~1~ retry reason=upstream_timeout path=~2~\nHow many?"
+   ],
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat"
+   ]
+  },
+  {
+   "name": "aliases across turns",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 0"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 0."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 1"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 1."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 2"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 2."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 3"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 3."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 4"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 4."
+    },
+    {
+     "role": "user",
+     "content": "Is blasto-worker-03 on /api/nodes/ai-chat up? Turn 5"
+    },
+    {
+     "role": "assistant",
+     "content": "Yes, blasto-worker-03 serves /api/nodes/ai-chat: turn 5."
+    },
+    {
+     "role": "tool",
+     "content": "ok"
+    },
+    {
+     "role": "user",
+     "content": "Why?"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Aliases, use the full text in replies: ~1~=/api/nodes/ai-chat ~2~=blasto-worker-03\nIs ~2~ on ~1~ up? Turn 0",
+    "Yes, ~2~ serves ~1~: turn 0.",
+    "Is ~2~ on ~1~ up? Turn 1",
+    "Yes, ~2~ serves ~1~: turn 1.",
+    "Is ~2~ on ~1~ up? Turn 2",
+    "Yes, ~2~ serves ~1~: turn 2.",
+    "Is ~2~ on ~1~ up? Turn 3",
+    "Yes, ~2~ serves ~1~: turn 3.",
+    "Is ~2~ on ~1~ up? Turn 4",
+    "Yes, ~2~ serves ~1~: turn 4.",
+    "Is ~2~ on ~1~ up? Turn 5",
+    "Yes, ~2~ serves ~1~: turn 5.",
+    "ok",
+    "Why?"
+   ],
+   "aliases": [
+    "/api/nodes/ai-chat",
+    "blasto-worker-03"
+   ]
+  },
+  {
+   "name": "JSON rows",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Rows:\n[{\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 0}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 1}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 2}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 3}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 4}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 5}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 6}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 7}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 8}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 9}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 10}, {\"worker\": \"blasto-worker-03\", \"path\": \"/api/nodes/ai-chat\", \"n\": 11}]"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=/api/nodes/ai-chat ~2~=blasto-worker-03\nRows:\n[{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":0},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":1},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":2},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":3},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":4},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":5},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":6},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":7},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":8},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":9},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":10},{\"worker\":\"~2~\",\"path\":\"~1~\",\"n\":11}]"
+   ],
+   "aliases": [
+    "/api/nodes/ai-chat",
+    "blasto-worker-03"
+   ]
+  },
+  {
+   "name": "whole lines are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "cloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "cloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts\ncloudflare/src/prompt_compression.ts"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "code names are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\n```\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "```\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\nsee blasto-worker-03\n```\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\nuse `blasto-worker-03` now\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "no legend without a user message",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "assistant",
+     "content": "a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03 a blasto-worker-03"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "Open ~/notes  \n\n\non blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "Open ~/notes  \n\n\non blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 on blasto-worker-03 "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign in the system message",
+   "messages": [
+    {
+     "role": "system",
+     "content": "~"
+    },
+    {
+     "role": "user",
+     "content": "a  \n\n\nb"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "~",
+    "a  \n\n\nb"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "nothing saved",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer  briefly.  \n\n\n"
+    },
+    {
+     "role": "user",
+     "content": "What is 2 + 2?"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Answer  briefly.  \n\n\n",
+    "What is 2 + 2?"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "blank",
+   "messages": [
+    {
+     "role": "user",
+     "content": "  \n\n\n "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "  \n\n\n "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "content parts stay",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "a  \n\n\nb"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "a  \n\n\nb"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    [
+     {
+      "type": "text",
+      "text": "a  \n\n\nb"
+     }
+    ],
+    "a\n\nb"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "control characters",
+   "messages": [
+    {
+     "role": "user",
+     "content": "a\u0000b  \n\n\n\u0001c\f\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "a\u0000b\n\n\u0001c\f\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign in a tool call",
+   "messages": [
+    {
+     "role": "user",
+     "content": "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n"
+    },
+    {
+     "role": "assistant",
+     "content": "Reading.",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "read",
+        "arguments": "{\"path\":\"~1~\"}"
+       }
+      }
+     ]
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n",
+    "Reading."
+   ],
+   "aliases": []
+  },
+  {
+   "name": "marker sign in a name",
+   "messages": [
+    {
+     "role": "user",
+     "content": "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n",
+     "name": "ops~1~"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "tool calls without a marker sign",
+   "messages": [
+    {
+     "role": "user",
+     "content": "INFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \nINFO worker=cloudflare/src/prompt_compression.ts status=ok  \n"
+    },
+    {
+     "role": "assistant",
+     "content": "Reading.",
+     "tool_calls": [
+      {
+       "id": "call_1",
+       "type": "function",
+       "function": {
+        "name": "read",
+        "arguments": "{\"path\":\"a  b\"}"
+       }
+      }
+     ]
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=cloudflare/src/prompt_compression.ts\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\nINFO worker=~1~ status=ok\n",
+    "Reading."
+   ],
+   "aliases": [
+    "cloudflare/src/prompt_compression.ts"
+   ]
+  },
+  {
+   "name": "indented code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Explain this:  \n\n\n    def f():  \n        value = \"\"\"first  \n    second\"\"\"\n\n  \n\n\tlast = `1  \n\n\n\nDone.  \n    Not code  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Explain this:\n\n    def f():  \n        value = \"\"\"first  \n    second\"\"\"\n\n  \n\n\tlast = `1  \n\nDone.\n    Not code\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented code at the start stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    a = 1  \n\n\n    b = 2  \nText  \n   \tmore text  \n\n   \tcode  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "    a = 1  \n\n\n    b = 2  \nText\n   \tmore text\n\n   \tcode  "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented JSON stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Data:\n\n    { \"a\": 1 }  \n\n{ \"a\": 1 }\n    { \"a\": 1 }"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Data:\n\n    { \"a\": 1 }  \n\n{\"a\":1}\n{\"a\":1}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented code after a fence stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```\na  \n```\n    b  \n\n\n    c  \n\n\nd  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "```\na  \n```\n    b  \n\n\n    c  \n\nd"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "JSON with blank lines is not indented code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{\n\n    \"a\": [ 1,\n\n    2 ]\n}\n    x  \n\n\n\n[ 1,\n\n\n    x  \n\n\n    y  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "{\"a\":[1,2]}\n    x\n\n[ 1,\n\n    x  \n\n\n    y  "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "indented code names are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Run:\n\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Run:\n\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n    start cloudflare/src/prompt_compression.ts now\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names outside indented code are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? Is cloudflare/src/prompt_compression.ts up? \n\n    start cloudflare/src/prompt_compression.ts now\n    stop cloudflare/src/prompt_compression.ts now\n\nAsk cloudflare/src/prompt_compression.ts again."
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=cloudflare/src/prompt_compression.ts\nIs ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up? Is ~1~ up?\n\n    start cloudflare/src/prompt_compression.ts now\n    stop cloudflare/src/prompt_compression.ts now\n\nAsk ~1~ again."
+   ],
+   "aliases": [
+    "cloudflare/src/prompt_compression.ts"
+   ]
+  },
+  {
+   "name": "scientific notation in JSON stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Data:\n{\n  \"samples\": [\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20,\n    1.2345678901234567e-20\n  ]\n}"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Data:\n{\"samples\":[1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20,1.2345678901234567e-20]}"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "number spellings are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5,"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5, 1.2345678901234567e-20 1.2345678901234567e-20, -1.2345678901234567E-20 -1.2345678901234567E-20, 1.2345678901234567E+10 1.2345678901234567E+10, +1.2345678901234567e+10 +1.2345678901234567e+10, .12345678901234567e5 .12345678901234567e5, {\"n\":1.2345678901234567e-20} {\"n\":1.2345678901234567e-20}, 0x1234567890abcdef 0x1234567890abcdef, -0X1234567890ABCDEF -0X1234567890ABCDEF, 0b1010101010101010 0b1010101010101010, 0o1234567012345670 0o1234567012345670, 1_234_567_890_123e5 1_234_567_890_123e5, 1.2345678901e-5:2.2345678901e-5 1.2345678901e-5:2.2345678901e-5,"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names that start with a digit are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "[{\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}, {\"id\": \"3f2a9c1e-1111-4e5e-8888-123456789abc\", \"n\": 1.2345678901234567e-20}]"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=3f2a9c1e-1111-4e5e-8888-123456789abc\n[{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20},{\"id\":\"~1~\",\"n\":1.2345678901234567e-20}]"
+   ],
+   "aliases": [
+    "3f2a9c1e-1111-4e5e-8888-123456789abc"
+   ]
+  },
+  {
+   "name": "diff names are never aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Review:\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Review:\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names before a diff are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "call function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a diff ends with its message",
+   "messages": [
+    {
+     "role": "user",
+     "content": "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n ```\n text\n ```\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n"
+    },
+    {
+     "role": "user",
+     "content": "call function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n ```\n text\n ```\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n",
+    "call ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "names after a fenced diff are aliased",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```diff\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n```\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n```diff\ndiff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,12 +1,12 @@\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n-function_identifier_long_name()\n+function_identifier_long_name(1)\n```\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "double backtick code across lines stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ``\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix ``\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "single backticks do not close double backtick code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` c ` d ``` e  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` c ` d ``` e  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "double backticks do not close single backtick code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix `a `` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix `a `` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "longer inline code closes on its own length",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ````a ``` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```` please"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Fix ````a ``` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```` please"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "text after double backtick code is shortened",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please\n\n\n\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix ``a ` b  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`` please\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "closed code spans on one line",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Use ``a ` b`` or `c `` d`  \ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nUse ``a ` b`` or `c `` d`\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "escaped backticks open no code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Type \\` or \\\\\\` here  \ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nType \\` or \\\\\\` here\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "code after an escaped backtick stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Type \\` or `a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb\\` end"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Type \\` or `a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb\\` end"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "an escaped backslash leaves the backtick",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Type \\\\`a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb` end"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "Type \\\\`a  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nb` end"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "shorter fences do not close a longer fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "````md\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\nx  \n````"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "````md\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\nx  \n````"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a longer fence closes a shorter one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`````\n\n\n\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n`````\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "an indented fence inside a fence does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "```python\ndoc = \"\"\"\n    ```\n    x  \n    ```\n\"\"\"\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "```python\ndoc = \"\"\"\n    ```\n    x  \n    ```\n\"\"\"\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "an indented fence closes in a list",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n    ```\n\n\n\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now\ncall function_identifier_long_name now"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n    ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n- ```python\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n- ```python\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a quote stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> ```\n> ticks = \"```\"  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n>  \n>  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> ```\n> ticks = \"```\"  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n>  \n>  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a quote stays across blank lines",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> ```\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> text = \"\"\"first  \n\n\n> second  \n> \"\"\"\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> ```\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> text = \"\"\"first  \n\n\n> second  \n> \"\"\"\n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> use function_identifier_long_name()  \n> ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a star list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n* ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n* ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a plus list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n+ ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n+ ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  text = \"\"\"first  \n\n\n  second  \n  \"\"\"\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a numbered list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n1. ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n1. ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a numbered list item with a parenthesis stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n1) ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n1) ```\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   text = \"\"\"first  \n\n\n   second  \n   \"\"\"\n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   use function_identifier_long_name()  \n   ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in nested quotes stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> > ```\n> > ticks = \"```\"  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n>  \n>  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> > ```\n> > ticks = \"```\"  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n>  \n>  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > use function_identifier_long_name()  \n> > ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a quoted list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n> - ```\n>   ticks = \"```\"  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>  \n>  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n> - ```\n>   ticks = \"```\"  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>  \n>  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   use function_identifier_long_name()  \n>   ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a fence in a nested list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n    - ```\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      text = \"\"\"first  \n\n\n      second  \n      \"\"\"\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n    - ```\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      text = \"\"\"first  \n\n\n      second  \n      \"\"\"\n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      use function_identifier_long_name()  \n      ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a deeper fence inside a list item fence does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n- ```python\n  doc = '''\n      ```\n      x  \n\n\n      ```\n  '''\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n- ```python\n  doc = '''\n      ```\n      x  \n\n\n      ```\n  '''\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "markers inside a fence do not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n```md\n- ```\n> ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n```md\n- ```\n> ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "a shorter fence does not close a longer fence in a list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n- ````md\n  ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ````\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\nFix this:\n- ````md\n  ```\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ```\n\n\n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  use function_identifier_long_name()  \n  ````\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "text after a fence line outside its list item stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Fix this:  \n\n\n\n- ```\n  use function_identifier_long_name()  \n\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\n\nEnd  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Fix this:\n\n- ```\n  use function_identifier_long_name()  \n\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n\n\n\nEnd  "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "- ```\n  first\n ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "- ```\n  first\n ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its numbered list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1. ```\n   first\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1. ```\n   first\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its nested list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1. - ```\n     first\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1. - ```\n     first\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence line before the text of its quoted list item does not close it",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> - ```\n>   first\n>  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n>  ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "> - ```\n>   first\n>  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n>  ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a tab after a quote marker goes to the next multiple of four columns",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">   - ```\n>     first\n> \t```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n> \t``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">   - ```\n>     first\n> \t```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n> \t``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in the next list item does not close the one before",
+   "messages": [
+    {
+     "role": "user",
+     "content": "- ```\n  first\n1. ```\n   x\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "- ```\n  first\n1. ```\n   x\n  ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n  ``` "
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence after a list marker and a tab closes at the next multiple of four columns",
+   "messages": [
+    {
+     "role": "user",
+     "content": "-\t```\n    x  \n\n\n    ```\ny  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "-\t```\n    x  \n\n\n    ```\ny"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence after a quoted list marker and a tab closes at the text of the item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> -\t```\n>   x  \n\n\n>   ```\ny  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "> -\t```\n>   x  \n\n\n>   ```\ny"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names in a fence after one in indented code stay",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code before text does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence with a language after one in indented code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n```python\ndoc = \"\"\"\n    ```\nx  \n\n\ny\n    ```\n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n```python\ndoc = \"\"\"\n    ```\nx  \n\n\ny\n    ```\n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in a list item after one in indented code stays",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    example\n\n- ```\n  doc = \"\"\"\n      ```\n  x  \n\n\n  y\n  \"\"\"\n  ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n    example\n\n- ```\n  doc = \"\"\"\n      ```\n  x  \n\n\n  y\n  \"\"\"\n  ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in quoted indented code does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n>     example\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n>     example\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence and a blank line in indented code do not hide the next fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\n\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "an indented fence still closes in indented code",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\n    x  \n\n\n    ```\n\n\n\n```\ny  \n```\nz  "
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "    ```\n    x  \n\n\n    ```\n\n```\ny  \n```\nz"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "dedented text in a list fence closes at a fence without indentation",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\n\n\ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \ncall function_identifier_long_name now  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "Aliases, use the full text in replies: ~1~=function_identifier_long_name\n1.  Run:\n\n    ```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```\n\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\ncall ~1~ now\n"
+   ],
+   "aliases": [
+    "function_identifier_long_name"
+   ]
+  },
+  {
+   "name": "dedented text in a quoted list fence closes at a fence without indentation",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> 1.  Run:\n>\n>     ```\n> use x  \n> ```\n\n\n\nafter  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "> 1.  Run:\n>\n>     ```\n> use x  \n> ```\n\nafter\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a quote in a new list item does not close an indented fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n>     example\n- > \t ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\""
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n>     example\n- > \t ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\""
+   ],
+   "aliases": []
+  },
+  {
+   "name": "text after a fence in indented code does not hide the next fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "text after a fence in quoted indented code does not hide the next fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "names in a fence after text and a fence in indented code stay",
+   "messages": [
+    {
+     "role": "user",
+     "content": "    ```\nThen run:\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "    ```\nThen run:\n\n```\nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \nuse function_identifier_long_name()  \n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code in a list item does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "- Note:\n\n      ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "- Note:\n\n      ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in deeper indented code in a list item does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Note:\n\n        ```\n    Then run:\n\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1.  Note:\n\n        ```\n    Then run:\n\n    ```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n    ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code after a list does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Note\n\nNext:\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "1.  Note\n\nNext:\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in indented code after a rule does not hide the next one",
+   "messages": [
+    {
+     "role": "user",
+     "content": "* * *\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "* * *\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a number that starts a line of text opens no list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "It is due in\n14.  May\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "It is due in\n14.  May\n\n    ```\nThen run:\n\n```\nvalue = \"\"\"first  \n\n\nsecond  \n\"\"\"\n```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a list item in another quote does not hide a fence",
+   "messages": [
+    {
+     "role": "user",
+     "content": "> 1.  Note\n\n>     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    "> 1.  Note\n\n>     ```\n> Then run:\n>\n> ```\n> value = \"\"\"first  \n>\n>\n> second  \n> \"\"\"\n> ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a fence in quoted indented code does not hide one in a later list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": ">     ```\n>     example\n>\n> 1.  Run:\n>\n>     ```\n>     first  \n>\n>\n>     second  \n>     ```"
+    }
+   ],
+   "changed": false,
+   "sent": [
+    ">     ```\n>     example\n>\n> 1.  Run:\n>\n>     ```\n>     first  \n>\n>\n>     second  \n>     ```"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "a list fence after a nested list item closes at a fence without indentation",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n    - a\n\n    ```\nuse x  \n```\n\n\nafter  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "1.  Run:\n    - a\n\n    ```\nuse x  \n```\n\nafter\n"
+   ],
+   "aliases": []
+  },
+  {
+   "name": "fences without indentation close in each list item",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1.  Run:\n\n    ```\nuse x  \n```\n\n2.  Run:\n\n    ```\nuse y  \n```\n\n\nafter  \n"
+    }
+   ],
+   "changed": true,
+   "sent": [
+    "1.  Run:\n\n    ```\nuse x  \n```\n\n2.  Run:\n\n    ```\nuse y  \n```\n\nafter\n"
+   ],
+   "aliases": []
+  }
+ ],
+ "large": [
+  {
+   "name": "logs",
+   "pieces": [
+    [
+     "Logs:\n",
+     1
+    ],
+    [
+     "INFO worker=blasto-worker-03 path=/api/nodes/ai-chat status=ok  \n",
+     1500
+    ],
+    [
+     "😀 é\n\n\n",
+     300
+    ]
+   ],
+   "changed": true,
+   "aliases": [
+    "/api/nodes/ai-chat",
+    "blasto-worker-03"
+   ],
+   "length": 54088,
+   "sha256": "1ba89ba74cd5e23fc9af49141993c34fa3e3dd621c56435870ce7ad9e8a101d6"
+  },
+  {
+   "name": "worktree",
+   "pieces": [
+    [
+     "Worktree:\n{\"a\": \"",
+     1
+    ],
+    [
+     "x  = 1\\n",
+     9000
+    ],
+    [
+     "\", \"b\": [1, 2]}",
+     1
+    ]
+   ],
+   "changed": true,
+   "aliases": [],
+   "length": 72028,
+   "sha256": "c56a06e2337fa1f7d5fc51236e0f42f194f02c88f73b7c883576492669caaa12"
+  },
+  {
+   "name": "at the limit",
+   "pieces": [
+    [
+     "a  \n",
+     39000
+    ]
+   ],
+   "changed": true,
+   "aliases": [],
+   "length": 78000,
+   "sha256": "eeb42f054738bf57800bd1f316fde346cda6638dd6b06c7525551e5286e3dba5"
+  },
+  {
+   "name": "over the limit",
+   "pieces": [
+    [
+     "a  \n",
+     60000
+    ]
+   ],
+   "changed": false,
+   "aliases": [],
+   "length": 240000,
+   "sha256": "180db6abb00aaf3eedeb21b6a069bb55de58e220ef1c9347fe268caeaf8f6640"
+  }
+ ],
+ "replies": [
+  {
+   "text": "Use ~1~ on ~2~.",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "Use blasto-worker-03 on /api/nodes/ai-chat."
+  },
+  {
+   "text": "~1~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "blasto-worker-03"
+  },
+  {
+   "text": "~1~~2~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "blasto-worker-03/api/nodes/ai-chat"
+  },
+  {
+   "text": "~2~1~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "/api/nodes/ai-chat1~"
+  },
+  {
+   "text": "~~1~~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "~blasto-worker-03~"
+  },
+  {
+   "text": "~11~ ~12~ ~0~ ~01~ ~99",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "name-11 ~12~ ~0~ ~01~ ~99"
+  },
+  {
+   "text": "a ~ b ~x~ ~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "a ~ b ~x~ ~"
+  },
+  {
+   "text": "😀~1~😀é~2~",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "😀blasto-worker-03😀é/api/nodes/ai-chat"
+  },
+  {
+   "text": "",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": ""
+  },
+  {
+   "text": "no markers",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "no markers"
+  },
+  {
+   "text": "{\"files\":{\"~2~\":\"~10~\\n\"}}",
+   "aliases": [
+    "blasto-worker-03",
+    "/api/nodes/ai-chat",
+    "name-3",
+    "name-4",
+    "name-5",
+    "name-6",
+    "name-7",
+    "name-8",
+    "name-9",
+    "name-10",
+    "name-11"
+   ],
+   "expanded": "{\"files\":{\"/api/nodes/ai-chat\":\"name-10\\n\"}}"
+  }
+ ]
+}

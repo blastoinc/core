@@ -4,20 +4,55 @@ import test from "node:test"
 
 const worker = readFileSync("src/ui.ts", "utf8")
 const python = readFileSync("../blasto_node/ui.py", "utf8")
-const header = text => text.match(/<header class="appBar blasto-topbar">[\s\S]*?<\/header>/)[0]
+const kit = JSON.parse(readFileSync("../blasto_node/blasto_ui.json", "utf8"))
+// The top bar and navigation sheet of the dashboard and the sign-in page, in either order.
+const bars = text => text.match(/<header class="blasto-topbar">[\s\S]*?<\/header>\n<div id="navSheet"[\s\S]*?\n(?=<dialog|<main>)/g)
+const find = (text, part) => bars(text).find(bar => bar.includes(part))
+const dashboard = text => find(text, 'id="signOut"'), signIn = text => bars(text).find(bar => !bar.includes('id="signOut"'))
+const inOrder = (markup, parts) => {
+  const found = parts.map(part => markup.indexOf(part))
+  parts.forEach((part, i) => assert.ok(found[i] >= 0, part))
+  assert.deepEqual(found, [...found].sort((a, b) => a - b))
+}
 
-test("Python and Worker share the unified top bar", () => {
-  assert.equal(header(worker), header(python))
+test("Python and Worker share the unified top bar on both pages", () => {
+  for (const text of [worker, python]) assert.equal(bars(text).length, 2)
+  assert.equal(dashboard(worker), dashboard(python))
+  assert.equal(signIn(worker), signIn(python))
+})
+
+test("the 9-dot switcher comes first, then the brand, title, actions and Sign out", () => {
+  inOrder(dashboard(worker), ["blasto-topbar-menu", "data-blasto-app-switcher", "/repo-icons/core.svg", "[[blasto_core]]",
+    'id="pageTitle"', "blasto-topbar-spacer", "blasto-topbar-actions", "blasto-topbar-account", 'id="signOut"', "</header>"])
+  inOrder(signIn(worker), ["blasto-topbar-menu", "data-blasto-app-switcher", "/repo-icons/core.svg", "[[blasto_core]]",
+    "blasto-topbar-spacer", "blasto-topbar-actions", 'id="language"', "</header>"])
+  for (const markup of bars(worker)) {
+    // An empty button gets the 9-dot icon from the kit. The brand is a link, not a second switcher.
+    assert.match(markup, /<button type="button" id="appSwitch" class="blasto-app-switcher-btn"[^>]*aria-haspopup="menu"[^>]*><\/button>/)
+    assert.match(markup, /<a class="blasto-topbar-brand" href="\/">/)
+    assert.doesNotMatch(markup, /<path d="m3 5 4 4 4-4"/)
+  }
+})
+
+test("the menu button opens a sheet with the app list above the pages", () => {
+  for (const markup of bars(worker)) {
+    assert.match(markup, /id="menu"[^>]*aria-controls="navSheet"/)
+    inOrder(markup.split("</header>")[1], ['id="navSheet"', "data-blasto-nav-close", "data-blasto-app-list"])
+  }
+  inOrder(dashboard(worker), ["data-blasto-app-list", 'id="sheetPages"', 'id="sheetTools"', 'id="sheetLogout"'])
+  for (const source of [worker, python]) assert.equal(source.split("BlastoUI.initNavSheet($('navSheet'))").length, 3)
+})
+
+test("the kit sets the 56px bar, its border and the 280px menu, and no page overrides them", () => {
+  assert.equal(kit.version, "2.1.0")
+  assert.match(kit.css, /--blasto-topbar-h: 56px;/)
+  const rule = selector => kit.css.slice(kit.css.indexOf(selector + " {")).split("}")[0]
+  assert.match(rule(".blasto-topbar, .blasto-header"), /border-bottom: 1px solid var\(--blasto-topbar-line\)/)
+  assert.match(rule(".blasto-app-menu"), /width: 280px/)
   for (const source of [worker, python]) {
-    const markup = header(source)
-    assert.match(source, /--blasto-topbar-h:56px/)
-    assert.match(source, /header\.appBar\{position:sticky/)
-    assert.match(markup, /id="apps"/)
-    assert.match(markup, /aria-haspopup="menu"/)
-    assert.match(markup, /\[\[blasto_core\]\]/)
-    assert.match(markup, /class="blasto-topbar-nav"/)
-    assert.ok(markup.indexOf('id="apps"') < markup.indexOf('class="blasto-topbar-nav"'))
-    assert.ok(markup.indexOf('class="blasto-topbar-nav"') < markup.indexOf('id="signOut"'))
-    assert.match(markup, /id="signOut">\[\[sign_out\]\]<\/button><\/header>/)
+    assert.doesNotMatch(source, /--blasto-topbar-h:|\.blasto-topbar[^"]*\{|\.appBar|#appMenu/)
+    assert.equal(source.split("/blasto-ui.css?v=" + kit.version + '"').length, 3)
+    assert.equal(source.split("/blasto-ui.js?v=" + kit.version + '"').length, 3)
+    assert.doesNotMatch(source, /blasto-ui\.(css|js)\?v=(?!2\.1\.0)/)
   }
 })

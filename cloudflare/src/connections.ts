@@ -1,5 +1,6 @@
 import catalog from "../../blasto_node/catalog.json"
 import { allows, holds } from "./blasto-policy"
+import { isBlastoRuntimeError } from "./blasto-runtime"
 import type { Env } from "./index"
 import { refreshGrant, type Grant } from "./oauth"
 
@@ -68,7 +69,7 @@ export function oauthClient(env: Env, origin: string, provider: string, app?: Da
 }
 
 export function publicCatalog(env: Env, origin: string, app?: Data) {
-  return catalog.filter(p=>p.legacy_auth_modes).map(({ oauth, legacy_auth_modes, operations, ...entry }) => {
+  return catalog.filter(p=>p.legacy_auth_modes).map(({ oauth, legacy_auth_modes, operations, fields, ...entry }) => {
     entry.auth_modes = legacy_auth_modes!
     if (!entry.auth_modes.includes("oauth")) oauth = undefined
     const oauth_available = !!oauth && !!oauthClient(env, origin, entry.provider, app)
@@ -249,7 +250,10 @@ export class Connections {
         a.env[client.oauth.env_var] = next.access_token
         a.oauth = { ...next, access_token: next.access_token }
         changed = true
-      } catch {}  // keep the stored token; the provider call reports any failure
+      } catch (e) {
+        if (isBlastoRuntimeError(e)) throw e
+        // Keep the stored token. The provider call reports any other failure.
+      }
     }
     return changed
   }

@@ -24,6 +24,7 @@ const BlastoUI = () => ({
   },
   statusStrip: { create: () => ({}), update() {} },
   toast() {}, setFormDirty(form, state) { form.dataset.formState = state }, initNavSheet() {}, closeNavSheet() {},
+  initAppSwitcher: () => ({ apps: [], update() {}, close() {} }),
   initTheme() {}, setPreference() {}, resolveTheme: () => "light",
 })
 
@@ -41,7 +42,7 @@ function dashboard(source = script) {
       getElementById: id => elements[id], createElement: () => ({}),
       createElementNS: () => ({ setAttribute() {}, append() {} }), querySelectorAll: () => [], querySelector: () => ({ querySelector() {}, textContent: "" }), documentElement: { classList: { toggle() {} } },
     },
-    window: { addEventListener() {} }, localStorage: {}, sessionStorage: {}, matchMedia: () => ({}), setInterval() {},
+    window: { addEventListener() {} }, navigator: { platform: "" }, localStorage: {}, sessionStorage: {}, matchMedia: () => ({}), setInterval() {},
     URL, URLSearchParams, location: new URL("https://dashboard.test/"),
     fetch: (url, options) => new Promise(resolve => {
       if (options.method === "POST") posts.push({ path: new URL(url, context.location).pathname, body: options.body && JSON.parse(options.body), resolve })

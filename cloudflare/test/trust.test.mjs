@@ -193,6 +193,11 @@ test("Pulse and Vibe trip a breaker, stop a live claim and drain grants", async 
   for (const [source, tripped] of [["pulse", false], ["vibe", true], ["pulse", false]])
     assert.equal((await api("breakers/signals", { ...signal, source })).tripped, tripped)
   assert.equal((await api("breakers")).alerts.length, 1)
+  const grouped = { ...signal, bot_id: "other", source: "pulse" }
+  await api("breakers", { ...grouped, threshold: 5 }, { method: "PUT" })
+  for (const count of [0, 1001, 1.5, true, "3"]) await api("breakers/signals", { ...grouped, count }, { status: 400 })
+  assert.equal((await api("breakers/signals", { ...grouped, count: 4 })).tripped, false)
+  assert.equal((await api("breakers/signals", grouped)).tripped, true)
   assert.deepEqual((await api("/nodes/cpu/heartbeat", {}, { token })).lease_ids, [])
   assert.equal((await api("/jobs/t")).status, "stopped")
   assert.equal((await api("approvals?bot=b")).approvals[0].status, "cancelled")

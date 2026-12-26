@@ -1,5 +1,5 @@
 import { invoke, isBlastoRuntimeError } from "./blasto-runtime"
-import { field, forward, policy, poll, type Env, type Sample } from "./poller"
+import { deliver, field, forward, policy, poll, type Env, type Sample } from "./poller"
 
 function trace(item: TraceItem): Sample {
   const event = item.event
@@ -42,6 +42,8 @@ export default {
       controller.noRetry?.()
       console.warn("TELEMETRY_POLL_FAILED")
     }
+    // Finish what an earlier tail run of this isolate had to leave.
+    await deliver(env, policy(env)).catch(() => console.warn("TELEMETRY_TAIL_FAILED"))
   },
 
   async fetch(request: Request, env: Env, _ctx: ExecutionContext) {
