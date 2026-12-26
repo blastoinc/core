@@ -24,6 +24,7 @@ const native = { // client ID: app, name and redirect URIs
   "pulse-mobile": ["pulse", "Blasto Pulse Mobile", ["blasto-pulse://auth/callback"]],
   "command-center-desktop": ["command_center", "Command Center Desktop", [loopback]],
   "command-center-mobile": ["command_center", "Command Center Mobile", ["blasto-command-center://auth/callback"]],
+  "quick-desktop": ["core", "Blasto Forge Desktop", [loopback]],
 }
 const challenge = verifier => createHash("sha256").update(verifier).digest("base64url")
 const decode = part => JSON.parse(Buffer.from(part, "base64url"))

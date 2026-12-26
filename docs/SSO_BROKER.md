@@ -115,6 +115,7 @@ Every Core already has the public clients of the Blasto desktop and mobile apps.
 | `pulse-mobile` | `pulse` | `blasto-pulse://auth/callback` |
 | `command-center-desktop` | `command_center` | `http://127.0.0.1:*/auth/callback` |
 | `command-center-mobile` | `command_center` | `blasto-command-center://auth/callback` |
+| `quick-desktop` (Forge) | `core` | `http://127.0.0.1:*/auth/callback` |
 
 Mobile clients also return to their address after sign-out. These clients have no secret, need PKCE with S256 and cannot use the password grant. People still need a role in the app.
 
