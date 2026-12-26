@@ -112,6 +112,11 @@ class PlainLanguageTests(unittest.TestCase):
         names = re.search(r"const categoryNames=\{(.*?)\n\}", HTML, re.S)[1]
         self.assertEqual(set(re.findall(r"'([^']+)':t\(", names)), categories)
 
+    def test_node_setup_and_mail_transport_defaults(self):
+        self.assertIn('href="https://blasto.dev/node/#add-machine"', HTML)
+        self.assertIn("defaultMailTransport", HTML)
+        self.assertIn("config.transport||defaultMailTransport", HTML)
+
     def test_advanced_sections_start_closed(self):
         opened, inside = [], {}
 
