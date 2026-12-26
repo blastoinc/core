@@ -1,6 +1,6 @@
 import icons from "./icons.json"
 import kit from "../../blasto_node/blasto_ui.json"
-import { decide } from "./blasto-policy"
+import { allows, decide } from "./blasto-policy"
 import { hash } from "./auth"
 
 // The shared UI kit and the app icons. They hold no account data, so they need no Durable Object.
@@ -22,8 +22,7 @@ export async function publicAsset(request: Request) {
   const current = await version(asset), etag = '"' + current + '"'
   const cache = decide("assetCache", { method: request.method, path: pathname, current: searchParams.get("v") === current })
   if (!cache) return
-  const seen = (request.headers.get("If-None-Match") ?? "").split(",").map(tag => tag.trim().replace(/^W\//, ""))
-  const fresh = seen.includes(etag) || seen.includes("*")
+  const fresh = allows("assetSeen", { seen: request.headers.get("If-None-Match") ?? "", etag })
   return new Response(fresh ? null : asset.body, { status: fresh ? 304 : 200,
     headers: { "Cache-Control": cache, "Content-Type": asset.type, ETag: etag } })
 }

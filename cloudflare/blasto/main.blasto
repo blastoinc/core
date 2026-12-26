@@ -2,7 +2,7 @@ import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, l
 import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
-import { assetCache, authorize, accessHandles, theme, themeCookie } from "./access.blasto";
+import { assetCache, assetSeen, authorize, accessHandles, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
@@ -481,6 +481,10 @@ test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/repo-icons
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/current\":\"t\"}") === "");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/current\":\"t\"}") === "");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/app-switcher\",\"/current\":\"t\"}") === "");
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s10:\\\"x\\\", W/\\\"a\\\"\"}") === true);
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s1:*\"}") === true);
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s4:\\\"ab\\\"\"}") === false);
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s0:\"}") === false);
 test(themeCookie("{\"\":\"o3\",\"/theme\":\"s4:dark\",\"/hostname\":\"s9:localhost\",\"/protocol\":\"s5:http:\"}") === "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax");
 test(themeCookie("{\"\":\"o3\",\"/theme\":\"s4:dark\",\"/hostname\":\"s10:blasto.dev\",\"/protocol\":\"s5:http:\"}") === "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.blasto.dev");
 test(themeCookie("{\"\":\"o3\",\"/theme\":\"s6:system\",\"/hostname\":\"s9:localhost\",\"/protocol\":\"s5:http:\"}") === "blasto_theme_preference=system; Path=/; Max-Age=31536000; SameSite=Lax");
@@ -1721,6 +1725,7 @@ function main(op: string, value: string): void {
     if (op === "accessHandles") { console.log(accessHandles(value)); }
     if (op === "theme") { console.log(theme(value)); }
     if (op === "assetCache") { console.log(assetCache(value)); }
+    if (op === "assetSeen") { console.log(assetSeen(value)); }
     if (op === "themeCookie") { console.log(themeCookie(value)); }
     if (op === "roleCatalog") { console.log(roleCatalog()); }
     if (op === "appAccess") { console.log(appAccess(value)); }
