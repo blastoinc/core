@@ -427,10 +427,12 @@ export class Fleet {
   }
 
   private enabledWorkers(nodes: Data) {
-    return Object.values<Data>(nodes)
-      .filter((n) => !["model_server", "file_server"].includes(n.role) && n.revoked !== true && n.paused !== true)
-      .map((n) => String(n.node_id))
-      .sort()
+    return verdict<string[]>("enabledWorkerIds", {
+      nodes: Object.values<Data>(nodes).map((n) => ({
+        node_id: String(n.node_id ?? ""), role: n.role ?? "worker",
+        paused: n.paused === true, revoked: n.revoked === true,
+      })),
+    })
   }
 
   private workerLimitBody(enabled: number, lang: Language) {
@@ -2114,7 +2116,8 @@ export class Fleet {
             // Leave the job to a better worker, but not for long in case it is not claiming.
             const readyIds = claimableIds(nodes)
             const ready = Object.values<Data>(nodes).filter((other) => other === n || (readyIds.has(other.node_id) &&
-              !updates.blocked(s, other.node_id) && nodeStatus(other, now, ttl) === "online" && canRun(other, j)))
+              !updates.blocked(s, other.node_id) && nodeStatus(other, now, ttl) === "online" && canRun(other, j) &&
+              allows("workerMaySchedule", { max_workers: this.maxWorkers(), node_id: other.node_id, enabled: this.enabledWorkers(nodes) })))
             const pick = (level: number) =>
               selectWorker(ready.filter((other) => tier(other) === level), j, loads, homes[j.workspace_affinity])
             const best = pick(0) ?? pick(1) ?? pick(2) ?? pick(3) ?? n

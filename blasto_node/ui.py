@@ -270,12 +270,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             if self.command == "POST" and intake.canonical(path) == intake.BASE + "telemetry" and self.telemetry_busy():
                 return True
             worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
+            checked_license = None
             if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
                     "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
-                state = license_request("CHECK", path, {})
-                if not state["valid"]:
-                    self.send(state, code=503 if state.get("status") == "unavailable" else 402)
+                checked_license = license_request("CHECK", path, {})
+                if not checked_license["valid"]:
+                    self.send(checked_license, code=503 if checked_license.get("status") == "unavailable" else 402)
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -429,7 +430,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     auth.mfa_header(self.headers),
                     uid,
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
-                    ip=self.client_address[0],
+                    ip=self.client_address[0], license=checked_license,
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)

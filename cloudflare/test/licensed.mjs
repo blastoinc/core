@@ -192,5 +192,11 @@ if (process.argv[1] === import.meta.filename) {
     assert.equal(dropped.entitlements.max_workers, 1)
     token = signed({ expires_at: "2000-01-01T00:00:00Z" })
     assert.equal((await status()).valid, false)
+    token = signed({ plan: "trial", is_trial: true, expires_at: "2000-01-01T00:00:00Z",
+      nextCheckInAt: "2000-01-01T00:00:00Z", offlineGraceHours: 1,
+      entitlements: { products: ["core"], max_workers: 3 } })
+    const stale = await status()
+    assert.equal(stale.valid, false)
+    assert.equal(stale.status, "suspended_unpaid")
   })
 }

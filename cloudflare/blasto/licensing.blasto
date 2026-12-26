@@ -101,11 +101,14 @@ export function licenseIncludesCore(value: string): boolean {
 }
 
 /// An expired trial with Core drops to Free instead of suspending the deployment.
+/// Conversion still ends at the signed check-in deadline plus offline grace.
 export function licenseTrialFree(value: string): boolean {
     const m = parsed(value);
     if (!yes(m, "/is_trial") || !isNumber(m, "/expiry") || !isNumber(m, "/now") || !isNumber(m, "/issued")) { return false; }
+    if (!isNumber(m, "/due") || !isNumber(m, "/offlineGraceHours")) { return false; }
     if (amount(m, "/now", 0.0) < amount(m, "/expiry", 0.0)) { return false; }
     if (amount(m, "/issued", 0.0) > amount(m, "/now", 0.0) + 300000.0) { return false; }
+    if (amount(m, "/now", 0.0) >= amount(m, "/due", 0.0) + amount(m, "/offlineGraceHours", 0.0) * 3600000.0) { return false; }
     if (text(m, "/access") !== "active" || !choice(m, "/state", "active grace")) { return false; }
     return licenseIncludesCore(value);
 }

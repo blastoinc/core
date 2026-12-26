@@ -508,9 +508,10 @@ def enabled_workers(nodes):
     )
 
 
-def license_capacity(root):
+def license_capacity(root, state=None):
     from .licensing import FREE_PLAN, LicenseManager, worker_capacity
-    state = LicenseManager(root).status(periodic=True)
+    if state is None:
+        state = LicenseManager(root).status(periodic=True)
     if state.get("plan") == FREE_PLAN:
         return state, 1
     return state, worker_capacity(state.get("entitlements"))
@@ -1282,8 +1283,9 @@ class Fleet:
             self._write_state(path, json.dumps(state, allow_nan=False))
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None, ip=""):
+               lang=None, surface="", *, _tick=None, ip="", license=None):
         path = self.root / "fleet.json"
+        self._license = license
         self._upload = data if isinstance(data, (bytes, bytearray)) else None
         if self._upload is not None:
             data = {}
@@ -2070,7 +2072,7 @@ class Fleet:
                 kind = configured.get(provider, {}).get("type", provider)
                 if kind not in ("openrouter", "openai_compatible", "workers_ai", "model_server"):
                     raise ValueError()
-            _, cap = license_capacity(self.root)
+            _, cap = license_capacity(self.root, getattr(self, "_license", None))
             paused_for_limit = bool(cap and len(enabled_workers(nodes)) >= cap)
             nodes[name] = dict(node_id=name, role="worker", managed=True, kind="container", last_heartbeat=0,
                                labels=strings(data.get("labels", [])), providers=providers,
@@ -2171,7 +2173,7 @@ class Fleet:
                 return 404, {}, ""
             if match[2] == "resume" and nodes[name].get("role", "worker") not in ("model_server", "file_server"):
                 already = name in enabled_workers(nodes)
-                state, cap = license_capacity(self.root)
+                state, cap = license_capacity(self.root, getattr(self, "_license", None))
                 enabled = enabled_workers(nodes)
                 if cap and not already and len(enabled) >= cap:
                     return 409, worker_limit_notice(state, len(enabled), lang or "en"), ""
@@ -2258,7 +2260,7 @@ class Fleet:
                 node.update(managed=True, kind="container")
             node["paused"] = bool(nodes.get(node_id) and not nodes[node_id].get("revoked") and held(nodes[node_id]))
             if not node["paused"]:
-                _, cap = license_capacity(self.root)
+                _, cap = license_capacity(self.root, getattr(self, "_license", None))
                 others = {key: value for key, value in nodes.items() if key != node_id}
                 if cap and node_id not in enabled_workers(nodes) and len(enabled_workers(others)) >= cap:
                     node["paused"] = True
@@ -2327,7 +2329,7 @@ class Fleet:
         if worker[2] == "claim":
             if worker_updates.blocked(s, node_id):
                 return {"task": None}
-            _, cap = license_capacity(self.root)
+            _, cap = license_capacity(self.root, getattr(self, "_license", None))
             if (claimable(node) and not paused and len(own) < node.get("max_concurrency", 1)
                     and may_schedule_worker(nodes, node_id, cap)):
                 @functools.lru_cache(maxsize=None)
@@ -2411,6 +2413,7 @@ class Fleet:
                             claimable(n) and not worker_updates.blocked(s, n["node_id"])
                             and node_status(n, now, self.ttl) == "online"
                             and issuers.get(n["node_id"], "owner") in ("owner", j.get("owner_user_id", "owner"))
+                            and may_schedule_worker(nodes, n["node_id"], cap)
                             and can_run(n, j))]
                         picks = (select_worker([n for n in ready if tier(n) == level], j, loads, homes.get(workspace))
                                  for level in sorted(set(map(tier, ready))))

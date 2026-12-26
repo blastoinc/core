@@ -67,7 +67,8 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
   if (!judged) throw Error("invalid manifest")
   let { valid, status, limit, trial_days }: { valid: boolean, status: string, limit: number, trial_days: number | null } = JSON.parse(judged)
   const converted = allows("licenseTrialFree", { is_trial: c.is_trial === true, expiry: c.expires_at === null ? null : timestamp(c.expires_at),
-    now, issued: timestamp(c.issuedAt), access, state: c.state, plan: c.plan ?? "", products: c.entitlements?.products ?? [] })
+    now, issued: timestamp(c.issuedAt), due: timestamp(c.nextCheckInAt), offlineGraceHours,
+    access, state: c.state, plan: c.plan ?? "", products: c.entitlements?.products ?? [] })
   if (converted) {
     valid = true
     status = "active"

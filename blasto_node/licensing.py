@@ -75,8 +75,16 @@ def trial_to_free(claims, now):
     products = (claims.get("entitlements") or {}).get("products") if isinstance(claims.get("entitlements"), dict) else None
     if not isinstance(products, list):
         products = []
+    hours = claims.get("offlineGraceHours")
+    try:
+        due = _timestamp(claims["nextCheckInAt"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    if type(hours) not in (int, float) or not math.isfinite(hours) or hours < 0:
+        return False
     return (claims.get("is_trial") is True and expiry is not None and now >= _timestamp(expiry)
             and claims.get("access") == "active" and claims.get("state") in ("active", "grace")
+            and now < due + hours * 3600
             and ("core" in products or "*" in products or claims.get("plan") == FREE_PLAN))
 
 

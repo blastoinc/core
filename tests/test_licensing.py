@@ -219,6 +219,16 @@ class LicenseTests(unittest.TestCase):
         post.return_value = {"ok": True, "signed": signed(expires_at="2000-01-01T00:00:00Z")}
         self.assertFalse(self.manager.activate("paid")["valid"])
 
+    @patch("blasto_node.licensing._post")
+    def test_expired_trial_keeps_checkin_deadline(self, post):
+        post.return_value = {"ok": True, "signed": signed(
+            plan="trial", is_trial=True, expires_at="2000-01-01T00:00:00Z",
+            nextCheckInAt="2000-01-01T00:00:00Z", offlineGraceHours=1,
+            entitlements={"products": ["core"], "max_workers": 3})}
+        state = self.manager.status()
+        self.assertFalse(state["valid"])
+        self.assertEqual(state["status"], "suspended_unpaid")
+
 
 class EndpointTests(RepoTestCase):
     mock_license = False

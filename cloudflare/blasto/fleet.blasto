@@ -180,6 +180,25 @@ export function lateCompletion(value: string): boolean {
     return amount(d, "/now", 0.0) - amount(d, "/lost/at", 0.0) < 86400.0;
 }
 
+/// Enabled workers that consume licensed capacity, sorted by node ID.
+export function enabledWorkerIds(value: string): string {
+    const m = parsed(value);
+    if (!isList(m, "/nodes")) { return "[]"; }
+    let ids: string[] = [];
+    for (let i: i64 = 0; i < units(m, "/nodes"); i++) {
+        const key = item("/nodes", i);
+        const role = text(m, key + "/role");
+        if (role === "model_server" || role === "file_server") { continue; }
+        if (yes(m, key + "/revoked") || yes(m, key + "/paused")) { continue; }
+        const id = text(m, key + "/node_id");
+        if (id !== "") { ids.push(id); }
+    }
+    ids = ids.sort();
+    let parts: string[] = [];
+    for (const id of ids) { parts.push(JSON.stringify(id)); }
+    return "[" + parts.join(",") + "]";
+}
+
 /// Whether another worker may be enabled. max_workers 0 means the license has no cap.
 export function workerLimit(value: string): boolean {
     const m = parsed(value);

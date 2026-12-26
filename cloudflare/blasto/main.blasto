@@ -1,5 +1,5 @@
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim, workerLimit, workerMaySchedule } from "./fleet.blasto";
+import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim, enabledWorkerIds, workerLimit, workerMaySchedule } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
@@ -127,6 +127,8 @@ test(nodeAction("{\"action\":\"delete\",\"exists\":true,\"revoked\":true}") === 
 test(nodeAction("{\"action\":\"pause\",\"exists\":false,\"revoked\":false}") === "{\"status\":404,\"code\":\"not_found\",\"paused\":false,\"remove\":false}");
 test(heldFlags("{\"fleet_paused\":false,\"nodes\":[{\"id\":\"a\",\"paused\":true,\"health\":\"healthy\",\"reported\":\"healthy\"},{\"id\":\"b\",\"paused\":false,\"health\":\"healthy\",\"reported\":\"healthy\"}]}") === "{\"a\":true,\"b\":false}");
 test(claimableIds("{\"fleet_paused\":false,\"nodes\":[{\"id\":\"a\",\"paused\":true,\"health\":\"healthy\",\"reported\":\"healthy\"},{\"id\":\"b\",\"paused\":false,\"health\":\"healthy\",\"reported\":\"healthy\"}]}") === "[\"b\"]");
+test(enabledWorkerIds("{\"\":\"o1\",\"/nodes\":\"a3\",\"/nodes/0\":\"o4\",\"/nodes/0/node_id\":\"s1:b\",\"/nodes/0/role\":\"s6:worker\",\"/nodes/0/paused\":\"f\",\"/nodes/0/revoked\":\"f\",\"/nodes/1\":\"o4\",\"/nodes/1/node_id\":\"s1:a\",\"/nodes/1/role\":\"s6:worker\",\"/nodes/1/paused\":\"f\",\"/nodes/1/revoked\":\"f\",\"/nodes/2\":\"o4\",\"/nodes/2/node_id\":\"s1:m\",\"/nodes/2/role\":\"s12:model_server\",\"/nodes/2/paused\":\"f\",\"/nodes/2/revoked\":\"f\"}") === "[\"a\",\"b\"]");
+test(enabledWorkerIds("{\"\":\"o1\",\"/nodes\":\"a1\",\"/nodes/0\":\"o4\",\"/nodes/0/node_id\":\"s1:a\",\"/nodes/0/role\":\"s6:worker\",\"/nodes/0/paused\":\"t\",\"/nodes/0/revoked\":\"f\"}") === "[]");
 test(workerLimit("{\"\":\"o3\",\"/max_workers\":\"i1\",\"/enabled\":\"i0\",\"/already\":\"f\"}") === true);
 test(workerLimit("{\"\":\"o3\",\"/max_workers\":\"i1\",\"/enabled\":\"i1\",\"/already\":\"f\"}") === false);
 test(workerLimit("{\"\":\"o3\",\"/max_workers\":\"i1\",\"/enabled\":\"i1\",\"/already\":\"t\"}") === true);
@@ -208,8 +210,9 @@ test(licenseManifest("{\"\":\"o8\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/te
 test(licenseIncludesCore("{\"\":\"o2\",\"/plan\":\"s4:free\",\"/products\":\"a0\"}") === true);
 test(licenseIncludesCore("{\"\":\"o2\",\"/plan\":\"s4:team\",\"/products\":\"a1\",\"/products/0\":\"s4:core\"}") === true);
 test(licenseIncludesCore("{\"\":\"o2\",\"/plan\":\"s4:team\",\"/products\":\"a1\",\"/products/0\":\"s4:vibe\"}") === false);
-test(licenseTrialFree("{\"\":\"o7\",\"/is_trial\":\"t\",\"/expiry\":\"i900000\",\"/now\":\"i1000000\",\"/issued\":\"i500000\",\"/access\":\"s6:active\",\"/state\":\"s6:active\",\"/plan\":\"s5:trial\",\"/products\":\"a1\",\"/products/0\":\"s4:core\"}") === true);
-test(licenseTrialFree("{\"\":\"o7\",\"/is_trial\":\"f\",\"/expiry\":\"i900000\",\"/now\":\"i1000000\",\"/issued\":\"i500000\",\"/access\":\"s6:active\",\"/state\":\"s6:active\",\"/plan\":\"s4:team\",\"/products\":\"a1\",\"/products/0\":\"s4:core\"}") === false);
+test(licenseTrialFree("{\"\":\"o9\",\"/is_trial\":\"t\",\"/expiry\":\"i900000\",\"/now\":\"i1000000\",\"/issued\":\"i500000\",\"/due\":\"i2000000\",\"/offlineGraceHours\":\"i1\",\"/access\":\"s6:active\",\"/state\":\"s6:active\",\"/plan\":\"s5:trial\",\"/products\":\"a1\",\"/products/0\":\"s4:core\"}") === true);
+test(licenseTrialFree("{\"\":\"o9\",\"/is_trial\":\"t\",\"/expiry\":\"i900000\",\"/now\":\"i1000000\",\"/issued\":\"i500000\",\"/due\":\"i100000\",\"/offlineGraceHours\":\"i0\",\"/access\":\"s6:active\",\"/state\":\"s6:active\",\"/plan\":\"s5:trial\",\"/products\":\"a1\",\"/products/0\":\"s4:core\"}") === false);
+test(licenseTrialFree("{\"\":\"o9\",\"/is_trial\":\"f\",\"/expiry\":\"i900000\",\"/now\":\"i1000000\",\"/issued\":\"i500000\",\"/due\":\"i2000000\",\"/offlineGraceHours\":\"i1\",\"/access\":\"s6:active\",\"/state\":\"s6:active\",\"/plan\":\"s4:team\",\"/products\":\"a1\",\"/products/0\":\"s4:core\"}") === false);
 test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:free\",\"/max_workers\":\"z\"}") === "1");
 test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:free\",\"/max_workers\":\"i3\"}") === "1");
 test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:solo\",\"/max_workers\":\"i3\"}") === "3");
@@ -1643,6 +1646,7 @@ function main(op: string, value: string): void {
     else if (op === "fillOwnerApps") { console.log(fillOwnerApps(value)); }
     else if (op === "withdrawOwnerApps") { console.log(withdrawOwnerApps(value)); }
     else if (op === "ownerRole") { console.log(ownerRole(value)); }
+    if (op === "enabledWorkerIds") { console.log(enabledWorkerIds(value)); }
     if (op === "lostLease") { console.log(lostLease(value)); }
     if (op === "recoveryMode") { console.log(recoveryMode(value)); }
     if (op === "recoverLease") { console.log(recoverLease(value)); }
