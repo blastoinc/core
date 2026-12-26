@@ -663,7 +663,15 @@ export class ForemanState extends DurableObject<Env> {
           }
           return refuse(405)
         }
-        if (context) return systemContext(this.fleet, request.method, url, body, current)
+        if (context) {
+          const env = this.env as Env & Record<string, string | undefined>
+          ;(globalThis as Record<string, unknown>).BLASTO_CONTEXT_PEERS = {
+            core_url: env.BLASTO_PUBLIC_URL || env.FOREMAN_PUBLIC_URL || env.CORE_URL || "",
+            vibe_url: env.VIBE_PUBLIC_URL || env.VIBE_URL || "",
+            bots_url: env.BOTS_PUBLIC_URL || env.BOTS_URL || "",
+          }
+          return systemContext(this.fleet, request.method, url, body, current)
+        }
         if (get && path === "/api/app-switcher") {
           const state = await this.licensing.periodicStatus()
           const headers = { "Cache-Control": "no-store" }

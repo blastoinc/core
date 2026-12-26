@@ -20,7 +20,7 @@ PREFIX = "/api/auth/sso/"
 ADMIN = "/api/admin/sso/config"
 EVENT = "http://schemas.openid.net/event/backchannel-logout"
 DEFAULTS = dict(sso_broker_enabled=False, client_id="", instance_id="", org_id="", providers=[], domains=[],
-                provider_domains={}, members=[], require_mfa=False, sso_only=False, matching="strict_link_only",
+                provider_domains={}, members=[], require_mfa=False, sso_only=False, matching="verified_email",
                 provisioning="invited_only", default_role="viewer", group_role_mapping={}, native_redirects=[])
 _cache = {}
 

@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 43,
+  "revision": 45,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -49,7 +49,7 @@
         "Jobs, reviews, users and other state that must survive a restart live in a durable backend.",
         "Artifacts that must outlive a worker go to a blob backend.",
         "Durable and blob backends are selected independently.",
-        "Setup offers hyperdrive_mysql (recommended) and d1. Other backends stay supported. See spec/database.blasto.blastospec."
+        "The installer chooses hyperdrive_mysql once. The dashboard shows the saved database and object store as read-only. Other backends stay supported for existing installs. See spec/database.blasto.blastospec."
       ]
     },
     "auth": {
@@ -167,7 +167,7 @@
     },
     {
       "id": "plain-dashboard",
-      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs.",
+      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone, and editing an older interval or event schedule keeps that trigger unless the user converts it. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default and preserve a saved realtime flag. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once. System context syncs with installed apps automatically. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
       "severity": "should"
     },
     {
@@ -237,7 +237,7 @@
     },
     {
       "id": "staged-update-pacing",
-      "rule": "Both runtimes hash worker IDs identically, so a worker keeps the same wave. A pause or an open circuit breaker admits no new worker updates and stops the wave clock, while rollbacks continue. Only an operator resumes after the breaker opens. Policies without staged_rollout start updates without waves or a start spread.",
+      "rule": "Both runtimes hash worker IDs identically, so a worker keeps the same wave. Worker updates always use automatic mode on the stable channel, with staged waves, a start spread and automatic rollback. Cloudflare applies those locked fields from cloudflare/blasto/rollouts.blasto. A pause or an open automatic pause admits no new worker updates and stops the wave clock, while rollbacks continue. Only an operator resumes after updates pause automatically.",
       "severity": "must"
     },
     {
@@ -1351,13 +1351,13 @@
           "method": "POST",
           "path": "/api/license/activate",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Activates a license_key (alias key) after successful verification. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Owner only. Activates a license_key (alias key) after successful verification. Returns unwrapped license state including mode, valid and status. The dashboard shows license status without a key form. Activation stays available to API clients and Blasto Admin."
         },
         {
           "method": "POST",
           "path": "/api/license/redeem",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Owner only. Redeems an invite, trial or comp code through Blasto Admin. Returns unwrapped license state including mode, valid and status. The dashboard shows license status without a redeem form. Redemption stays available to API clients and Blasto Admin."
         },
         {
           "method": "GET",
@@ -2019,7 +2019,7 @@
           "method": "PUT",
           "path": "/api/updates/policy",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Owner only. Partial update of the live policy, plus an optional release manifest by channel. Unknown fields return 400. With worker_id, stores an override for one worker, which rejects fields marked fleet only. Changing a channel's manifest restarts its waves.",
+          "notes": "Implemented in both runtimes. Owner only. Partial update of the live policy, plus an optional release manifest by channel. Unknown fields return 400. With worker_id, stores an override for one worker, which rejects fields marked fleet only. Changing a channel's manifest restarts its waves. Accepted mode, channel, rollback, staged waves, start spread and circuit-breaker fields are replaced with the locked values. Cloudflare takes those values from cloudflare/blasto/rollouts.blasto.",
           "request_fields": {
             "rollout_paused": {
               "type": "boolean",
@@ -2029,7 +2029,7 @@
             "staged_rollout": {
               "type": "boolean",
               "required": false,
-              "description": "Paces automatic updates in waves with a start spread. Default false. Fleet only."
+              "description": "Paces automatic updates in waves with a start spread. Default true. The effective value stays true. Fleet only."
             },
             "rollout_waves": {
               "type": "array",
@@ -2064,7 +2064,7 @@
             "circuit_breaker": {
               "type": "boolean",
               "required": false,
-              "description": "Default true. False also overrides an open breaker. Fleet only."
+              "description": "Default true. The effective value stays true. Fleet only."
             },
             "breaker_min_samples": {
               "type": "integer",
@@ -2348,7 +2348,7 @@
           "method": "PUT",
           "path": "/api/context/system/settings",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Updates automatic learning or peer URLs."
+          "notes": "Implemented. Owner only. Updates automatic learning or peer URLs. Empty peer URLs fill from BLASTO_PUBLIC_URL, CORE_PUBLIC_URL, CORE_URL and the matching Vibe and Bots origins. The dashboard does not edit peer URLs."
         },
         {
           "method": "PATCH",
@@ -2775,7 +2775,7 @@
           "method": "PUT",
           "path": "/api/admin/sso/config",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections."
+          "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections. Matching defaults to verified_email. The dashboard keeps Google, Microsoft and GitHub and does not edit matching or broker JSON."
         },
         {
           "method": "GET",

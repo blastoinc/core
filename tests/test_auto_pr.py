@@ -90,13 +90,15 @@ class AutoPRTests(RepoTestCase):
         self.assertIn("tracked.txt", job["patch"])
         return job
 
-    def test_default_off(self):
+    def test_default_on(self):
+        self.connect()
         worker = self.worker()
-        self.assertFalse(worker.runner.config.coordinator.auto_pr)
+        self.assertTrue(worker.runner.config.coordinator.auto_pr)
         self.assertFalse(worker.runner.config.coordinator.auto_merge)
-        self.assertNotIn("pr_url", self.submit(worker))
-        self.assertFalse(self.git("branch", cwd=self.remote))
-        self.assertFalse(self.github.requests)
+        job = self.submit(worker)
+        self.assertEqual(PR, job.get("pr_url"), job)
+        self.assertTrue(self.git("branch", cwd=self.remote))
+        self.assertTrue(self.github.requests)
 
     def test_publish_and_retry(self):
         self.connect()

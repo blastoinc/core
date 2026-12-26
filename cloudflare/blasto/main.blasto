@@ -22,7 +22,7 @@ import {
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting } from "./workers.blasto";
-import { rolloutRoute, rolloutPolicy, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
+import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
@@ -700,6 +700,8 @@ test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/time\":\"s5:00:00\"
 test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/time\":\"z\"}") === false);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s5:00:00\",\"/timezone\":\"z\"}") === false);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s7: 09:00 \",\"/timezone\":\"s16:America/New_York\"}") === true);
+test(scheduleTrigger("{\"\":\"o4\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/timezone\":\"s16:America/New_York\",\"/weekday\":\"i1\"}") === true);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekday\":\"i9\"}") === false);
 test(scheduleSource("{\"\":\"o0\"}") === true);
 test(scheduleSource("{\"\":\"o1\",\"/kind\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);
@@ -831,6 +833,8 @@ test(crashLoop("{\"\":\"o2\",\"/crash_count\":\"i1\",\"/safe_mode\":\"f\"}") ===
 test(crashLoop("{\"\":\"o2\",\"/crash_count\":\"i3\",\"/safe_mode\":\"t\"}") === false);
 test(crashLoop("{\"\":\"o2\",\"/crash_count\":\"i6\",\"/safe_mode\":\"f\"}") === true);
 test(rolloutPolicy("{}") === "policy");
+test(rolloutLock("{}") === "{\"mode\":\"auto\",\"channel\":\"stable\",\"rollback_on_failure\":true,\"staged_rollout\":true,\"rollout_waves\":[1,10,25,50,100],\"wave_interval_seconds\":3600,\"start_jitter_seconds\":300,\"circuit_breaker\":true,\"breaker_min_samples\":5,\"breaker_failure_percent\":25,\"breaker_health_percent\":25,\"breaker_rollback_percent\":25,\"breaker_server_error_percent\":10,\"breaker_server_load_percent\":90}");
+test(rolloutLock("{\"mode\":\"manual\",\"channel\":\"beta\"}") === "{\"mode\":\"auto\",\"channel\":\"stable\",\"rollback_on_failure\":true,\"staged_rollout\":true,\"rollout_waves\":[1,10,25,50,100],\"wave_interval_seconds\":3600,\"start_jitter_seconds\":300,\"circuit_breaker\":true,\"breaker_min_samples\":5,\"breaker_failure_percent\":25,\"breaker_health_percent\":25,\"breaker_rollback_percent\":25,\"breaker_server_error_percent\":10,\"breaker_server_load_percent\":90}");
 test(updateWindow("{\"\":\"o3\",\"/window\":\"o3\",\"/window/days\":\"a1\",\"/window/days/0\":\"i6\",\"/window/start_hour\":\"i8\",\"/window/end_hour\":\"i4\",\"/day\":\"i0\",\"/hour\":\"i2\"}") === true);
 test(updateWindow("{\"\":\"o3\",\"/window\":\"o3\",\"/window/days\":\"a1\",\"/window/days/0\":\"i6\",\"/window/start_hour\":\"i9\",\"/window/end_hour\":\"i1\",\"/day\":\"i6\",\"/hour\":\"i5\"}") === false);
 test(updateWindow("{\"\":\"o3\",\"/window\":\"o3\",\"/window/days\":\"a4\",\"/window/days/0\":\"i0\",\"/window/days/1\":\"i3\",\"/window/days/2\":\"i2\",\"/window/days/3\":\"i3\",\"/window/start_hour\":\"i15\",\"/window/end_hour\":\"i11\",\"/day\":\"i3\",\"/hour\":\"i21\"}") === true);
@@ -1811,6 +1815,7 @@ function main(op: string, value: string): void {
     if (op === "smartRouting") { console.log(smartRouting(value)); }
     if (op === "rolloutRoute") { console.log(rolloutRoute(value)); }
     if (op === "rolloutPolicy") { console.log(rolloutPolicy(value)); }
+    if (op === "rolloutLock") { console.log(rolloutLock(value)); }
     if (op === "rolloutVersions") { console.log(rolloutVersions(value)); }
     if (op === "updateReport") { console.log(updateReport(value)); }
     if (op === "versionNewer") { console.log(versionNewer(value)); }

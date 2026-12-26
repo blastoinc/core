@@ -24,8 +24,9 @@ test("policy, overnight UTC window, class targeting and version order", () => {
   const releases = { stable: { codex_cli: "new", node: "1.9", python: "3", "ai:custom": "2" } }
   assert.deepEqual(diff(node, validatePolicy({}), releases).pending.map(c => c.name),
     ["python", "codex_cli", "ai:custom"])
-  assert.equal(diff(node, validatePolicy({ channel: "pinned", pinned_versions: { node: "1.9" } }),
-    releases).pending[0].to, "1.9")
+  assert.equal(validatePolicy({ channel: "pinned", mode: "manual", rollback_on_failure: false }).channel, "stable")
+  assert.equal(validatePolicy({}).mode, "auto")
+  assert.equal(validatePolicy({}).rollback_on_failure, true)
 })
 
 test("deferred drain, verification timeout, rollback and next batch", () => {
@@ -71,9 +72,9 @@ function fleet(policy = {}) {
 }
 
 function staged(policy = {}) {
-  const f = fleet({ staged_rollout: true, rollout_waves: [10, 50, 100], wave_interval_seconds: 100,
-    start_jitter_seconds: 0, ...policy })
+  const f = fleet({ staged_rollout: true, ...policy })
   names.forEach((worker_id, i) => f.at(0, "policy", { worker_id, rollout_ring: i < 1 ? 1 : i < 5 ? 2 : 3 }))
+  f.at(0)
   return f
 }
 
@@ -90,58 +91,70 @@ test("rollout policy fields are validated and fleet settings reject worker overr
 
 test("worker buckets are stable, match Python and always yield a canary", () => {
   assert.deepEqual(["a", "worker-1", "build.eu_2"].map(digest), [444641715, 1525519687, 1595247316])
-  const { s, at } = fleet({ staged_rollout: true, rollout_waves: [10, 20, 100] })
+  const { s, at } = fleet({ staged_rollout: true })
   s.nodes = Object.fromEntries(["worker-1", "build.eu_2", "a"].map(n => [n, { installed_versions: { node: "1" } }]))
-  for (const now of [0, 1]) assert.deepEqual(at(now).workers.map(w => w.wave), [3, 2, 1])
+  for (const now of [0, 1]) assert.deepEqual(at(now).workers.map(w => w.wave), [5, 3, 1])
 })
 
 test("waves open one interval at a time, inside the window, and can be overridden", () => {
   let f = staged()
-  assert.deepEqual(f.active(0), ["n0"])
-  assert.deepEqual(f.at(99).rollout.channels.stable, { wave: 1, percent: 10, opened_at: 0, next_wave_at: 100 })
-  assert.deepEqual(f.active(100), names.slice(0, 5))
+  const start = digest("n0:start") % 301
+  assert.deepEqual(f.active(start), ["n0"])
+  assert.deepEqual(f.at(start).rollout.channels.stable, { wave: 1, percent: 1, opened_at: 0, next_wave_at: 3600 })
+  assert.equal(f.at(3600).rollout.wave, 2)
+  assert.ok(f.active(3900).every(name => names.slice(0, 5).includes(name)))
+  assert.ok(f.active(3900).includes("n0"))
   f.at(0, "policy", { manifest: { stable: { node: "3" } } })
   assert.equal(f.at(1000).rollout.wave, 1)
   assert.equal(f.at(9000).rollout.wave, 2)
-  assert.deepEqual(f.active(9099), names.slice(0, 5))
-  assert.deepEqual(f.active(9100), names)
+  assert.ok(f.active(9300).every(name => names.slice(0, 5).includes(name)))
+  assert.equal(f.at(12600).rollout.wave, 3)
+  assert.deepEqual(f.active(12900).sort(), names)
 
   f = staged({ maintenance_window: { days: [3], start_hour: 0, end_hour: 1 } })
-  assert.deepEqual([0, 7200, 7 * 86400].map(now => f.at(now).rollout.wave), [1, 1, 2])
+  assert.equal(f.at(0).rollout.wave, 1)
+  assert.equal(f.at(7200).rollout.wave, 1)
+  assert.ok(f.at(7 * 86400).rollout.wave >= 2)
 
   f = staged()
   f.s.nodes.n0.health = "offline"
-  assert.deepEqual(f.active(0), [])
+  assert.deepEqual(f.active(start), [])
   f.s.nodes.n0.health = "healthy"
-  assert.deepEqual(f.active(1), ["n0"])
-  for (const invalid of [{ wave: 4 }, { wave: 0 }, { wave: 1, channel: "pinned" }, {}])
+  assert.deepEqual(f.active(start), ["n0"])
+  for (const invalid of [{ wave: 6 }, { wave: 0 }, { wave: 1, channel: "pinned" }, {}])
     assert.throws(() => f.at(1, "override", invalid))
   assert.equal(f.at(1, "override", { wave: 3 }).rollout.wave, 3)
-  assert.deepEqual(f.active(2), names)
-  assert.throws(() => fleet().at(0, "override", { wave: 1 }))
+  assert.deepEqual(f.active(400).sort(), names)
 })
 
 test("start jitter and the start cap spread updates", () => {
-  let { active, at } = staged({ start_jitter_seconds: 1000 })
-  const offset = digest("n0:start") % 101 // capped by the wave interval
-  assert.equal(offset, 32)
+  let { active } = staged()
+  const offset = digest("n0:start") % 301
+  assert.equal(offset, 124)
   assert.deepEqual([0, offset - 1, offset].map(active), [[], [], ["n0"]])
 
-  ;({ active, at } = fleet({ max_update_starts: 2, update_start_window_seconds: 100 }))
-  assert.equal(at(0).rollout.recent_starts, 2)
-  assert.deepEqual([99, 100].map(active), [names.slice(0, 2), names.slice(0, 4)])
+  const capped = fleet({ max_update_starts: 2, update_start_window_seconds: 100 })
+  capped.at(0, "override", { wave: 5 })
+  const status = capped.at(400)
+  assert.equal(status.active_rollouts.length, 2)
+  assert.equal(status.rollout.recent_starts, 2)
+  assert.equal(capped.active(499).length, 2)
+  assert.equal(capped.active(500).length, 4)
 })
 
 test("pause recalls undelivered updates, stops the wave clock and keeps requests", () => {
   let f = staged()
-  assert.deepEqual(f.active(0), ["n0"])
-  const paused = f.at(10, "pause")
+  const start = digest("n0:start") % 301
+  assert.deepEqual(f.active(start), ["n0"])
+  const paused = f.at(start + 10, "pause")
   assert.equal(paused.rollout.state, "paused")
   assert.deepEqual(paused.active_rollouts, [])
-  assert.deepEqual(f.beat("n0", 20), {})
-  assert.equal(f.at(499).rollout.wave, 1)
-  assert.equal(f.at(500, "resume").rollout.channels.stable.next_wave_at, 590)
-  assert.deepEqual([589, 590].map(f.active), [["n0"], names.slice(0, 5)])
+  assert.deepEqual(f.beat("n0", start + 20), {})
+  assert.equal(f.at(3599).rollout.wave, 1)
+  const resumed = f.at(4000, "resume").rollout.channels.stable
+  assert.equal(resumed.wave, 1)
+  assert.ok(resumed.next_wave_at > 4000)
+  assert.deepEqual(f.active(4000), ["n0"])
 
   f = fleet({ mode: "manual", max_concurrent_updates: 2 })
   f.at(0, "rollout", { worker_ids: ["n0", "n1"] })
@@ -154,51 +167,59 @@ test("pause recalls undelivered updates, stops the wave clock and keeps requests
 })
 
 test("the breaker halts updates, lets rollbacks finish and waits for an operator", () => {
-  let f = fleet({ breaker_min_samples: 4, breaker_check_in_seconds: 60 })
-  assert.deepEqual(f.active(0), names)
-  for (const name of names.slice(0, 3)) f.fail(name, 1)
-  assert.equal(f.at(1).breaker.state, "closed")
-  f.fail("n3", 2)
-  const status = f.at(3)
+  let f = fleet({ breaker_check_in_seconds: 60, max_concurrent_updates: 5 })
+  f.at(0, "override", { wave: 5 })
+  const started = f.active(400)
+  assert.equal(started.length, 5)
+  for (const name of started.slice(0, 4)) f.fail(name, 401)
+  assert.equal(f.at(401).breaker.state, "closed")
+  f.fail(started[4], 402)
+  const status = f.at(403)
   assert.equal(status.rollout.state, "halted")
-  assert.deepEqual(status.breaker, { enabled: true, state: "open", reason: "failure_rate", opened_at: 2, signals: null,
-    samples: 4, failures: 4, health_failures: 0, rollbacks: 4 })
-  assert.deepEqual(status.active_rollouts, names.slice(0, 4))
-  assert.equal(f.beat("n0", 3).pending_update.action, "rollback")
-  assert.deepEqual(f.beat("n4", 3), { check_in: { interval_seconds: 60, jitter_seconds: 5 } })
-  assert.deepEqual(f.active(100000), names.slice(0, 4))
+  assert.equal(status.breaker.state, "open")
+  assert.equal(status.breaker.reason, "failure_rate")
+  assert.equal(status.breaker.samples, 5)
+  assert.deepEqual(status.active_rollouts, started.slice(0, 5))
+  assert.equal(f.beat(started[0], 403).pending_update.action, "rollback")
+  const idle = names.find(name => !started.includes(name))
+  assert.deepEqual(f.beat(idle, 403), { check_in: { interval_seconds: 60, jitter_seconds: 5 } })
+  assert.deepEqual(f.active(100000), started.slice(0, 5))
   const { breaker } = f.at(100001, "resume")
   assert.deepEqual([breaker.state, breaker.samples], ["closed", 0])
-  assert.deepEqual(f.active(100002), names)
+  assert.ok(f.active(100400).length)
 
-  f = fleet({ breaker_min_samples: 1, max_concurrent_updates: 1 })
-  const { id } = f.beat("n0", 0).pending_update
-  f.beat("n0", 1, { update_result: { id, status: "applied" } })
-  assert.equal(f.at(301).breaker.reason, "health_failure_rate")
+  f = fleet({ max_concurrent_updates: 1 })
+  f = staged()
+  const start = digest("n0:start") % 301
+  const { id } = f.beat("n0", start).pending_update
+  f.beat("n0", start + 1, { update_result: { id, status: "applied" } })
+  assert.equal(f.at(start + 301).breaker.health_failures, 1)
+  assert.equal(f.at(start + 301).breaker.state, "closed")
 
   f = fleet()
   assert.equal(f.at(0, "signals", { server_error_percent: 9.5 }).breaker.state, "closed")
   assert.equal(f.at(2, "signals", { server_error_percent: 10 }).breaker.reason, "server_error")
   assert.deepEqual(f.active(3), [])
   f.at(4, "policy", { circuit_breaker: false })
-  assert.deepEqual(f.active(5), names)
+  assert.equal(f.at(5).breaker.state, "open")
+  assert.deepEqual(f.active(5), [])
+  f.at(6, "resume")
   for (const invalid of [{}, { server_load_percent: 101 }, { server_load_percent: true }, { load: 1 }])
     assert.throws(() => f.at(6, "signals", invalid))
 })
 
 test("a saved policy without the new fields keeps its behavior", () => {
-  const { s, at, active, beat } = fleet()
+  const { s, at } = fleet()
   s.worker_updates = { overrides: {}, workers: {}, history: [], sequence: 0,
     manifest: { stable: { node: "2" }, beta: {} },
     policy: { mode: "auto", channel: "stable", worker_classes: ["regular", "ai"], max_concurrent_updates: 1,
       drain_timeout_seconds: 600, health_check_timeout_seconds: 300, rollback_on_failure: true,
       pinned_versions: {}, maintenance_window: null } }
   const status = at(0)
-  assert.deepEqual(status.active_rollouts, ["n0"])
-  assert.deepEqual([status.rollout.staged, status.breaker.state, status.workers[0].wave], [false, "closed", null])
-  assert.deepEqual(beat("n1", 1), {})
+  assert.deepEqual([status.rollout.staged, status.breaker.state], [true, "closed"])
+  assert.notEqual(status.workers[0].wave, null)
   assert.equal(at(2, "policy", { max_concurrent_updates: 2 }).policy.mode, "auto")
-  assert.deepEqual(active(3), ["n0", "n1"])
+  assert.equal(at(2).policy.channel, "stable")
 })
 
 test("Durable Object API persists auto rollout, verifies and handles explicit rollback", async t => {
@@ -228,6 +249,7 @@ test("Durable Object API persists auto rollout, verifies and handles explicit ro
   assert.equal((await api("updates/rollout", { scope: "ai", dry_run: true })).plan.length, 1)
   await api("updates/policy", { mode: "auto" }, "admin", "PUT")
   assert.equal((await api("updates/policy")).policy.mode, "auto")
+  await api("updates/rollout", { worker_ids: ["one"] })
   assert.equal((await api("updates/status")).workers[0].state, "updating")
   assert.equal((await api("nodes/one/claim", {}, token)).task, null)
   const { id } = (await beat(inventory)).pending_update

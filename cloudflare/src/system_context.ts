@@ -69,7 +69,13 @@ function applyContext(store: Storage, method: string, action: string, body: Data
   })
   const before = state.revision
   const { entries, peers } = state
-  const settings = () => ({ auto_learn: state.auto_learn, peers })
+  const settings = () => {
+    const found = { ...peers }
+    const env = (globalThis as Data).BLASTO_CONTEXT_PEERS ?? {}
+    for (const name of Object.keys(found) as (keyof typeof found)[])
+      if (!found[name] && typeof env[name] === "string" && env[name]) found[name] = env[name].replace(/\/+$/, "")
+    return { auto_learn: state.auto_learn, peers: found }
+  }
   const active = () => entries.filter(e => e.active)
   function save(old: Entry | undefined, entry: Entry) {
     if (old) entries[entries.indexOf(old)] = entry

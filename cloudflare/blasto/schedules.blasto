@@ -43,10 +43,11 @@ export function scheduleTrigger(value: string): boolean {
         if (given(m, "/every_seconds")) { return isNumber(m, "/every_seconds") && amount(m, "/every_seconds", 0.0) >= 60.0; }
         return isNumber(m, "/every_minutes") && amount(m, "/every_minutes", 0.0) * 60.0 >= 60.0;
     }
-    if (kind === "daily") {
+    if (kind === "daily" || kind === "weekly") {
         const zone = given(m, "/timezone") ? trimmed(text(m, "/timezone")) : "UTC";
         const first = zone.slice(0, 1).toLowerCase();
-        return clock(trimmed(text(m, "/time"))) && alnum(zone, "_+./-") && first >= "a" && first <= "z";
+        const day = !given(m, "/weekday") || (isNumber(m, "/weekday") && amount(m, "/weekday", 0.0) >= 0.0 && amount(m, "/weekday", 0.0) <= 6.0);
+        return clock(trimmed(text(m, "/time"))) && alnum(zone, "_+./-") && first >= "a" && first <= "z" && (kind === "daily" || day);
     }
     return kind === "event" && filled(m, "/event_type") && (!given(m, "/filter") || isRecord(m, "/filter"));
 }

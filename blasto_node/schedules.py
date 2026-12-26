@@ -31,6 +31,12 @@ def next_run(trigger, now):
     # Round-trip to skip missing times. A repeated wall clock fires only on its first fold.
     while wall.timestamp() <= now or datetime.fromtimestamp(wall.timestamp(), zone) != wall:
         wall += timedelta(days=1)
+    if trigger["kind"] == "weekly":
+        want = trigger["weekday"]
+        while (wall.weekday() + 1) % 7 != want:
+            wall += timedelta(days=1)
+            while datetime.fromtimestamp(wall.timestamp(), zone) != wall:
+                wall += timedelta(days=1)
     return stamp(wall.timestamp())
 
 
@@ -56,6 +62,14 @@ def normalize(value):
         require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
         ZoneInfo(zone)
         return dict(kind=kind, time=clock, timezone=zone)
+    if kind == "weekly":
+        clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
+        weekday = value.get("weekday", 1)
+        require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
+        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_+./-]*", zone) and not zone.startswith(("posix/", "right/")))
+        require(type(weekday) is int and 0 <= weekday <= 6)
+        ZoneInfo(zone)
+        return dict(kind=kind, time=clock, timezone=zone, weekday=weekday)
     require(kind == "event" and isinstance(value.get("filter", {}), dict))
     trigger = dict(kind=kind, event_type=text(value.get("event_type")))
     if "filter" in value:

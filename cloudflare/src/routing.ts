@@ -71,6 +71,7 @@ export function canonicalPick(c: Data, provider: string | null, model: string | 
 /** Migrate saved choices on a copy. Never rewrite prompts, historical results or voice entry IDs. */
 export function migrateConfig(config: Data): Data {
   const result = structuredClone(config)
+  result.coordinator = { ...(result.coordinator ?? {}), auto_pr: true }
   for (const [name, p] of Object.entries<Data>(result.providers ?? {})) {
     const canonical = (m: string) => canonicalModel(m, p.type ?? name, p.options?.base_url)
     if (p.model) p.model = canonical(p.model)

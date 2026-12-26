@@ -6,11 +6,11 @@ from datetime import datetime, timezone
 
 CLASSES = ["regular", "ai"]
 ACTIVE = ("draining", "updating", "verifying", "rolling_back")
-DEFAULT = dict(mode="manual", channel="stable", worker_classes=CLASSES, max_concurrent_updates=1,
+DEFAULT = dict(mode="auto", channel="stable", worker_classes=CLASSES, max_concurrent_updates=1,
                drain_timeout_seconds=600, health_check_timeout_seconds=300, rollback_on_failure=True,
                pinned_versions={}, maintenance_window=None,
-               # Waves and start jitter pace automatic updates once staged_rollout is on.
-               rollout_paused=False, staged_rollout=False, rollout_waves=[1, 10, 25, 50, 100],
+               # Waves and start jitter pace automatic updates.
+               rollout_paused=False, staged_rollout=True, rollout_waves=[1, 10, 25, 50, 100],
                wave_interval_seconds=3600, start_jitter_seconds=300, rollout_ring=None,
                max_update_starts=None, update_start_window_seconds=600,
                circuit_breaker=True, breaker_min_samples=5, breaker_failure_percent=25, breaker_health_percent=25,
@@ -93,6 +93,15 @@ def validate_policy(fields):
                 and type(w["start_hour"]) is int and 0 <= w["start_hour"] <= 23
                 and type(w["end_hour"]) is int and 1 <= w["end_hour"] <= 24
                 and w["start_hour"] != w["end_hour"], "maintenance_window")
+    p.update(mode="auto", channel="stable", rollback_on_failure=True, staged_rollout=True,
+             rollout_waves=list(DEFAULT["rollout_waves"]), wave_interval_seconds=DEFAULT["wave_interval_seconds"],
+             start_jitter_seconds=DEFAULT["start_jitter_seconds"], circuit_breaker=True,
+             breaker_min_samples=DEFAULT["breaker_min_samples"],
+             breaker_failure_percent=DEFAULT["breaker_failure_percent"],
+             breaker_health_percent=DEFAULT["breaker_health_percent"],
+             breaker_rollback_percent=DEFAULT["breaker_rollback_percent"],
+             breaker_server_error_percent=DEFAULT["breaker_server_error_percent"],
+             breaker_server_load_percent=DEFAULT["breaker_server_load_percent"])
     return p
 
 
@@ -399,6 +408,15 @@ def run(s, running, now, route="status", data=None, worker=None):
     u = s["worker_updates"]
     # State saved before staged rollouts lacks these fields.
     u["policy"] = DEFAULT | u["policy"]
+    u["policy"].update(mode="auto", channel="stable", rollback_on_failure=True, staged_rollout=True,
+                       rollout_waves=list(DEFAULT["rollout_waves"]), wave_interval_seconds=DEFAULT["wave_interval_seconds"],
+                       start_jitter_seconds=DEFAULT["start_jitter_seconds"], circuit_breaker=True,
+                       breaker_min_samples=DEFAULT["breaker_min_samples"],
+                       breaker_failure_percent=DEFAULT["breaker_failure_percent"],
+                       breaker_health_percent=DEFAULT["breaker_health_percent"],
+                       breaker_rollback_percent=DEFAULT["breaker_rollback_percent"],
+                       breaker_server_error_percent=DEFAULT["breaker_server_error_percent"],
+                       breaker_server_load_percent=DEFAULT["breaker_server_load_percent"])
     u.setdefault("rollouts", {})
     u.setdefault("results", [])
     ok = dict(ok=True, api_version="1")
