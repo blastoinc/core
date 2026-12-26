@@ -275,15 +275,15 @@ def peer_reply(data, payload, pull):
     rows, shared = data.get("entries"), data.get("global_entries")
     if rows is None:
         rows = data.get("delta")
-    if personal:
-        if pull and (not isinstance(rows, list) or any(not isinstance(e, dict) for e in rows)):
+    if pull and personal:
+        if not isinstance(rows, list) or any(not isinstance(e, dict) for e in rows):
             raise ValueError()
         # Older peers hold the owner's memory alone and name no user.
         if data.get("user_ref", "owner") != payload["user_ref"]:
             raise ValueError()
     company = ("global_entries" in payload and "global" not in data.get("unsupported_scopes", [])
                and (isinstance(shared, list) or "context_global" in data.get("capabilities", [])))
-    if company and data.get("org_id") != ORG_ID:
+    if pull and company and data.get("org_id") != ORG_ID:
         raise ValueError()
     return personal, company, dict(data, entries=rows if personal else [],
                                    global_entries=[] if shared is None or not company else shared)
