@@ -1,6 +1,5 @@
 """Blasto Core OIDC relying party. Mutations run inside the fleet transaction."""
 import hashlib
-import hmac
 import json
 import re
 import secrets
@@ -20,8 +19,7 @@ PREFIX = "/api/auth/sso/"
 ADMIN = "/api/admin/sso/config"
 EVENT = "http://schemas.openid.net/event/backchannel-logout"
 DEFAULTS = dict(sso_broker_enabled=False, client_id="", instance_id="", org_id="", providers=[], domains=[],
-                provider_domains={}, members=[], require_mfa=False, sso_only=False, matching="verified_email",
-                provisioning="invited_only", default_role="viewer", group_role_mapping={}, native_redirects=[])
+                matching="verified_email")
 _cache = {}
 
 
@@ -95,46 +93,34 @@ def verify(token, config, nonce):
 
 
 def configure(old, data):
-    c = {**DEFAULTS, **old, **{k: data[k] for k in DEFAULTS if k in data}}
+    c = {**DEFAULTS, **{k: old[k] for k in DEFAULTS if k in old}, **{k: data[k] for k in DEFAULTS if k in data}}
+    c["matching"] = "verified_email"
     if data.get("client_secret"):
         c["client_secret"] = data["client_secret"]
-    if data.get("break_glass"):
-        check(len(data["break_glass"]) >= 24)
-        c["recovery"] = digest(data["break_glass"])
-    check(all(type(c[k]) is bool for k in ("sso_broker_enabled", "sso_only", "require_mfa")))
-    check(c["matching"] in ("strict_link_only", "verified_email") and c["provisioning"] in ("invited_only", "jit"))
-    check(all(role in ("admin", "member", "viewer") for role in [c["default_role"], *c["group_role_mapping"].values()]))
-    for values in (c["providers"], c["members"], c["domains"], c["native_redirects"], *c["provider_domains"].values()):
+    elif old.get("client_secret"):
+        c["client_secret"] = old["client_secret"]
+    check(type(c["sso_broker_enabled"]) is bool)
+    for values in (c["providers"], c["domains"]):
         check(isinstance(values, list) and all(isinstance(v, str) and v for v in values))
-    for uri in c["native_redirects"]:
-        check(uri == "http://127.0.0.1:*/auth/callback" or re.fullmatch(r"blasto-[a-z]+://auth/callback", uri))
     if c["sso_broker_enabled"]:
         check(all(isinstance(c[k], str) and c[k] for k in ("instance_id", "client_id", "org_id", "client_secret"))
-              and c["providers"] and (not c["sso_only"] or c.get("recovery")))
-        policy = {k: c[k] for k in ("client_id", "client_secret", "instance_id", "org_id", "providers", "domains", "members",
-                                    "provider_domains", "require_mfa")}
-        if "connections" in data:
-            policy["connections"] = data["connections"]
+              and c["providers"])
+        policy = {k: c[k] for k in ("client_id", "client_secret", "instance_id", "org_id", "providers", "domains")}
+        policy.update(members=[], provider_domains={}, require_mfa=False)
         check(auth.exchange(ISSUER + "/policy", policy)["ok"])
     return dict(c, revision=random())
 
 
-def password_allowed(s, data):
-    c = s.get("sso", {})
-    return not (c.get("sso_broker_enabled") and c["sso_only"]) or hmac.compare_digest(
-        c["recovery"], digest(str(data.get("break_glass", ""))))
 
 
 def match(s, c, p, explicit=None):
     """Resolve one local ID. An authenticated link may add another subject, never move one."""
     idp = p["idp"]
-    check(idp in c["providers"] and (not c["require_mfa"] or "mfa" in (p.get("amr") or [])))
-    check(not c["members"] or p["sub"] in c["members"])
+    check(idp in c["providers"])
     email = (p.get("email") or "").lower().strip()
     verified = bool(email) and p.get("email_verified") is True
-    for domains in (c["domains"], c["provider_domains"].get(idp)):
-        if domains:
-            check(verified and email.count("@") == 1 and email.split("@")[1] in domains)
+    if c["domains"]:
+        check(verified and email.count("@") == 1 and email.split("@")[1] in c["domains"])
     users, links = access.users_of(s), s.setdefault("sso_links", {})
     key = ISSUER + "|" + p["sub"]
     linked = links.get(key, {}).get("user")
@@ -146,17 +132,16 @@ def match(s, c, p, explicit=None):
         matches.add("owner")
     check(len(matches) <= 1 and (not uid or not matches or uid in matches))
     authoritative = verified and p.get("email_authoritative") is True and idp in ("google", "microsoft", "apple")
-    auto = c["matching"] == "verified_email" and authoritative
+    auto = authoritative
     if not uid and matches:
         uid, = matches
         check(auto and users[uid]["core_role"] != "owner" and not any(link["user"] == uid for link in links.values()))
     if not uid:
         invited = auto and any("\0" + email in shares for shares in s.get("project_shares", {}).values())
-        check((c["provisioning"] == "jit" or invited) and idp not in ("x", "instagram", "tiktok"))
+        check(invited and idp not in ("x", "instagram", "tiktok"))
         uid = "sso-" + secrets.token_hex(16)
-        role = next((role for group, role in c["group_role_mapping"].items() if group in (p.get("groups") or [])), c["default_role"])
         # Only an authoritative address may bind existing project invitations.
-        save_user(users, uid, dict(username=uid, email=email if authoritative else None, core_role=role), {}, timestamp())
+        save_user(users, uid, dict(username=uid, email=email if authoritative else None, core_role="viewer"), {}, timestamp())
         tenants.route(s, "POST", "/api/tenants/provision", dict(user_id=uid, **({"email": email} if auto else {})), uid)
         s.setdefault("users", {})[uid] = users[uid]
     check(users[uid]["active"])
@@ -208,9 +193,8 @@ def handoff(c, q, base):
     if not uri:
         return None
     loop = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/auth/callback", uri)
-    allowed = c["native_redirects"]
-    check(uri == base + "/auth/callback" or uri in allowed and "*" not in uri or
-          loop and 0 < int(loop[1]) <= 65535 and "http://127.0.0.1:*/auth/callback" in allowed)
+    check(uri == base + "/auth/callback" or re.fullmatch(r"blasto-[a-z]+://auth/callback", uri) or
+          loop and 0 < int(loop[1]) <= 65535)
     check(q["native_state"] and re.fullmatch(r"[\w-]{43}", q["native_challenge"], re.ASCII))
     return dict(uri=uri, state=q["native_state"], challenge=q["native_challenge"])
 
@@ -233,8 +217,7 @@ def route(s, method, path, query, base, cookies, caller, data, token=""):
             check(method in ("GET", "PUT"))
             return {k: c[k] for k in DEFAULTS}
         if method == "GET" and action == "providers":
-            return dict(sso_broker_enabled=enabled, providers=c["providers"] if enabled else [],
-                        sso_only=enabled and c["sso_only"])
+            return dict(sso_broker_enabled=enabled, providers=c["providers"] if enabled else [])
         if not enabled:
             return 404, {"code": "sso_error"}, ""
         if action == "logout" and method == "POST":

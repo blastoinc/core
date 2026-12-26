@@ -161,6 +161,18 @@ class AutoPRTests(RepoTestCase):
                     api.assert_called_with("nodes/secrets", {"lease_id": "lease", "task_id": kind})
             publish.assert_not_called()
 
+    def test_job_uses_its_owners_language(self):
+        worker = self.worker()
+        record = JobRecord("test", "default", "test", status="review")
+        for language in ("es", None):
+            reply = {"env": {}} | ({"language": language} if language else {})
+            with (patch.object(worker.runner, "run_task", return_value=record) as run,
+                  patch("blasto_node.ui.artifacts", return_value={"patch": ""}),
+                  patch.object(worker, "api", return_value=reply)):
+                worker.execute({"id": "say", "kind": "plan", "prompt": "test", "lease_id": "lease"},
+                               worker.runner, threading.Event())
+            self.assertEqual(run.call_args.kwargs["secrets"].language, language)
+
     def test_credentials(self):
         path = "nodes/secrets"
         data = {"task_id": "fix"}

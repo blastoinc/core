@@ -79,14 +79,9 @@ class SSOTests(unittest.TestCase):
             return sso.match(self.state, self.config, p, uid)
         p = self.claims
         self.assertEqual(self.config["matching"], "verified_email")
-        self.config["matching"] = "strict_link_only"
-        with self.assertRaises(ValueError):
-            match(p)
-        self.config["matching"] = "verified_email"
         self.assertEqual(match(p), "sam")
         with self.assertRaises(ValueError):
             match(p, "ivy")
-        self.config["matching"] = "verified_email"
         for change in (dict(email_authoritative=False), dict(email_verified=False), dict(idp="github")):
             with self.assertRaises(ValueError):
                 match(p | change | {"sub": "fresh"})
@@ -102,22 +97,21 @@ class SSOTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             match(p)
 
-    def test_jit_and_invite(self):
+    def test_invite_only(self):
         p = dict(self.claims, email="new@example.org")
         with self.assertRaises(ValueError):
             sso.match(self.state, self.config, p)
-        c = dict(self.config, provisioning="jit", domains=["example.org"], require_mfa=True,
-                 group_role_mapping={"work": "member"})
-        for change in (dict(idp="x"), dict(email="a@other.org"), dict(amr=[])):
+        c = dict(self.config, domains=["example.org"])
+        for change in (dict(idp="x"), dict(email="a@other.org")):
             with self.assertRaises(ValueError):
                 sso.match(self.state, c, p | change)
+        self.state["project_shares"] = {"project": {"\0new@example.org": {"pending": True, "role": "viewer"}}}
         uid = sso.match(self.state, c, p)
-        self.assertEqual(self.state["users"][uid]["core_role"], "member")
+        self.assertEqual(self.state["users"][uid]["core_role"], "viewer")
         self.assertEqual(sso.match(self.state, c, p), uid)
-        bare = dict(p, amr=None, groups=None, email="opt@example.org", sub="optional")
-        self.assertTrue(sso.match(self.state, dict(self.config, provisioning="jit"), bare).startswith("sso-"))
+        self.assertIn(uid, self.state["project_shares"]["project"])
         self.state["project_shares"] = {"project": {"\0invite@example.org": {"pending": True, "role": "viewer"}}}
-        uid = sso.match(self.state, dict(self.config, matching="verified_email"), dict(p, sub="invited", email="invite@example.org"))
+        uid = sso.match(self.state, self.config, dict(p, sub="invited", email="invite@example.org"))
         self.assertIn(uid, self.state["project_shares"]["project"])
 
     def test_fleet_login_isolation_and_logout(self):
@@ -133,14 +127,11 @@ class SSOTests(unittest.TestCase):
         with self.assertRaises(Denied):
             request("GET", sso.ADMIN)
         request("POST", "/api/users", dict(id="sam", email=self.claims["email"]), owner)
-        key = sso.random()
         with patch("blasto_node.auth.exchange", return_value={"ok": True}):
-            saved = request("PUT", sso.ADMIN, dict(self.config, matching="verified_email", sso_only=True, break_glass=key), owner)
+            saved = request("PUT", sso.ADMIN, dict(self.config, matching="verified_email", sso_only=True), owner)
         self.assertNotIn("client_secret", saved)
-        self.assertNotIn("break_glass", saved)
-        with self.assertRaises(Denied):
-            request("POST", "/auth/login", dict(username="admin", password="test"))
-        self.assertEqual(request("POST", "/auth/login", dict(username="admin", password="test", break_glass=key))[0], 200)
+        self.assertNotIn("sso_only", saved)
+        self.assertEqual(request("POST", "/auth/login", dict(username="admin", password="test"))[0], 200)
         with patch("blasto_node.sso.discovery", return_value={"authorization_endpoint": sso.ISSUER+"/authorize"}):
             _, url, binding = request("GET", sso.PREFIX+"start")
         q = parse_qs(urlsplit(url).query)
@@ -182,13 +173,12 @@ class SSOTests(unittest.TestCase):
         self.assertIsNone(sso.identify(fleet.peek(), auth.read_cookie(cookie, "blasto_core")))
 
     def test_native_handoff(self):
-        c = dict(self.config, native_redirects=["http://127.0.0.1:*/auth/callback"])
         q = dict(native_redirect="http://127.0.0.1:45678/auth/callback", native_state="state",
                  native_challenge=auth.challenge("v"*43))
-        grant = sso.handoff(c, q, "https://app.example.org")
+        grant = sso.handoff(self.config, q, "https://app.example.org")
         with self.assertRaises(ValueError):
-            sso.handoff(c, dict(q, native_redirect="http://localhost:45678/auth/callback"), "https://app.example.org")
-        self.state.update(sso=c, sso_handoffs={sso.digest("one"): dict(grant, expires=time.time()+60, sid="s",
+            sso.handoff(self.config, dict(q, native_redirect="http://localhost:45678/auth/callback"), "https://app.example.org")
+        self.state.update(sso=self.config, sso_handoffs={sso.digest("one"): dict(grant, expires=time.time()+60, sid="s",
                                                                      user="sam", key=sso.digest("key"))})
 
         def redeem():

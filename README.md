@@ -191,7 +191,7 @@ Keep CLI paths and proxy settings local. Use Connections & Secrets for shared cr
 ```json
 {
   "default_model": "grok-voice",
-  "conversation_mode": {"enabled": true, "default_voice": null, "realtime": true, "barge_in": true},
+  "conversation_mode": {"enabled": true},
   "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "custom", "provider": "openai", "model": "<model>"}]
 }
 ```
@@ -622,7 +622,8 @@ available for Resume. A manually created `STOP` alone still shuts down watch.
 The runner writes timestamped JSON lines to each job's `events.jsonl`. Set
 `"options": {"stream_json": true}` for Codex or Claude to capture structured events,
 including reasoning summaries when the CLI emits them. Command and Grok providers
-stream plain stdout and stderr. The UI uses server-sent events for live refreshes.
+stream plain stdout and stderr. The dashboard refreshes every 5 seconds while something is changing and every 15 seconds
+otherwise. A hidden tab waits and refreshes when you return to it.
 
 ### Storage and worker recovery
 

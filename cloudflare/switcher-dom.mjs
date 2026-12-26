@@ -244,7 +244,7 @@ async function connections(t, lang = "en", listed, accounts, tested) {
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
   const helper = name => source.match(new RegExp("\\nfunction " + name + "\\([\\s\\S]*?\\n}"))[0]
-  const hub = source.match(/const categoryNames=[\s\S]*?(?=async function recoveryPanel)/)[0]
+  const hub = source.match(/const categoryNames=[\s\S]*?(?=const opPath=)/)[0]
   window.eval([helper("add"), helper("rowAction"),
     "function onAction(button,work){button.onclick=work}",
     "function onSave(form,task){form.onsubmit=event=>{event.preventDefault();return task()}}",
@@ -423,3 +423,147 @@ test("a passed test shows its note, and saved keys have everyday labels", async 
   for (const key of catalog.flatMap(item => item.env_vars)) assert.doesNotMatch(window.keyLabel(key), /_/, key)
   assert.equal(window.keyLabel("AWS_SECRET_ACCESS_KEY"), messages.field_secret_access_key)
 })
+
+// The whole dashboard of each runtime. Each request waits until the test answers it.
+const quote = text => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
+const python = read("../blasto_node/ui.py")
+const pages = { Worker: source.match(/export const html = String\.raw`([\s\S]*?)`\n/)[1],
+  Python: python.match(/DASHBOARD_TEMPLATE = r"""([\s\S]*?)"""/)[1].replace("__PRESETS__", "[]") }
+const user = { id: "ann", username: "Ann", email: null, core_role: "member", vibe_role: "none", active: true, projects: {}, apps: {} }
+const idle = { policy: { channel: "stable", rollout_paused: false }, workers: [],
+  rollout: { state: "idle", wave_count: 1, channels: {} }, breaker: { enabled: true, state: "closed", samples: 0 } }
+const schedule = next => ({ id: "s", name: "Tidy", project: "default", status: "active", source: { kind: "core" }, last_run: null,
+  trigger: { kind: "daily", time: "09:00", timezone: "UTC" }, next_run_at: new Date(Date.now() + next).toISOString() })
+const answers = {
+  "app-switcher": { switcher: { entitled_apps: apps } },
+  projects: { projects: [{ id: "default", name: "Default" }] },
+  config: { config: { providers: {} }, config_version: 3 },
+  nodes: { nodes: [] },
+  "voice-models": { default_model: "v", conversation_mode: { enabled: false }, models: [{ id: "v", label: "Clear voice" }] },
+  "rbac/roles": { core: { member: [] }, vibe: { none: [] }, project: { viewer: [] }, apps: {} },
+  "mfa/policy": { policy: { mode: "optional", required_roles: [], allowed_methods: [], required_methods: [] }, status: { user_id: "owner" } },
+  users: { users: [user] },
+  "admin/sso/sessions": { sessions: [] },
+  "connections/catalog": { catalog: [{ provider: "custom", category: "Custom", display_name: "Custom", env_vars: [] }] },
+  connections: { connections: [] },
+  "updates/status": idle,
+  "health/fleet": { events: [] },
+  "v1/schedules": { schedules: [] },
+  "update/check": { current_version: "1", latest_version: "1" },
+  "update/status": { state: "idle", message: "" },
+}
+
+async function dashboard(t, runtime, lang = "en") {
+  const messages = JSON.parse(read("../blasto_node/locales/" + lang + ".json"))
+  const text = pages[runtime].replace("__LANG__", lang).replace("__LOCALE__", lang).replace("__THEME_HEAD__", "")
+    .replace(/\[\[(\w+)\]\]/g, (_, key) => quote(messages[key]))
+  const script = text.match(/<script>\n(const messages=__MESSAGES__[\s\S]*?)<\/script>/)[1]
+  const { window } = new JSDOM(text.replace(/<script[\s\S]*?<\/script>/g, ""), { url: "https://core.test", runScripts: "outside-only" })
+  t.after(() => window.close())
+  const waiting = [], ticks = []
+  let hidden = false
+  Object.defineProperty(window.document, "hidden", { get: () => hidden })
+  Object.assign(window, { CSS: { escape: String }, structuredClone, scrollTo() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    setInterval: (work, ms) => ticks.push([work, ms]),
+    fetch: (url, options = {}) => new Promise(resolve => waiting.push({ path: new URL(url, "https://core.test").pathname.slice(5),
+      method: options.method || "GET", resolve })) })
+  window.HTMLElement.prototype.scrollIntoView = () => {}
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  window.eval(kit)
+  // A refused part reaches the page's error handler in a browser. Here it would stop the test.
+  assert.ok(script.includes("\nsettings()\n"))
+  window.eval(script.replace("\nsettings()\n", "\nsettings().catch(()=>{})\n").replace("__MESSAGES__", () => JSON.stringify(messages)))
+  const settle = async () => { for (let i = 0; i < 5; i++) await tick() }
+  // An unlisted endpoint is refused, as for an account without that permission.
+  const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, clone() { return this } })
+  const release = async (extra = {}) => {
+    for (const { path, resolve } of waiting.splice(0)) {
+      const body = extra[path] ?? answers[path]
+      resolve(body ? reply(body, body.status_code) : reply({ error: "refused" }, 400))
+    }
+    await settle()
+  }
+  const finish = async extra => { while (waiting.length) await release(extra) }
+  const look = async value => { hidden = !value; window.document.dispatchEvent(new window.Event("visibilitychange")); await settle() }
+  const pass = async () => { for (const [work, ms] of ticks) if (ms === 5000) work(); await settle() }
+  const paths = () => waiting.map(request => request.path)
+  return { window, get: id => window.document.getElementById(id), messages, waiting, paths, release, finish, look, pass,
+    open: name => window.document.querySelector("#nav [data-open=" + name + "], #sheetPages [data-open=" + name + "]").click() }
+}
+
+for (const runtime of Object.keys(pages)) {
+  test(runtime + " dashboard asks for its independent parts at once and says that they are on their way", async t => {
+    for (const lang of ["en", "es"]) {
+      const { get, messages, paths, finish, window } = await dashboard(t, runtime, lang)
+      const parts = ["projects", "config", "nodes", "voice-models", "rbac/roles", "mfa/policy", "users", "admin/sso/sessions",
+        "connections/catalog", "connections", "email/status", "notifications/email/preferences", "update/check", "update/status"]
+      for (const path of parts) assert.equal(paths().filter(found => found === path).length, 1, path)
+      assert.equal(paths().filter(path => path === "app-switcher").length, 1)
+      const lists = ["users", "appUsers", "ssoSessions", "voiceModels", "accounts", "hubProviders"]
+      for (const id of lists) assert.equal(get(id).textContent, messages.loading, id)
+      await finish()
+      for (const id of lists) assert.ok(!get(id).textContent.includes(messages.loading), id)
+      assert.match(get("users").textContent, /Ann/)
+      assert.match(get("voiceModels").textContent, /Clear voice/)
+      assert.equal(get("ssoSessions").textContent, messages.idp_no_sessions)
+      assert.equal(get("newConnection").disabled, false)
+      assert.equal(window.document.querySelector("#projectIds option").value, "default")
+    }
+  })
+
+  test(runtime + " dashboard keeps the parts that load when another one is refused", async t => {
+    const { get, finish } = await dashboard(t, runtime)
+    await finish({ "connections/catalog": { error: "refused", status_code: 400 } })
+    assert.match(get("users").textContent, /Ann/)
+    assert.equal(get("accounts").textContent, "")
+    // Without the projects a user form would drop the project roles, so the list stays empty.
+    const other = await dashboard(t, runtime)
+    await other.finish({ projects: { error: "refused", status_code: 400 } })
+    assert.equal(other.get("users").textContent, "")
+    assert.match(other.get("voiceModels").textContent, /Clear voice/)
+  })
+
+  test(runtime + " dashboard polls sooner during a change, never twice at once and never while hidden", async t => {
+    const { open, paths, release, finish, pass, look, waiting } = await dashboard(t, runtime)
+    await finish()
+    const soon = { "updates/status": { ...idle, rollout: { ...idle.rollout, state: "rolling" } } }
+    const reads = () => paths().filter(path => path === "updates/status").length
+    open("system")
+    await finish()
+    for (const expected of [0, 0, 1]) { await pass(); assert.equal(reads(), expected) } // idle: every third pass
+    for (let i = 0; i < 5; i++) await pass()
+    assert.equal(reads(), 1) // a slow answer holds the next read back
+    await finish(soon)
+    await pass()
+    assert.equal(reads(), 1) // changing: every pass
+    await finish(soon)
+    await look(false)
+    for (let i = 0; i < 5; i++) await pass()
+    assert.equal(waiting.length, 0)
+    await look(true)
+    assert.equal(reads(), 1) // back in front: at once
+    await finish()
+    await pass()
+    assert.equal(reads(), 0)
+    // A schedule that runs within a minute counts as a change.
+    for (const [next, count] of [[30_000, 1], [3_600_000, 0]]) {
+      open("schedules")
+      await release({ "v1/schedules": { schedules: [schedule(next)] } })
+      await pass()
+      assert.equal(paths().filter(path => path === "v1/schedules").length, count, String(next))
+      await finish()
+      // Leave the page, so the next case starts from an idle count.
+      open("general")
+    }
+  })
+
+  test(runtime + " dashboard puts the voice switch back when saving fails", async t => {
+    const { get, finish } = await dashboard(t, runtime)
+    await finish()
+    get("voiceEnabled").checked = true
+    const saved = get("voiceEnabled").onchange()
+    await Promise.all([finish({ "voice-models": { error: "refused", status_code: 400 } }), assert.rejects(saved, { message: "refused" })])
+    assert.equal(get("voiceEnabled").checked, false)
+  })
+}

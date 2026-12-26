@@ -12,7 +12,6 @@ import type { Env } from "./index"
 import type { Language } from "./languages"
 import { allows, ask, decide, holds, urlFacts } from "./blasto-policy"
 import { OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
-import { passwordAllowed } from "./sso"
 import { clientIp, guard, idpCsp, mode, widget, type TurnstileEnv } from "./turnstile"
 import { decode, digest, jwt, random } from "../sso-broker/src/keys"
 
@@ -356,8 +355,8 @@ async function authorize(c: Context, request: Request, data: Data) {
     return page(lang, "sign_in", `<p>${text("idp_continue", { app: client.name || client.app })}</p>` +
       (alert || error ? banner(alert ? escape(alert) : text("check_your_credentials_or_sign")) : "") +
       (enabled ? `<p><a href="/api/auth/sso/start?${escape(new URLSearchParams({ next: again }).toString())}">${text("sso_sign")}</a></p>` : "") +
-      (enabled && sso.sso_only ? "" : form(`<label>${text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
-<label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>${widget(c.env, "authorize")}`, "sign_in")),
+      form(`<label>${text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
+<label>${text("password")}<input name="password" type="password" autocomplete="current-password" required></label>${widget(c.env, "authorize")}`, "sign_in"),
       status, [], c.env)
   }
 
@@ -365,7 +364,7 @@ async function authorize(c: Context, request: Request, data: Data) {
   if (post && data.username !== undefined) {
     const blocked = await guard("/authorize", data, c.env, clientIp(request), new URL(c.origin).hostname, lang, "core", true)
     if (blocked) return signIn(true, t(blocked.status === 503 ? "turnstile_misconfigured" : blocked.status === 429 ? "too_many_attempts" : "turnstile_failed", lang), blocked.status)
-    const user = await passwordAllowed(fleet.get("sso"), data) ? await authenticate(fleet, data.username, data.password) : null
+    const user = await authenticate(fleet, data.username, data.password)
     if (!user) return signIn(true)
     const started = await startSession(fleet, user.id, ["pwd"], session)
     session = started.session
@@ -456,8 +455,7 @@ async function token(c: Context, request: Request, data: Data) {
   }
   if (client.public || !calling.proven) return fail("unauthorized_client")
   if (data.surface && !(typeof data.surface === "string" && holds("appSurface", data.surface))) return fail("invalid_request")
-  const user = await passwordAllowed(fleet.get("sso"), {})
-    ? await authenticate(fleet, data.username || data.email, data.password) : null
+  const user = await authenticate(fleet, data.username || data.email, data.password)
   if (!user) return fail("invalid_grant")
   const access = appAccess(user, client.app)
   if (!access.allowed) return fail("access_denied", 403)

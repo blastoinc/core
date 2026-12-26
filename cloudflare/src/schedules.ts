@@ -21,12 +21,6 @@ function text(value: unknown) {
 }
 
 export function nextRun(trigger: Data, now: number) {
-  if (trigger.kind === "event") return null
-  if (trigger.kind === "interval") {
-    const next = now + trigger.every_seconds * 1000
-    check(next < Date.UTC(10000, 0, 1))
-    return stamp(next)
-  }
   const format = new Intl.DateTimeFormat(undefined, { timeZone: trigger.timezone, hourCycle: "h23",
     calendar: "gregory", numberingSystem: "latn",
     year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
@@ -61,11 +55,10 @@ const shape = (value: unknown) => object(value) ? {} : value
 function normalize(value: Data) {
   check(object(value) && allows("scheduleTrigger", { ...value, ...("filter" in value && { filter: shape(value.filter) }) }))
   const { kind } = value
-  if (kind === "interval") return { kind, every_seconds: "every_seconds" in value ? value.every_seconds : value.every_minutes * 60 }
   if (kind === "daily") return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
-  if (kind === "weekly") return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone),
+  check(kind === "weekly")
+  return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone),
     weekday: value.weekday === undefined ? 1 : value.weekday }
-  return { kind, event_type: text(value.event_type), ...("filter" in value && { filter: value.filter }) }
 }
 
 function source(value: Data = {}) {

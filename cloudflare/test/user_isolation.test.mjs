@@ -207,6 +207,10 @@ test("A pinned provider can fall back through the proxy and upstream key echoes 
   await api(undefined, "nodes/register", { ...registration, ai_proxy: true }, { token })
   const { lease_id } = await api(undefined, "nodes/cpu/claim", {}, { token })
   assert.deepEqual(await api(undefined, "nodes/secrets", { lease_id }, { token }), { env: {}, ai_providers: [provider] })
+  await api(undefined, "preferences", { preferred_language: "es" })
+  assert.equal("language" in await api(undefined, "nodes/secrets", { lease_id }, { token }), false)
+  await api("sam", "preferences", { preferred_language: "es" })
+  assert.equal((await api(undefined, "nodes/secrets", { lease_id }, { token })).language, "es")
   const body = { provider, model, lease_id, messages: [{ role: "user", content: "hello" }] }
   const failed = await request(undefined, "nodes/ai-chat", body, { token, status: 502 })
   assert.equal(calls[0].url, "https://openrouter.ai/api/v1/chat/completions")

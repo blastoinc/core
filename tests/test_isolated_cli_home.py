@@ -2,13 +2,16 @@
 
 import json
 import os
+import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from blasto_node.job_home import is_temporary_path
+from blasto_node.job_home import is_temporary_path, persist_cli_logins
 from blasto_node.models import ProviderConfig
 from blasto_node.providers.base import TaskSecrets
 from blasto_node.providers.claude import ClaudeProvider
@@ -172,6 +175,169 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertIsNone(payload["claude_login"])
         self.assertIsNone(payload["claude_user"])
         self.assertFalse(home.exists())
+
+    def _run_script(self, provider, code, owner_user_id="owner", host_cli_login=True):
+        secrets = self._secrets(owner_user_id, host_cli_login)
+        with patch.object(provider, "build_command", return_value=[sys.executable, "-c", code]):
+            return provider.with_secrets(secrets).run("hello", self.work)
+
+    def test_claude_job_writes_refreshed_credentials_back(self):
+        self._write_host_login()
+        refreshed = '{"claudeAiOauth":{"accessToken":"claude-refreshed","refreshToken":"rotated"}}'
+        code = (
+            "from pathlib import Path; import os, sys\n"
+            "p = Path(os.environ['CLAUDE_CONFIG_DIR']) / '.credentials.json'\n"
+            f"p.write_text({refreshed!r})\n"
+            "print('ok')\n"
+        )
+        result = self._run_script(ClaudeProvider(ProviderConfig("claude")), code)
+        self.assertTrue(result.ok, result.error)
+        host = self.host / ".claude" / ".credentials.json"
+        self.assertEqual(host.read_text(), refreshed)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+
+    def test_codex_job_writes_refreshed_auth_back(self):
+        self._write_host_login()
+        refreshed = '{"tokens":{"access":"codex-refreshed","refresh":"rotated"}}'
+        code = (
+            "from pathlib import Path; import os\n"
+            "p = Path(os.environ['CODEX_HOME']) / 'auth.json'\n"
+            f"p.write_text({refreshed!r})\n"
+            "print('ok')\n"
+        )
+        result = self._run_script(CodexProvider(ProviderConfig("codex")), code)
+        self.assertTrue(result.ok, result.error)
+        host = self.host / ".codex" / "auth.json"
+        self.assertEqual(host.read_text(), refreshed)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+
+    def test_refreshed_credentials_are_saved_when_the_job_fails(self):
+        self._write_host_login()
+        refreshed = '{"claudeAiOauth":{"accessToken":"claude-after-error"}}'
+        code = (
+            "from pathlib import Path; import os, sys\n"
+            "p = Path(os.environ['CLAUDE_CONFIG_DIR']) / '.credentials.json'\n"
+            f"p.write_text({refreshed!r})\n"
+            "sys.exit(1)\n"
+        )
+        result = self._run_script(ClaudeProvider(ProviderConfig("claude")), code)
+        self.assertFalse(result.ok)
+        self.assertEqual((self.host / ".claude" / ".credentials.json").read_text(), refreshed)
+
+    def test_unchanged_credentials_stay_on_the_host(self):
+        self._write_host_login()
+        original = (self.host / ".claude" / ".credentials.json").read_text()
+        payload, home = self._run(ClaudeProvider(ProviderConfig("claude")))
+        self.assertFalse(home.exists())
+        self.assertEqual((self.host / ".claude" / ".credentials.json").read_text(), original)
+        self.assertEqual(payload["claude_login"], original)
+
+    def test_other_tenant_job_does_not_write_host_credentials(self):
+        self._write_host_login()
+        original = (self.host / ".codex" / "auth.json").read_text()
+        code = (
+            "from pathlib import Path; import os\n"
+            "p = Path(os.environ['CODEX_HOME']) / 'auth.json'\n"
+            "p.write_text('{\"tokens\":{\"access\":\"stolen\"}}')\n"
+            "print('ok')\n"
+        )
+        result = self._run_script(
+            CodexProvider(ProviderConfig("codex")), code, owner_user_id="alice", host_cli_login=True
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual((self.host / ".codex" / "auth.json").read_text(), original)
+
+    def test_concurrent_credential_write_back_keeps_a_complete_file(self):
+        self._write_host_login()
+        dest = self.host / ".claude" / ".credentials.json"
+        homes = []
+        for token in ("one", "two"):
+            home = self.host / f"job-{token}"
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude" / ".credentials.json").write_text(
+                json.dumps({"claudeAiOauth": {"accessToken": token}})
+            )
+            homes.append(home)
+
+        def write(home):
+            persist_cli_logins(home, provider="claude", allow_host_login=True, copied={
+                dest: b'{"claudeAiOauth":{"accessToken":"claude-login"}}',
+            })
+
+        threads = [threading.Thread(target=write, args=(home,)) for home in homes]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        payload = json.loads(dest.read_text())
+        self.assertIn(payload["claudeAiOauth"]["accessToken"], {"one", "two", "claude-login"})
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+
+    def test_newest_refresh_wins_in_any_finishing_order(self):
+        self._write_host_login()
+        logins = {"claude": (".claude", ".credentials.json"), "codex": (".codex", "auth.json")}
+        for provider, parts in logins.items():
+            for order in (("older", "newer"), ("newer", "older")):
+                for signed_in in (True, False):
+                    with self.subTest(provider=provider, order=order, signed_in=signed_in):
+                        dest = self.host.joinpath(*parts)
+                        dest.write_text('{"token":"original"}')
+                        copied = {dest: dest.read_bytes()} if signed_in else {}
+                        if not signed_in:
+                            dest.unlink()
+                        now = time.time()
+                        for token in order:
+                            home = self.host / f"job-{token}"
+                            job_file = home.joinpath(*parts)
+                            job_file.parent.mkdir(parents=True, exist_ok=True)
+                            job_file.write_text(json.dumps({"token": token}))
+                            # Both jobs refreshed before either one finished.
+                            refreshed = now - (20 if token == "older" else 10)
+                            os.utime(job_file, (refreshed, refreshed))
+                            persist_cli_logins(home, provider=provider, allow_host_login=True, copied=copied)
+                        self.assertEqual(json.loads(dest.read_text()), {"token": "newer"})
+                        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+
+    def test_owner_choice_on_the_host_during_a_job_is_kept(self):
+        self._write_host_login()
+        logins = {"claude": (".claude", ".credentials.json"), "codex": (".codex", "auth.json")}
+        # Signed out (file gone), signed out (login removed from the file), switched accounts.
+        for provider, parts in logins.items():
+            for choice in (None, "{}", '{"token":"other-account"}'):
+                for earlier_save in (False, True):
+                    with self.subTest(provider=provider, choice=choice, earlier_save=earlier_save):
+                        dest = self.host.joinpath(*parts)
+                        dest.write_text('{"token":"original"}')
+                        copied = {dest: dest.read_bytes()}
+                        tokens = ["first", "second"] if earlier_save else ["second"]
+                        for token in tokens:
+                            if token == "second":
+                                dest.unlink()
+                                if choice is not None:
+                                    dest.write_text(choice)
+                            home = self.host / f"job-{token}"
+                            job_file = home.joinpath(*parts)
+                            job_file.parent.mkdir(parents=True, exist_ok=True)
+                            job_file.write_text(json.dumps({"token": token}))
+                            # The job refreshed its login after the owner's change.
+                            later = time.time() + 10
+                            os.utime(job_file, (later, later))
+                            persist_cli_logins(home, provider=provider, allow_host_login=True, copied=copied)
+                            if token == "first":
+                                self.assertEqual(json.loads(dest.read_text()), {"token": "first"})
+                        self.assertEqual(dest.read_text() if dest.exists() else None, choice)
+
+    def test_sign_out_during_a_running_job_is_kept(self):
+        self._write_host_login()
+        host = self.host / ".codex" / "auth.json"
+        code = (
+            "from pathlib import Path; import os\n"
+            f"Path({str(host)!r}).unlink()\n"
+            "(Path(os.environ['CODEX_HOME']) / 'auth.json').write_text('{\"tokens\":{\"access\":\"new\"}}')\n"
+        )
+        result = self._run_script(CodexProvider(ProviderConfig("codex")), code)
+        self.assertTrue(result.ok, result.error)
+        self.assertFalse(host.exists())
 
     def test_unrelated_provider_does_not_receive_cli_logins(self):
         self._write_host_login()

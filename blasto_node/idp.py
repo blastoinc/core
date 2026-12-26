@@ -417,10 +417,9 @@ def _authorize(c, method, data):
             body += _banner(alert or text("check_your_credentials_or_sign"))
         if broker:
             body += f'<p><a href="/api/auth/sso/start?{escape(urlencode({"next": again}))}">{text("sso_sign")}</a></p>'
-        if not (broker and config.get("sso_only")):
-            from .turnstile import widget
+        from .turnstile import widget
 
-            body += form(f"""<label>{text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
+        body += form(f"""<label>{text("idp_login")}<input name="username" autocomplete="username" required autofocus></label>
 <label>{text("password")}<input name="password" type="password" autocomplete="current-password" required></label>{widget("authorize")}""", "sign_in")
         return (401 if error else 200) if status is None else status, _page(lang, "sign_in", body), ""
 
@@ -431,7 +430,7 @@ def _authorize(c, method, data):
         blocked = guard("/authorize", data, c.ip, hostname_of(c.base), lang, c.scope, password_grant=True)
         if blocked:
             return sign_in(True, escape(blocked[1]["error"]), blocked[0])
-        user = auth.authenticate(s, data["username"], data.get("password")) if sso.password_allowed(s, data) else None
+        user = auth.authenticate(s, data["username"], data.get("password"))
         if not user:
             return sign_in(True)
         session, cookie = auth.start_session(s, user["id"], ["pwd"], session)
@@ -534,7 +533,7 @@ def _token(c, authorization, data):
     if surface not in SURFACES:
         return _fail("invalid_request")
     login = data.get("username") or data.get("email")
-    user = auth.authenticate(c.s, login, data.get("password")) if sso.password_allowed(c.s, {}) else None
+    user = auth.authenticate(c.s, login, data.get("password"))
     if not user:
         return _fail("invalid_grant")
     found = app_access(user, client["app"])
