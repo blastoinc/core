@@ -65,17 +65,17 @@ def classify_failure(stdout: str, stderr: str) -> tuple[bool, bool]:
     return quota, not quota and bool(_RATE.search(text))
 
 
-def user_facing_cli_error(stdout: str, stderr: str, exit_code: int | None = None) -> str:
+def user_facing_cli_error(stdout: str, stderr: str, exit_code: int | None = None, lang: str | None = None) -> str:
     """Turn a failed CLI run into a short chat-safe error. Full output stays in logs."""
     text = f"{stdout[-_TAIL_CHARS:]}\n{stderr[-_TAIL_CHARS:]}"
     if _AUTH_EXPIRED.search(text):
-        return t("cli_session_expired")
+        return t("cli_session_expired", lang)
     if _AUTH_MISSING.search(text):
-        return t("cli_not_signed_in")
+        return t("cli_not_signed_in", lang)
     detail = (stderr.strip() or stdout.strip())
     if detail and len(detail) <= 160 and not _JSONISH.search(detail) and "\n" not in detail:
         return detail
-    return t("cli_run_failed")
+    return t("cli_run_failed", lang)
 
 
 def execution_env(env, control_token_env=None):
@@ -103,6 +103,7 @@ class TaskSecrets:
     host_cli_login = False
     ai_api = None
     ai_providers: tuple[str, ...] = ()
+    language = None  # the job owner's saved language
 
     def __init__(self, env, prompt_snippet="", known=()):
         self.local_ai_keys: dict[tuple[str, str], str] = {}
@@ -278,7 +279,7 @@ class CodingProvider(ABC):
                 "CLI provider exited %s\nstdout:\n%s\nstderr:\n%s",
                 proc.returncode, stdout, stderr,
             )
-            error = user_facing_cli_error(stdout, stderr, proc.returncode)
+            error = user_facing_cli_error(stdout, stderr, proc.returncode, secrets.language)
         return ProviderResult(
             ok=ok,
             exit_code=proc.returncode,

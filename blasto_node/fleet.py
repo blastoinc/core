@@ -947,6 +947,8 @@ def node_secrets(state, store, node_id, data, now):
     result = {"env": {}}
     if providers := lease_providers(state, store, node, project, job, announce=True):
         result["ai_providers"] = list(providers)
+    if language := normalize_language(user_language(state, job.get("owner_user_id", "owner"))):
+        result["language"] = language
     if job.get("bot_id"):
         return result  # bot tasks use scoped connector operations, never the project vault
     requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
@@ -3064,6 +3066,7 @@ class Worker(NodeClient):
         credentials.lease_id = job.get("lease_id")
         credentials.ai_providers = tuple(lease.get("ai_providers", ()))
         credentials.ai_api = self.api
+        credentials.language = lease.get("language")
         credentials.isolated = isolated
         credentials.owner_user_id = job.get("owner_user_id", "owner")
         credentials.host_cli_login = credentials.owner_user_id == "owner"
