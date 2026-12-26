@@ -47,6 +47,7 @@
     "fields": "Providers that need more than one value list their fields in the registry. Clients build the connection dialog from them. Secret fields belong in credentials and the others in settings. Settings are also accepted inside credentials or at the top level.",
     "settings": "Core normalizes and checks each setting before it is saved, and rejects one that could change the host or path of a request. An empty value removes it. A saved Shopify domain or Zendesk subdomain wins over BLASTO_OAUTH_SHOPIFY_TENANT or BLASTO_OAUTH_ZENDESK_TENANT. A connection saved without one keeps that fallback through an edit, and the dashboards do not ask for the address or show the fallback.",
     "credential_fields": "Names of the saved secret fields. Values are never returned. A pasted key saved under another name is listed as the field that the dialog shows: access_token and api_key as token, access_token and token as api_key for datadog and newrelic, and the api_key_secret of twilio as auth_token. An empty value for a listed field removes its secret under any name, but a twilio api_key_secret saved next to an auth_token stays.",
+    "white_space": "White space around a pasted key is removed, and a key of only white space counts as empty. Mail passwords (password and app_password), the grant of a sign-in and other credentials are saved and used as given.",
     "compatibility": "A pasted key sent as access_token, token or api_key is saved as token, or as api_key for datadog and newrelic. One saved under another name keeps working and moves on the next edit. The first of these names wins, as in requests. The api_key of trello is a field of its own, and OAuth grants keep their names. A twilio api_key_secret keeps its name and is used with api_key_sid. A new auth_token sent without an api_key_secret removes it, so the replacement is always the one in use. cloudflare keeps account_id and provider_account_id. A jira token saved without site and email is a bearer access token. An edit keeps it one and needs both only when either is given."
   },
   "dispatch": {
@@ -55,7 +56,7 @@
     "exchanges": {
       "aws": "Signature Version 4 for STS GetCallerIdentity",
       "azure": "client_credentials at login.microsoftonline.com for the saved tenant",
-      "gcp": "RS256 service account assertion at oauth2.googleapis.com. The token_uri in the key file is ignored."
+      "gcp": "RS256 service account assertion at oauth2.googleapis.com. The key file must be JSON with a client_email and a PEM private_key, and its token_uri is ignored. The policy learns only whether it has them."
     }
   },
   "sign_in_refresh": "Core renews an OAuth access token that has ended or ends within 60 seconds before a test or request, and once for each request when the service itself answers 401. The policy decides from the stage of the request, the HTTP status and whether that request was already retried. Other statuses and stages never renew. The new grant is saved first and replaces the old one with its end. When the sign-in server gives no expires_in, the new grant has no known end and is renewed only after a 401. A refresh that is refused, or impossible after expiry, returns an error that asks the user to connect again. A temporary refresh failure does not stop a request while the token is valid.",
@@ -66,7 +67,7 @@
   },
   "custom_tests": {
     "rest": "HEAD, then GET when HEAD returns 405 or 501. If GET returns the same, the test passes with a note.",
-    "mcp": "initialize with 2025-11-25, notifications/initialized, then the request with the returned Mcp-Session-Id and protocol version. If initialize is not supported, Core sends stateless 2026-07-28 requests. An unreachable server and 401, 403 and 429 fail at once. A JSON-RPC error in the tools/list reply fails the test. A tool call returns the error to its caller. The policy learns only whether the reply has an error."
+    "mcp": "initialize with 2025-11-25, notifications/initialized, then the request with the returned Mcp-Session-Id and protocol version. Core sends a session ID only when all its characters are visible ASCII. If initialize is not supported, Core sends stateless 2026-07-28 requests. An unreachable server and 401, 403 and 429 fail at once. A JSON-RPC error in the tools/list reply fails the test. A tool call returns the error to its caller. The policy learns only whether the reply has an error."
   },
   "cloudflare_tokens": {
     "account_id": "Optional, exactly 32 hexadecimal characters, checked before it is saved and before it enters a URL. Returned as provider_account_id.",

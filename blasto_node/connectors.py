@@ -101,6 +101,19 @@ def main_secret(a, saved, given=None):
     return rules.secret(dict(auth_mode=a["auth_mode"], fields=secrets_of(a["provider"]), saved=texts(saved), given=texts(given or {})))
 
 
+def tidy(a):
+    """Trim pasted keys and drop empty values."""
+    def state(v):
+        if not isinstance(v, str):
+            return "none" if v is None else "other"
+        return "text" if v.strip() else "blank" if v else "empty"
+
+    steps = rules.credentials(dict(auth_mode=a["auth_mode"], fields=secrets_of(a["provider"]),
+                                   credentials=[dict(name=k, state=state(v)) for k, v in a["credentials"].items()]))
+    a["credentials"] = {k: v.strip() if step == "trim" else v
+                        for (k, v), step in zip(a["credentials"].items(), steps) if step != "remove"}
+
+
 def label_of(provider, name):
     return next((k for k in (f"field_{provider}_{name}", "field_" + name) if k in CATALOGS["en"]), "field_token")
 
@@ -153,7 +166,9 @@ def streamed(raw):
     """The JSON-RPC response in an event stream. A server can send empty events and notifications before it."""
     events = [parsed(x[5:]) for x in raw.splitlines() if x.startswith(b"data:")]
     events = [x for x in events if isinstance(x, dict)]
-    return next((x for x in events if "result" in x or "error" in x), None) or next(filter(None, events), {})
+    kinds = ["answer" if "result" in x or "error" in x else "message" if x else "" for x in events]
+    kind = rules.stream("answer" in kinds, "message" in kinds)
+    return events[kinds.index(kind)] if kind else {}
 
 
 def parsed(raw):
@@ -212,8 +227,9 @@ def sign_in(url, form, http):
     except HttpError as e:
         raise HttpError(e.status, step="exchange") from None
     token = reply.get("access_token") if isinstance(reply, dict) else None
-    if not isinstance(token, str) or not token:
-        raise HttpError(400, step="exchange")
+    found = rules.grant(200, isinstance(token, str) and bool(token.strip()))
+    if not found["ok"]:
+        raise HttpError(found["status"], step="exchange")
     return token
 
 
@@ -462,9 +478,10 @@ def mcp(send, h, test, name, given):
                                   params=dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=info)), seen)
     except HttpError as e:
         refused = e
-    result = hello.get("result") if isinstance(hello, dict) else None
+    result, session = hello.get("result") if isinstance(hello, dict) else None, seen.get("session") or ""
     chosen = rules.handshake(bool(result), refused.status if refused else 200,
-                             result.get("protocolVersion") if isinstance(result, dict) else None)
+                             result.get("protocolVersion") if isinstance(result, dict) else None,
+                             dict(given=bool(session), visible=not re.search(r"[^\x21-\x7e]", session)))
     if not chosen["version"]:
         raise refused
     h["MCP-Protocol-Version"] = chosen["version"]
@@ -478,8 +495,8 @@ def mcp(send, h, test, name, given):
             "io.modelcontextprotocol/clientCapabilities": {},
         }
     else:
-        if re.fullmatch(r"[\x21-\x7e]+", seen.get("session") or ""):
-            h["Mcp-Session-Id"] = seen["session"]
+        if chosen["session"]:
+            h["Mcp-Session-Id"] = session
         try:
             send("POST", dict(jsonrpc="2.0", method="notifications/initialized"))
         except HttpError:
@@ -547,11 +564,11 @@ def operation(a, route, method, d, http):
     token = next((x for x in map(c.get, ("access_token", "token", "api_key")) if isinstance(x, str) and x), "")
     action = "profile" if route == "test" else d.get("action") if route == "actions/invoke" else None
     keys = [str(c.get(k) or "") for k in secrets_of(p) if k != "service_account_json"]
-    account = signing.service_account(c.get("service_account_json"))
+    account, key_file = signing.service_account(c.get("service_account_json"))
     scheme = re.match(r"(bearer|bot|flyv1)\s", token, re.I)
     plan = rules.plan(dict(
         provider=p, auth_mode=a["auth_mode"], profile=action == "profile", settings=a.get("settings"), has=c, token=bool(token),
-        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=bool(account),
+        broken=any(re.search(r"[^\x20-\x7e]", x) for x in [token, *keys]), key_file=key_file,
         personal=token.startswith("pk_"), pair=":" in token, scheme=scheme[1].lower() if scheme else "",
         tenant=os.getenv("BLASTO_OAUTH_" + p.upper() + "_TENANT", ""), company=bool(d.get("company")),
         base=os.getenv("ORIGIN_API_URL", "").rstrip("/") if p == "origin" else "",
@@ -879,9 +896,9 @@ class Hub:
             raise HttpError(e.code, step="refresh") from None
         except OSError:
             raise HttpError(step="refresh") from None
-        # GitHub reports a refused token with status 200.
-        if not isinstance(result.get("access_token"), str) or not result["access_token"].strip():
-            raise HttpError(400, step="refresh")
+        found = rules.grant(200, isinstance(result.get("access_token"), str) and bool(result["access_token"].strip()))
+        if not found["ok"]:
+            raise HttpError(found["status"], step="refresh")
         grant = {k: result[k] for k in ("access_token", "refresh_token") if result.get(k)}
         ends = rules.expiry(dict(expires_in=result.get("expires_in"), now=time.time()))["expires_at"]
         if ends is not None:
@@ -1079,17 +1096,7 @@ class Hub:
                 if k in d:
                     given[k] = d[k]
             a["credentials"] = saved | given
-            if kind == "accounts":
-                # The secret moves to the name in the catalog, and a new one also replaces a secret saved under another name.
-                main = main_secret(a, saved, given)
-                for k in main["drop"]:
-                    a["credentials"].pop(k, None)
-                if main["source"]:
-                    a["credentials"][main["field"]] = (given if main["source"] == "given" else saved)[main["name"]]
-                # Pasted keys often carry spaces or a line break. An empty value removes a saved one.
-                cleaned = {k: v.strip() if isinstance(v, str) else v for k, v in a["credentials"].items()}
-                a["credentials"] = {k: v for k, v in cleaned.items() if v not in ("", None)}
-                self.details(a, d)
+            # An empty account ID removes the saved one, so read it before the empty values go.
             if a["provider"] == "cloudflare":
                 for source in (a["credentials"], d):
                     for k in ("CLOUDFLARE_ACCOUNT_ID", "account_id"):
@@ -1101,6 +1108,15 @@ class Hub:
                         if value and not cloudflare_account(value):
                             raise ConnectorError("hub_account_id_invalid")
                         a["account_id"] = value or None
+            if kind == "accounts":
+                # The secret moves to the name in the catalog, and a new one also replaces a secret saved under another name.
+                main = main_secret(a, saved, given)
+                for k in main["drop"]:
+                    a["credentials"].pop(k, None)
+                if main["source"]:
+                    a["credentials"][main["field"]] = (given if main["source"] == "given" else saved)[main["name"]]
+                tidy(a)
+                self.details(a, d)
             if kind == "custom":
                 check(
                     a["auth_mode"]

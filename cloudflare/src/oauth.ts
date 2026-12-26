@@ -89,6 +89,10 @@ export class GrantError extends Error {
   }
 }
 
+/** Whether a sign-in server granted a token. The policy learns only whether the reply has one. */
+export const granted = (status: number, token: unknown) =>
+  verdict<{ ok: boolean; status: number }>("connectorGrant", { status, token: typeof token === "string" && !!token.trim() })
+
 async function tokenRequest(client: Client, data: Record<string, string>) {
   const { id, secret, oauth } = client
   const headers = new Headers({ Accept: "application/json", "User-Agent": "Blasto Core" })
@@ -100,9 +104,8 @@ async function tokenRequest(client: Client, data: Record<string, string>) {
     method: "POST", redirect: "manual", headers, body: json ? JSON.stringify(data) : new URLSearchParams(data),
   }).catch(() => { throw new GrantError(0) })
   const result = await res.json<TokenResponse>().catch((): TokenResponse => ({}))
-  // GitHub reports a refused token with status 200.
-  if (!res.ok || typeof result.access_token !== "string" || !result.access_token.trim())
-    throw new GrantError(res.ok ? 400 : res.status)
+  const { ok, status } = granted(res.status, result.access_token)
+  if (!ok) throw new GrantError(status)
   return result
 }
 

@@ -14,14 +14,17 @@ def value(facts):
     for path, fact in facts.items():
         kind, body = fact[0], fact[1:]
         item = {"s": lambda: body.split(":", 1)[1], "i": lambda: int(body), "n": lambda: float(body), "t": lambda: True,
-                "f": lambda: False, "z": lambda: None, "o": dict, "x": lambda: float("nan")}[kind]()
+                "f": lambda: False, "z": lambda: None, "o": dict, "a": list, "x": lambda: float("nan")}[kind]()
         if not path:
             continue
         *parents, name = path[1:].split("/")
         target = root
         for parent in parents:
-            target = target[parent]
-        target[name] = item
+            target = target[int(parent) if isinstance(target, list) else parent]
+        if isinstance(target, list):
+            target.append(item)
+        else:
+            target[name] = item
     return root
 
 
@@ -47,8 +50,11 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("connectorExpiry", rules.expiry)
         self.replay("connectorProbe", lambda e: rules.probe(**e))
         self.replay("connectorHandshake", lambda e: rules.handshake(**e))
+        self.replay("connectorStream", lambda e: rules.stream(**e))
+        self.replay("connectorGrant", lambda e: rules.grant(**e))
         self.replay("connectorToolsReply", lambda e: rules.tools_reply(**e))
         self.replay("connectorSecret", rules.secret)
+        self.replay("connectorCredentials", rules.credentials)
         self.replay("callbackCompany", lambda e: rules.callback_company(**e))
 
 

@@ -330,7 +330,8 @@ export function header(name: string, template: string): string {
 
 /// How to sign one request to a provider. Evidence holds the saved details and which credentials exist, never their values.
 /// Templates name a credential in braces and the host fills it in. "profile" replaces the test request of the catalog,
-/// "from" and "to" replace part of its address, and "exchange" names a grant to obtain first.
+/// "from" and "to" replace part of its address, and "exchange" names a grant to obtain first. A Google Cloud key file must
+/// name an account and hold a private key. "key_file" says only whether it does.
 export function connectorPlan(value: string): string {
     const m = parsed(value);
     const provider = text(m, "/provider");
@@ -372,7 +373,8 @@ export function connectorPlan(value: string): string {
         } else if (!yes(m, "/token")) { return refusal(missing, ""); }
     } else if (provider === "gcp" && pasted) {
         if (yes(m, "/has/service_account_json")) {
-            if (!yes(m, "/key_file")) { return refusal("", "hub_key_file_invalid"); }
+            const complete = yes(m, "/key_file/client_email") && yes(m, "/key_file/private_key") && yes(m, "/key_file/pem");
+            if (!complete) { return refusal("", "hub_key_file_invalid"); }
             exchange = "service_account";
             address = "https://oauth2.googleapis.com/token";
             scope = "https://www.googleapis.com/auth/cloud-platform";
@@ -564,15 +566,36 @@ export function connectorProbe(value: string): string {
 
 /// How to speak to an MCP server after "initialize": the protocol version for the next requests, and whether it is a
 /// revision without sessions. An empty version stops when the server cannot be reached or refuses the credentials.
+/// "session" says whether the next requests carry the session ID of the server, which only visible ASCII characters may
+/// form. Evidence has its presence and format, never the ID.
 export function connectorHandshake(value: string): string {
     const m = parsed(value);
     const status = whole(m, "/status", 0);
     if (yes(m, "/ok")) {
         const known = choice(m, "/version", "2025-11-25 2025-06-18 2025-03-26 2024-11-05");
-        return "{\"version\":" + quoted(known ? text(m, "/version") : "2025-11-25") + ",\"stateless\":false}";
+        return "{\"version\":" + quoted(known ? text(m, "/version") : "2025-11-25") + ",\"stateless\":false,\"session\":" +
+            (yes(m, "/session/given") && yes(m, "/session/visible") ? "true}" : "false}");
     }
-    if (status === 0 || status === 401 || status === 403 || status === 429) { return "{\"version\":\"\",\"stateless\":false}"; }
-    return "{\"version\":\"2026-07-28\",\"stateless\":true}";
+    if (status === 0 || status === 401 || status === 403 || status === 429) { return "{\"version\":\"\",\"stateless\":false,\"session\":false}"; }
+    return "{\"version\":\"2026-07-28\",\"stateless\":true,\"session\":false}";
+}
+
+/// Which message of an event stream is the reply: the first "answer", which has a result or an error, or else the first
+/// other "message" that is not empty. Evidence says which kinds the stream has.
+export function connectorStream(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/answer")) { return "answer"; }
+    return yes(m, "/message") ? "message" : "";
+}
+
+/// Whether a sign-in server granted a token, and the status to report when it did not. Some servers, such as GitHub,
+/// report a refusal with status 200. Evidence says whether the reply has a token, never the token.
+export function connectorGrant(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    const success = status >= 200 && status < 300;
+    const ok = success && yes(m, "/token");
+    return "{\"ok\":" + (ok ? "true" : "false") + ",\"status\":" + (success && !ok ? 400 : status).toString() + "}";
 }
 
 /// Whether the last reply of an MCP server stands. A JSON-RPC error fails a connection test. A caller who ran a tool
@@ -625,6 +648,25 @@ export function connectorSecret(value: string): string {
     const source = sent !== "" ? "given" : kept !== "" ? "saved" : "";
     return "{\"field\":" + quoted(source === "" ? "" : field) + ",\"source\":" + quoted(source) + ",\"name\":" + quoted(sent + kept) +
         ",\"drop\":[\"access_token\",\"token\"" + (keyed && own ? "" : ",\"api_key\"") + "]}";
+}
+
+/// What to do with each credential before it is saved: "keep", "trim" or "remove". Pasted keys often carry spaces or a line
+/// break, but white space can be part of a password, and a sign-in keeps its grant as it is. An empty value removes a
+/// credential, and so does a key of only white space. Evidence has the secret fields of the service, and the name and state
+/// of each credential: "none", "empty", "blank", "text" or "other", never its value.
+export function connectorCredentials(value: string): string {
+    const m = parsed(value);
+    let steps = "";
+    for (let i: i64 = 0; i < units(m, "/credentials"); i++) {
+        const name = text(m, item("/credentials", i) + "/name");
+        const state = text(m, item("/credentials", i) + "/state");
+        const key = text(m, "/auth_mode") !== "oauth" && !["password", "app_password"].includes(name) &&
+            (["access_token", "token", "api_key", "api_key_secret", "auth_token"].includes(name) || yes(m, "/fields/" + name));
+        let step = key && state === "text" ? "trim" : "keep";
+        if (state === "none" || state === "empty" || (key && state === "blank")) { step = "remove"; }
+        steps = steps + (i === 0 ? "" : ",") + quoted(step);
+    }
+    return "[" + steps + "]";
 }
 
 /// A company ID that came back from a QuickBooks sign-in. Other providers have none.

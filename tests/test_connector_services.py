@@ -210,9 +210,55 @@ class ConnectorServices(unittest.TestCase):
         self.assertEqual(self.calls[1]["headers"]["Authorization"], "Bearer " + SECRET)
         self.limited(account)
         broken = dict(file, private_key="-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")
-        for text in ("{", "{}", json.dumps(broken)):
-            self.api("accounts/" + account["id"], dict(credentials=dict(service_account_json=text)), "PATCH")
-            self.failure(account, "hub_key_file_invalid")
+        partial = [{k: v for k, v in file.items() if k != name} for name in ("client_email", "private_key")]
+        partial += [file | x for x in (dict(client_email=""), dict(client_email=5), dict(private_key=["PRIVATE KEY"]), dict(private_key="AAAA"))]
+        for text in ("{", "{}", "null", "[]", "5", *map(json.dumps, [*partial, broken])):
+            with self.subTest(text=text[:40]):
+                self.api("accounts/" + account["id"], dict(credentials=dict(service_account_json=text)), "PATCH")
+                self.answer(dict(access_token=SECRET), {})
+                self.failure(account, "hub_key_file_invalid")
+                self.assertEqual(self.calls, [])
+
+    def test_sign_in_without_a_token(self):
+        for reply in ({}, dict(access_token=""), dict(access_token=" "), dict(access_token=5), []):
+            with self.subTest(reply=reply):
+                account = self.saved(provider="azure", settings=dict(tenant_id="t", client_id="c"), credentials=dict(client_secret=SECRET))
+                self.answer(reply, {})
+                self.failure(account, "hub_fail_key")
+                self.assertEqual(len(self.calls), 1)
+
+    def test_white_space(self):
+        """It stays in mail passwords and leaves pasted keys."""
+        for name in ("password", "app_password"):
+            for password in (" test pass \t", "   "):
+                with self.subTest(name=name, password=password):
+                    account = self.saved(provider="imap_smtp", preset="fastmail", email="a@example.com",
+                                         credentials={"username": " a ", name: password})
+                    renamed, kept = self.edit(account, account_label="Renamed")
+                    self.assertEqual((renamed["account_label"], kept), ("Renamed", {"username": " a ", name: password}))
+                    with patch("blasto_node.mail_adapter.SecureMailbox") as mailbox:
+                        self.assertEqual(self.check(account)[0], 200)
+                    self.assertEqual(mailbox.return_value.login.call_args.args, (" a ", password))
+                    # A new password is saved as it is, and an empty one still removes the saved one.
+                    self.assertEqual(self.edit(account, **{name: " test_new "})[1][name], " test_new ")
+                    for empty in ("", None):
+                        self.assertEqual(self.edit(account, credentials={name: empty})[1], dict(username=" a "))
+        for provider, given, kept in (
+            ("github", dict(token=f" {SECRET}\n"), dict(token=SECRET)),
+            ("datadog", dict(api_key=SECRET + "\r\n", application_key="\ttest_app "), dict(api_key=SECRET, application_key="test_app")),
+            ("aws", dict(access_key_id=" test_id", secret_access_key="test_key ", session_token="  "),
+             dict(access_key_id="test_id", secret_access_key="test_key")),
+            ("twilio", dict(api_key_secret=" test_key "), dict(api_key_secret="test_key")),
+        ):
+            with self.subTest(provider):
+                account = self.saved(provider=provider, credentials=given)
+                self.assertEqual(self.hub.db["accounts"][account["id"]]["credentials"], kept)
+                # One that an older app saved with spaces is trimmed by the next edit.
+                self.assertEqual(self.edit(self.legacy(provider, given), account_label="Renamed")[1], kept)
+        # A sign-in keeps its grant as it is.
+        grant = dict(access_token=" test_access ", refresh_token=" test_refresh ")
+        account = self.saved(provider="google", auth_mode="oauth", credentials=grant)
+        self.assertEqual(self.edit(account, account_label="Renamed")[1], grant)
 
     def test_details(self):
         account = self.saved(provider="datadog", credentials=dict(api_key=SECRET, application_key="test_app", site="eu"))
@@ -622,6 +668,15 @@ class ConnectorServices(unittest.TestCase):
         self.assertEqual(json.loads(self.calls[2]["body"])["params"], dict(name="search", arguments=dict(q="x")))
         self.assertEqual(body["result"]["result"]["content"][0]["text"], "[REDACTED] hi")
 
+    def test_only_a_visible_session_returns(self):
+        path = self.custom(type="mcp")
+        for session, sent in (("!session~1", "!session~1"), ("session 1", None), ("session\t1", None), ("session-1\n", None),
+                              ("session-\u00e9", None), ("", None), (None, None)):
+            with self.subTest(session=session):
+                self.answer((dict(result=dict(protocolVersion="2025-11-25")), session), {}, dict(result=dict(tools=[])))
+                self.assertEqual(self.api(path + "/test", {})[0], 200)
+                self.assertEqual([x["headers"].get("Mcp-Session-Id") for x in self.calls], [None, sent, sent])
+
     def test_ai_tools_without_sessions(self):
         path = self.custom(type="mcp")
         for refused in (HttpError(400), HttpError(404), dict(error=dict(code=-32601))):
@@ -658,6 +713,7 @@ class ConnectorServices(unittest.TestCase):
 
         self.assertEqual(streamed(b'id: 1\ndata:\n\ndata: {"method":"notifications/message"}\n\ndata: {"id":1,"result":{}}\n\n'),
                          dict(id=1, result={}))
+        self.assertEqual(streamed(b'data:\n\ndata: {}\n\ndata: {"method":"a"}\n\ndata: {"method":"b"}\n\n'), dict(method="a"))
         self.assertEqual(streamed(b""), {})
 
 

@@ -144,10 +144,77 @@ test("Google Cloud signs in with a service account key", async t => {
     assert.deepEqual([refused.status, refused.error, refused.note], [error ? 400 : 200, error, note])
     t.mock.restoreAll()
   }
-  for (const broken of ["{", "{}", JSON.stringify({ ...file, private_key: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----" })]) {
+  const without = extra => JSON.stringify({ ...file, ...extra })
+  for (const broken of ["{", "{}", "null", "[]", "5", without({ client_email: undefined }), without({ client_email: "" }), without({ client_email: 5 }),
+    without({ private_key: undefined }), without({ private_key: ["PRIVATE KEY"] }), without({ private_key: "AAAA" }),
+    without({ private_key: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----" })]) {
     await api("accounts/" + id, { credentials: { service_account_json: broken } }, "PATCH")
-    assert.equal((await check()).error, messages.hub_key_file_invalid)
+    const calls = answer(t, { access_token: secret }, {})
+    assert.deepEqual([(await check()).error, calls.length], [messages.hub_key_file_invalid, 0], broken)
+    t.mock.restoreAll()
   }
+  // The policy accepts the file without seeing it.
+  const { watchBlastoOps } = await import("./fixtures/blasto_fault.mjs"), seen = []
+  const restore = watchBlastoOps((op, evidence) => seen.push(op + " " + evidence))
+  try {
+    await api("accounts/" + id, { credentials: { service_account_json: JSON.stringify(file) } }, "PATCH")
+    answer(t, { access_token: secret }, {})
+    assert.equal((await check()).status, 200)
+  } finally { restore() }
+  assert.ok(seen.some(x => x.startsWith("connectorPlan ") && x.includes('"/key_file/pem":"t"')))
+  assert.doesNotMatch(seen.join("\n"), /robot@|BEGIN|PRIVATE KEY/)
+})
+
+test("a sign-in server that answers without a token refuses the sign-in", async t => {
+  const settings = { tenant_id: "t", client_id: "c" }
+  for (const reply of [{}, { access_token: "" }, { access_token: " " }, { access_token: 5 }]) {
+    const { check } = await saved({ provider: "azure", settings, credentials: { client_secret: secret } })
+    const calls = answer(t, reply, {})
+    assert.deepEqual([(await check()).error, calls.length], [messages.hub_fail_key, 1])
+    t.mock.restoreAll()
+  }
+})
+
+test("white space stays in mail passwords and leaves pasted keys", async t => {
+  const mail = { provider: "imap_smtp", preset: "fastmail", email: "a@example.com" }, sent = []
+  const env = { MAIL_ADAPTER: { fetch: async (_, { body }) => (sent.push(JSON.parse(body).account.credentials), Response.json({})) } }
+  const stored = async ({ hub, id }) => { await hub.load(); return hub.db.accounts[id].credentials }
+  for (const name of ["password", "app_password"])
+    for (const password of [" test pass \t", "   "]) {
+      const connection = await saved({ ...mail, credentials: { username: " a ", [name]: password } }, env), { api, id, check } = connection
+      const { watchBlastoOps } = await import("./fixtures/blasto_fault.mjs"), seen = []
+      const restore = watchBlastoOps((op, evidence) => seen.push(evidence))
+      try {
+        const renamed = await api("accounts/" + id, { account_label: "Renamed" }, "PATCH")
+        assert.deepEqual([renamed.status, renamed.account.account_label], [200, "Renamed"])
+      } finally { restore() }
+      assert.doesNotMatch(seen.join("\n"), /test pass/)
+      assert.deepEqual(await stored(connection), { username: " a ", [name]: password })
+      assert.equal((await check()).status, 200)
+      assert.equal(sent.pop()[name], password)
+      // A new password is saved as it is, and an empty one still removes the saved one.
+      await api("accounts/" + id, { [name]: " test_new " }, "PATCH")
+      assert.equal((await stored(connection))[name], " test_new ")
+      for (const empty of ["", null]) {
+        await api("accounts/" + id, { credentials: { [name]: empty } }, "PATCH")
+        assert.deepEqual(await stored(connection), { username: " a " })
+      }
+    }
+  for (const [provider, given, kept] of [["github", { token: " " + secret + "\n" }, { token: secret }],
+    ["datadog", { api_key: secret + "\r\n", application_key: "\ttest_app " }, { api_key: secret, application_key: "test_app" }],
+    ["aws", { access_key_id: " test_id", secret_access_key: "test_key ", session_token: "  " }, { access_key_id: "test_id", secret_access_key: "test_key" }],
+    ["twilio", { api_key_secret: " test_key " }, { api_key_secret: "test_key" }]]) {
+    assert.deepEqual(await stored(await saved({ provider, credentials: given })), kept)
+    // One that an older app saved with spaces is trimmed by the next edit.
+    const { api, id, kept: after } = await legacy(provider, given)
+    await api("accounts/" + id, { account_label: "Renamed" }, "PATCH")
+    assert.deepEqual(await after(), kept)
+  }
+  // A sign-in keeps its grant as it is.
+  const grant = { access_token: " test_access ", refresh_token: " test_refresh " }
+  const signedIn = await saved({ provider: "google", auth_mode: "oauth", credentials: grant })
+  await signedIn.api("accounts/" + signedIn.id, { account_label: "Renamed" }, "PATCH")
+  assert.deepEqual(await stored(signedIn), grant)
 })
 
 test("details are checked, shown and editable, and secrets are not", async t => {
@@ -613,6 +680,25 @@ test("AI tools open a session first", async t => {
   const { result } = await api("custom/" + id + "/invoke", { action: "search", input: { q: "x" } })
   assert.deepEqual(JSON.parse(invoked[2].body).params, { name: "search", arguments: { q: "x" } })
   assert.equal(result.result.content[0].text, "[REDACTED] hi")
+  t.mock.restoreAll()
+  // Without a result or an error, the first message that is not empty is the reply.
+  answer(t, hello, [202], new Response('data:\n\ndata: {}\n\ndata: {"method":"a"}\n\ndata: {"method":"b"}\n\n', { headers: { "Content-Type": "text/event-stream" } }))
+  assert.deepEqual((await api("custom/" + id + "/invoke", { action: "search", input: {} })).result, { method: "a" })
+})
+
+test("only a visible session ID returns to the server of AI tools", async t => {
+  const { watchBlastoOps } = await import("./fixtures/blasto_fault.mjs"), { check } = await custom({ type: "mcp" })
+  for (const [session, sent] of [["!session~1", "!session~1"], ["session 1", undefined], ["session\t1", undefined], ["session-\u00e9", undefined], [undefined, undefined]]) {
+    const calls = answer(t, [200, { result: { protocolVersion: "2025-11-25" } }, session && { "Mcp-Session-Id": session }], [202], { result: { tools: [] } })
+    const seen = [], restore = watchBlastoOps((op, evidence) => seen.push(evidence))
+    try {
+      assert.equal((await check()).status, 200)
+    } finally { restore() }
+    assert.deepEqual(calls.map(x => x.headers["Mcp-Session-Id"]), [undefined, sent, sent])
+    // The policy learns the format of the ID, never the ID.
+    if (session) assert.ok(!seen.some(x => x.includes(session)))
+    t.mock.restoreAll()
+  }
 })
 
 test("AI tools without sessions still pass, and real failures do not", async t => {
@@ -661,10 +747,13 @@ test("a policy failure is never reported as a refused connection", async t => {
   const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
   const mcp = await custom({ type: "mcp" }), rest = await custom({ type: "rest" }), key = await saved({ provider: "github", token: secret })
   const pending = connectorHub({ BLASTO_PUBLIC_URL: "https://core.test", BLASTO_OAUTH_GOOGLE_CLIENT_ID: "a", BLASTO_OAUTH_GOOGLE_CLIENT_SECRET: "b" })
-  answer(t, call => call.url.includes("token") ? { access_token: secret } : [405])
+  const cloud = await saved({ provider: "cloudflare", token: secret })
+  answer(t, call => call.url.includes("oauth") || call.url.includes("token") && !call.url.includes("cloudflare") ? { access_token: secret } :
+    call.url.includes("cloudflare") ? new Response("data: {}", { headers: { "Content-Type": "text/event-stream" } }) : [405])
   const { state } = await pending.api("oauth/google/start", {}), due = await signedIn({ expires_at: 5 })
   for (const [op, run] of [["connectorHandshake", mcp.check], ["connectorProbe", rest.check], ["connectorOutcome", key.check],
-    ["connectorExpiry", due.check],
+    ["connectorExpiry", due.check], ["connectorGrant", due.check], ["connectorStream", cloud.check],
+    ["connectorCredentials", () => key.api("accounts/" + key.id, { account_label: "Renamed" }, "PATCH")],
     ["connectorSettings", () => key.api("accounts", { provider: "aws", token: secret, region: "us-east-1" })],
     ["callbackCompany", () => pending.api("oauth/google/callback", { state, code: "code" })]]) {
     const restore = faultBlastoOps([op])

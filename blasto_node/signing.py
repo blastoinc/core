@@ -31,14 +31,15 @@ def aws_headers(address, service, region, keys, now=None):
 
 
 def service_account(text):
-    """The service account in a pasted key file, or None when the file is not complete."""
+    """The service account in a pasted key file, and what the file has. The plan rule decides whether that is enough."""
     try:
-        key = json.loads(text)
-        if (isinstance(key["client_email"], str) and key["client_email"] and isinstance(key["private_key"], str)
-                and "PRIVATE KEY" in key["private_key"]):
-            return key
-    except (KeyError, TypeError, ValueError):
-        pass
+        account = json.loads(text)
+    except (TypeError, ValueError):
+        account = None
+    account = account if isinstance(account, dict) else {}
+    email, key = account.get("client_email"), account.get("private_key")
+    return account, dict(client_email=isinstance(email, str) and bool(email), private_key=isinstance(key, str),
+                         pem=isinstance(key, str) and "PRIVATE KEY" in key)
 
 
 def google_assertion(account, scope, audience, now=None):

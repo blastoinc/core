@@ -42,13 +42,16 @@ export interface ServiceAccount {
   private_key_id?: string
 }
 
-/** The service account in a pasted key file, or nothing when the file is not complete. */
-export function serviceAccount(text: unknown): ServiceAccount | undefined {
+/** The service account in a pasted key file, and what the file has. The connectorPlan policy decides whether that is enough. */
+export function serviceAccount(text: unknown) {
+  let account: Partial<ServiceAccount> | null = null
   try {
-    const key = JSON.parse(String(text))
-    if (typeof key.client_email === "string" && key.client_email && typeof key.private_key === "string" &&
-        key.private_key.includes("PRIVATE KEY")) return key
+    account = JSON.parse(String(text))
   } catch {}
+  const { client_email, private_key } = account ?? {}
+  const key = typeof private_key === "string"
+  return { account: account as ServiceAccount,
+    has: { client_email: typeof client_email === "string" && !!client_email, private_key: key, pem: key && private_key.includes("PRIVATE KEY") } }
 }
 
 /** A Google service account assertion: a JWT signed with RS256 and valid for an hour. */

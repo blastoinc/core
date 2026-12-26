@@ -6,7 +6,7 @@ import type { Language } from "./languages"
 import { b64, seal, unseal } from "./vault"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
-import { authorize, exchangeGrant, GrantError, refreshGrant, type Grant } from "./oauth"
+import { authorize, exchangeGrant, granted, GrantError, refreshGrant, type Grant } from "./oauth"
 import { awsHeaders, googleAssertion, serviceAccount, type AwsKeys } from "./signing"
 import type { Fleet } from "./fleet"
 import type { Env } from "./index"
@@ -86,6 +86,18 @@ function mainSecret(a: Account, saved: Data, given: Data = {}) {
     auth_mode: a.auth_mode, fields: Object.fromEntries(secretsOf(a.provider).map((k) => [k, true])),
     saved: texts(saved), given: texts(given) })
 }
+/** Trim pasted keys and drop empty values. The policy learns the name and state of each credential, never its value. */
+function tidy(a: Account) {
+  const entries = Object.entries(a.credentials)
+  const state = (v: unknown) => v === null ? "none" : typeof v !== "string" ? "other" : !v ? "empty" : v.trim() ? "text" : "blank"
+  const steps = verdict<string[]>("connectorCredentials", { auth_mode: a.auth_mode,
+    fields: Object.fromEntries(secretsOf(a.provider).map((k) => [k, true])), credentials: entries.map(([name, v]) => ({ name, state: state(v) })) })
+  check(steps.length === entries.length)
+  entries.forEach(([k, v], i) => {
+    if (steps[i] === "trim") a.credentials[k] = v.trim()
+    if (steps[i] === "remove") delete a.credentials[k]
+  })
+}
 function labelOf(provider: string, name: string): MessageKey {
   const own = "field_" + provider + "_" + name, shared = "field_" + name
   return isMessage(own) ? own : isMessage(shared) ? shared : "field_token"
@@ -134,7 +146,9 @@ const object = (text: string) => (/^[\s]*[\[{]/.test(text) ? JSON.parse(text) : 
 /** The JSON-RPC response in an event stream. A server can send empty events and notifications before it. */
 function streamed(text: string) {
   const events = text.split("\n").filter((x) => x.startsWith("data:")).map((x) => object(x.slice(5)))
-  return events.find((x) => "result" in x || "error" in x) || events.find((x) => Object.keys(x).length) || {}
+  const kinds = events.map((x) => "result" in x || "error" in x ? "answer" : Object.keys(x).length ? "message" : "")
+  const kind = decide("connectorStream", { answer: kinds.includes("answer"), message: kinds.includes("message") })
+  return events.find((_, i) => kind && kinds[i] === kind) || {}
 }
 async function http(url: string, method: string, headers: Record<string, string>, body?: string, seen?: Data) {
   let r: Response, s: string
@@ -167,7 +181,8 @@ async function signIn(url: string, form: Record<string, string>): Promise<string
     new URLSearchParams(form).toString()).catch((e) => {
       throw e instanceof HttpError ? new HttpError(e.status, {}, "exchange") : e
     })
-  if (typeof reply.access_token !== "string" || !reply.access_token) throw new HttpError(400, {}, "exchange")
+  const { ok, status } = granted(200, reply.access_token)
+  if (!ok) throw new HttpError(status, {}, "exchange")
   return reply.access_token
 }
 function validateCustom(a: Data, local: boolean) {
@@ -270,9 +285,11 @@ async function mcp(send: Send, h: Record<string, string>, test: boolean, name: s
       refused = e
       return {}
     })
-  const chosen = hello.result?.protocolVersion
-  const { version, stateless } = verdict<{ version: string; stateless: boolean }>("connectorHandshake", {
-    ok: !!hello.result, status: refused ? refused.status : 200, version: typeof chosen === "string" ? chosen : null })
+  const chosen = hello.result?.protocolVersion, id = seen.session || ""
+  // The policy learns the format of the session ID, never the ID.
+  const { version, stateless, session } = verdict<{ version: string; stateless: boolean; session: boolean }>("connectorHandshake", {
+    ok: !!hello.result, status: refused ? refused.status : 200, version: typeof chosen === "string" ? chosen : null,
+    session: { given: !!id, visible: !/[^\x21-\x7e]/.test(id) } })
   if (!version) throw refused
   h["MCP-Protocol-Version"] = version
   if (stateless) {
@@ -281,7 +298,7 @@ async function mcp(send: Send, h: Record<string, string>, test: boolean, name: s
     request.params._meta = { "io.modelcontextprotocol/protocolVersion": version,
       "io.modelcontextprotocol/clientInfo": clientInfo, "io.modelcontextprotocol/clientCapabilities": {} }
   } else {
-    if (/^[\x21-\x7e]+$/.test(seen.session || "")) h["Mcp-Session-Id"] = seen.session
+    if (session) h["Mcp-Session-Id"] = id
     await send("POST", { jsonrpc: "2.0", method: "notifications/initialized" }).catch((e) => {
       if (!(e instanceof HttpError)) throw e  // The next request reports a server that does not answer.
     })
@@ -310,7 +327,10 @@ async function verifyCloudflare(a: Account, token: string) {
     const reply: Data | null = await http("https://api.cloudflare.com/client/v4/" + path, "GET", {
       Authorization: "Bearer " + token,
       "User-Agent": "Blasto Core",
-    }).catch(() => null)
+    }).catch((e) => {
+      if (isBlastoRuntimeError(e)) throw e
+      return null
+    })
     const status = reply?.result?.status
     const outcome = decide("cloudflareCheck", {
       path,
@@ -340,7 +360,7 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
   // The policy learns which credentials exist and what they look like, never their values.
   const plan = verdict<Plan>("connectorPlan", { provider: p, auth_mode: a.auth_mode, profile: action === "profile", settings,
     has: Object.fromEntries(Object.entries(c).map(([k, v]) => [k, !!v])), token: !!token,
-    broken: [token, ...keys].some((x) => /[^\x20-\x7e]/.test(x)), key_file: !!file, personal: token.startsWith("pk_"),
+    broken: [token, ...keys].some((x) => /[^\x20-\x7e]/.test(x)), key_file: file.has, personal: token.startsWith("pk_"),
     pair: token.includes(":"), scheme: (/^(bearer|bot|flyv1)\s/i.exec(token)?.[1] || "").toLowerCase(),
     tenant: a.tenant || "", company: !!d.company, base: base || "" })
   if (plan.missing) throw new ConnectorError("hub_fields_needed", 0, labelOf(p, plan.missing))
@@ -354,7 +374,7 @@ async function operation(a: Account, route: string, method: string, d: Data, bas
     exchanged = true
   }
   if (plan.exchange === "service_account") {
-    const assertion = await googleAssertion(file!, plan.scope, plan.address).catch(() => {
+    const assertion = await googleAssertion(file.account, plan.scope, plan.address).catch(() => {
       throw new ConnectorError("hub_key_file_invalid")
     })
     token = await signIn(plan.address, { grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
@@ -838,21 +858,18 @@ export class Hub {
     for (const k of ["token", "api_key", "access_token", "password", "app_password", "headers", "hmac_secret", ...secretsOf(p)])
       if (k in d) given[k] = d[k]
     a.credentials = { ...saved, ...given }
+    // An empty account ID removes the saved one, so read it before the empty values go.
+    const idFields: string[] = JSON.parse(ask("accountIdFields", p))
+    const ids = [a.credentials, d].flatMap((source) => idFields.filter((k) => k in source).map((k) => source[k]))
+    for (const k of idFields) delete a.credentials[k]
     if (kind === "accounts") {
       // The secret moves to the name in the catalog, and a new one also replaces a secret saved under another name.
       const { field, source, name, drop } = mainSecret(a, saved, given)
       for (const k of drop) delete a.credentials[k]
       if (source) a.credentials[field] = (source === "given" ? given : saved)[name]
-      // Pasted keys often carry spaces or a line break. An empty value removes a saved one.
-      for (const [k, v] of Object.entries(a.credentials)) {
-        if (typeof v === "string") a.credentials[k] = v.trim()
-        if (v === null || a.credentials[k] === "") delete a.credentials[k]
-      }
+      tidy(a)
       this.details(a, d)
     }
-    const idFields: string[] = JSON.parse(ask("accountIdFields", p))
-    const ids = [a.credentials, d].flatMap((source) => idFields.filter((k) => k in source).map((k) => source[k]))
-    for (const k of idFields) delete a.credentials[k]
     if (ids.length) {
       const { account_id, advice } = verdict<{ account_id: string; advice: MessageKey | "" }>("accountIdChoice", ids)
       if (advice) throw new ConnectorError(advice)

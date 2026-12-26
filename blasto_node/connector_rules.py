@@ -148,7 +148,9 @@ def plan(e):
             return refusal(missing)
     elif provider == "gcp" and pasted:
         if has.get("service_account_json"):
-            if not e.get("key_file"):
+            # The file must name an account and hold a private key.
+            file = e.get("key_file")
+            if not isinstance(file, dict) or not all(file.get(k) for k in ("client_email", "private_key", "pem")):
                 return refusal(advice="hub_key_file_invalid")
             out.update(exchange="service_account", address="https://oauth2.googleapis.com/token",
                        scope="https://www.googleapis.com/auth/cloud-platform")
@@ -326,14 +328,27 @@ def probe(method, status):
     return "GET" if method == "HEAD" else "note"
 
 
-def handshake(ok, status, version):
+def handshake(ok, status, version, session=None):
     """How to speak to an MCP server after "initialize". See connectorHandshake."""
     if ok:
         known = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-        return dict(version=version if version in known else known[0], stateless=False)
+        return dict(version=version if version in known else known[0], stateless=False,
+                    session=bool(session and session["given"] and session["visible"]))
     if status in (0, 401, 403, 429):
-        return dict(version="", stateless=False)
-    return dict(version="2026-07-28", stateless=True)
+        return dict(version="", stateless=False, session=False)
+    return dict(version="2026-07-28", stateless=True, session=False)
+
+
+def stream(answer, message):
+    """Which message of an event stream is the reply. See connectorStream."""
+    return "answer" if answer else "message" if message else ""
+
+
+def grant(status, token):
+    """Whether a sign-in server granted a token, and the status to report when it did not. See connectorGrant."""
+    success = 200 <= status < 300
+    ok = success and token
+    return dict(ok=ok, status=400 if success and not ok else status)
 
 
 def tools_reply(test, error):
@@ -365,6 +380,19 @@ def secret(e):
         return dict(field=field if sent or kept else "", source="", name="", drop=["api_key_secret"] if ended else [])
     source = "given" if sent else "saved" if kept else ""
     return dict(field=field if source else "", source=source, name=sent or kept, drop=names)
+
+
+def credentials(e):
+    """What to do with each credential before it is saved: "keep", "trim" or "remove". See connectorCredentials."""
+    def step(name, state):
+        # White space can be part of a password, and a sign-in keeps its grant as it is.
+        key = e["auth_mode"] != "oauth" and name not in ("password", "app_password") and (
+            name in ("access_token", "token", "api_key", "api_key_secret", "auth_token") or name in e["fields"])
+        if state in ("none", "empty") or key and state == "blank":
+            return "remove"
+        return "trim" if key and state == "text" else "keep"
+
+    return [step(**x) for x in e["credentials"]]
 
 
 def callback_company(provider, realm_id):

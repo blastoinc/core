@@ -191,6 +191,10 @@ test("Cloudflare account IDs are checked, stored and editable", async t => {
   assert.equal((await edit({ account_id: account })).provider_account_id, account)
   assert.equal((await edit({ account_label: "Work" })).provider_account_id, account)
   assert.ok(!("provider_account_id" in await edit({ account_id: "" })))
+  for (const empty of ["", " ", null]) {
+    await edit({ account_id: account })
+    assert.ok(!("provider_account_id" in await edit({ credentials: { account_id: empty } })))
+  }
   // The request wins over credentials, and account_id over its alias. One bad value refuses them all.
   const other = "a".repeat(32)
   assert.equal((await edit({ credentials: { account_id: other }, account_id: account })).provider_account_id, account)
