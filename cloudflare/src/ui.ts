@@ -934,6 +934,9 @@ function appSwitcher(){
     revision=next
     closeJump()
     switcher.update({apps:described(apps)})
+    const vibe=switcher.apps.find(app=>app.id==='vibe'),link=$('vibeLink')
+    link.hidden=!vibe
+    if(vibe)link.href=new URL('/vibe/settings.html#machines',vibe.web_url).href
   }
   const clear=()=>show([])
   function suspend(){

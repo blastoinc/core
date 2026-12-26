@@ -22,7 +22,7 @@ async function page(t, { bar = dashboardBar, reply = async () => answer(apps), l
   // jsdom reports each page load instead of doing it.
   const loads = [], virtualConsole = new VirtualConsole()
   virtualConsole.on("jsdomError", error => { assert.match(error.message, /navigation/); loads.push(error) })
-  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}<article id="license"><p id="licenseStatus"></p></article></body></html>`,
+  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}<article id="license"><p id="licenseStatus"></p></article><a hidden id="vibeLink"></a></body></html>`,
     { url: "https://" + host, runScripts: "outside-only", virtualConsole })
   t.after(() => window.close())
   const { document } = window
