@@ -11,8 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from blasto_node import ui
-from blasto_node.connections import SecretStore
-from blasto_node.fleet import Fleet, lease_providers
+from blasto_node.fleet import Fleet
 
 TOKEN = "installation-test"
 BUG = dict(title="Unhandled timeout", route="/api/tasks/submit", status_code=500,
@@ -131,24 +130,13 @@ class IntakeTests(unittest.TestCase):
         self.settings(mode="pr_only")
         self.assertEqual(self.api(path + "/build-pr", {})["item"]["state"], "building")
 
-    def test_encrypted_byok_scoped_to_live_builder(self):
+    def test_removed_builder_settings_are_rejected(self):
         self.api("settings", dict(min_occurrences=-1), "PUT", 400)
-        model = "gpt-6.3-astra"
-        provider = dict(type="openai_compatible", model=model, options=dict(
-            base_url="https://api.openai.com/v1", api_key_env="OPENAI_API_KEY"))
-        self.api("/api/config", dict(providers=dict(openai=provider), allow_paid_fallback=True), "PUT")
-        builder = dict(mode="byok", provider="openai", model=model, api_key="sensitive-value")
-        self.settings(pr_builder=builder, mode="pr_only", min_occurrences=1)
-        self.assertTrue(self.api("settings")["settings"]["pr_builder"]["configured"])
-        self.assertFalse(self.api("settings", user="bob")["settings"]["pr_builder"]["configured"])
-        item = self.api("bugs", BUG)["item"]
-        self.assertNotIn("sensitive-value", str(self.api("settings")))
-        for path in self.root.glob("*.json"):
-            self.assertNotIn("sensitive-value", path.read_text())
-        state = self.fleet.peek()
-        job = state["queues"]["default"][item["task_id"]]
-        providers = lease_providers(state, SecretStore(self.root), dict(providers=["openai"]), "default", job)
-        self.assertEqual(providers["openai"][2], "sensitive-value")
+        self.api("settings", dict(pr_builder=dict(mode="byok", provider="openai", model="gpt-6.3-astra",
+                                                  api_key="sensitive-value")), "PUT", 400)
+        self.api("settings", dict(scoring_mode="shortlist_ai"), "PUT", 400)
+        self.assertNotIn("pr_builder", self.api("settings")["settings"])
+        self.assertNotIn("scoring_mode", self.api("settings")["settings"])
 
     def test_automatic_and_manual_pr_only(self):
         item = self.api("bugs", dict(BUG, user_id="A", session_id="one"))["item"]
@@ -166,7 +154,7 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(job["pr_only"])
         self.assertFalse(job["auto_merge"] or job["auto_deploy"])
         self.assertEqual((job["task_id"], job["owner_user_id"]), (result["task_id"], "alice"))
-        self.settings(mode="alert_only", max_tasks_per_hour=5)
+        self.settings(mode="pr_only", max_tasks_per_hour=5)
         self.assertEqual(self.api("settings")["settings"]["mode"], "pr_only")
         feature = self.api("feature-requests", FEATURE)["item"]
         path = "feature-requests/" + feature["id"]
@@ -196,7 +184,7 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(self.api("bugs", BUG)["item"]["guardrail_decision"], "fingerprint_cooldown_hours")
 
     def test_ai_only_by_explicit_shortlist(self):
-        self.settings(mode="pr_only", scoring_mode="shortlist_ai", ai_triage="shortlist_only", ai_triage_daily_cap=1)
+        self.settings(mode="pr_only", ai_triage="shortlist_only", ai_triage_daily_cap=1)
         item = self.api("bugs", BUG)["item"]
         self.assertFalse(item["triage_task_id"])
         path = "bugs/" + item["id"]

@@ -7,15 +7,15 @@ from .presets import SPEEDS, canonical_model, family, speed
 # Suggested defaults. Providers rename these often, so settings can override every field.
 PRESETS = [
     {"id": "openai-realtime", "label": "OpenAI Realtime", "provider": "openai", "model": "gpt-realtime",
-     "voice": "marin", "realtime": True},
+     "voice": "marin"},
     {"id": "gemini-live", "label": "Gemini Live", "provider": "gemini_api", "model": "gemini-3.1-flash-live-preview",
-     "voice": "Puck", "realtime": True},
+     "voice": "Puck"},
     {"id": "grok-voice", "label": "Grok Voice", "provider": "xai", "model": "grok-voice-fast-1.0",
-     "voice": "Ara", "realtime": True},
+     "voice": "Ara"},
 ]
-CONVERSATION = {"enabled": False, "default_voice": None, "realtime": True, "barge_in": True}
+CONVERSATION = {"enabled": False}
 _BY_ID = {p["id"]: p for p in PRESETS}
-_FIELDS = {"id", "label", "provider", "model", "family", "speed", "voice", "realtime"}
+_FIELDS = {"id", "label", "provider", "model", "family", "speed", "voice"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -31,7 +31,7 @@ def _entry(raw):
     if not isinstance(key, str) or not _NAME.fullmatch(key):
         raise ValueError("voice_models: invalid id")
     # An entry with the ID of a built-in model only needs the fields it changes.
-    entry = {"label": key, "voice": None, "realtime": True, **_BY_ID.get(key, {}), **given}
+    entry = {"label": key, "voice": None, **_BY_ID.get(key, {}), **given}
     provider, model = entry.get("provider"), entry.get("model")
     if not isinstance(provider, str) or not _NAME.fullmatch(provider):
         raise ValueError("voice_models: invalid provider")
@@ -42,8 +42,8 @@ def _entry(raw):
     entry.setdefault("speed", speed(model))
     if not _text(entry["label"]) or not _text(entry["family"]) or entry["speed"] not in SPEEDS:
         raise ValueError("voice_models: invalid label, family or speed")
-    if (entry["voice"] is not None and not _text(entry["voice"])) or type(entry["realtime"]) is not bool:
-        raise ValueError("voice_models: invalid voice or realtime")
+    if entry["voice"] is not None and not _text(entry["voice"]):
+        raise ValueError("voice_models: invalid voice")
     return entry
 
 
@@ -59,11 +59,8 @@ def resolve(config=None):
     if not isinstance(given, dict) or given.keys() - CONVERSATION.keys():
         raise ValueError("voice_models: invalid conversation_mode")
     conversation = {**CONVERSATION, **given}
-    if any(type(conversation[k]) is not bool for k in ("enabled", "realtime", "barge_in")):
+    if type(conversation["enabled"]) is not bool:
         raise ValueError("voice_models: conversation_mode flags must be booleans")
-    conversation["default_voice"] = conversation["default_voice"] or None
-    if conversation["default_voice"] is not None and not _text(conversation["default_voice"]):
-        raise ValueError("voice_models: invalid default_voice")
     models = config.get("models", PRESETS)
     if not isinstance(models, list) or not models:
         raise ValueError("voice_models: models must be a non-empty list")
@@ -82,8 +79,7 @@ def resolve(config=None):
         "resolved": {
             **{k: active[k] for k in ("id", "provider", "model", "family", "speed")},
             # Voice names belong to one provider, so the model's own voice comes first.
-            "voice": active["voice"] or conversation["default_voice"],
-            "realtime": active["realtime"] and conversation["realtime"],
+            "voice": active["voice"],
         },
     }
 

@@ -32,8 +32,8 @@ test("mobile source IDs survive upgrades", async () => {
 test("settings gate automatic learning and preserve explicit normalized upserts", async () => {
   const api = context()
   const entry = { category: "goal", content: "Ship today" }
-  await api("PUT", "/settings", { auto_learn: false, vibe_url: "https://vibe.test" })
-  assert.equal((await api()).peers.vibe_url, "https://vibe.test")
+  await api("PUT", "/settings", { auto_learn: false })
+  assert.equal((await api()).peers, undefined)
   assert.equal((await api("POST", "/learn", { entry })).skipped, true)
   const result = await api("POST", "/learn", { explicit: true, entry, entries: [{ ...entry, content: " ship   TODAY " }] })
   assert.equal(result.entries.length, 1)

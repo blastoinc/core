@@ -330,7 +330,7 @@ export function candidates(c: Data, j: Data) {
   const planner = j.kind === "plan" && c.planner_provider
   const primary: string[] = j.provider || planner
     ? [j.provider || planner]
-    : rule?.providers ?? (c.default_providers?.length ? c.default_providers : Object.keys(c.providers))
+    : rule?.providers ?? Object.keys(c.providers)
   const pool = [...primary]
   if (!j.provider && !planner) pool.push(...(rule ? rule.fallback ?? [] : c.default_fallback ?? []))
   // A pinned provider can still name its own fallback chain, as in TaskRouter._tiers.

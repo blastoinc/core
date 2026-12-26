@@ -11,18 +11,17 @@ export interface VoiceModel {
   family: string
   speed: string
   voice: string | null
-  realtime: boolean
 }
 
 export const voicePresets = [
   { id: "openai-realtime", label: "OpenAI Realtime", provider: "openai", model: "gpt-realtime",
-    voice: "marin", realtime: true },
+    voice: "marin" },
   { id: "gemini-live", label: "Gemini Live", provider: "gemini_api", model: "gemini-3.1-flash-live-preview",
-    voice: "Puck", realtime: true },
+    voice: "Puck" },
   { id: "grok-voice", label: "Grok Voice", provider: "xai", model: "grok-voice-fast-1.0",
-    voice: "Ara", realtime: true },
+    voice: "Ara" },
 ]
-const conversationDefaults = { enabled: false, default_voice: null as string | null, realtime: true, barge_in: true }
+const conversationDefaults = { enabled: false }
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw Error("Invalid voice settings")
@@ -34,11 +33,11 @@ const text = (v: unknown) =>
 const named = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)
 
 function entry(raw: unknown): VoiceModel {
-  check(object(raw) && only(raw, ["id", "label", "provider", "model", "family", "speed", "voice", "realtime"]))
+  check(object(raw) && only(raw, ["id", "label", "provider", "model", "family", "speed", "voice"]))
   const given: Data = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== null && v !== ""))
   check(named(given.id))
   // An entry with the ID of a built-in model only needs the fields it changes.
-  const m: Data = { label: given.id, voice: null, realtime: true,
+  const m: Data = { label: given.id, voice: null,
     ...voicePresets.find((p) => p.id === given.id), ...given }
   check(named(m.provider))
   check(typeof m.model === "string" && m.model.length <= 200 && /^[^\s-]\S*$/.test(m.model))
@@ -46,7 +45,7 @@ function entry(raw: unknown): VoiceModel {
   m.family ??= family(m.model, "", m.provider)
   m.speed ??= speed(m.model)
   check(text(m.label) && text(m.family) && SPEEDS.includes(m.speed))
-  check((m.voice === null || text(m.voice)) && typeof m.realtime === "boolean")
+  check(m.voice === null || text(m.voice))
   return m as VoiceModel
 }
 
@@ -57,10 +56,7 @@ export function resolveVoice(config: unknown = {}) {
   const given = config.conversation_mode ?? {}
   check(object(given) && only(given, Object.keys(conversationDefaults)))
   const conversation_mode = { ...conversationDefaults, ...given }
-  check([conversation_mode.enabled, conversation_mode.realtime, conversation_mode.barge_in]
-    .every((v) => typeof v === "boolean"))
-  conversation_mode.default_voice ||= null
-  check(conversation_mode.default_voice === null || text(conversation_mode.default_voice))
+  check(typeof conversation_mode.enabled === "boolean")
   const list = config.models ?? voicePresets
   check(Array.isArray(list) && list.length)
   const models = list.map(entry)
@@ -74,8 +70,7 @@ export function resolveVoice(config: unknown = {}) {
     resolved: {
       id, provider, model, family: active.family, speed: active.speed,
       // Voice names belong to one provider, so the model's own voice comes first.
-      voice: active.voice ?? conversation_mode.default_voice,
-      realtime: active.realtime && conversation_mode.realtime,
+      voice: active.voice,
     },
   }
 }

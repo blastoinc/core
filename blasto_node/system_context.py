@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 API_VERSION = "2026-12-22"
@@ -57,8 +56,7 @@ class SystemContextStore:
     def __init__(self, root=None):
         self.path = Path(root) / "system_context.json" if root is not None else None
         self.lock = threading.Lock()
-        self.state = dict(revision=0, entries=[], changes={}, auto_learn=True,
-                          peers=dict(core_url="", vibe_url="", bots_url=""))
+        self.state = dict(revision=0, entries=[], changes={}, auto_learn=True)
 
     @contextmanager
     def transaction(self, read_only=False):
@@ -70,7 +68,11 @@ class SystemContextStore:
                 return
             if read_only:
                 # Atomic replacement lets GET take a snapshot without creating a lock file.
-                yield json.loads(self.path.read_text()) if self.path.exists() else self.state
+                state = json.loads(self.path.read_text()) if self.path.exists() else self.state
+                if "peers" in state:
+                    del state["peers"]
+                    self._write(state)
+                yield state
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             ignore = self.path.parent / ".gitignore"
@@ -79,14 +81,19 @@ class SystemContextStore:
             with self.path.with_suffix(".lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 state = json.loads(self.path.read_text()) if self.path.exists() else deepcopy(self.state)
+                cleaned = "peers" in state
+                state.pop("peers", None)
                 before = state["revision"]
                 yield state
-                if before != state["revision"]:
-                    with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as tmp:
-                        tmp.write(json.dumps(state, allow_nan=False).encode())
-                        tmp.flush()
-                        os.fsync(tmp.fileno())
-                    os.replace(tmp.name, self.path)
+                if cleaned or before != state["revision"]:
+                    self._write(state)
+
+    def _write(self, state):
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as tmp:
+            tmp.write(json.dumps(state, allow_nan=False).encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, self.path)
 
     def request(self, method, action="", body=None, query=None):
         with self.transaction(read_only=method == "GET") as state:
@@ -107,14 +114,7 @@ class SystemContextStore:
             state["revision"] += 1
             state["changes"][entry["id"]] = state["revision"]
 
-        peers = dict(state["peers"])
-        discovered = dict(core_url=os.getenv("BLASTO_PUBLIC_URL") or os.getenv("CORE_PUBLIC_URL") or os.getenv("CORE_URL") or "",
-                          vibe_url=os.getenv("VIBE_PUBLIC_URL") or os.getenv("VIBE_URL") or "",
-                          bots_url=os.getenv("BOTS_PUBLIC_URL") or os.getenv("BOTS_URL") or "")
-        for key, url in discovered.items():
-            if not peers.get(key) and url:
-                peers[key] = url.rstrip("/")
-        settings = dict(auto_learn=state["auto_learn"], peers=peers)
+        settings = dict(auto_learn=state["auto_learn"])
         if method == "GET" and not action:
             q = normalized(query.get("q", ""))
             return dict(service="core", capabilities=["system_context"], **settings, entries=[
@@ -123,20 +123,11 @@ class SystemContextStore:
                 and q in normalized(e["content"])
             ])
         if method == "PUT" and action == "settings":
-            if type(body.get("auto_learn", True)) is not bool or not isinstance(body.get("peers", {}), dict):
+            if type(body.get("auto_learn", True)) is not bool:
                 raise ValueError()
             state["auto_learn"] = body.get("auto_learn", state["auto_learn"])
-            for key, current in state["peers"].items():
-                url = body.get("peers", {}).get(key, body.get(key, current))
-                if not isinstance(url, str):
-                    raise ValueError()
-                parts = urlsplit(url)
-                if url and (parts.scheme not in ("http", "https") or not parts.hostname
-                            or parts.username is not None or parts.query or parts.fragment):
-                    raise ValueError()
-                state["peers"][key] = url.rstrip("/")
             state["revision"] += 1
-            return dict(auto_learn=state["auto_learn"], peers=state["peers"])
+            return dict(auto_learn=state["auto_learn"])
         if method in ("PATCH", "DELETE") and action:
             old = find(action)
             if not old:

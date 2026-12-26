@@ -12,7 +12,7 @@
     "Every /api/intake route is also served at the same suffix under /v1/intake, including /v1/intake/bugs, /v1/intake/feature-requests, /v1/intake/alerts, /v1/intake/telemetry and /v1/intake/settings. POST /v1/intake/features and POST /api/intake/features alias POST /api/intake/feature-requests. Every other feature-requests method and suffix has the same features alias."
   ],
   "storage": [
-    "Serialize changes under the fleet lock or Durable Object input gate and commit task IDs, quotas and queue records with ordinary Core jobs. The tenant key is server-derived. Store PR builder credentials separately in the encrypted AI vault.",
+    "Serialize changes under the fleet lock or Durable Object input gate and commit task IDs, quotas and queue records with ordinary Core jobs. The tenant key is server-derived.",
     "Strip secrets and PII before storing text. Retain only digests for distinct reporter and session sets. Bound cardinalities at 128 each, recent samples at 1000 per issue and 1000 per tenant, and queue history at 500 records. Timestamps use Unix milliseconds.",
     "An upload is an opaque private artifact. Supply sanitized screenshots and PDFs only. Store bytes under intake/<tenant digest>/<random key> in STORAGE_BUCKET or R2_BUCKET, or in the local Core data directory. Never store inline file data in a task or queue."
   ],
@@ -29,8 +29,8 @@
     "PATCH /api/intake/features/{id}": "Alias of PATCH /api/intake/feature-requests/{id}.",
     "POST /api/intake/features/{id}/build-pr": "Alias of POST /api/intake/feature-requests/{id}/build-pr.",
     "POST /v1/intake/telemetry": "Alias of POST /api/intake/telemetry.",
-    "GET /api/intake/settings": "Return settings and pr_builder with configured status only. Defaults and bounds are in blasto_node/intake.json, shared by both runtimes. Default mode pr_only, deterministic_only, AI triage off and daily cap zero. Saved off or alert_only values are treated as pr_only.",
-    "PUT /api/intake/settings": "Partial policy update. Reject unsupported settings. pr_builder accepts mode core_managed or byok, provider, model and write-only api_key. BYOK requires a configured matching Core HTTP provider for dispatch and a worker with AI proxy support. Keys are used only for an approved destination under a live lease.",
+    "GET /api/intake/settings": "Return settings. Defaults and bounds are in blasto_node/intake.json, shared by both runtimes. Default mode pr_only, AI triage off and daily cap zero.",
+    "PUT /api/intake/settings": "Partial policy update. Reject unsupported settings.",
     "GET /api/intake/bugs": "Return items with optional state, fingerprint, severity or min_severity filters. Default sort severity descending. Also accept sort=state or fingerprint and order=asc.",
     "GET /api/intake/feature-requests": "Return items with optional state, fingerprint, score, min_score or minimum demand_count filters. Default sort score descending. Also accept sort=state or demand_count and order=asc.",
     "PATCH /api/intake/bugs/{id}": "Accept state, notes or triage_notes and assignment or assignee. State becomes confirmed when the rolling minimum is reached. Return item.",
@@ -45,9 +45,9 @@
   ],
   "admission": [
     "Core takes at most 20 telemetry uploads per tenant and 40 in total every ten seconds. Refuse the rest with HTTP 429, code rate_limited, retry_after and a Retry-After header before the license check, the request body or the fleet state is read. The Worker also refuses a sender at the edge while it waits, or while it has four uploads open. Other routes are never limited by telemetry. A 429 for pending depth has no Retry-After, since only review makes room.",
-    "pr_only permits PR tasks. Older off and alert_only settings are accepted and stored as pr_only. Never enable automatic merge or deployment. Manual requests receive 409 with a machine decision when suppressed. Reject new records at pending depth with 429.",
+    "pr_only permits PR tasks. Never enable automatic merge or deployment. Manual requests receive 409 with a machine decision when suppressed. Reject new records at pending depth with 429.",
     "Enforce shared sliding hourly and daily task limits, open PR and in-flight build reservations, pending job depth, storm threshold across queues and per-fingerprint cooldown. Count occurrences in window_minutes and suppress tasks during storms. A tenant with 1000 samples in the window is always in a storm. Preserve guardrail_decision. Bound stack bytes and log lines before persistence.",
-    "Scoring never calls AI during ingestion. Explicit PATCH with ai_triage=true queues a research task only for score >= 60 with shortlist_ai and shortlist_only enabled, non-off mode and available rolling 24-hour budget. It counts toward the shared task caps and cooldown. Read the result via triage_task_id.",
+    "Scoring never calls AI during ingestion. Explicit PATCH with ai_triage=true queues a research task only for score >= 60 with shortlist_only enabled and available rolling 24-hour budget. It counts toward the shared task caps and cooldown. Read the result via triage_task_id.",
     "Core trust, emergency stops, quota reservations, model permissions, context limits and worker lease checks remain authoritative."
   ]
 }

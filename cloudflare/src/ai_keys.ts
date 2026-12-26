@@ -74,15 +74,9 @@ export class AIKeys {
       global_configured, user_override }
   }
 
-  proxy(name: string, spec: Data, user: string, accounts: Accounts, intakeProvider?: string) {
+  proxy(name: string, spec: Data, user: string, accounts: Accounts) {
     const target = destination(name, spec, this.env)
     if (!target) return
-    if (intakeProvider) {
-      const key = this.saved.get(userKey("ai_key:intake:" + intakeProvider, user))
-      if (key && target.provider.id === intakeProvider && name === intakeProvider)
-        return { ...target, key, saved: true, connection: false }
-      return
-    }
     const { key, saved, connection } = this.resolve(target.provider, user, accounts)
     if (key) return { ...target, key, saved, connection }
   }

@@ -167,7 +167,7 @@
     },
     {
       "id": "plain-dashboard",
-      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone, and editing an older interval or event schedule keeps that trigger unless the user converts it. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default and preserve a saved realtime flag. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once. System context syncs with installed apps automatically. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
+      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
       "severity": "should"
     },
     {
@@ -2324,7 +2324,7 @@
           "method": "POST",
           "path": "/api/context/system/sync",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Merges entries and returns changes for peer synchronization."
+          "notes": "Implemented. Owner only. Merges entries and returns changes for synchronization."
         },
         {
           "method": "POST",
@@ -2348,7 +2348,7 @@
           "method": "PUT",
           "path": "/api/context/system/settings",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Updates automatic learning or peer URLs. Empty peer URLs fill from BLASTO_PUBLIC_URL, CORE_PUBLIC_URL, CORE_URL and the matching Vibe and Bots origins. The dashboard does not edit peer URLs."
+          "notes": "Implemented. Owner only. Updates automatic learning."
         },
         {
           "method": "PATCH",
@@ -2727,7 +2727,7 @@
           "method": "GET",
           "path": "/api/auth/sso/providers",
           "auth": "none",
-          "notes": "Implemented. Returns sso_broker_enabled (default false), sso_only and enabled provider IDs."
+          "notes": "Implemented. Returns sso_broker_enabled (default false) and enabled provider IDs."
         },
         {
           "method": "GET",
@@ -2775,7 +2775,7 @@
           "method": "PUT",
           "path": "/api/admin/sso/config",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Updates providers, domain and membership policy, MFA, SSO-only recovery, matching, provisioning, native callbacks and broker connections. Matching defaults to verified_email. The dashboard keeps Google, Microsoft and GitHub and does not edit matching or broker JSON."
+          "notes": "Implemented. Owner only. Updates providers and allowed domains. Matching stays verified_email. The dashboard keeps Google, Microsoft and GitHub."
         },
         {
           "method": "GET",

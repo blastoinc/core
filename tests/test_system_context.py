@@ -77,9 +77,9 @@ class SystemContextTests(unittest.TestCase):
         self.api("PATCH", "/missing", {}, 404)
 
     def test_settings_and_job(self):
-        settings = self.api("PUT", "/settings", dict(auto_learn=False, peers=dict(vibe_url="https://vibe.test")))
+        settings = self.api("PUT", "/settings", dict(auto_learn=False))
         self.assertFalse(settings["auto_learn"])
-        self.assertEqual(self.api()["peers"]["vibe_url"], "https://vibe.test")
+        self.assertNotIn("peers", self.api())
         body = dict(entry=dict(content="Use tests"))
         self.assertTrue(self.api("POST", "/learn", body)["skipped"])
         self.api("POST", "/learn", dict(body, explicit=True))

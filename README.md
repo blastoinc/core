@@ -191,7 +191,7 @@ Keep CLI paths and proxy settings local. Use Connections & Secrets for shared cr
 ```json
 {
   "default_model": "grok-voice",
-  "conversation_mode": {"enabled": true, "default_voice": null, "realtime": true, "barge_in": true},
+  "conversation_mode": {"enabled": true},
   "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "custom", "provider": "openai", "model": "<model>"}]
 }
 ```

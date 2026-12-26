@@ -1,4 +1,5 @@
-import { allows, ask, urlFacts, verdict } from "./blasto-policy"
+import { allows, ask, verdict } from "./blasto-policy"
+import { cleanContext } from "./cleanup"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 
 export const contextPath = "/api/context/system"
@@ -22,7 +23,6 @@ interface State {
   entries: Entry[]
   changes: Record<string, number>
   auto_learn: boolean
-  peers: { core_url: string, vibe_url: string, bots_url: string }
 }
 interface Storage {
   get(key: string): State | null
@@ -65,17 +65,12 @@ export function autoLearnFromJob(store: Storage, job: Data) {
 function applyContext(store: Storage, method: string, action: string, body: Data, params = new URLSearchParams(), current = "owner") {
   const key = current === "owner" ? "system_context" : "system_context:" + encodeURIComponent(current)
   const state: State = structuredClone(store.get(key) ?? {
-    revision: 0, entries: [], changes: {}, auto_learn: true, peers: { core_url: "", vibe_url: "", bots_url: "" },
+    revision: 0, entries: [], changes: {}, auto_learn: true,
   })
+  const cleaned = cleanContext(state)
   const before = state.revision
-  const { entries, peers } = state
-  const settings = () => {
-    const found = { ...peers }
-    const env = (globalThis as Data).BLASTO_CONTEXT_PEERS ?? {}
-    for (const name of Object.keys(found) as (keyof typeof found)[])
-      if (!found[name] && typeof env[name] === "string" && env[name]) found[name] = env[name].replace(/\/+$/, "")
-    return { auto_learn: state.auto_learn, peers: found }
-  }
+  const { entries } = state
+  const settings = () => ({ auto_learn: state.auto_learn })
   const active = () => entries.filter(e => e.active)
   function save(old: Entry | undefined, entry: Entry) {
     if (old) entries[entries.indexOf(old)] = entry
@@ -83,7 +78,7 @@ function applyContext(store: Storage, method: string, action: string, body: Data
     state.changes["/" + entry.id] = ++state.revision
   }
   function result(data: Data) {
-    if (before !== state.revision) store.put(key, state)
+    if (cleaned || before !== state.revision) store.put(key, state)
     return Response.json({ ok: true, api_version, revision: state.revision, ...data })
   }
   const missing = () => contextError(404, "not_found", "Context entry or endpoint not found")
@@ -101,15 +96,6 @@ function applyContext(store: Storage, method: string, action: string, body: Data
       if ("auto_learn" in body) {
         valid(typeof body.auto_learn === "boolean")
         state.auto_learn = body.auto_learn
-      }
-      if ("peers" in body) valid(body.peers && typeof body.peers === "object" && !Array.isArray(body.peers))
-      for (const name of Object.keys(peers) as (keyof typeof peers)[]) {
-        const src = body.peers && name in body.peers ? body.peers : body
-        if (!(name in src)) continue
-        const value = src[name]
-        valid(typeof value === "string")
-        if (value) valid(allows("peerUrl", urlFacts(value)))
-        peers[name] = value.replace(/\/+$/, "")
       }
       state.revision++
       return result(settings())

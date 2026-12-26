@@ -244,7 +244,7 @@ async function connections(t, lang = "en", listed, accounts, tested) {
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
   const helper = name => source.match(new RegExp("\\nfunction " + name + "\\([\\s\\S]*?\\n}"))[0]
-  const hub = source.match(/const categoryNames=[\s\S]*?(?=async function recoveryPanel)/)[0]
+  const hub = source.match(/const categoryNames=[\s\S]*?(?=const opPath=)/)[0]
   window.eval([helper("add"), helper("rowAction"),
     "function onAction(button,work){button.onclick=work}",
     "function onSave(form,task){form.onsubmit=event=>{event.preventDefault();return task()}}",
