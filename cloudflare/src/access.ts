@@ -129,12 +129,12 @@ export class Access {
   /** Throw Refused unless the caller passed MFA, where it applies, and holds the permissions needed.
    * MFA is optional by default. Trust, Vibe and owner or admin calls proceed when the saved policy
    * does not require a second factor, including when the user has not enrolled. */
-  authorize({ user, kind }: Caller, method: string, path: string, pid: string, verified: string) {
+  authorize({ user, kind }: Caller, method: string, path: string, pid: string, verified: string, appSession = false) {
     const status = this.status(user, verified)
     // How a caller completes MFA must work before it. Only the first method needs no proof of an earlier one.
     const { decision, project, permissions } = verdict<{ decision: string; project?: string; permissions: string[] }>(
       "authorize", { method, path, project: pid, user: user.id, service: kind === "service", permitted: status.permitted,
-        verified: status.verified, enrolled: user.mfa.length > 0, owner: user.core_role === "owner" })
+        verified: status.verified, enrolled: user.mfa.length > 0, owner: user.core_role === "owner", app_session: appSession })
     if (decision === "mfa") throw new Refused("MFA required", 403, { mfa: status })
     if (decision === "exempt") return // handle() decides per user
     if (decision !== "check") throw new Refused("Only an owner can do this")

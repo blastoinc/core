@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 47,
+  "revision": 48,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1438,7 +1438,7 @@
           "method": "POST",
           "path": "/api/auth/qr/approve",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A signed-in session or a live Core access token approves a pending mode approve challengeId."
+          "notes": "Implemented in both runtimes. A signed-in session or a live Core access token approves a pending mode approve challengeId. Blasto decides that a live access token already satisfied MFA for this route and for QR create."
         },
         {
           "method": "GET",

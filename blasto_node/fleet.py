@@ -1494,9 +1494,7 @@ class Fleet:
         # An OAuth callback is bound to the authorized request that started it.
         if caller and not (oauth and oauth[2] == "callback"):
             verified = access.session_token(mfa, cookies)
-            # The access token already proved a live session, app access and MFA.
-            if not (app_session and path in ("/api/auth/qr/create", "/api/auth/qr/approve")):
-                access.authorize(s, caller, method, path, pid, verified, now)
+            access.authorize(s, caller, method, path, pid, verified, now, app_session)
             if path.startswith("/api/ai/keys/global/") and current != caller.user["id"]:
                 raise Refused(t("trust_forbidden", lang))
             params = {k: v[0] for k, v in parse_qs(query).items()}

@@ -587,9 +587,7 @@ export class ForemanState extends DurableObject<Env> {
           }
           return result
         }
-        // The access token already proved a live session, app access and MFA.
-        if (!(appSession && (path === "/api/auth/qr/create" || path === "/api/auth/qr/approve")))
-          this.access.authorize(caller, request.method, path, pid, verified)
+        this.access.authorize(caller, request.method, path, pid, verified, appSession)
         if (bound && !get && !trust) throw new Reject("carplay_forbidden")
         const key = path.match(/^\/api\/ai\/keys\/(global|user)\/([\w.-]+)$/)
         if (key) {

@@ -78,7 +78,10 @@ export function authorize(value: string): string {
     const path = text(m, "/path");
     const first = yes(m, "/verified") || !yes(m, "/enrolled");
     const own = "/api/users/" + text(m, "/user") + "/mfa";
-    if (!yes(m, "/service") && !yes(m, "/permitted") && !opensMfa(method, path, own, first)) {
+    // A live Core access token already proved the session, app access and MFA for these two QR routes.
+    const appQr = yes(m, "/app_session") && method === "POST" &&
+        (path === "/api/auth/qr/create" || path === "/api/auth/qr/approve");
+    if (!appQr && !yes(m, "/service") && !yes(m, "/permitted") && !opensMfa(method, path, own, first)) {
         return "{\"decision\":\"mfa\",\"permissions\":[]}";
     }
     if (exempt(method, path)) { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }

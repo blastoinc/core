@@ -211,14 +211,16 @@ def _open(caller, status, method, path):
     )
 
 
-def authorize(s, caller, method, path, pid, token, now):
+def authorize(s, caller, method, path, pid, token, now, app_session=False):
     """Raise Refused unless the caller passed MFA, where it applies, and holds the permissions needed.
 
     MFA is optional by default. Trust, Vibe and owner or admin calls proceed when the saved policy
     does not require a second factor, including when the user has not enrolled.
     """
     status = mfa_status(s, caller.user, token, now)
-    if caller.kind != "service" and not status["permitted"] and not _open(caller, status, method, path):
+    # A live Core access token already proved the session, app access and MFA for these two QR routes.
+    app_qr = app_session and method == "POST" and path in ("/api/auth/qr/create", "/api/auth/qr/approve")
+    if not app_qr and caller.kind != "service" and not status["permitted"] and not _open(caller, status, method, path):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
