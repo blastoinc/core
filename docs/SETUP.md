@@ -6,7 +6,7 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
 
 The rest of this guide is for operators and developers who deploy Core by hand.
 
-Core is overall system configuration and the job engine. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe.
+Core is overall system configuration and the job engine. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**.
 
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
