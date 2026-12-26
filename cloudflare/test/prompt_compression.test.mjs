@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { Miniflare } from "./licensed.mjs"
-import { faultBlastoOps } from "./fixtures/blasto_fault.mjs"
+import { faultBlastoOps, watchBlastoOps } from "./fixtures/blasto_fault.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const build = entry => buildSync({ entryPoints: [entry], bundle: true, format: "esm", write: false,
@@ -93,7 +93,7 @@ test("a program failure is never taken for text that stays", () => {
 
 function server(t, reply, bindings = {}, faults = []) {
   const calls = []
-  const mf = new Miniflare({ script: `(${faultBlastoOps})(${JSON.stringify(faults)});\n` + build("src/index.ts"), modules: true, compatibilityDate: "2026-01-01",
+  const mf = new Miniflare({ script: `${watchBlastoOps}\n(${faultBlastoOps})(${JSON.stringify(faults)});\n` + build("src/index.ts"), modules: true, compatibilityDate: "2026-01-01",
     bindings: { CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption", ...bindings },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
     outboundService: async request => {
