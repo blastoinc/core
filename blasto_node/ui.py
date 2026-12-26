@@ -751,9 +751,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
 <a hidden id="ssoSign">[[sso_sign]]</a>
-<button class="btn btn-secondary" hidden id="emergency">[[sso_emergency]]</button>
 <form id="account" method="post">
-<label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
 <label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="inviteField">[[signup_code]]<input id="inviteCode" autocomplete="off"></label>
@@ -823,14 +821,6 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <fieldset id="ssoProviders"><legend>[[sso_providers]]</legend></fieldset>
 <label>[[sso_custom]]<input id="customProviders"></label>
 <label>[[sso_domains]]<input id="domains"></label>
-<input type="hidden" id="matching" value="verified_email">
-<input type="hidden" id="provisioning" value="invited_only">
-<input type="hidden" id="default_role" value="viewer">
-<input type="hidden" id="advancedPolicy" value="{}">
-<input type="checkbox" hidden id="require_mfa">
-<input type="checkbox" hidden id="sso_only">
-<input type="hidden" id="break_glass">
-<input type="hidden" id="ssoApps">
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
 </main>
@@ -1000,23 +990,16 @@ if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
   $('ssoSign').hidden=authView!=='signin'
   $('ssoSign').href=ssoPath+'start?'+langParam
   if(ssoStatus==='silent')location.replace($('ssoSign').href+'&prompt=none')
-  if(c.sso_only){
-    ssoOnly=true
-    $('account').hidden=true
-    $('emergency').hidden=authView!=='signin'
-    $('emergency').onclick=()=>{ssoOnly=false;$('account').hidden=authView!=='signin';$('emergencyKey').hidden=false}
-  }
 }).catch(()=>{})
 if(settings){
-  const fields=['client_id','instance_id','org_id','matching','provisioning','default_role']
-  const flags=['sso_broker_enabled','require_mfa','sso_only']
+  const fields=['client_id','instance_id','org_id']
   const names=Object.keys(messages).filter(k=>k.startsWith('sso_provider_')).map(k=>k.slice('sso_provider_'.length))
   const split=id=>$(id).value.split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
   const buttons=enabled=>{$('linkSso').hidden=$('logoutSso').hidden=!enabled}
   request(configPath).then(c=>{
     buttons(c.sso_broker_enabled)
     for(const key of fields)$(key).value=c[key]
-    for(const key of flags)$(key).checked=c[key]
+    $('sso_broker_enabled').checked=c.sso_broker_enabled
     for(const name of names){
       const label=document.createElement('label'),box=document.createElement('input')
       box.type='checkbox'
@@ -1027,26 +1010,22 @@ if(settings){
     }
     $('customProviders').value=c.providers.filter(v=>!names.includes(v)).join(', ')
     $('domains').value=c.domains.join(', ')
-    const {provider_domains,members,group_role_mapping,native_redirects}=c
-    $('advancedPolicy').value=JSON.stringify({provider_domains,members,group_role_mapping,native_redirects})
-    $('matching').value='verified_email'
     $('ssoConfig').hidden=false
   }).catch(()=>{showLoginError(t('sso_error'))})
   $('ssoConfig').oninput=()=>BlastoUI.setFormDirty($('ssoConfig'))
   action($('ssoConfig'),async()=>{
     BlastoUI.setFormDirty($('ssoConfig'),'saving')
     try{
-      const data=JSON.parse($('advancedPolicy').value||'{}')
-      for(const key of [...fields,'client_secret','break_glass'])if($(key))data[key]=$(key).value
+      const data={}
+      for(const key of [...fields,'client_secret'])if($(key))data[key]=$(key).value
+      data.sso_broker_enabled=$('sso_broker_enabled').checked
       data.matching='verified_email'
-      for(const key of flags)if($(key))data[key]=$(key).checked
       data.domains=split('domains')
       data.providers=[...$('ssoProviders').querySelectorAll('input:checked')].map(v=>v.value).concat(split('customProviders'))
-      if($('ssoApps').value.trim())data.connections=JSON.parse($('ssoApps').value)
       const res=await fetch(configPath,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
       if(!res.ok)throw Error()
       buttons(data.sso_broker_enabled)
-      $('client_secret').value=$('break_glass').value=$('ssoApps').value=''
+      $('client_secret').value=''
       BlastoUI.setFormDirty($('ssoConfig'),'saved')
       BlastoUI.toast(t('sso_saved'),{kind:'success'})
     }catch{
@@ -1070,7 +1049,7 @@ action($('waitForm'),async()=>{
   }catch(err){throw err instanceof TypeError?Error(t('signup_unavailable')):err}
 },t('sending'))
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
-let authView='signin', ssoReady=false, ssoOnly=false
+let authView='signin', ssoReady=false
 function recoveryNote(id,text){
   $(id).textContent=text
   $('message').textContent=text
@@ -1079,13 +1058,12 @@ function showAuthView(view,quiet){
   if(settings||setup)return
   authView=view
   const signin=view==='signin'
-  $('account').hidden=!signin||ssoOnly
+  $('account').hidden=!signin
   $('authLinks').hidden=!signin
   $('resetRequest').hidden=view!=='reset-request'
   $('resetConfirm').hidden=view!=='reset-confirm'
   $('verifyEmail').hidden=view!=='verify'
   $('ssoSign').hidden=!ssoReady||!signin
-  $('emergency').hidden=!ssoOnly||!signin
   $('signin').hidden=mode!=='github'||!signin
   $('title').textContent=signin?t('sign_in'):view==='verify'?t('verify_email'):t('reset_password')
   if(!quiet){
@@ -1144,17 +1122,11 @@ action($('resetPassword'),async()=>{
 })
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
-  if($('recoveryKey').value)data.break_glass=$('recoveryKey').value
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
   if(setup)Object.assign(data,options(),{invite_code:$('inviteCode').value,setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',settings?data:withTurnstile($('account'),data))
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })
-function tokenStatus(active){
-  if(!$('rotate'))return
-  $('rotate').textContent=active?t('rotate_token'):t('generate_token')
-  $('revoke').hidden=!active
-}
 if(settings){
   $('back').hidden=false
   $('providers').prepend($('options'))
@@ -1169,15 +1141,9 @@ if(settings){
     $('cf').checked=!!access
     if(access)for(const key of ['domain','aud','email'])$(key).value=access[key]
     toggle()
-    tokenStatus(token)
     $('security').hidden=false
   }).catch(err=>showLoginError(loginFailure(err)))
   action($('providers'),async()=>{await request('/api/auth/providers',options());location.reload()})
-  if($('rotate'))for(const id of ['rotate','revoke'])action($(id),async()=>{
-    const {token}=await request('/api/auth/token',{revoke:id==='revoke'})
-    tokenStatus(!!token)
-    $('issued').textContent=token?t('copy_now_shown_only_once')+token:t('revoked')
-  })
 }
 </script></body></html>
 """
@@ -1252,8 +1218,6 @@ dialog form>.row:last-child{justify-content:flex-end}
 #credentials,#hubFields,#mfaPolicy{display:grid;gap:12px}#hubFields:empty{display:none}#credentials textarea,#hubFields textarea{min-height:60px;-webkit-text-security:disc}
 #mailAdvanced{flex:1 1 100%;border:0}
 #workersAi label,#opSetup label,#remoteStart label,#coreVault label{max-width:none}
-#rolloutOptions{grid-column:1/-1}#rolloutOptions .fields{margin-bottom:12px}
-#workerPolicy .form-actions,#workerPolicy .action-error{grid-column:1/-1}
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 [data-page] code{padding:4px}#error{padding:0 max(16px,3vw)}
 #topTools{min-width:0}.toolbar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:6px}
@@ -1535,7 +1499,6 @@ dialog form>.row:last-child{justify-content:flex-end}
 <span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
 <label id="scheduleWeekdayWrap" hidden>[[schedule_weekday]] <select id="scheduleWeekday"><option value="0">[[weekday_0]]</option><option value="1">[[weekday_1]]</option><option value="2">[[weekday_2]]</option><option value="3">[[weekday_3]]</option><option value="4">[[weekday_4]]</option><option value="5">[[weekday_5]]</option><option value="6">[[weekday_6]]</option></select></label></span>
 <input type="hidden" id="scheduleZone"></div>
-<p hidden id="scheduleLegacy"></p>
 <p class="row"><button class="btn btn-primary" id="scheduleSave">[[save_changes]]</button>
 <button class="btn btn-secondary" type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
@@ -2159,18 +2122,15 @@ function appSwitcher(){
 const switcherUI=appSwitcher()
 
 const schedulesPath='v1/schedules'
-let editingSchedule, scheduleRequest=0, lastSchedules='', keepLegacyTrigger=false
+let editingSchedule, scheduleRequest=0, lastSchedules=''
 function scheduleFields(){
   const kind=$('scheduleKind').value
-  $('scheduleDaily').hidden=$('scheduleTime').disabled=keepLegacyTrigger
-  $('scheduleWeekdayWrap').hidden=$('scheduleWeekday').disabled=keepLegacyTrigger||kind!=='weekly'
-  $('scheduleLegacy').hidden=!keepLegacyTrigger
-  $('scheduleZone').value=keepLegacyTrigger?(editingSchedule?.trigger?.timezone||'UTC'):(Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC')
+  $('scheduleWeekdayWrap').hidden=$('scheduleWeekday').disabled=kind!=='weekly'
+  $('scheduleZone').value=Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
 }
 function scheduleEditor(record){
   editingSchedule=record
   const trigger=record?.trigger
-  keepLegacyTrigger=!!record&&trigger?.kind!=='daily'&&trigger?.kind!=='weekly'
   $('scheduleName').value=record?.name||''
   const target=record?.project||project, names=new Map([[target,target],...projectList.map(p=>[p.id,p.name])])
   $('scheduleProject').replaceChildren(...Array.from(names,([id,name])=>new Option(name,id)))
@@ -2182,20 +2142,19 @@ function scheduleEditor(record){
   $('scheduleTime').value=trigger?.time||'09:00'
   $('scheduleWeekday').value=String(trigger?.weekday??1)
   $('scheduleZone').value=trigger?.timezone||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-  $('scheduleLegacy').textContent=keepLegacyTrigger?triggerSummary(trigger):''
   $('scheduleError').textContent=''
   BlastoUI.setFormDirty($('scheduleForm'),false)
   scheduleFields()
   $('scheduleForm').hidden=false
   $('scheduleName').focus()
 }
-$('scheduleKind').onchange=()=>{keepLegacyTrigger=false;scheduleFields()}
+$('scheduleKind').onchange=()=>scheduleFields()
 $('scheduleNew').onclick=()=>scheduleEditor()
 $('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true;BlastoUI.setFormDirty($('scheduleForm'),false)}
 onSave($('scheduleForm'),async()=>{
   const record=editingSchedule, kind=$('scheduleKind').value
   const zone=$('scheduleZone').value||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-  const trigger=keepLegacyTrigger?record.trigger:kind==='weekly'?{kind,time:$('scheduleTime').value,timezone:zone,weekday:Number($('scheduleWeekday').value)}:
+  const trigger=kind==='weekly'?{kind,time:$('scheduleTime').value,timezone:zone,weekday:Number($('scheduleWeekday').value)}:
     {kind:'daily',time:$('scheduleTime').value,timezone:zone}
   const task={...record?.task,prompt:$('schedulePrompt').value}
   if($('scheduleSpeed').value)task.speed_mode=$('scheduleSpeed').value
@@ -2209,8 +2168,6 @@ onSave($('scheduleForm'),async()=>{
   await loadSchedules()
 },{button:$('scheduleSave'),errorBox:$('scheduleError')})
 function triggerSummary(trigger){
-  if(trigger.kind==='interval')return t('schedule_every',{count:trigger.every_seconds.toLocaleString(locale)})
-  if(trigger.kind==='event')return t('schedule_event')+' · '+trigger.event_type
   const clock=new Intl.DateTimeFormat(locale,{timeStyle:'short',timeZone:'UTC'})
   const day=trigger.kind==='weekly'?t('weekday_'+trigger.weekday):t('schedule_daily')
   return [day,clock.format(new Date('2000-01-01T'+trigger.time+'Z'))].join(' · ')
@@ -2383,8 +2340,6 @@ function showWorkerUpdates(status){
 const databaseOption=c=>c.database==='hyperdrive'&&c.dialect==='mysql'?'hyperdrive_mysql':c.database
 const databaseConfig=id=>id==='hyperdrive_mysql'?{database:'hyperdrive',dialect:'mysql'}:id==='hyperdrive'?{database:id,dialect:'postgres'}:{database:id}
 const databaseLabel=id=>t(id==='durable_object'?'durable_object_standalone':id)
-const storageFields=['objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
-const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAccount':k)
 async function storagePanel(){
   try{
     const {config,policy:p}=await api('storage/config')
@@ -2575,7 +2530,7 @@ function addPreset(p){
   }
   if(!cfg.providers[p.id]){
     cfg.providers[p.id]=structuredClone(p.config)
-    if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
+    (cfg.default_fallback??=[]).push(p.id)
   }
   modelSettings(p.id)
   const notes=[p.id+t('configured')]
@@ -2888,49 +2843,6 @@ async function loadHub(){
  }
  $('hubFilter').oninput=render;render();await accounts()
 }
-async function recoveryPanel(action){
-  if(!$('watchdog'))return
-  const describe=value=>t('recovery_'+value.replaceAll(' ','_'))
-  const buttons=[$('makeSnapshot'),$('safeRollout'),$('recover')]
-  const result=$('recoveryResult')
-  let failure
-  buttons.forEach(b=>allow(b,false))
-  try{
-    if(action){
-      const r=await api(action,action==='updates/rollback'?{snapshot_id:$('snapshotList').value,component:$('restoreScope').value||undefined}:{})
-      if(!r.ok)failure=Error(describe(r.incident.reason)+' · '+t('recovery_check'))
-      result.textContent=!r.ok?'':r.steps?t('recovery_summary',{updated:r.steps.filter(x=>x.status==='updated').length,skipped:r.steps.filter(x=>x.status==='skipped').length}):t('done')
-    }
-    const {components,migrations,snapshots,watchdog,active,incidents}=await api('recovery/status')
-    const labels={core:'Blasto Core',admin:'Blasto Admin',bots:'Blasto Bots',vibe:'Blasto Vibe',pulse:'Blasto Pulse',
-      worker_regular:t('recovery_regular'),worker_ai:t('recovery_ai')}
-    const line=text=>Object.assign(document.createElement('p'),{textContent:text})
-    $('watchdog').textContent=t('recovery_watchdog',{count:watchdog.threshold,minutes:watchdog.window_seconds/60})+
-      (active?' · '+t('recovery_active'):incidents.length?' · '+t('recovery_last')+' · '+describe(incidents.at(-1).reason):'')
-    $('componentList').replaceChildren(...components.map(c=>line(labels[c.component]+' · '+c.current_version+
-      ' → '+c.target_version+' · '+t('recovery_schema')+' '+c.schema_version+' · '+describe(c.health_status)+' · '+t('recovery_crashes')+' '+c.crash_count+
-      (c.safe_mode?' · '+t('recovery_safe'):'')+(c.update_adapter_configured?'':' · '+t('recovery_adapter')))))
-    $('migrationList').replaceChildren(...(migrations.length?migrations.slice().reverse().map(m=>
-      line(labels[m.component]+' · '+t('recovery_schema')+' '+m.version+' · '+m.checksum.slice(0,12))):[line(t('recovery_empty'))]))
-    $('snapshotList').replaceChildren(...snapshots.reverse().map(s=>new Option(new Date(s.created_at*1000).toLocaleString(locale)+' · '+s.id.slice(0,8),s.id)))
-    $('snapshotList').onchange=()=>{
-      const scope=snapshots.find(s=>s.id===$('snapshotList').value)?.component
-      $('restoreScope').replaceChildren(...(scope?[new Option(labels[scope],scope)]:[new Option(t('recovery_all'),''),
-        ...components.filter(c=>c.update_adapter_configured).map(c=>new Option(labels[c.component],c.component))]))
-    }
-    $('snapshotList').onchange()
-    buttons.forEach(b=>allow(b,!active))
-    allow($('recover'),!active&&snapshots.length>0)
-    if(active)setTimeout(()=>recoveryPanel(),3000)
-  }catch(e){
-    failure=e.status===409?Error(t('recovery_busy')):e
-    if(!action)result.textContent=failure.message
-    buttons.forEach(b=>allow(b,true))
-  }
-  if(action&&failure)throw failure
-}
-for(const [id,path] of [['makeSnapshot','recovery/snapshots'],['safeRollout','updates/rollout'],['recover','updates/rollback']])
-  if($(id))onAction($(id),()=>recoveryPanel(path),{toast:true})
 const opPath='connectors/1password', remotePath='remote-sessions'
 let remoteId='', remoteTimer, remoteFps=15, remotePoint, remoteGeneration=0
 const remoteView=$('remoteView')
@@ -3063,7 +2975,7 @@ onSave($('opSetup'),async()=>{
 },{track:false,pendingLabel:t('connecting'),toast:t('connection_saved')})
 onAction($('opRemove'),async()=>{await api(opPath,undefined,'DELETE');await opStatus()},{toast:t('disconnected')})
 
-const ctxPath='context/system',ctxKeys=['core_url','vibe_url','bots_url']
+const ctxPath='context/system'
 let contextState
 for(const category of ['preference','convention','background','interest','project_learning','goal']){
   for(const id of ['ctxFilter','ctxCategory'])add($(id),'option',category.replace('_',' ')).value=category
@@ -3088,20 +3000,14 @@ function drawContext(){
   if(!entries.length)add(list,'p',q||cat?t('no_matching_entries'):t('no_learned_entries_yet'))
 }
 $('ctxSearch').oninput=$('ctxFilter').onchange=drawContext
-async function contextAction(action,loadPeers=false){
+async function contextAction(action){
   const status=$('ctxStatus')
   status.textContent=t('working_label')
   try{
     const result=await action?.()
     contextState=await api(ctxPath)
     $('ctxAuto').checked=contextState.auto_learn
-    if(loadPeers){
-      const {vibe_url}=contextState.peers
-      $('vibeLink').hidden=!vibe_url
-      if(vibe_url)$('vibeLink').href=vibe_url+'/vibe/coding.html'
-    }
     drawContext()
-    if(loadPeers)await syncInstalledApps()
     status.textContent=typeof result==='string'?result:action?t('saved_label'):''
   }catch(err){
     if(contextState)$('ctxAuto').checked=contextState.auto_learn
@@ -3114,21 +3020,6 @@ onSave($('ctxForm'),()=>contextAction(async()=>{
   await api(ctxPath+'/learn',{explicit:true,entry:{category:$('ctxCategory').value,content:$('ctxContent').value}})
   $('ctxContent').value=''
 }),{track:false,pendingLabel:t('saving'),successLabel:t('saved')})
-async function syncInstalledApps(){
-  const peers=contextState?.peers||{}
-  const targets=[...new Set(Object.values(peers).filter(Boolean))]
-  if(!targets.length)return
-  const {entries}=await api(ctxPath+'?include_forgotten=true')
-  for(const target of targets){
-    try{
-      const response=await fetch(target+'/api/context/system/sync',{method:'POST',credentials:'include',redirect:'error',
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({source_service:'core',entries})})
-      const remote=await response.json()
-      if(response.ok&&remote.ok&&Array.isArray(remote.entries))
-        await api(ctxPath+'/sync',{source_service:remote.service,entries:remote.entries})
-    }catch{}
-  }
-}
 async function showGuide(change){
   const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
   const {progress,steps,backend,database}=walkthrough
@@ -3277,13 +3168,13 @@ onSave($('voiceForm'),async()=>{
   const current=voice.models.find(m=>m.id===voiceId)
   const entry={id:$('voiceId').value,label:$('voiceLabel').value.trim()||$('voiceId').value,provider:$('voiceProvider').value,
     model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:mSpeed(voiceId),
-    voice:$('voiceName').value.trim()||null,realtime:current?current.realtime??true:true}
+    voice:$('voiceName').value.trim()||null}
   if(!voiceId&&voice.models.some(m=>m.id===entry.id))throw Error(t('that_id_is_taken'))
   await saveVoice({models:voiceId?voice.models.map(m=>m.id===voiceId?entry:m):[...voice.models,entry]})
   $('voiceDialog').close()
 },{track:false,errorBox:$('voiceForm').querySelector('.minus'),pendingLabel:t('saving'),successLabel:t('saved')})
 $('voiceEnabled').onchange=()=>
-  saveVoice({conversation_mode:{...voice.conversation_mode,enabled:$('voiceEnabled').checked}})
+  saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked}})
 const mfaNames={totp:t('authenticator_app'),security_key:t('security_key'),passkey:t('passkey')}
 let projectList=[], users=[], roles, mfaPolicy, me='', editingUser=null
 const userTitle=u=>u.display_name||u.username||u.email
@@ -3577,11 +3468,10 @@ function unlock({user_id}){
 async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
-  if($('watchdog'))recoveryPanel()
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
-  contextAction(null,true)
+  contextAction()
   updatePanel()
   // These parts load side by side. Each one waits only for what it uses.
   const projects=loadProjects(), models=loadModels()
@@ -3605,7 +3495,6 @@ async function loadModels(){
   $('cap').value=cfg.max_jobs||4
   $('saved').textContent=t('version')+doc.config_version
   cfg.coordinator={...cfg.coordinator,auto_pr:true}
-  cfg.policy=cfg.policy||'least_busy'
   $('paid').checked=!!cfg.allow_paid_fallback
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
@@ -3637,7 +3526,9 @@ $('aiConfig').oninput=event=>{if(!event.target.closest('#catalog'))BlastoUI.setF
 onAction($('save'),async()=>{
     cfg.coordinator={...cfg.coordinator,auto_pr:true}
     cfg.allow_paid_fallback=$('paid').checked
-    cfg.max_jobs=Number($('cap').value);cfg.policy=cfg.policy||'least_busy'
+    cfg.max_jobs=Number($('cap').value)
+    delete cfg.policy
+    delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
   await api('config',cfg,'PUT')
   BlastoUI.setFormDirty($('aiConfig'),'saved')

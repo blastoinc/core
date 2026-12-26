@@ -39,13 +39,6 @@ export function contextMerge(value: string): string {
     return `{"save":${keep},"pinned":${pinned}}`;
 }
 
-/// A peer service address without credentials, query or fragment.
-export function peerUrl(value: string): boolean {
-    const m = parsed(value);
-    const protocol = text(m, "/protocol");
-    return (protocol === "http:" || protocol === "https:") && !yes(m, "/credentials") && !yes(m, "/search") && !yes(m, "/hash");
-}
-
 export function learnsFromJob(value: string): boolean {
     const m = parsed(value);
     return yes(m, "/provider") && choice(m, "/status", "review completed");

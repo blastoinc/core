@@ -21,21 +21,21 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual([m["family"] for m in settings["models"]], ["Codex / OpenAI", "Gemini", "Grok"])
         self.assertEqual(settings["conversation_mode"], voice.CONVERSATION)
         self.assertEqual(settings["resolved"]["id"], settings["default_model"])
-        self.assertLessEqual({"provider", "model", "family", "speed", "voice", "realtime"}, settings["resolved"].keys())
+        self.assertLessEqual({"provider", "model", "family", "speed", "voice"}, settings["resolved"].keys())
+        self.assertNotIn("realtime", settings["resolved"])
         self.assertEqual(voice.resolve({k: v for k, v in settings.items() if k != "resolved"}), settings)
 
     def test_overrides(self):
         settings = voice.resolve({
             "default_model": "mine",
-            "conversation_mode": {"enabled": True, "default_voice": "Sage", "realtime": False},
-            "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "mine", "provider": "local", "model": "tts-large"}],
+            "conversation_mode": {"enabled": True},
+            "models": [{"id": "grok-voice", "voice": "Eve"}, {"id": "mine", "provider": "local", "model": "tts-large", "voice": "Sage"}],
         })
         grok, mine = settings["models"]
         self.assertEqual((grok["voice"], grok["provider"]), ("Eve", "xai"))
         self.assertEqual((mine["label"], mine["family"], mine["speed"]), ("mine", "Other", "deep"))
-        # The model has no voice of its own, and conversation mode turns realtime off.
-        self.assertEqual((settings["resolved"]["voice"], settings["resolved"]["realtime"]), ("Sage", False))
-        self.assertTrue(settings["conversation_mode"]["barge_in"])
+        self.assertEqual(settings["resolved"]["voice"], "Sage")
+        self.assertTrue(settings["conversation_mode"]["enabled"])
         self.assertEqual(voice.model_for({"models": settings["models"]}, "local"), "tts-large")
         self.assertIsNone(voice.model_for(None, "local"))
 
@@ -43,7 +43,7 @@ class VoiceTests(unittest.TestCase):
         for bad in ([], {"other": 1}, {"default_model": "nope"}, {"models": []}, {"models": [{"id": "x"}]},
                     {"models": [{"id": "grok-voice"}] * 2}, {"models": [{"id": "grok-voice", "speed": "warp"}]},
                     {"models": [{"id": "grok-voice", "model": "--flag"}]}, {"conversation_mode": {"enabled": 1}},
-                    {"conversation_mode": {"default_voice": 3}}):
+                    {"conversation_mode": {"realtime": False}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 QueueConfig.from_dict({"providers": {"codex": {}}, "voice_models": bad})
 

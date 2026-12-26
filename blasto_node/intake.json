@@ -87,13 +87,6 @@
       ]
     },
     {
-      "name": "scoring_mode",
-      "values": [
-        "deterministic_only",
-        "shortlist_ai"
-      ]
-    },
-    {
       "name": "ai_triage",
       "values": [
         "off",

@@ -707,7 +707,6 @@ export class ForemanState extends DurableObject<Env> {
         savePreference(this.fleet, current, { theme_preference })
         return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
       }
-      if (path === "/auth/login" && !await sso.passwordAllowed(this.fleet.get("sso"),body)) return refuse(401)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
         // Do not consume two invites while concurrent requests await Admin.
         const claiming = post && path === "/auth/setup"

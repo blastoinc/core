@@ -12,6 +12,7 @@ import { t } from "./i18n"
 import { info } from "./remote_desktop"
 import { API } from "./component_updates"
 import { autoLearnFromJob } from "./system_context"
+import { cleanState } from "./cleanup"
 import type { Notify } from "./email"
 import { migratedPick, tenantRoute, userKey } from "./tenants"
 import * as updates from "./worker_updates"
@@ -163,7 +164,7 @@ function validate(c: Data) {
   })
   valid(
     Object.keys(c).every((k) =>
-      "allow_paid_fallback providers routes default_providers default_fallback policy max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router voice_models"
+      "allow_paid_fallback providers routes default_fallback max_jobs timeout_s stream_concurrency coordinator planner_provider quota_cooldown_s rate_limit_cooldown_s router voice_models"
         .split(" ")
         .includes(k),
     ),
@@ -179,7 +180,7 @@ function validate(c: Data) {
   valid(positive(c.max_jobs ?? 4) && Object.keys(c.providers).length && (c.timeout_s ?? 1) > 0)
   valid(!Array.isArray(c.stream_concurrency) && typeof (c.stream_concurrency ?? {}) === "object")
   valid(
-    Array.isArray(c.routes ?? []) && strings(c.default_fallback ?? []) && strings(c.default_providers ?? []),
+    Array.isArray(c.routes ?? []) && strings(c.default_fallback ?? []),
   )
   valid(Object.values<number>(c.stream_concurrency ?? {}).every(positive))
   for (const [name, p] of Object.entries<Data>(c.providers)) {
@@ -231,7 +232,7 @@ function validate(c: Data) {
   }
   for (const r of [
     ...(c.routes ?? []),
-    { providers: c.default_providers ?? Object.keys(c.providers), fallback: c.default_fallback },
+    { providers: Object.keys(c.providers), fallback: c.default_fallback },
   ]) {
     valid(Object.keys(r).every((k) => "providers stream role tags fallback policy".split(" ").includes(k)))
     valid(strings(r.tags ?? []) && strings(r.fallback ?? []))
@@ -459,7 +460,12 @@ export class Fleet {
     if (this.ready) {
       this.aiKeys.saved.clear()
       for (const row of this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()) {
-        this.aiKeys.saved.set(String(row.id), await this.decrypt(JSON.parse(String(row.data))))
+        const id = String(row.id)
+        if (id.startsWith("ai_key:intake:")) {
+          this.clearKey(id)
+          continue
+        }
+        this.aiKeys.saved.set(id, await this.decrypt(JSON.parse(String(row.data))))
       }
       const rows = this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'workers_ai:*' OR id='workers_ai'")
       for (const row of rows.toArray()) {
@@ -478,10 +484,15 @@ export class Fleet {
 
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
-    if (this.ready) return
-    this.sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
-    this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
-    this.ready = true
+    if (!this.ready) {
+      this.sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
+      this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+      this.ready = true
+    }
+    const { s } = this.read()
+    if (cleanState(s)) this.write(JSON.stringify(s))
+    for (const row of this.sql.exec("SELECT id FROM credentials WHERE id GLOB 'ai_key:intake:*'").toArray())
+      this.clearKey(String(row.id))
   }
 
   // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
@@ -593,7 +604,7 @@ export class Fleet {
 
   async providerChat({ model, messages, metering, proxy, owner_user_id }: Data, lang: Language) {
     const accounts = this.connections("", owner_user_id).selected(proxy.project) ?? []
-    const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts, proxy.intake_provider)
+    const target = this.aiKeys.proxy(proxy.name, proxy.spec, owner_user_id, accounts)
     if (!target) return reject(lang)(503)
     const payload: Data = { model, messages }
     if (target.provider.id === "openai" && ["fast", "speed"].includes(proxy.speed_mode))
@@ -1046,6 +1057,11 @@ export class Fleet {
     for (const queue of Object.values<Data>(s.queues))
       for (const j of Object.values<Data>(queue))
         if (j.pr_url && !j.pr && !j.pr_unlinked) Object.assign(j, { pr: j.pr_url, merge_status: j.merge_status ?? "open" })
+    if (this.ready && cleanState(s)) {
+      const after = JSON.stringify(s)
+      this.write(after)
+      return { before: after, s }
+    }
     return { before, s }
   }
 
@@ -1111,11 +1127,6 @@ export class Fleet {
       const plan = await intakePlan(url, method, body, uid, user.core_role, this.env.BLASTO_INTAKE_DEV === "true",
         bearer, lang, saved.settings ?? {}, saved.store ?? { rows: [], tasks: [], triage: [], hits: [] }, jobs)
       if (method === "GET" || (!plan.store && !plan.settings)) return intakeReply(plan, lang)
-      const credential = userKey("ai_key:intake:" + plan.settings?.pr_builder.provider, uid)
-      const raw = plan.settings && data.pr_builder?.api_key
-      if (raw !== undefined && (typeof raw !== "string" || !raw.trim() || raw.length > 8192 || /\p{C}/u.test(raw)))
-        throw new Reject()
-      const sealed = raw && await this.encrypt(raw.trim())
       const commands = await Promise.all((plan.tasks ?? []).map(async ({ body, meta }: Data) => {
         const command = control(endpoint, "POST", body)!
         return { body, meta, command, prepared: await prepare(command) }
@@ -1131,13 +1142,10 @@ export class Fleet {
             if (!res?.ok) throw new Reject()
             Object.assign(s.queues.default[body.id], meta)
           }
-          if (sealed) this.put(credential, sealed)
-          if (plan.settings) for (const id of this.aiKeys.intakeIds(uid))
-            if (!plan.settings.pr_builder.configured || id !== credential) this.clearKey(id)
+          if (plan.settings) for (const id of this.aiKeys.intakeIds(uid)) this.clearKey(id)
           ;(s.intake ??= {})[key] = { settings: plan.settings ?? saved.settings, store: plan.store ?? saved.store }
           this.write(JSON.stringify(s))
         })
-        if (sealed) this.aiKeys.saved.set(credential, raw.trim())
       } catch (error) {
         await cleanup()
         throw error
@@ -1450,7 +1458,7 @@ export class Fleet {
     for (const name of candidates(config, job).pool) {
       const spec = config.providers[name]
       if (!spec || !node.providers.includes(name)) continue
-      const target = this.aiKeys.proxy(name, spec, user, accounts, job.intake_provider)
+      const target = this.aiKeys.proxy(name, spec, user, accounts)
       if (!target) continue
       // Workers already receive selected project connections on ordinary leases.
       if (announce && !job.bot_id && target.connection &&
@@ -1464,7 +1472,7 @@ export class Fleet {
         for (const [model, tiers] of offered(name, spec)) if (tiers.length) models.add(model)
       if (!config.allow_paid_fallback || spec.included_only)
         for (const model of models) if (target.provider.id !== "openrouter" || !model.endsWith(":free")) models.delete(model)
-      if (models.size) proxies.set(name, { name, spec, project, models, intake_provider: job.intake_provider, speed_mode: pick.options.speed_mode })
+      if (models.size) proxies.set(name, { name, spec, project, models, speed_mode: pick.options.speed_mode })
     }
     return proxies
   }
@@ -2118,9 +2126,8 @@ export class Fleet {
           }
           if (n.requires_env?.[name] || ["openai_compatible", "openrouter"].includes(p.type ?? name)) {
             accounts ??= this.connections("", user).selected(j.project ?? "default") ?? []
-            if (!j.intake_provider && !this.aiKeys.available(n, name, p, user, accounts, !!j.bot_id)) return false
+            if (!this.aiKeys.available(n, name, p, user, accounts, !!j.bot_id)) return false
           }
-          if (j.intake_provider && (n.ai_proxy !== true || !this.aiKeys.proxy(name, p, user, [], j.intake_provider))) return false
           const paid = isPaid(name, p, j, auto, voice)
           return (!paid || (c.allow_paid_fallback && !p.included_only)) &&
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)

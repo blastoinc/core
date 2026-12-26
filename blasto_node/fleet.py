@@ -49,7 +49,7 @@ from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
-from . import ai_keys, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
+from . import ai_keys, cleanup, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -189,15 +189,12 @@ def validate(cfg):
     for rule in cfg.get("routes", []):
         for field in ("providers", "tags", "fallback"):
             strings(rule.get(field, []))
-    for field in ("default_providers", "default_fallback"):
-        strings(cfg.get(field, []))
+    strings(cfg.get("default_fallback", []))
     if cfg.keys() - {
         "providers",
         "allow_paid_fallback",
         "routes",
-        "default_providers",
         "default_fallback",
-        "policy",
         "max_jobs",
         "timeout_s",
         "stream_concurrency",
@@ -898,7 +895,7 @@ def lease_providers(state, store, node, project, job, *, announce=False):
             continue
         # Existing project connections already supply the worker's environment.
         # Preserve direct requests (including custom headers) unless a saved key wins.
-        if (announce and not job.get("intake_provider") and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
+        if (announce and not job.get("bot_id") and target not in store.user_ai_keys.get(uid, {})
                 and ai_keys.PROVIDERS[target]["env"] in connections
                 and (spec.type == "openrouter" or spec.options.get("api_key_env"))):
             continue
@@ -911,12 +908,7 @@ def lease_providers(state, store, node, project, job, *, announce=False):
             models = {m for m in models if target == "openrouter" and m.endswith(":free")}
             if not models:
                 continue
-        if job.get("intake_provider"):
-            if target != job["intake_provider"] or name != target:
-                continue
-            private, default = store.user_ai_keys.get(uid, {}).get("intake:" + target), None
-        else:
-            private, default = ai_keys.keys(store, target, uid, connections)
+        private, default = ai_keys.keys(store, target, uid, connections)
         if key := private or default:
             providers[name] = (spec, target, key, models)
     return providers
@@ -1321,6 +1313,19 @@ class Fleet:
             waitlist.record(state, data, request_id)
             self._write_state(path, json.dumps(state, allow_nan=False))
 
+    def _clean_stored(self, path):
+        if not path.exists():
+            return
+        with self._lock():
+            state = json.loads(path.read_text())
+            store = SecretStore(self.root)
+            if cleanup.clean_state(state, store):
+                self._write_state(path, json.dumps(state, allow_nan=False))
+                if state.get("storage", {}).get("database", "durable_object") != "durable_object":
+                    storage = Storage(self.root, state["storage"])
+                    keys = ("projects", "queues", "checkpoints", "schedules", "schedule_runs", "intake")
+                    storage.save("state", "fleet", {k: state.get(k) for k in keys})
+
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
                lang=None, surface="", *, _tick=None, ip="", license=None):
         path = self.root / "fleet.json"
@@ -1336,6 +1341,7 @@ class Fleet:
                                      origin, mfa, user_id, lang, surface, ip=ip)
             except trust.Reject as error:
                 return error.response(lang)
+        self._clean_stored(path)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
             (sso.PREFIX, "/.well-known/", "/authorize", "/userinfo", "/logout",
@@ -1451,9 +1457,6 @@ class Fleet:
             blocked = turnstile.guard(path, data, ip, turnstile.hostname_of(base), lang or "en", str(self.root))
             if blocked:
                 return blocked
-        if path == "/auth/login" and not sso.password_allowed(s, data):
-            raise Denied()
-
         def end_orphans():
             # Ending a broker session also ends the app sessions that came from it.
             browser_auth.end_sessions(s, lambda v: v.get("sso") and not browser_auth.live_session(s, v["sid"]))
@@ -2423,16 +2426,12 @@ class Fleet:
                         task.auto_model_selection = None  # older workers only follow the saved settings
                     pool = router.preview(task)
                     env = store.resolve(j.get("project", "default"), owner_user_id=uid, refresh=False)
-                    if j.get("intake_provider"):
-                        if worker_node.get("ai_proxy") is not True:
-                            return False
-                        pool = lease_providers(s, store, worker_node, j.get("project", "default"), j)
                     return any(
                         p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
                             nodes, load, router.effective(p, task).model, now, self.ttl))
-                        and (j.get("intake_provider") or ai_keys.available(
-                            store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id"))))
+                        and ai_keys.available(
+                            store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id")))
                         and has_model(router, worker_node, p, task)
                         and worker_node.get("provider_metrics", {}).get(p, {}).get("cooldown_remaining_s", 0) <= 0
                         for p in pool
