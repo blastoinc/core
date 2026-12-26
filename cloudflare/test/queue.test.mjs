@@ -24,7 +24,7 @@ const BlastoUI = () => ({
   },
   statusStrip: { create: () => ({}), update() {} },
   toast() {}, setFormDirty(form, state) { form.dataset.formState = state }, initNavSheet() {}, closeNavSheet() {},
-  initAppSwitcher: () => ({ apps: [], update() {}, close() {} }),
+  initAppSwitcher: () => ({ apps: [], update() {}, close() {} }), getDefaultApps: () => [],
   initTheme() {}, setPreference() {}, resolveTheme: () => "light",
 })
 

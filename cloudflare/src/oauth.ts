@@ -1,4 +1,4 @@
-import { verdict } from "./blasto-policy"
+import { allows, verdict } from "./blasto-policy"
 import type { oauthClient } from "./connections"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
@@ -115,6 +115,9 @@ export async function exchangeGrant(client: Client, code: string, verifier?: str
   if (verifier) data.code_verifier = verifier
   return grant(await tokenRequest(client, data))
 }
+
+export const grantDue = (grant: Partial<Grant>) => allows("grantDue",
+  { refresh_token: !!grant.refresh_token, expires_at: grant.expires_at, now: Date.now() / 1000 })
 
 export async function refreshGrant(client: Client, previous: Grant): Promise<Grant> {
   const result = await tokenRequest(client, { grant_type: "refresh_token", refresh_token: previous.refresh_token! })

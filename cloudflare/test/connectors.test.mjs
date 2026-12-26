@@ -263,3 +263,78 @@ test("policy runtime failures in the connector hub propagate instead of HTTP 400
     } finally { restore() }
   }
 })
+
+test("GitHub requests renew an expiring sign-in once, on GET and POST", async (t) => {
+  const refreshes = []
+  let broken = false
+  const mf = new Miniflare({
+    script, modules: true, compatibilityDate: "2026-01-01",
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
+    bindings: { CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption",
+      BLASTO_OAUTH_GITHUB_CLIENT_ID: "client", BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "test-confidential" },
+    outboundService: async (req) => {
+      if (!req.url.endsWith("/access_token")) {
+        const [, scheme, state] = req.headers.get("authorization").match(/^(\w+) (\w+)-/)
+        assert.equal(scheme, "Bearer")
+        return state === "fresh" ? Response.json(req.method === "POST" ? { full_name: "tester/new" } : [{ full_name: "tester/app" }],
+          { status: req.method === "POST" ? 201 : 200 }) : Response.json({}, { status: 401 })
+      }
+      const body = await req.json()
+      if (body.grant_type === "authorization_code")
+        return Response.json({ access_token: "stale-" + body.code, refresh_token: "once-" + body.code, expires_in: 30 })
+      refreshes.push(body.refresh_token)
+      // GitHub accepts a refresh token only once and reports a bad one with status 200.
+      if (broken || refreshes.indexOf(body.refresh_token) !== refreshes.length - 1)
+        return Response.json({ error: "bad_refresh_token" })
+      return Response.json({ access_token: "fresh-" + body.refresh_token, refresh_token: "next-token", expires_in: 28800 })
+    },
+  })
+  t.after(() => mf.dispose())
+  const send = (path, data, cookie = "") => mf.dispatchFetch("https://core.blasto.dev/api/" + path, {
+    method: data ? "POST" : "GET", body: data && JSON.stringify(data), redirect: "manual",
+    headers: { Authorization: "Bearer admin", Cookie: cookie, Origin: "https://core.blasto.dev" } })
+  const api = async (path, data, status = 200) => {
+    const response = await send(path, data)
+    const text = await response.text()
+    assert.equal(response.status, status, path + " " + text)
+    assert.doesNotMatch(text, /(stale|fresh|once|next)-/, path)
+    return JSON.parse(text)
+  }
+  const connect = async (code) => {
+    const { state } = await api("connectors/oauth/github/start", {})
+    return (await api("connectors/oauth/github/callback", { code, state })).account
+  }
+  const hub = await connect("hub")
+  assert.equal((await api("connections")).connections[0].auth_mode, "oauth")
+  assert.equal(refreshes.length, 0, "listing accounts never renews")
+  const [repos, status, again] = await Promise.all([api("github/repos"), api("github/status"), api("github/repos")])
+  assert.equal(repos[0].full_name, "tester/app")
+  assert.equal(again[0].full_name, "tester/app")
+  assert.deepEqual([status.connected, status.auth_mode], [true, "oauth"])
+  assert.deepEqual(refreshes, ["once-hub"])
+  await api("github/repos")
+  assert.equal(refreshes.length, 1)
+
+  await api("connectors/oauth/github/revoke", { account_id: hub.id })
+  await connect("post")
+  await api("github/repos", { name: "new" }, 201)
+  assert.deepEqual(refreshes, ["once-hub", "once-post"])
+
+  // The same applies to an account saved in Connections.
+  const start = await send("connections/oauth/github/start", { account_label: "Saved" })
+  const cookie = start.headers.get("set-cookie").split(";")[0]
+  const state = new URL((await start.json()).url).searchParams.get("state")
+  assert.equal((await send("connections/oauth/github/callback?code=saved&state=" + state, {}, cookie)).status, 302)
+  await Promise.all([api("github/repos"), api("github/repos"), api("github/status")])
+  assert.deepEqual(refreshes, ["once-hub", "once-post", "once-saved"])
+  assert.equal((await api("github/status")).login, "Saved")
+
+  // Requests without a valid sign-in never reach GitHub, and a failed renewal keeps the account.
+  const other = await connect("broken")
+  const denied = await mf.dispatchFetch("https://core.blasto.dev/api/github/repos")
+  assert.equal(denied.status, 401)
+  assert.equal(refreshes.length, 3)
+  broken = true
+  assert.equal((await api("github/status?account_id=" + other.id)).connected, true)
+  assert.equal(refreshes.at(-1), "once-broken")
+})

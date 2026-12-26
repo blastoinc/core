@@ -150,6 +150,11 @@ def oauth_tokens(result):
     return info
 
 
+def grant_due(info):
+    """Whether to renew a sign-in now: it has a refresh token and expires within a minute."""
+    return bool(info.get("refresh_token")) and info.get("expires_at", float("inf")) <= time.time() + 60
+
+
 def account_options(data, fallback, previous=None):
     previous = previous or {}
     label = data.get("account_label", data.get("label", previous.get("account_label", fallback))).strip() or fallback
@@ -203,11 +208,12 @@ def _environment(data, provider, mode, previous):
 
 def _metadata(item):
     env = item["env"]
+    source = {"source": item["source"]} if "source" in item else {}
     return {k: item[k] for k in ("id", "provider", "account_label", "is_default", "auth_mode",
                                  "projects", "created_at", "updated_at")} | dict(
         env_vars=list(env), status="connected",
         masked_preview={k: "****" + (v[-4:] if len(v) >= 6 else "") for k, v in env.items()},
-    )
+    ) | source
 
 
 def _group(item):
@@ -238,6 +244,8 @@ class SecretStore:
             elif "encrypted" in document:
                 document = _open(document, self._key)
         self._items = document["connections"]
+        # GitHub accounts from Connectors. They are never saved here or sent to workers.
+        self._linked = []
         # Server-only OAuth application credentials never participate in worker resolution.
         self.app = document.get("github_app")
         self.workers_ai = document.get("workers_ai")
@@ -247,6 +255,30 @@ class SecretStore:
 
     def _owned(self, owner_user_id):
         return [i for i in self._items if i.get("owner_user_id", "owner") == owner_user_id]
+
+    def _links(self, owner_user_id):
+        return [i for i in self._linked if i["owner_user_id"] == owner_user_id]
+
+    def link(self, owner_user_id="owner", *, refresh=True):
+        """Offer the user's GitHub accounts from Connectors after the ones saved here, once per token."""
+        from .connectors import Hub
+
+        hub = Hub(self.path.parent, self.app, owner_user_id=owner_user_id)
+        self._linked = []
+        for account in hub.github(self._mutation_lock if refresh else None):
+            credentials = account["credentials"]
+            token = next((v for k in ("access_token", "token", "api_key", "GITHUB_TOKEN")
+                          if isinstance(v := credentials.get(k), str) and v.strip()), None)
+            github = [i for i in self._owned(owner_user_id) + self._linked if i["provider"] == "github"]
+            if account["status"] != "connected" or not token or any(i["env"]["GITHUB_TOKEN"] == token for i in github):
+                continue
+            item = {k: account[k] for k in ("id", "provider", "account_label", "auth_mode")} | dict(
+                owner_user_id=owner_user_id, projects=["*"], is_default=not github, source="connectors",
+                created_at=account.get("created_at", ""), updated_at=account.get("updated_at", ""),
+                env={"GITHUB_TOKEN": token})
+            if credentials.get("refresh_token"):
+                item["oauth"] = {"refresh_token": credentials["refresh_token"]}
+            self._linked.append(item)
 
     def _save(self):
         document = dict(connections=self._items, github_app=self.app, workers_ai=self.workers_ai,
@@ -327,8 +359,7 @@ class SecretStore:
     def refresh(self, items, owner_user_id="owner"):
         """Renew OAuth access tokens that expire within a minute when a refresh token exists."""
         def due(item):
-            info = item.get("oauth") or {}
-            return info.get("refresh_token") and info.get("expires_at", float("inf")) <= time.time() + 60
+            return grant_due(item.get("oauth") or {})
 
         items = [i for i in items if i.get("owner_user_id", "owner") == owner_user_id]
         if not any(due(i) for i in items):
@@ -382,7 +413,7 @@ class SecretStore:
 
     def values(self, owner_user_id="owner"):
         credentials = self.workers_ai if owner_user_id == "owner" else self.user_workers_ai.get(owner_user_id)
-        return self._values(self._owned(owner_user_id), [credentials]) + list(
+        return self._values(self._owned(owner_user_id) + self._links(owner_user_id), [credentials]) + list(
             self.user_ai_keys.get(owner_user_id, {}).values())
 
     def redaction_values(self):
@@ -406,7 +437,8 @@ class SecretStore:
         return values
 
     def list(self, owner_user_id="owner"):
-        return redact([_metadata(item) for item in self._owned(owner_user_id)], self.values(owner_user_id), keys=False)
+        items = self._owned(owner_user_id) + self._links(owner_user_id)
+        return redact([_metadata(item) for item in items], self.values(owner_user_id), keys=False)
 
     def create(self, data, owner_user_id="owner"):
         return self._upsert(data, None, owner_user_id)
@@ -489,7 +521,11 @@ class SecretStore:
         return {k: v for item in items for k, v in item["env"].items()}
 
     def github(self, project, account_id=None, owner_user_id="owner"):
-        return self.vcs(project, "github", account_id, owner_user_id)
+        try:
+            account = self.vcs(project, "github", account_id, owner_user_id)
+        except PermissionError:
+            account = None
+        return account or next((i for i in self._links(owner_user_id) if account_id in (None, "", i["id"])), None)
 
     def vcs(self, project, provider, account_id=None, owner_user_id="owner"):
         items = self._scoped(project, [account_id] if account_id else None, owner_user_id=owner_user_id)

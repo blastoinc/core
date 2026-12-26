@@ -303,7 +303,7 @@ class FleetTests(RepoTestCase):
             self.assertIn('<header class="blasto-topbar">', page)
             self.assertRegex(page, r'id="menu"[^>]*aria-controls="navSheet"')
             self.assertRegex(page, r'(?s)<div id="navSheet".*?<div data-blasto-app-list></div>')
-            self.assertIn("BlastoUI.initAppSwitcher({currentApp:'core'})", page)
+            self.assertIn("BlastoUI.initAppSwitcher({currentApp:'core',apps:described([])})", page)
         self.assertNotIn('id="signOut"', LOGIN)
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)

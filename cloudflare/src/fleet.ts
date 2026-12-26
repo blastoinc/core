@@ -418,6 +418,7 @@ export class Fleet {
   }
 
   private cached: Connections["accounts"] = []
+  private refreshing = new Map<string, Promise<void>>()
 
   private aiTokens = new Map<string, string>()
   private aiKeys: AIKeys
@@ -622,7 +623,15 @@ export class Fleet {
         this.githubApp()?.secret ?? "", this.aiCredentials(current)?.token ?? ""], current)
   }
 
-  async refreshOAuth(origin: string, current = "owner") {
+  /** Parallel requests share one renewal, because a refresh token can work only once. */
+  refreshOAuth(origin: string, current = "owner") {
+    const running = this.refreshing.get(current) ??
+      this.renewOAuth(origin, current).finally(() => this.refreshing.delete(current))
+    this.refreshing.set(current, running)
+    return running
+  }
+
+  private async renewOAuth(origin: string, current: string) {
     const vault = this.connections("", current)
     const before = new Map(vault.accounts.map(a => [a.id, a.oauth?.refresh_token]))
     if (!(await vault.refresh(this.env, origin, this.githubApp()))) return
@@ -661,7 +670,8 @@ export class Fleet {
     return this.get("gh_app") ?? this.get("owner")?.github
   }
 
-  async connectionRequest(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en", current = "owner") {
+  async connectionRequest(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en", current = "owner",
+      hub: Data[] = []) {
     const fail = reject(lang)
     const { pathname: path, origin } = url, { method } = request
     const oauth = path.match(/^\/api\/connections\/oauth\/(\w+)\/(start|callback)$/)
@@ -720,7 +730,7 @@ export class Fleet {
     const match = path.match(/^\/api\/(connections|secrets)(?:\/([\w-]+))?$/)
     if (!match) return fail(404)
     const id = match[2]
-    if (method === "GET" && !id) return json({ [match[1]]: vault.list() })
+    if (method === "GET" && !id) return json({ [match[1]]: vault.link(hub).list() })
     if (id && !vault.accounts.some(a => a.id === id)) return fail(404)
     valid(id ? ["PUT", "PATCH", "DELETE"].includes(method) : method === "POST")
     const result = method === "DELETE" ? vault.remove(id) : vault.save(d, id)
@@ -787,7 +797,8 @@ export class Fleet {
       this.env.ORIGIN_API_URL)))
   }
 
-  async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner") {
+  async github(url: URL, request: Request, d: Data, admin: boolean, notify?: Notify, lang: Language = "en", current = "owner",
+      hub: Data[] = []) {
     const fail = reject(lang)
     const owner: Owner | null = this.get("owner")
     const method = request.method
@@ -871,7 +882,7 @@ export class Fleet {
     const { s } = this.read()
     const p = s.projects[pid]
     valid(safe(pid) && p)
-    const vault = this.connections("", current)
+    const vault = this.connections("", current).link(hub)
     const accountId = url.searchParams.get("account_id") || d.account_id
     const account = vault.github(pid, accountId)
     if (accountId && !account) return fail(403)

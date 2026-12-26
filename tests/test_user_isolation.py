@@ -115,6 +115,81 @@ class IsolationCases:
             self.assertEqual(exchange.call_count, 2)
             self.assertFalse(self.api("bob", "github/status")["connected"])
 
+    def test_github_account_from_connectors(self):
+        def add(uid, label, **credentials):
+            return self.api(uid, "connectors/accounts", dict(
+                provider="github", account_label=label, credentials=credentials))["account"]["id"]
+
+        def listed(uid):
+            return self.api(uid, "connections")["connections"]
+
+        self.assertFalse(self.api("alice", "github/status")["connected"])
+        one = add("alice", "Work", token="alice-hub-one")
+        two = add("alice", "Second", GITHUB_TOKEN="alice-hub-two")
+        add("alice", "Copy", access_token="alice-hub-one")
+        status = self.api("alice", "github/status")
+        self.assertEqual([status[k] for k in ("connected", "login", "auth_mode", "token_masked")],
+                         [True, "Work", "api_key", "****"])
+        self.assertEqual([(c["id"], c["is_default"], c["source"], c["projects"]) for c in listed("alice")],
+                         [(one, True, "connectors", ["*"]), (two, False, "connectors", ["*"])])
+        self.assertEqual(listed("alice")[0]["masked_preview"], {"GITHUB_TOKEN": "****-one"})
+        self.assertTrue(listed("alice")[0]["created_at"] and listed("alice")[0]["updated_at"])
+        repo = dict(full_name="tester/app", name="alice-hub-one", private=True, html_url="https://github.com/tester/app")
+        with patch("blasto_node.fleet.request_json", return_value=[repo]) as send:
+            repos = self.api("alice", "github/repos")
+            self.assertEqual((repos[0]["full_name"], repos[0]["name"]), ("tester/app", "[REDACTED]"))
+            self.assertEqual(send.call_args.args[1], "alice-hub-one")
+            self.api("alice", "github/pulls?repo=tester/app&account_id=" + two)
+            self.assertEqual(send.call_args.args[1], "alice-hub-two")
+            send.return_value = repo
+            code, body, _ = self.api("alice", "github/repos", {"name": "app"})
+            self.assertEqual((code, body["full_name"]), (201, "tester/app"))
+            self.assertEqual(send.call_args.args[1::2], ("alice-hub-one", "POST"))
+            self.assertNotIn("alice-hub", json.dumps([body, listed("alice"), status]))
+            # Another user sees nothing, even with the account ID.
+            count = send.call_count
+            for uid in ("bob", "owner"):
+                self.assertEqual(listed(uid), [])
+                self.assertFalse(self.api(uid, "github/status")["connected"])
+                with self.assertRaises(Denied):
+                    self.api(uid, "github/repos?account_id=" + one)
+            self.assertEqual(send.call_count, count)
+        # Saved Keys and coding jobs never receive the account.
+        self.assertEqual(self.api("alice", "secrets")["secrets"], [])
+        self.assertEqual(self.api("alice", "connections/context")["connections"], [])
+        self.assertEqual(SecretStore(self.root).resolve(owner_user_id="alice"), {})
+        self.assertEqual(self.api("alice", "connections/" + one, {}, "DELETE")[0], 404)
+        # A saved account comes first, and the same token is listed once.
+        saved = self.api("alice", "connections", dict(provider="github", account_label="Saved", token="alice-hub-two"))["id"]
+        self.assertEqual([(c["id"], c["is_default"]) for c in listed("alice")], [(saved, True), (one, False)])
+        self.assertEqual(self.api("alice", "github/status")["login"], "Saved")
+        self.assertEqual(self.api("alice", "github/status?account_id=" + one)["login"], "Work")
+        # A changed connector key does not hide the accounts saved in Connections.
+        with patch.dict(os.environ, BLASTO_CONNECTOR_KEY="changed"):
+            self.assertEqual([c["id"] for c in listed("alice")], [saved])
+
+    def test_github_requests_renew_connector_sign_in(self):
+        path = "connectors/oauth/github/"
+        for method, data in (("GET", None), ("POST", {"name": "app"})):
+            state = self.api("alice", path + "start", {})["state"]
+            with patch("blasto_node.connectors.exchange", return_value=dict(
+                    access_token="stale-token", refresh_token="once-token", expires_in=30)) as exchange, \
+                    patch("blasto_node.fleet.request_json", return_value={} if data else []) as send:
+                account = self.api("alice", path + "callback", dict(state=state, code="code"))["account"]["id"]
+                self.assertEqual(self.api("alice", "connections")["connections"][0]["auth_mode"], "oauth")
+                self.assertEqual(exchange.call_count, 1, "listing accounts never renews")
+                exchange.side_effect = OSError("offline")
+                self.api("alice", "github/repos", data)
+                self.assertEqual(send.call_args.args[1], "stale-token")
+                exchange.side_effect = None
+                exchange.return_value = dict(access_token="fresh-token", refresh_token="next-token", expires_in=3600)
+                self.api("alice", "github/repos", data)
+                self.assertEqual(exchange.call_args.args[1]["refresh_token"], "once-token")
+                self.assertEqual(send.call_args.args[1], "fresh-token")
+                self.api("alice", "github/repos", data)
+                self.assertEqual(exchange.call_count, 3, method)
+            self.api("alice", path + "revoke", {"account_id": account})
+
     def test_connections_and_defaults(self):
         self.api("owner", "connections", dict(provider="openai", token="owner-value"))
         self.api("alice", "connections", dict(provider="openai", token="old-value"))

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from blasto_node.i18n import t
 from blasto_node.switcher import origin, sibling_origin, switcher
 from blasto_node.ui import server
 from test_licensing import PUBLIC, signed
@@ -20,6 +21,10 @@ class SwitcherTests(unittest.TestCase):
     def setUp(self):
         self.user = dict(active=True, core_role="admin", vibe_role="none", apps={})
         self.state = dict(valid=True, status="active", entitlements=dict(products=IDS[::-1] + ["core"]))
+
+    def test_core_subtitle(self):
+        for lang, text in (("en", "Settings and connections"), ("es", "Configuración y conexiones")):
+            self.assertEqual(t("switcher_desc_core", lang), text)
 
     def result(self, env=ENV):
         return switcher(self.state, self.user, env)["switcher"]
