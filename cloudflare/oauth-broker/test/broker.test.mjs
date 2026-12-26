@@ -80,8 +80,11 @@ test("every catalog provider returns cancel to the signed Core callback", async 
     const dest = new URL(cancelled.headers.get("location"))
     assert.equal(dest.searchParams.get("error"), "access_denied")
     assert.equal(dest.searchParams.get("state"), "original")
-    const ok = await run("callback/" + item.provider + "?code=returned&state=" + state)
-    assert.equal(new URL(ok.headers.get("location")).searchParams.get("code"), "returned")
+    const ok = await run("callback/" + item.provider + "?code=returned&realmId=9130357&state=" + state)
+    const returned = new URL(ok.headers.get("location")).searchParams
+    assert.equal(returned.get("code"), "returned")
+    // Core needs the company of a QuickBooks sign-in. Nothing else passes through.
+    assert.equal(returned.get("realmId"), item.provider === "quickbooks" ? "9130357" : null)
   }
 })
 
@@ -110,5 +113,5 @@ test("the shipped program answers every policy operation", () => {
       { tenanted: true }, { tenanted: true, tenant: "a/b" }].map((change) => [{ ...start, ...change }, false])],
     claims: [[claims, true], [{ ...claims, expires: 100 }, false], [{ ...claims, provider: "github" }, false]],
   } })
-  assert.equal(operations.length, 6)
+  assert.equal(operations.length, 7)
 })
