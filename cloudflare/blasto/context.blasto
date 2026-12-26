@@ -216,13 +216,12 @@ export function contextPeer(value: string): string {
     const m = parsed(value);
     if (given(m, "/route")) { return text(m, "/route") === "sync" && yes(m, "/match") ? "peer" : "deny"; }
     if (!yes(m, "/success")) { return "failed"; }
-    if (yes(m, "/personal")) {
-        if (yes(m, "/pull") && !yes(m, "/rows")) { return "failed"; }
-        if (given(m, "/sameUser") ? !yes(m, "/sameUser") : !yes(m, "/owner")) { return "failed"; }
-    }
+    const pull = yes(m, "/pull");
+    const same = given(m, "/sameUser") ? yes(m, "/sameUser") : yes(m, "/owner");
+    if (pull && yes(m, "/personal") && (!yes(m, "/rows") || !same)) { return "failed"; }
     if (!yes(m, "/company")) { return "ok"; }
     if (!yes(m, "/supported") || yes(m, "/unsupported")) { return "personal"; }
-    return yes(m, "/sameOrg") ? "ok" : "failed";
+    return pull && !yes(m, "/sameOrg") ? "failed" : "ok";
 }
 
 /// Only the digit count and Luhn sum of a possible payment card reach the policy.
