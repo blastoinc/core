@@ -12,7 +12,7 @@ import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, rep
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims } from "./auth.blasto";
-import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistIds } from "./signup.blasto";
+import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextRoute, contextEntry, contextMerge, peerUrl, learnsFromJob } from "./context.blasto";
 import { helpRequest, helpSources, helpProvider } from "./help.blasto";
@@ -564,6 +564,13 @@ test(waitlistRoute("POST /api/waitlist/r1/approve") === "approve r1");
 test(waitlistRoute("POST /api/waitlist/r2/approve") === "approve r2");
 test(waitlistRoute("POST /api/waitlist/zz/approve") === "approve zz");
 test(waitlistRoute("POST /api/waitlist/bulk-approve") === "bulk");
+test(waitlistRoute("DELETE /api/waitlist/r0") === "delete r0");
+test(waitlistRoute("DELETE /api/waitlist/zz") === "delete zz");
+test(waitlistRoute("DELETE /api/waitlist") === "");
+test(waitlistRoute("DELETE /api/waitlist/") === "");
+test(waitlistRoute("DELETE /api/waitlist/r0/approve") === "");
+test(waitlistRoute("GET /api/waitlist/r0") === "");
+test(waitlistRoute("POST /api/waitlist/r0") === "");
 test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"x\"}") === "");
 test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"i5\"}") === "{\"page\":1,\"page_size\":5,\"total_pages\":1,\"has_next\":false,\"has_prev\":false}");
 test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"i2\"}") === "{\"page\":1,\"page_size\":2,\"total_pages\":1,\"has_next\":false,\"has_prev\":false}");
@@ -575,6 +582,8 @@ test(waitlistApproval("{\"\":\"o2\",\"/found\":\"f\"}") === "missing");
 test(waitlistApproval("{\"\":\"o2\",\"/found\":\"t\",\"/status\":\"s7:pending\"}") === "approve");
 test(waitlistApproval("{\"\":\"o2\",\"/found\":\"t\",\"/status\":\"s8:approved\"}") === "already");
 test(waitlistApproval("{\"\":\"o2\",\"/found\":\"t\",\"/status\":\"s8:rejected\"}") === "conflict");
+test(waitlistDeletion("{\"\":\"o1\",\"/found\":\"t\"}") === "delete");
+test(waitlistDeletion("{\"\":\"o1\",\"/found\":\"f\"}") === "missing");
 test(mailSelect("{\"\":\"o11\",\"/google_token\":\"t\",\"/app_password\":\"t\",\"/microsoft_token\":\"f\",\"/smtp_password\":\"f\",\"/smtp_host\":\"t\",\"/username\":\"f\",\"/from\":\"t\",\"/binding\":\"f\",\"/account_id\":\"f\",\"/cloudflare_token\":\"f\"}") === "");
 test(mailSelect("{\"\":\"o11\",\"/provider\":\"s4:smtp\",\"/google_token\":\"t\",\"/app_password\":\"t\",\"/microsoft_token\":\"f\",\"/smtp_password\":\"f\",\"/smtp_host\":\"t\",\"/username\":\"f\",\"/from\":\"t\",\"/binding\":\"f\",\"/account_id\":\"f\",\"/cloudflare_token\":\"f\"}") === "smtp");
 test(mailSelect("{\"\":\"o11\",\"/provider\":\"s7: GMAIL \",\"/google_token\":\"t\",\"/app_password\":\"t\",\"/microsoft_token\":\"f\",\"/smtp_password\":\"f\",\"/smtp_host\":\"t\",\"/username\":\"f\",\"/from\":\"t\",\"/binding\":\"f\",\"/account_id\":\"f\",\"/cloudflare_token\":\"f\"}") === "gmail");
@@ -1644,6 +1653,7 @@ function main(op: string, value: string): void {
     if (op === "waitlistRoute") { console.log(waitlistRoute(value)); }
     if (op === "waitlistPage") { console.log(waitlistPage(value)); }
     if (op === "waitlistApproval") { console.log(waitlistApproval(value)); }
+    if (op === "waitlistDeletion") { console.log(waitlistDeletion(value)); }
     if (op === "waitlistIds") { console.log(waitlistIds(value)); }
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }

@@ -33,9 +33,9 @@ function server(t, bindings = {}, outboundService) {
     outboundService, durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } },
   })
   t.after(() => mf.dispose())
-  return async (path, data, headers = {}, status = 200) => {
+  return async (path, data, headers = {}, status = 200, method = data ? "POST" : "GET") => {
     const response = await mf.dispatchFetch(origin + path, {
-      redirect: "manual", method: data ? "POST" : "GET",
+      redirect: "manual", method,
       headers: { Origin: origin, "Content-Type": "application/json", ...headers },
       body: data ? JSON.stringify(data) : undefined,
     })
@@ -149,6 +149,52 @@ test("owner waitlist routes require auth and support review after a public join"
   assert.deepEqual(bulk.already_approved, ["a"])
   assert.deepEqual(bulk.failed, ["missing"])
   assert.equal(bulk.emails_sent, 0)
+})
+
+test("delete removes one entry in any status and refuses unknown ids", async () => {
+  const store = memory()
+  api.record(store, { name: "Ana", email: "ana@example.org" }, "a")
+  api.record(store, { name: "Bea", email: "bea@example.org" }, "b")
+  api.record(store, { name: "Cy", email: "cy@example.org" }, "c")
+  await api.approve({}, store, "b", "https://core.example")
+  const remove = id => api.route({}, store, "DELETE", new URL("https://core.example/api/waitlist/" + id), {})
+  for (const id of ["a", "b"]) {
+    const response = await remove(id)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true, id })
+  }
+  assert.deepEqual(store.get("waitlist").map(row => row.id), ["c"])
+  for (const id of ["a", "missing", "bulk-approve", "c/approve", ""]) assert.equal((await remove(id)).status, 404, id)
+  assert.deepEqual(store.get("waitlist").map(row => row.id), ["c"])
+  const restore = faultBlastoOps(["waitlistDeletion"])
+  try {
+    await assert.rejects(remove("c"), error => error.name === "BlastoRuntimeError")
+  } finally { restore() }
+  assert.equal(store.get("waitlist").length, 1)
+})
+
+test("only an owner can delete a waitlist entry, and the deletion is audited", async t => {
+  const success = { ok: true, api_version: "1", data: { request: { id: "a", status: "pending" } } }
+  const request = server(t, { BLASTO_ADMIN_URL: "https://admin.test" }, async () => Response.json(success))
+  await request("/auth/setup", { invite_code: "TEST", ...credentials })
+  const login = await request("/auth/login", credentials)
+  const session = { Cookie: login.headers.get("Set-Cookie").split(";")[0] }
+  await request("/api/waitlist", { name: "Ana", email: "ana@example.org" })
+  await request("/api/users", { id: "sam", username: "sam", core_role: "admin" }, session)
+  const { token } = await (await request("/api/users/sam/token", {}, session)).json()
+  const remove = (id, headers, status) => request("/api/waitlist/" + id, undefined, headers, status, "DELETE")
+  await remove("a", {}, 401)
+  await remove("a", { Authorization: "Bearer " + token }, 403)
+  await remove("a", { ...session, Origin: "https://other.test" }, 403)
+  const total = async () => (await (await request("/api/waitlist", undefined, session)).json()).total
+  assert.equal(await total(), 1)
+  await remove("missing", session, 404)
+  assert.deepEqual(await (await remove("a", session, 200)).json(), { ok: true, id: "a" })
+  assert.equal(await total(), 0)
+  await remove("a", session, 404)
+  const { entries } = await (await request("/api/trust/audit?action=data.delete", undefined, session)).json()
+  assert.ok(entries.some(row => row.decision === "allow" && row.inputs?.path === "/api/waitlist/a"))
+  assert.ok(!JSON.stringify(entries).includes("ana@example.org"))
 })
 
 test("policy runtime failures in waitlist pagination propagate instead of HTTP 400", async () => {
