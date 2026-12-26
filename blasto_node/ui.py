@@ -2362,9 +2362,12 @@ function showStack(s){
   $('stackUndo').textContent=t('stack_undo',{version:s.undo})
   $('stackAutomatic').checked=s.automatic
   for(const [id,ready] of [['stackUpdate',s.available],['stackUndo',!!s.undo],['stackCheck',true]])allow($(id),s.connected&&!busy&&ready)
+  watchStack(busy)
+}
+// Core itself restarts during an update, so a failed look only means to look again.
+function watchStack(busy){
   clearTimeout(stackTimer)
-  // Core itself restarts during an update, so a failed look is normal.
-  if(busy)stackTimer=setTimeout(()=>stackPanel().catch(()=>{stackTimer=setTimeout(()=>stackPanel().catch(()=>{}),10000)}),5000)
+  if(busy)stackTimer=setTimeout(()=>stackPanel().catch(()=>watchStack(true)),5000)
 }
 const stackPanel=async()=>showStack(await api('update/stack'))
 const stackAsk=action=>api('update/stack',{action}).then(showStack)
@@ -2377,7 +2380,8 @@ $('stackAutomatic').onchange=event=>api('update/stack/settings',{automatic:event
 })
 async function updatePanel(){
   const progress=async()=>{if(!updating&&showUpdate(await api('update/status')))await watchUpdate()}
-  await Promise.all([stackPanel(),checkUpdate(),progress()])
+  stackPanel().catch(()=>{}) // Without the permission the card stays hidden.
+  await Promise.all([checkUpdate(),progress()])
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})

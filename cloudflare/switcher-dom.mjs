@@ -451,6 +451,7 @@ const answers = {
   "v1/schedules": { schedules: [] },
   "update/check": { current_version: "1", latest_version: "1" },
   "update/status": { state: "idle", message: "" },
+  "update/stack": { known: false },
 }
 
 async function dashboard(t, runtime, lang = "en") {
@@ -522,6 +523,38 @@ for (const runtime of Object.keys(pages)) {
     await other.finish({ projects: { error: "refused", status_code: 400 } })
     assert.equal(other.get("users").textContent, "")
     assert.match(other.get("voiceModels").textContent, /Clear voice/)
+  })
+
+  test(runtime + " dashboard updates an installed stack and keeps looking while Core restarts", async t => {
+    const { get, messages, finish, window, waiting } = await dashboard(t, runtime)
+    const timers = []
+    window.setTimeout = (work, ms) => { if (ms === 5000) timers.push(work) }
+    window.clearTimeout = () => {}
+    window.confirm = () => true
+    const stack = { known: true, installed: "1.0.0", target: "cloudflare", offered: "1.1.0", available: true, undo: "", connected: true, state: "idle",
+      step: "", problem: "", requested: "", automatic: false }
+    const show = extra => finish({ "update/stack": { ...stack, ...extra } })
+    await show()
+    assert.deepEqual([get("stackCard").hidden, get("controlPlane").hidden, get("stackUpdate").disabled, get("stackAway").hidden, get("stackUndo").hidden],
+      [false, true, false, true, true])
+    get("stackUpdate").click()
+    assert.equal(waiting.at(-1).method, "POST")
+    await show({ requested: "update" })
+    assert.equal(get("stackStatus").textContent, messages.stack_waiting)
+    assert.equal(get("stackUpdate").disabled, true)
+    for (let i = 0; i < 3; i++) { timers.pop()(); await finish({ "update/stack": { error: "restarting", status_code: 503 } }) }
+    timers.pop()()
+    await show({ state: "updating", step: "core" })
+    assert.equal(get("stackStatus").textContent, messages.stack_step_app.replace("{{app}}", "Blasto Core"))
+    timers.pop()()
+    await show({ installed: "1.1.0", available: false, undo: "1.0.0", problem: "" })
+    assert.deepEqual([get("stackUndo").hidden, get("stackUndo").disabled, get("stackUndo").textContent],
+      [false, false, messages.stack_undo.replace("{{version}}", "1.0.0")])
+    get("stackAutomatic").checked = true
+    get("stackAutomatic").dispatchEvent(new window.Event("change"))
+    assert.equal(waiting.at(-1).method, "PUT")
+    await finish({ "update/stack/settings": { error: "refused", status_code: 400 } })
+    assert.equal(get("stackAutomatic").checked, false)
   })
 
   test(runtime + " dashboard polls sooner during a change, never twice at once and never while hidden", async t => {

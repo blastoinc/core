@@ -26,14 +26,14 @@ export class StackUpdates {
   handle(request: string, body: Data, service: boolean, lang: Language) {
     const route = ask("stackRoute", request)
     if (!route) return json({ error: t("not_found", lang) }, 404)
+    const allowed = decide("stackAllowed", { route, service, automatic: body?.automatic ?? null })
+    if (allowed === "forbidden") return json({ error: t("rejected", lang) }, 403)
+    if (allowed !== "ok") return json({ error: t("stack_error_invalid", lang) }, 400)
     const saved: Saved | null = this.fleet.get(key)
-    if (route === "report") return service ? this.report(saved, body, lang) : json({ error: t("rejected", lang) }, 403)
+    if (route === "report") return this.report(saved, body, lang)
     if (!saved) return json({ known: false })
     if (route === "view") return json(this.view(saved))
-    if (route === "settings") {
-      if (typeof body?.automatic !== "boolean") return json({ error: t("stack_error_invalid", lang) }, 400)
-      return this.save({ ...saved, automatic: body.automatic })
-    }
+    if (route === "settings") return this.save({ ...saved, automatic: body.automatic })
     const view = this.view(saved), action = line(body?.action)
     const verdict = decide("stackAction", { action, connected: view.connected, requested: !!view.requested, state: view.state,
       available: view.available, undo: view.undo })

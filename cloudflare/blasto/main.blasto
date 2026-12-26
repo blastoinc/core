@@ -20,7 +20,7 @@ import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
-import { stackRoute, stackVersion, stackReport, stackConnected, stackAction, stackPending, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
+import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
@@ -825,6 +825,12 @@ test(stackRoute("POST /api/update/stack") === "ask");
 test(stackRoute("PUT /api/update/stack/settings") === "settings");
 test(stackRoute("POST /api/update/stack/report") === "report");
 test(stackRoute("DELETE /api/update/stack") === "");
+test(stackAllowed("{\"\":\"o3\",\"/route\":\"s6:report\",\"/service\":\"t\",\"/automatic\":\"z\"}") === "ok");
+test(stackAllowed("{\"\":\"o3\",\"/route\":\"s6:report\",\"/service\":\"f\",\"/automatic\":\"z\"}") === "forbidden");
+test(stackAllowed("{\"\":\"o3\",\"/route\":\"s8:settings\",\"/service\":\"f\",\"/automatic\":\"t\"}") === "ok");
+test(stackAllowed("{\"\":\"o3\",\"/route\":\"s8:settings\",\"/service\":\"t\",\"/automatic\":\"s3:yes\"}") === "invalid");
+test(stackAllowed("{\"\":\"o3\",\"/route\":\"s8:settings\",\"/service\":\"t\",\"/automatic\":\"z\"}") === "invalid");
+test(stackAllowed("{\"\":\"o3\",\"/route\":\"s3:ask\",\"/service\":\"f\",\"/automatic\":\"z\"}") === "ok");
 test(stackVersion("1.12.0") === true);
 test(stackVersion("1.12") === false);
 test(stackVersion("1.12.x") === false);
@@ -1939,6 +1945,7 @@ function main(op: string, value: string): void {
     if (op === "releaseNewer") { console.log(releaseNewer(value)); }
     if (op === "updateRoute") { console.log(updateRoute(value)); }
     if (op === "stackRoute") { console.log(stackRoute(value)); }
+    if (op === "stackAllowed") { console.log(stackAllowed(value)); }
     if (op === "stackReport") { console.log(stackReport(value)); }
     if (op === "stackConnected") { console.log(stackConnected(value)); }
     if (op === "stackAction") { console.log(stackAction(value)); }

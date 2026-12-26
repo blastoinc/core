@@ -1,6 +1,6 @@
 // Core releases and the deployment that installs one. src/update.ts calls GitHub and saves the job.
 import {
-    parsed, text, yes, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf
+    parsed, text, yes, isFlag, whole, amount, numeric, alnum, given, isWhole, isNumber, nonEmpty, choice, methodOf, pathOf
 } from "./facts.blasto";
 
 /// Comparable parts of a plain release version such as v1.2.3 with up to four numbers.
@@ -78,6 +78,13 @@ export function stackRoute(request: string): string {
     if (request === "POST /api/update/stack") { return "ask"; }
     if (request === "PUT /api/update/stack/settings") { return "settings"; }
     return request === "POST /api/update/stack/report" ? "report" : "";
+}
+
+/// Only the installation token may report, and the switch is yes or no. "ok", "forbidden" or "invalid".
+export function stackAllowed(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/route") === "report" && !yes(m, "/service")) { return "forbidden"; }
+    return text(m, "/route") === "settings" && !isFlag(m, "/automatic") ? "invalid" : "ok";
 }
 
 export function stackVersion(version: string): boolean {
