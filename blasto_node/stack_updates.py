@@ -34,10 +34,11 @@ def newer(offered, installed):
 
 
 class StackUpdates:
-    def __init__(self, path, clock=time.time):
-        self.path, self.clock, self.seen, self.lock = path, clock, 0, threading.Lock()
+    def __init__(self, path, clock=time.time, stopped=lambda user: False):
+        """``stopped`` tells whether a user has an emergency stop."""
+        self.path, self.clock, self.stopped, self.seen, self.lock = path, clock, stopped, 0, threading.Lock()
 
-    def handle(self, method, path, body, service, lang):
+    def handle(self, method, path, body, service, lang, user="owner"):
         """Return a status and a JSON object."""
         body = body if isinstance(body, dict) else {}
         with self.lock:
@@ -54,10 +55,10 @@ class StackUpdates:
                         if not isinstance(body.get("automatic"), bool):
                             return 400, dict(error=t("stack_error_invalid", lang))
                         return self.save(saved | dict(automatic=body["automatic"]))
-                    return self.ask(saved, body.get("action"), lang)
+                    return self.ask(saved, body.get("action"), lang, user)
         return 404, dict(error=t("not_found", lang))
 
-    def ask(self, saved, action, lang):
+    def ask(self, saved, action, lang, user):
         view = self.view(saved)
         if action not in ("update", "undo", "check"):
             return 400, dict(error=t("stack_error_invalid", lang))
@@ -66,7 +67,7 @@ class StackUpdates:
                   else "nothing" if action == "undo" and not view["undo"] else None)
         if reason:
             return 409, dict(error=t("stack_error_" + reason, lang))
-        return self.save(saved | dict(request=dict(id=str(uuid.uuid4()), action=action, at=self.clock())))
+        return self.save(saved | dict(request=dict(id=str(uuid.uuid4()), action=action, at=self.clock(), user=user)))
 
     def write(self, saved):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,9 +80,13 @@ class StackUpdates:
         return 200, self.view(saved)
 
     def pending(self, saved):
-        """A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later."""
+        """A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later.
+
+        An emergency stop of the owner, or of whoever asked, drops it at once.
+        """
         request = saved.get("request")
-        if request and request["id"] != saved["report"]["handled"] and self.clock() - request["at"] <= 3600:
+        if (request and request["id"] != saved["report"]["handled"] and self.clock() - request["at"] <= 3600
+                and not self.stopped("owner") and not self.stopped(request["user"])):
             return request
 
     def view(self, saved):
@@ -116,4 +121,4 @@ class StackUpdates:
         if facts[0] != facts[1] or following["seen"] - saved["seen"] > 300:
             self.write(following)
         return 200, dict(request={k: request[k] for k in ("id", "action")} if request else None,
-                         automatic=following["automatic"])
+                         automatic=following["automatic"] and not self.stopped("owner"))

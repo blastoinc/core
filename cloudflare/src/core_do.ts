@@ -840,7 +840,7 @@ export class ForemanState extends DurableObject<Env> {
         return response
       }
       if (path === stackPath || path.startsWith(stackPath + "/"))
-        return this.stack.handle(request.method + " " + path, body, caller?.kind === "service", lang)
+        return this.stack.handle(request.method + " " + path, body, caller?.kind === "service", lang, current)
       if (path === "/api/update" || path.startsWith("/api/update/"))
         return await this.updater.handle(url, request.method, admin, lang)
       if (admin && post && path === "/api/sync/heartbeat")

@@ -7,7 +7,7 @@ type Data = Record<string, any>
 interface Report {
   installed: string; target: string; undo: string; offered: string; state: string; step: string; problem: string; handled: string
 }
-interface Saved { report: Report; agent: boolean; seen: number; automatic: boolean; request?: { id: string; action: string; at: number } }
+interface Saved { report: Report; agent: boolean; seen: number; automatic: boolean; request?: { id: string; action: string; at: number; user: string } }
 
 export const stackPath = "/api/update/stack"
 const key = "stack_updates"
@@ -23,7 +23,12 @@ export class StackUpdates {
 
   constructor(private fleet: Fleet) {}
 
-  handle(request: string, body: Data, service: boolean, lang: Language) {
+  /** An emergency stop of the owner, or of whoever asked for the update. */
+  private paused(...users: string[]) {
+    return ["owner", ...users].some(user => this.fleet.trust(user, "api", policy => policy.paused({}), true))
+  }
+
+  handle(request: string, body: Data, service: boolean, lang: Language, user: string) {
     const route = ask("stackRoute", request)
     if (!route) return json({ error: t("not_found", lang) }, 404)
     const allowed = decide("stackAllowed", { route, service, automatic: body?.automatic ?? null })
@@ -41,7 +46,7 @@ export class StackUpdates {
       const reason = `stack_error_${verdict}` as Parameters<typeof t>[0]
       return json({ error: t(reason, lang) }, verdict === "invalid" ? 400 : 409)
     }
-    return this.save({ ...saved, request: { id: crypto.randomUUID(), action, at: Date.now() } })
+    return this.save({ ...saved, request: { id: crypto.randomUUID(), action, at: Date.now(), user } })
   }
 
   private save(saved: Saved) {
@@ -50,7 +55,8 @@ export class StackUpdates {
   }
 
   private pending({ request, report }: Saved) {
-    return request && allows("stackPending", { id: request.id, handled: report.handled, age: Date.now() - request.at }) ? request : undefined
+    return request && allows("stackPending", { id: request.id, handled: report.handled, age: Date.now() - request.at,
+      paused: this.paused(request.user) }) ? request : undefined
   }
 
   private view(saved: Saved) {
@@ -79,6 +85,7 @@ export class StackUpdates {
     // A report arrives every half minute. Saving each one would copy the whole state to the database every time.
     const facts = ({ seen: _, ...rest }: Saved) => JSON.stringify([rest.report, rest.agent, rest.automatic, rest.request ?? null])
     if (!saved || facts(saved) !== facts(next) || next.seen - saved.seen > 300000) this.fleet.put(key, next)
-    return json({ request: request ? { id: request.id, action: request.action } : null, automatic: next.automatic })
+    return json({ request: request ? { id: request.id, action: request.action } : null,
+      automatic: allows("stackAutomatic", { automatic: next.automatic, paused: this.paused() }) })
   }
 }

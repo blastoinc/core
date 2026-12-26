@@ -83,6 +83,17 @@ class StackUpdateTests(unittest.TestCase):
         self.call("POST", "/report", INSTALLED | dict(agent=False))
         self.assertFalse(self.view()["connected"])
 
+    def test_emergency_stop_drops_requests_and_holds_automatic_updates(self):
+        for stopped in ("owner", "ann"):
+            self.stack.stopped = lambda user: False
+            self.report()
+            self.call("PUT", "/settings", dict(automatic=True))
+            self.stack.handle("POST", PATH, dict(action="update"), False, "en", "ann")
+            self.stack.stopped = lambda user, who=stopped: user == who
+            self.assertEqual(self.report(), dict(request=None, automatic=stopped != "owner"))
+            self.stack.stopped = lambda user: False
+            self.assertEqual(self.report(), dict(request=None, automatic=True))
+
     def test_equal_reports_are_not_saved_each_time(self):
         self.report()
         saved = self.path.read_text()
@@ -101,11 +112,11 @@ class StackRouteTests(ServerTestCase):
         self.enterContext(patch.dict(os.environ, BLASTO_INVITE_CODES="TEST", CORE_API_TOKEN="offline-test"))
         self.dashboard = serve(self, server(self.runner({"fake": agent("pass")}), port=0))
 
-    def api(self, method, path="", data=None, token="offline-test"):
+    def api(self, method, path="", data=None, token="offline-test", base=PATH):
         headers = {"Content-Type": "application/json"} | ({"Authorization": "Bearer " + token} if token else {})
         body = None if data is None else json.dumps(data).encode()
         try:
-            with urlopen(Request(f"{self.dashboard}{PATH}{path}", body, headers, method=method), timeout=5) as response:
+            with urlopen(Request(f"{self.dashboard}{base}{path}", body, headers, method=method), timeout=5) as response:
                 return response.status, json.load(response)
         except HTTPError as error:
             with error:
@@ -119,6 +130,15 @@ class StackRouteTests(ServerTestCase):
         self.assertTrue(self.api("PUT", "/settings", dict(automatic=True))[1]["automatic"])
         self.assertEqual(self.api("POST", data=dict(action="update"))[1]["requested"], "update")
         self.assertEqual(self.api("POST", "/report", AGENT)[1]["request"]["action"], "update")
+
+    def test_emergency_stop(self):
+        self.api("POST", "/report", AGENT)
+        self.api("PUT", "/settings", dict(automatic=True))
+        self.api("POST", data=dict(action="update"))
+        self.assertEqual(self.api("POST", "/kill-switch/pause", dict(scope="tenant"), base="/api/trust")[0], 200)
+        self.assertEqual(self.api("POST", data=dict(action="update"))[0], 409)
+        self.assertEqual(self.api("PUT", "/settings", dict(automatic=True))[0], 409)
+        self.assertEqual(self.api("POST", "/report", AGENT)[1], dict(request=None, automatic=False))
 
 
 if __name__ == "__main__":

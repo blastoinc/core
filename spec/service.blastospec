@@ -2295,7 +2295,7 @@
           "method": "POST",
           "path": "/api/update/stack",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Takes action update, undo or check with settings:write. Core only leaves the word for the computer that installed the stack, which picks it up within half a minute. Returns 409 when that computer does not answer, something already runs or there is nothing to do. A request that nobody picks up expires after an hour."
+          "notes": "Implemented in both runtimes. Takes action update, undo or check with settings:write. Core only leaves the word for the computer that installed the stack, which picks it up within half a minute. Counts as deploy.prod in the trust registry, like the switch below. An emergency stop refuses it, drops a waiting request and holds automatic updates back. Returns 409 when that computer does not answer, something already runs or there is nothing to do. A request that nobody picks up expires after an hour."
         },
         {
           "method": "PUT",

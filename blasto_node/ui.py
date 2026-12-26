@@ -161,7 +161,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         httpd.shutdown()
 
     components = ComponentUpdates(runner.state.root)
-    stack = StackUpdates(runner.state.root / "stack_updates.json")
+    stack = StackUpdates(runner.state.root / "stack_updates.json",
+                         stopped=lambda user: trust.Trust(fleet.peek(), user, time.time()).paused({}))
     updates = SelfUpdater(runner.state.root / "updated", stop_for_restart)
 
     class Handler(BaseHTTPRequestHandler):
@@ -345,7 +346,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 params = dict(parse_qsl(self.path.partition("?")[2]))
                 command = trust.control(path, self.command, data or {}, params)
                 if command and (path.startswith(("/api/workspaces/", "/api/browser/", "/api/recovery/"))
-                                or path in ("/api/update", "/api/updates/rollback")
+                                or path in ("/api/update", STACK_PATH, STACK_PATH + "/settings", "/api/updates/rollback")
                                 or path == "/api/updates/rollout" and not any(
                                     k in data for k in ("scope", "worker_ids", "force", "dry_run"))):
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
@@ -401,13 +402,14 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     self.send(state or {}, code=200 if state else 404)
                     return True
                 if path == STACK_PATH or path.startswith(STACK_PATH + "/"):
-                    fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers), uid)
+                    current = fleet.authorize(authorization, cookies, assertion, self.command, path,
+                                              auth.mfa_header(self.headers), uid)
                     if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         raise trust.Reject("forbidden")
                     caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
                     if self.command != "GET" and caller.kind == "token" and caller.user.get("token_surface"):
                         raise trust.Reject("carplay_forbidden")
-                    code, result = stack.handle(self.command, path, data, caller.kind == "service", self.language())
+                    code, result = stack.handle(self.command, path, data, caller.kind == "service", self.language(), current)
                     self.send(result, code=code)
                     return True
                 if path == "/api/update" or path.startswith("/api/update/"):
@@ -2650,6 +2652,8 @@ async function refresh(){
   if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
   if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
+  // The computer that updates the stack can come back at any time.
+  if(stack)stackPanel().catch(()=>{})
   await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
   const log=$('recoveries')

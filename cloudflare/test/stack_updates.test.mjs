@@ -87,3 +87,18 @@ test("automatic updates are off until somebody turns them on", async t => {
   await call("POST", "/report", { ...installed, agent: false })
   assert.equal((await call("GET", "")).connected, false)
 })
+
+test("an emergency stop refuses new requests, drops a waiting one and holds automatic updates back", async t => {
+  const call = worker(t)
+  await call("POST", "/report", agent)
+  await call("PUT", "/settings", { automatic: true })
+  await call("POST", "", { action: "update" })
+  assert.equal((await call("POST", "/../../trust/kill-switch/pause", { scope: "tenant" })).status, 200)
+  assert.equal((await call("POST", "", { action: "update" })).status, 409)
+  assert.equal((await call("PUT", "/settings", { automatic: true })).status, 409)
+  const held = await call("POST", "/report", agent)
+  assert.deepEqual([held.request, held.automatic], [null, false])
+  assert.equal((await call("POST", "/../../trust/kill-switch/resume", { scope: "tenant", reason: "checked" })).status, 200)
+  const again = await call("POST", "/report", agent)
+  assert.deepEqual([again.request, again.automatic], [null, true])
+})

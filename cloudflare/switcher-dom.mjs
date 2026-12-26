@@ -526,7 +526,7 @@ for (const runtime of Object.keys(pages)) {
   })
 
   test(runtime + " dashboard updates an installed stack and keeps looking while Core restarts", async t => {
-    const { get, messages, finish, window, waiting } = await dashboard(t, runtime)
+    const { get, messages, finish, window, waiting, open, pass } = await dashboard(t, runtime)
     const timers = []
     window.setTimeout = (work, ms) => { if (ms === 5000) timers.push(work) }
     window.clearTimeout = () => {}
@@ -548,6 +548,13 @@ for (const runtime of Object.keys(pages)) {
     assert.equal(get("stackStatus").textContent, messages.stack_step_app.replace("{{app}}", "Blasto Core"))
     timers.pop()()
     await show({ installed: "1.1.0", available: false, undo: "1.0.0", problem: "" })
+    // Without a change the card is read again with the rest of the page, so a computer that comes back shows up.
+    open("system")
+    await show({ connected: false, undo: "1.0.0" })
+    assert.deepEqual([get("stackAway").hidden, get("stackUndo").disabled], [false, true])
+    for (let i = 0; i < 3; i++) await pass()
+    await show({ installed: "1.1.0", available: false, undo: "1.0.0" })
+    assert.equal(get("stackAway").hidden, true)
     assert.deepEqual([get("stackUndo").hidden, get("stackUndo").disabled, get("stackUndo").textContent],
       [false, false, messages.stack_undo.replace("{{version}}", "1.0.0")])
     get("stackAutomatic").checked = true

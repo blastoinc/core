@@ -20,7 +20,7 @@ import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
-import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
+import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
@@ -948,6 +948,11 @@ test(stackAction("{\"\":\"o6\",\"/action\":\"s6:delete\",\"/connected\":\"t\",\"
 test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i3600000\"}") === true);
 test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i3600001\"}") === false);
 test(stackPending("{\"\":\"o3\",\"/id\":\"s2:r1\",\"/handled\":\"s2:r1\",\"/age\":\"i1\"}") === false);
+test(stackPending("{\"\":\"o4\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1\",\"/paused\":\"f\"}") === true);
+test(stackPending("{\"\":\"o4\",\"/id\":\"s2:r1\",\"/handled\":\"s0:\",\"/age\":\"i1\",\"/paused\":\"t\"}") === false);
+test(stackAutomatic("{\"\":\"o2\",\"/automatic\":\"t\",\"/paused\":\"f\"}") === true);
+test(stackAutomatic("{\"\":\"o2\",\"/automatic\":\"t\",\"/paused\":\"t\"}") === false);
+test(stackAutomatic("{\"\":\"o2\",\"/automatic\":\"f\",\"/paused\":\"f\"}") === false);
 test(releaseReply("{\"\":\"o1\",\"/status\":\"i200\"}") === "found");
 test(releaseReply("{\"\":\"o1\",\"/status\":\"i401\"}") === "denied");
 test(releaseReply("{\"\":\"o1\",\"/status\":\"i500\"}") === "error");
@@ -2059,6 +2064,7 @@ function main(op: string, value: string): void {
     if (op === "stackConnected") { console.log(stackConnected(value)); }
     if (op === "stackAction") { console.log(stackAction(value)); }
     if (op === "stackPending") { console.log(stackPending(value)); }
+    if (op === "stackAutomatic") { console.log(stackAutomatic(value)); }
     if (op === "releaseReply") { console.log(releaseReply(value)); }
     if (op === "updateWorkflow") { console.log(updateWorkflow(value)); }
     if (op === "deployState") { console.log(deployState(value)); }

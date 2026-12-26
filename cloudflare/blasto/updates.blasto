@@ -122,10 +122,17 @@ export function stackAction(value: string): string {
     return action === "undo" && text(m, "/undo") === "" ? "nothing" : "ok";
 }
 
-/// A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later.
+/// A request that nobody picked up for an hour is dropped, so that an update never starts by surprise later. An emergency stop
+/// drops it at once.
 export function stackPending(value: string): boolean {
     const m = parsed(value);
-    return text(m, "/id") !== "" && text(m, "/id") !== text(m, "/handled") && amount(m, "/age", 3600001.0) <= 3600000.0;
+    return !yes(m, "/paused") && text(m, "/id") !== "" && text(m, "/id") !== text(m, "/handled") && amount(m, "/age", 3600001.0) <= 3600000.0;
+}
+
+/// During an emergency stop the computer does not update by itself either.
+export function stackAutomatic(value: string): boolean {
+    const m = parsed(value);
+    return yes(m, "/automatic") && !yes(m, "/paused");
 }
 
 // Coordinated component updates. src/component_updates.ts calls the adapters and stores the state.

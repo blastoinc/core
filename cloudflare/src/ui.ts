@@ -1429,6 +1429,8 @@ async function refresh(){
   if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
   if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
+  // The computer that updates the stack can come back at any time.
+  if(stack)stackPanel().catch(()=>{})
   await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
   const log=$('recoveries')
