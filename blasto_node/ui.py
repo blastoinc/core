@@ -1,5 +1,6 @@
 """Local dashboard. Only expose it to trusted clients."""
 
+import hashlib
 import json
 import logging
 import threading
@@ -10,6 +11,7 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, signup, trust, turnstile
 from .redaction import scrub
@@ -39,7 +41,21 @@ from .system_context import BASE, failure
 from .updater import SelfUpdater
 from .workspaces import WorkspaceManager
 
-ASSETS = {"/blasto-ui.css": (UI_KIT["css"], "text/css"), "/blasto-ui.js": (UI_KIT["js"], "text/javascript")}
+# Public files without account data. Everything else is sent with no-store.
+ASSETS = {"/blasto-ui.css": (UI_KIT["css"], "text/css"), "/blasto-ui.js": (UI_KIT["js"], "text/javascript"),
+          **{path: (icon, "image/svg+xml") for path, icon in ICONS.items()}}
+VERSIONS = {path: hashlib.sha256(body.encode()).hexdigest()[:16] for path, (body, _) in ASSETS.items()}
+
+
+def asset_cache(current):
+    """How long a browser may keep a public file. Same rule as assetCache in cloudflare/blasto/access.blasto."""
+    return "public, max-age=31536000, immutable" if current else "public, max-age=300, stale-while-revalidate=86400"
+
+
+def versioned_page(page):
+    """Name the content of every public file that a page loads, so a browser can keep the file until it changes."""
+    return re.sub(r'\b(href|src)="(/[\w./-]+)(?:\?v=[^"]*)?"',
+                  lambda m: f'{m[1]}="{m[2]}?v={VERSIONS[m[2]]}"' if m[2] in VERSIONS else m[0], page)
 
 
 def format_quota_reset(iso_str, now=None, lang="en"):
@@ -204,7 +220,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             data = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(code)
             self.send_header("Content-Type", mime + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
+            if code != 304:
+                self.send_header("Content-Length", str(len(data)))
             if "Cache-Control" not in (headers or {}):
                 self.send_header("Cache-Control", "no-store")
             if self.command in ("POST", "OPTIONS") and self.path.partition("?")[0] in signup.WAITLIST:
@@ -451,7 +468,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
                     lang = self.language(public=result not in ("dashboard", "settings"))
-                    html = render(page, lang).replace("__TURNSTILE__", turnstile.site_key())
+                    html = versioned_page(render(page, lang)).replace("__TURNSTILE__", turnstile.site_key())
                     extra = {"Content-Security-Policy": "img-src 'self' data: blob: https:"} if result == "dashboard" else {"Content-Security-Policy": turnstile.login_csp()}
                     self.send(html, "text/html", headers=extra)
                     return True
@@ -538,12 +555,14 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             return True
 
         def do_GET(self):
-            icon = ICONS.get(self.path.partition("?")[0])
-            if icon:
-                return self.send(icon, "image/svg+xml")
-            asset = ASSETS.get(self.path.partition("?")[0])
-            if asset:
-                return self.send(*asset, headers={"Cache-Control": "public, max-age=86400"})
+            path, _, query = self.path.partition("?")
+            if path in ASSETS:
+                body, mime = ASSETS[path]
+                etag = f'"{VERSIONS[path]}"'
+                seen = [tag.strip().removeprefix("W/") for tag in self.headers.get("If-None-Match", "").split(",")]
+                fresh = etag in seen or "*" in seen
+                headers = {"Cache-Control": asset_cache(parse_qs(query).get("v", [""])[0] == VERSIONS[path]), "ETag": etag}
+                return self.send("" if fresh else body, mime, 304 if fresh else 200, headers=headers)
             if self.route():
                 return
             path = self.path.split("?")[0]
@@ -584,7 +603,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return self.route(idp.parse_form(self.read_body(size).decode()))
                 if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
-                    from urllib.parse import parse_qs
                     form = parse_qs(self.read_body(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
                 if path.startswith("/api/files/") and self.command in ("PUT", "POST"):
@@ -653,6 +671,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         do_PUT = do_PATCH = do_DELETE = do_POST
 
     httpd = ThreadingHTTPServer((host, port), Handler)
+    # The dashboard asks for its parts at once. With the default of 5, more connections wait a second and try again.
+    httpd.socket.listen(128)
     serve_requests = httpd.serve_forever
 
     def serve_forever(poll_interval=0.5):
@@ -1636,6 +1656,17 @@ function notify(error){
   if(![...document.querySelectorAll('.toast-message')].some(node=>node.textContent===message))BlastoUI.toast(message,{kind:'error'})
 }
 const notice=message=>BlastoUI.toast(message,{kind:'success'})
+// Say that an empty list is on its way until the work draws it or fails.
+async function firstLoad(ids,work){
+  const notes=ids.map($).filter(box=>!box.childElementCount).map(box=>add(box,'p',t('loading')))
+  try{return await work()}
+  finally{for(const note of notes)note.remove()}
+}
+// Wait between two reads. A hidden tab waits until someone looks at it again.
+async function pause(ms){
+  await new Promise(done=>setTimeout(done,ms))
+  if(document.hidden)await new Promise(done=>document.addEventListener('visibilitychange',done,{once:true}))
+}
 // Whether a button may be used once it is idle. Buttons that are working stay locked.
 const allowed=new WeakMap()
 function allow(button,on){
@@ -2186,6 +2217,7 @@ function triggerSummary(trigger){
 }
 async function loadSchedules(){
   const request=++scheduleRequest, {schedules}=await api(schedulesPath)
+  quick=schedules.some(s=>s.status==='active'&&Date.parse(s.next_run_at)-Date.now()<60000)
   const snapshot=JSON.stringify(schedules)
   if(request!==scheduleRequest||snapshot===lastSchedules)return
   lastSchedules=snapshot
@@ -2275,14 +2307,14 @@ async function watchUpdate(){
       if(s.state==='succeeded')add($('updateStatus'),'button',t('reload_dashboard')).onclick=()=>location.reload()
       break
     }
-    await new Promise(done=>setTimeout(done,3000))
+    await pause(3000)
   }
   updating=false
   await checkUpdate(true)
 }
 async function updatePanel(){
-  await checkUpdate()
-  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+  const progress=async()=>{if(!updating&&showUpdate(await api('update/status')))await watchUpdate()}
+  await Promise.all([checkUpdate(),progress()])
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
@@ -2325,6 +2357,7 @@ function showRollout({policy,workers,rollout:r,breaker:b}){
 }
 function showWorkerUpdates(status){
   const {policy,workers}=status
+  quick=status.rollout.state==='rolling'||workers.some(w=>['draining','updating','verifying','rolling_back'].includes(w.state))
   showRollout(status)
   // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
   const rows=JSON.stringify(workers,(key,value)=>key==='last_heartbeat'?undefined:value)
@@ -2439,11 +2472,14 @@ onAction($('waitlistApproveSelected'),async()=>{
   waitlistSelected.clear()
   await loadWaitlist()
 })
+// Set while something on the open page is changing. The page then reads again sooner.
+let quick=false
 async function refresh(){
-  if(page==='schedules')return loadSchedules()
-  if(page==='waitlist')return loadWaitlist()
+  quick=false
+  if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
+  if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
-  await loadWorkers()
+  await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
   const log=$('recoveries')
   if(log)try{
@@ -2590,9 +2626,10 @@ function renderConnections(){
     t('add_a_service_account_or'))
 }
 $('category').onchange=$('connectionSearch').oninput=renderConnections
-async function reloadConnections(message=''){
+const reloadConnections=async message=>showConnections(await api('connections'),message)
+function showConnections(found,message=''){
   // Accounts from Connectors already have a card above, with their own actions.
-  connections=(await api('connections')).connections.filter(c=>c.source!=='connectors')
+  connections=found.connections.filter(c=>c.source!=='connectors')
   renderConnections()
   $('vaultStatus').textContent=message
   if(message)notice(message)
@@ -3114,7 +3151,7 @@ onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
 const showMailServer=()=>{$('mailAdvanced').open=$('mailProvider').value==='smtp'}
 $('mailProvider').onchange=showMailServer
 async function mailSettings(){
-  const status=await api('email/status')
+  const [status,prefs]=await Promise.all([api('email/status'),api('notifications/email/preferences')])
   const config=status.config||{}
   $('mailProvider').value=config.provider||status.provider||'cloudflare'
   $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
@@ -3130,7 +3167,6 @@ async function mailSettings(){
   $('mailStatus').textContent=status.mode+' · '+(status.email||t('no_recovery_email'))+(status.verified?t('email_verified_badge'):'')+
     (status.tested?t('last_test_accepted'):'')
   $('testTo').value=status.email||''
-  const prefs=await api('notifications/email/preferences')
   $('mailPrefs').replaceChildren(...Object.entries(prefs).map(([key,value])=>{
     const label=document.createElement('label'),box=document.createElement('input')
     box.type='checkbox';box.checked=value
@@ -3217,7 +3253,11 @@ function showVoice(settings){
   }
 }
 async function saveVoice(update){
-  showVoice(await api('voice-models',update,'PUT'))
+  try{showVoice(await api('voice-models',update,'PUT'))}
+  catch(error){
+    $('voiceEnabled').checked=voice.conversation_mode.enabled
+    throw error
+  }
   // Save settings sends the whole config, so its copy must include this change.
   const {resolved,...saved}=voice
   cfg.voice_models=saved
@@ -3256,11 +3296,12 @@ function checkboxes(id,names,chosen){
   }
 }
 const chosen=id=>Array.from($(id).querySelectorAll(':checked'),box=>box.value)
-async function loadAccess(message=''){
-  roles??=await api('rbac/roles')
-  const {policy,status}=await api('mfa/policy')
+async function loadAccess(message='',projects){
+  // A user is edited together with the project grants, so the list waits for the projects.
+  const [names,{policy,status},found]=await Promise.all([roles??api('rbac/roles'),api('mfa/policy'),api('users'),projects,loadSessions()])
+  roles=names
   mfaPolicy=policy;me=status.user_id
-  users=(await api('users')).users
+  users=found.users
   if(!isEditing($('mfaPolicy'))){
     $('mfaMode').value=policy.mode
     $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
@@ -3272,7 +3313,6 @@ async function loadAccess(message=''){
   $('users').replaceChildren()
   $('appUsers').replaceChildren()
   for(const u of users){userRow(u);appRow(u)}
-  await loadSessions()
 }
 const appNames={core:'Core',vibe:'Vibe',bots:'Bots',pulse:'Pulse',command_center:'Command Center',admin:'Admin'}
 // Owners hold the top role of every Blasto app that is not set to none.
@@ -3536,19 +3576,29 @@ function unlock({user_id}){
 }
 async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
-  loadHub().catch(e=>$('hubStatus').textContent=e.message)
+  firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   if($('watchdog'))recoveryPanel()
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction(null,true)
   updatePanel()
+  // These parts load side by side. Each one waits only for what it uses.
+  const projects=loadProjects(), models=loadModels()
+  await Promise.all([projects,models,
+    firstLoad(['voiceModels'],()=>loadVoice(models)),
+    firstLoad(['users','appUsers','ssoSessions'],()=>loadAccess('',projects)),
+    firstLoad(['accounts'],loadConnections)])
+}
+async function loadProjects(){
   const {projects}=await api('projects')
   projectList=projects
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
-  const doc=await api('config');cfg=doc.config
+}
+async function loadModels(){
+  const [doc,{nodes}]=await Promise.all([api('config'),api('nodes')]);cfg=doc.config
   configuredModels=doc.model_catalog?.providers||[]
-  serverModels=(await api('nodes')).nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
+  serverModels=nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
   modelSettings()
   aiConnected=doc.workers_ai_connected
   aiStatus().catch(()=>{$('workersAi').hidden=true})
@@ -3560,9 +3610,15 @@ async function settings(){
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
-  showVoice(await api('voice-models'))
-  await loadAccess()
-  catalog=(await api('connections/catalog')).catalog.map(service=>({
+}
+// Saving a voice model also changes the open settings, so the list waits for them.
+async function loadVoice(models){
+  const [settings]=await Promise.all([api('voice-models'),models])
+  showVoice(settings)
+}
+async function loadConnections(){
+  const [services,found]=await Promise.all([api('connections/catalog'),api('connections')])
+  catalog=services.catalog.map(service=>({
     ...service,
     display_name:service.provider==='custom'?t('custom_secret'):service.display_name,
     hint:messages['hint_'+service.provider]||service.hint
@@ -3574,7 +3630,7 @@ async function settings(){
     const group=add($('service'),'optgroup','');group.label=categoryNames[name]||name
     for(const s of catalog.filter(s=>s.category===name))group.append(new Option(s.display_name,s.provider))
   }
-  await reloadConnections()
+  showConnections(found)
 }
 // Searching the presets is not a change to the settings.
 $('aiConfig').oninput=event=>{if(!event.target.closest('#catalog'))BlastoUI.setFormDirty($('aiConfig'))}
@@ -3776,8 +3832,17 @@ window.onunhandledrejection=e=>{
   }
 }
 settings()
+// Read every 5 seconds while something is changing and every 15 seconds otherwise, one read at a time.
 // Pause while hidden, and leave rows alone while one of their buttons reports its state.
-setInterval(()=>{if(!document.hidden&&!document.querySelector('.btn[data-state]'))refresh()},5000)
+let waited=0, polling=false
+async function poll(){
+  if(document.hidden||polling||document.querySelector('.btn[data-state]'))return
+  waited=0
+  polling=true
+  try{await refresh()}finally{polling=false}
+}
+setInterval(()=>{if(++waited>2||quick)poll()},5000)
+document.addEventListener('visibilitychange',()=>poll())
 </script></body></html>
 """.replace("__PRESETS__", presets.ui_json())
 

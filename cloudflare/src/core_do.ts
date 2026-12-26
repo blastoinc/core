@@ -12,8 +12,7 @@ import { info, Remote } from "./remote_desktop"
 import { contextError, contextPath, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
-import icons from "./icons.json"
-import kit from "../../blasto_node/blasto_ui.json"
+import { versioned } from "./assets"
 import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { databaseConfig, metadata, failure } from "./contract"
@@ -429,12 +428,6 @@ export class ForemanState extends DurableObject<Env> {
     let path = invoke("intakePath", url.pathname)
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
-    const icon = get && path.match(/^\/repo-icons\/([a-z-]+)\.svg$/)
-    if (icon && Object.hasOwn(icons, icon[1]))
-      return new Response(icons[icon[1] as keyof typeof icons], { headers: { "Content-Type": "image/svg+xml" } })
-    if (get && (path === "/blasto-ui.css" || path === "/blasto-ui.js"))
-      return new Response(path.endsWith("css") ? kit.css : kit.js, { headers: { "Cache-Control": "public, max-age=86400",
-        "Content-Type": (path.endsWith("css") ? "text/css" : "text/javascript") + "; charset=utf-8" } })
     const post = request.method === "POST"
     if (this.env.BLASTO_DATABASE && !this.databaseChecked) {
       this.databaseChecked = true
@@ -493,7 +486,7 @@ export class ForemanState extends DurableObject<Env> {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : apiToken || legacyGithub(this.env) ? "protected" : "setup"
         const login = !((signed || local) && path === "/")
-        const page = render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)
+        const page = (await versioned(render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)))
           .replace("__TURNSTILE__", siteKey(this.env))
         return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
           "Content-Security-Policy": login ? loginCsp(this.env) : "img-src 'self' data: blob: https:" } })

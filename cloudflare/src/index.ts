@@ -1,4 +1,5 @@
 import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
+import { publicAsset } from "./assets"
 import { TelemetryEdge } from "./intake-bridge"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
 import { waitlist, type SignupEnv } from "./signup"
@@ -121,15 +122,16 @@ const worker = {
       return Response.json(metadata)
     const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
     const state = namespace.get(namespace.idFromName("default"))
+    const answer = async (request: Request) => await publicAsset(request) ?? await state.fetch(request)
     if (env.BLASTO_LOCAL_MODE !== "true" || invoke("host", url.hostname) !== "true")
-      return route === "telemetry" ? telemetry.forward(request, () => state.fetch(request)) : state.fetch(request)
+      return route === "telemetry" ? telemetry.forward(request, () => state.fetch(request)) : answer(request)
     const origin = request.headers.get("Origin") || ""
     const allow = invoke("origin", origin) === "true"
     if (allow) {
       request = new Request(request)
       request.headers.set("Origin", url.origin)
     }
-    const response = allow && request.method === "OPTIONS" ? new Response(null, { status: 204 }) : await state.fetch(request)
+    const response = allow && request.method === "OPTIONS" ? new Response(null, { status: 204 }) : await answer(request)
     if (response.webSocket) return response
     const headers = new Headers(response.headers)
     if (allow) {
