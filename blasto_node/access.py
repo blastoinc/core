@@ -224,6 +224,8 @@ def authorize(s, caller, method, path, pid, token, now):
         return  # handle() decides per user
     if path == THEME_PATH or (method, path) in (
         ("GET", "/api/app-switcher"), ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
+        ("POST", "/api/auth/qr/create"), ("POST", "/api/auth/qr/approve"), ("POST", "/api/auth/qr/redeem"),
+        ("GET", "/api/auth/qr/status"),
     ):
         return
     project, needed = _needs(method, path, pid)

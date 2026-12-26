@@ -31,8 +31,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, reviews, sso, tenants, turnstile,
-               voice, worker_updates)
+from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, qr_login, reviews, sso, tenants,
+               turnstile, voice, worker_updates)
 from .browser import BrowserSessions
 from .connections import SecretStore, catalog, oauth_client, redact
 from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
@@ -1322,7 +1322,7 @@ class Fleet:
             self._write_state(path, json.dumps(state, allow_nan=False))
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None, ip="", license=None):
+               lang=None, surface="", *, _tick=None, ip="", license=None, poll_token=""):
         path = self.root / "fleet.json"
         self._license = license
         self._upload = data if isinstance(data, (bytes, bytearray)) else None
@@ -1333,13 +1333,13 @@ class Fleet:
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
             try:
                 return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion,
-                                     origin, mfa, user_id, lang, surface, ip=ip)
+                                     origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
             except trust.Reject as error:
                 return error.response(lang)
         # Atomic replacement lets readers take a snapshot without creating a lock file.
         read_only = method == "GET" and not url.startswith(
             (sso.PREFIX, "/.well-known/", "/authorize", "/userinfo", "/logout",
-             "/api/updates/status", "/auth/github/", "/api/connectors/",
+             "/api/updates/status", "/api/auth/qr/status", "/auth/github/", "/api/connectors/",
              "/api/connections/oauth/", "/api/openrouter/oauth/"))
         with contextlib.nullcontext() if read_only else self._lock():
             state = (
@@ -1362,7 +1362,7 @@ class Fleet:
                               if (run := schedules.fire(state, record, now, False, submit))]
                 else:
                     result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
-                                           origin, mfa, user_id, lang, surface, ip=ip)
+                                           origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
             except FreeLimit as error:
                 result = error.reply
             except trust.Reject as error:
@@ -1396,7 +1396,7 @@ class Fleet:
         return result() if callable(result) else result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
-                 user_id="", lang=None, surface="", *, scheduled=None, ip=""):
+                 user_id="", lang=None, surface="", *, scheduled=None, ip="", poll_token=""):
         path, _, query = url.partition("?")
         if path.startswith(intake.ALIAS):
             path = intake.BASE + path[len(intake.ALIAS):]
@@ -1610,6 +1610,10 @@ class Fleet:
                 return 400, {"error": t("invalid_theme", lang)}, ""
             access.save_preference(s, current, theme_preference=theme)
             return 200, {"theme_preference": theme}, access.theme_cookie(theme, base)
+        if qr_login.handles(method, path):
+            user = caller.user if caller else None
+            amr = (login or {}).get("amr") if login else None
+            return qr_login.route(s, method, path, query, data, base, user, poll_token, now, amr)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             if path.startswith("/api/openrouter/") and current != "owner":
                 s = s.setdefault("user_openrouter", {}).setdefault(current, {})

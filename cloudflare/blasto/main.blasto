@@ -12,7 +12,7 @@ import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, passwordOk, signInProviders, accessClaims } from "./auth.blasto";
+import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextRoute, contextEntry, contextMerge, peerUrl, learnsFromJob } from "./context.blasto";
@@ -798,6 +798,19 @@ test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/set
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/auth/token\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "token");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s3:GET\",\"/path\":\"s18:/api/auth/settings\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "settings");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s18:/api/auth/password\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "password");
+test(qrRoute("POST /api/auth/qr/create") === "create");
+test(qrRoute("POST /api/auth/qr/redeem") === "redeem");
+test(qrRoute("POST /api/auth/qr/approve") === "approve");
+test(qrRoute("GET /api/auth/qr/status") === "status");
+test(qrRoute("GET /api/auth/qr/create") === "");
+test(qrMode("link") === true);
+test(qrMode("approve") === true);
+test(qrMode("other") === false);
+test(qrTtl("v1") === 180);
+test(qrTtl("v2") === 0);
+test(authorize("{\"\":\"o9\",\"/method\":\"s4:POST\",\"/path\":\"s19:/api/auth/qr/create\",\"/project\":\"s1:p\",\"/user\":\"s3:ann\",\"/service\":\"f\",\"/permitted\":\"t\",\"/verified\":\"f\",\"/enrolled\":\"f\",\"/owner\":\"f\"}") === "{\"decision\":\"exempt\",\"permissions\":[]}");
+test(authorize("{\"\":\"o9\",\"/method\":\"s3:GET\",\"/path\":\"s19:/api/auth/qr/status\",\"/project\":\"s1:p\",\"/user\":\"s3:ann\",\"/service\":\"f\",\"/permitted\":\"t\",\"/verified\":\"f\",\"/enrolled\":\"f\",\"/owner\":\"f\"}") === "{\"decision\":\"exempt\",\"permissions\":[]}");
+test(turnstilePath("{\"\":\"o2\",\"/path\":\"s20:/api/auth/qr/create\",\"/password\":\"t\"}") === "{\"limit\":20,\"counted\":true,\"action\":\"\"}");
 test(signInProviders("{\"\":\"o2\",\"/github\":\"z\",\"/access\":\"o3\",\"/access/domain\":\"s22:t.cloudflareaccess.com\",\"/access/aud\":\"s1:a\",\"/access/email\":\"s1:e\"}") === true);
 test(signInProviders("{\"\":\"o2\",\"/github\":\"z\",\"/access\":\"o3\",\"/access/domain\":\"s20:cloudflareaccess.com\",\"/access/aud\":\"s1:a\",\"/access/email\":\"s1:e\"}") === false);
 test(signInProviders("{\"\":\"o2\",\"/github\":\"z\",\"/access\":\"o3\",\"/access/domain\":\"s22:t.cloudflareaccess.com\",\"/access/aud\":\"s0:\",\"/access/email\":\"s1:e\"}") === false);
@@ -1768,6 +1781,9 @@ function main(op: string, value: string): void {
     if (op === "browserControl") { console.log(browserControl(value)); }
     if (op === "browserTurn") { console.log(browserTurn(value)); }
     if (op === "accountGate") { console.log(accountGate(value)); }
+    if (op === "qrRoute") { console.log(qrRoute(value)); }
+    if (op === "qrMode") { console.log(qrMode(value)); }
+    if (op === "qrTtl") { console.log(qrTtl(value)); }
     if (op === "passwordOk") { console.log(passwordOk(value)); }
     if (op === "signInProviders") { console.log(signInProviders(value)); }
     if (op === "accessClaims") { console.log(accessClaims(value)); }

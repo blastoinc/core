@@ -44,6 +44,9 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   CORE_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_CONTAINER?: DurableObjectNamespace<ContainerWorker>
   FOREMAN_WORKSPACE_EXECUTOR?: Fetcher
+  BLASTO_APPLE_APP_IDS?: string
+  BLASTO_ANDROID_PACKAGES?: string
+  BLASTO_ANDROID_SHA256?: string
   CORE_API_TOKEN?: string
   FOREMAN_API_TOKEN?: string
   ORIGIN_API_URL?: string
@@ -136,7 +139,7 @@ const worker = {
       headers.append("Vary", "Origin")
       headers.set("Access-Control-Allow-Origin", origin)
       headers.set("Access-Control-Allow-Credentials", "true")
-      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+      headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA, X-QR-Poll-Token")
       headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE")
     }
     if (url.protocol === "http:") {

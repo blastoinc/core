@@ -26,6 +26,23 @@ export function accountGate(value: string): string {
     return path === "/api/auth/password" ? "password" : "403";
 }
 
+/// QR login routes. The host stores hashed codes and consumes each challenge once.
+export function qrRoute(value: string): string {
+    if (value === "POST /api/auth/qr/create") { return "create"; }
+    if (value === "POST /api/auth/qr/redeem") { return "redeem"; }
+    if (value === "POST /api/auth/qr/approve") { return "approve"; }
+    if (value === "GET /api/auth/qr/status") { return "status"; }
+    return "";
+}
+
+export function qrMode(value: string): boolean {
+    return value === "link" || value === "approve";
+}
+
+export function qrTtl(value: string): i64 {
+    return value === "" || value === "v1" ? 180 : 0;
+}
+
 /// The host sends the length of a password, never the password.
 export function passwordOk(value: string): boolean {
     const m = parsed(value);

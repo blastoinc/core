@@ -2682,13 +2682,13 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
 <a hidden id="ssoSign">[[sso_sign]]</a>
 <button class="btn btn-secondary" hidden id="emergency">[[sso_emergency]]</button>
-<form id="account" method="post">
+<form id="account" method="post" action="/auth/login">
 <label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
-<label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<label>[[username]]<input id="username" name="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="inviteField">[[signup_code]]<input id="inviteCode" autocomplete="off"></label>
 <label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
-<label><span id="passwordLabel">[[password]]</span><input id="password" type="password" required autocomplete="new-password"></label>
+<label><span id="passwordLabel">[[password]]</span><input id="password" name="password" type="password" required autocomplete="current-password"></label>
 <label hidden id="upgrade">[[existing_api_token]]<input type="password" id="setupToken" autocomplete="off"></label>
 <div id="options" hidden>
 <section><label><input type="checkbox" id="gh"> [[enable_github_sign_in]]</label>
@@ -2701,7 +2701,15 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[aud_tag]]<input id="aud"></label><label>[[allowed_email]]<input type="email" id="email"></label></div></section>
 </div>
 <div class="cf-turnstile" data-action="login"></div>
-<button class="btn btn-primary" id="submit"></button></form>
+<button class="btn btn-primary" id="submit" type="submit"></button></form>
+<div id="qrBox" hidden>
+<p id="qrHint"></p>
+<div id="qrImage"></div>
+<p id="qrCountdown" role="status"></p>
+<button type="button" class="btn btn-secondary" id="qrRefresh">[[qr_refresh]]</button>
+</div>
+<p id="qrActions"><button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
+<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button></p>
 <details hidden id="waitlist"><summary>[[signup_toggle]]</summary>
 <form id="waitForm">
 <label>[[signup_name]]<input name="name" autocomplete="name" required></label>
@@ -2820,7 +2828,7 @@ $('signin').hidden=mode!=='github'
 $('upgrade').hidden=!($('setupToken').required=mode==='protected')
 $('old').hidden=!($('current').required=settings)
 if(settings)$('passwordLabel').textContent=t('new_password')
-if(!settings&&!setup)$('password').autocomplete='current-password'
+if(settings||setup)$('password').autocomplete='new-password'
 $('callback').textContent=location.origin+'/auth/github/callback'
 $('options').hidden=!settings&&!setup
 function toggle(){
@@ -3109,5 +3117,38 @@ if(settings){
     $('issued').textContent=token?t('copy_now_shown_only_once')+token:t('revoked')
   })
 }
+let qrTimer=0, qrPoll=0, qrMode='', qrChallenge='', qrToken='', qrUntil=0
+function qrStop(){clearInterval(qrTimer);clearInterval(qrPoll);qrTimer=qrPoll=0}
+function qrTick(){
+  const left=Math.max(0,Math.ceil(qrUntil-Date.now()/1000))
+  $('qrCountdown').textContent=left?t('qr_expires_in',{seconds:left}):t('qr_expired')
+  if(!left)qrStop()
+}
+async function qrStart(mode){
+  qrStop()
+  qrMode=mode
+  $('qrBox').hidden=false
+  $('qrHint').textContent=mode==='link'?t('qr_link_hint'):t('qr_sign_in_hint')
+  $('qrImage').replaceChildren()
+  $('qrCountdown').textContent=''
+  const created=await request('/api/auth/qr/create',{mode})
+  qrChallenge=created.challengeId
+  qrToken=created.pollToken||''
+  qrUntil=Date.parse(created.expiresAt)/1000
+  $('qrImage').innerHTML=created.qrSvg||''
+  qrTick()
+  qrTimer=setInterval(qrTick,1000)
+  if(mode==='approve')qrPoll=setInterval(async()=>{
+    const res=await fetch('/api/auth/qr/status?challengeId='+encodeURIComponent(qrChallenge),{headers:{'X-QR-Poll-Token':qrToken},cache:'no-store'})
+    const data=await res.json().catch(()=>({}))
+    if(data.status==='approved'){qrStop();location.replace('/'+location.search+location.hash)}
+    if(data.status==='expired'){qrStop();$('qrCountdown').textContent=t('qr_expired')}
+  },2000)
+}
+$('qrSignIn').hidden=settings||setup||mode==='protected'
+$('qrLink').hidden=!settings
+$('qrSignIn').onclick=()=>qrStart('approve').catch(err=>showLoginError(loginFailure(err)))
+$('qrLink').onclick=()=>qrStart('link').catch(err=>showLoginError(loginFailure(err)))
+$('qrRefresh').onclick=()=>qrStart(qrMode|| (settings?'link':'approve')).catch(err=>showLoginError(loginFailure(err)))
 </script></body></html>
 `

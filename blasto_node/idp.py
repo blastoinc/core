@@ -278,6 +278,33 @@ def _claims(c, resolved, surface):
     }
 
 
+QR_CLIENTS = ("bots-mobile", "vibe-mobile", "pulse-mobile", "command-center-mobile",
+              "bots-desktop", "vibe-desktop", "pulse-desktop", "command-center-desktop")
+
+
+def qr_tokens(s, base, user, session, surface="mobile"):
+    """Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app."""
+    c = Context(s, base.rstrip("/"), "en", False, session, None, "", "")
+    known = clients(s)
+    for client_id in QR_CLIENTS:
+        client = known.get(client_id)
+        if not client or not app_access(user, client["app"])["allowed"]:
+            continue
+        issued = _issue(c, client, session["sid"], surface if surface in SURFACES else "mobile")
+        if not issued:
+            continue
+        tokens = issued[1] if isinstance(issued, tuple) else issued
+        now = int(time.time())
+        return {"accessToken": tokens["access_token"], "refreshToken": tokens["refresh_token"],
+                "expiresAt": iso_expires(now + TOKEN_S)}
+    return {"accessToken": "", "refreshToken": "", "expiresAt": iso_expires(int(time.time()))}
+
+
+def iso_expires(stamp):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _issue(c, client, sid, surface, nonce=None, extra=None):
     """Return the answer with fresh tokens for a session, or None if it may not use the client's app any more."""
     resolved = _resolve(c, sid, client["app"])

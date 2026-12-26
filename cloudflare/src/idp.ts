@@ -239,6 +239,24 @@ function claims(c: Context, found: Resolved, surface: string) {
   }
 }
 
+const QR_CLIENTS = ["bots-mobile", "vibe-mobile", "pulse-mobile", "command-center-mobile",
+  "bots-desktop", "vibe-desktop", "pulse-desktop", "command-center-desktop"]
+const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
+
+/** Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app. */
+export async function qrTokens(c: Context, user: User, session: Session, surface = "mobile") {
+  const all = await clients(c.fleet, c.env)
+  for (const client_id of QR_CLIENTS) {
+    const client = all[client_id]
+    if (!client || !appAccess(user, client.app).allowed) continue
+    const issued = await issue(c, client, { sid: session.sid, client_id, surface: holds("appSurface", surface) ? surface : "mobile" })
+    if (!issued) continue
+    const tokens = await issued.json<Data>()
+    return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, expiresAt: isoExpires(seconds() + TOKEN_S) }
+  }
+  return { accessToken: "", refreshToken: "", expiresAt: isoExpires(seconds()) }
+}
+
 /** The response with fresh tokens for a session, or null if it may not use the client's app any more. */
 async function issue(c: Context, client: Client, grant: Grant, extra: Data = {}) {
   const found = resolve(c, grant.sid, client.app)
