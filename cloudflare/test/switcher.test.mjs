@@ -130,8 +130,23 @@ function dashboard(source, hostname, reply) {
   const ui = new Function("$", "BlastoUI", "fetch", "window", "document", "location", "navigator", "t", "openPage",
     code + "\nreturn switcherUI")($, { initAppSwitcher: () => switcher, getDefaultApps: () => kit.getDefaultApps({ hostname }) }, async () => reply.next(), page, page,
     { origin: "https://" + hostname }, { platform: "" }, key => key, () => {})
-  return { ui, shown: () => switcher.apps.map(app => app.id), urls: () => switcher.apps.map(app => app.web_url) }
+  return { ui, link: $("vibeLink"), shown: () => switcher.apps.map(app => app.id), urls: () => switcher.apps.map(app => app.web_url) }
 }
+
+test("the coding link opens the machines in Blasto Vibe, and hides without that app", async () => {
+  const answer = apps => () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: apps } }) })
+  for (const source of [readFileSync("src/ui.ts", "utf8"), readFileSync("../blasto_node/ui.py", "utf8")]) {
+    const core = { id: "core", web_url: "https://core.test" }
+    const reply = { next: answer([core, { id: "vibe", web_url: "https://vibe.test" }]) }
+    const { ui, link } = dashboard(source, "core.blasto.dev", reply)
+    await ui.refresh(true)
+    assert.equal(link.hidden, false)
+    assert.equal(link.href, "https://vibe.test/vibe/settings.html#machines")
+    reply.next = answer([core])
+    await ui.refresh(true)
+    assert.equal(link.hidden, true)
+  }
+})
 
 test("signed out, refused, failed and empty answers never collapse to Core", async () => {
   const answer = apps => () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: apps } }) })

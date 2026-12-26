@@ -49,7 +49,7 @@ Deliver the returned `client_id`, one-time display of `client_secret` and `verif
 
 ## Configure Blasto Core
 
-Set the Python deployment's existing public URL setting to the external HTTPS origin. Complete local owner setup first. Open **Auth & Security** at `/security`. The owner can also use GET and PUT on `/api/admin/sso/config`. Cookie-authenticated writes require a same-origin request. Supply the registration identifiers and secret, select providers and enable `sso_broker_enabled`. An enabled save synchronizes policy through the authenticated broker endpoint `POST /policy`. An empty client secret or emergency key leaves its stored value unchanged. Omitting `connections` keeps broker credentials. Supplying it replaces the entire connection map. The read response omits all three secrets and the connection map.
+Set the Python deployment's existing public URL setting to the external HTTPS origin. Complete local owner setup first. Open **Auth & Security** at `/security`. The owner can also use GET and PUT on `/api/admin/sso/config`. Cookie-authenticated writes require a same-origin request. Supply the registration identifiers and secret, select providers and enable `sso_broker_enabled`. An enabled save synchronizes policy through the authenticated broker endpoint `POST /policy`. An empty client secret leaves its stored value unchanged. The read response omits the secret.
 
 The following policy illustrates the supported fields. Supply credentials separately through the protected settings form.
 
@@ -60,30 +60,22 @@ The following policy illustrates the supported fields. Supply credentials separa
   "instance_id": "customer-core",
   "providers": ["google", "oidc-work"],
   "domains": ["customer.example"],
-  "provider_domains": {"oidc-work": ["customer.example"]},
-  "members": [],
-  "sso_only": false,
-  "require_mfa": false,
-  "matching": "strict_link_only",
-  "provisioning": "invited_only",
-  "default_role": "viewer",
-  "group_role_mapping": {"Engineering": "member"},
-  "native_redirects": ["http://127.0.0.1:*/auth/callback", "blasto-vibe://auth/callback"]
+  "matching": "verified_email"
 }
 ```
 
-For a customer OAuth app, add its credentials under the corresponding social provider ID in `connections`. For enterprise apps, add an entry such as `oidc-work` with its issuer and credentials or `saml-work` with its metadata. Use the optional `group_claim` on a custom OIDC or SAML connection to read group names from a different signed array claim or multivalued attribute. Configure identical provider IDs and trust settings across one organization's apps for session reuse. Domain lists intersect and require a verified address. The broker can route a work email to one matching provider domain. A nonempty `members` list restricts sign-in to those pairwise subjects. Requiring MFA demands the signed `mfa` authentication method. Core's local MFA and project permissions still apply.
+Configure identical provider IDs and trust settings across one organization's apps for session reuse. Domain lists require a verified address. Core's local MFA and project permissions still apply. Password sign-in stays available.
 
-First link the owner while signed in. **Link my Blasto identity** sends an authenticated POST to `/api/auth/sso/link/confirm`, then opens the returned URL in the same browser. An individual RBAC token can initiate the same flow. The owner service token cannot link. Keep local recovery available and test the link before turning on `sso_only`. That setting requires a separate high-entropy emergency key of at least 24 characters stored offline. Emergency owner sign-in needs the key and the existing password. GitHub owner sign-in, Cloudflare Access and existing bearer mechanisms remain available.
+First link the owner while signed in. **Link my Blasto identity** sends an authenticated POST to `/api/auth/sso/link/confirm`, then opens the returned URL in the same browser. An individual RBAC token can initiate the same flow. The owner service token cannot link.
 
-The default policy requires explicit links. The optional `verified_email` mode accepts verified, authoritative addresses from Google, Microsoft or Apple and refuses implicit owner linking. Other providers require explicit linking to existing users. Each issuer and subject maps to one active local user. Email collisions or a second implicit link fail closed. JIT creates a new local ID and isolated tenant, applying the first matching group role or the default role. Available roles are viewer, member and admin. Existing accounts keep their roles. Only authoritative opt-in matching can bind pending email invitations. No connectors, AI settings or user state move between accounts.
+Matching uses verified, authoritative addresses from Google, Microsoft or Apple and refuses implicit owner linking. Other providers require explicit linking to existing users. Each issuer and subject maps to one active local user. Email collisions or a second implicit link fail closed. A new local ID is created only for a pending project invitation, with the viewer role. Existing accounts keep their roles. No connectors, AI settings or user state move between accounts.
 
 ## Protocol and failure handling
 
 - GET `/api/auth/sso/providers` advertises instance availability. GET `/api/auth/sso/start` starts a top-level authorization request. Use `?prompt=none` for silent SSO or open Core with `?sso=silent`. A missing session returns `error=login_required` with the original state. The normal login page remains available. Use `prompt=login` to bypass broker session reuse.
 - The broker requires `response_type=code`, `scope=openid profile email` from Core, state, nonce and S256. Browser state lives for ten minutes. Core exchanges the one-use 60-second grant by form POST with client ID, secret, exact redirect URI and verifier. The broker signs ID tokens with RS256 for five minutes. Core pins the issuer and discovery URLs, selects by key ID and accepts RS256 or EdDSA only. It checks audience, authorized party, instance, organization, time, nonce and identity claims.
 - The broker uses a host-only, Secure, HttpOnly, SameSite=Lax cookie. The transient upstream binding uses SameSite=None for cross-site form posts. Core stores opaque session digests for 24 hours. Existing local sessions do not call the broker. A failed discovery or exchange returns to login. If the person cancels Google, Microsoft, GitHub, SAML or another provider, or the provider returns an error, the broker redirects to Core with `error` and the original `state`. Core then returns to the originating login page with `sso=denied`, `sso=login_required` or `sso=error` so the red sign-in banner can explain what happened. Missing or expired state falls back to `/?sso=error`. Turning off the feature locally clears SSO grants and sessions without contacting the broker.
-- Native clients open the start URL in the system browser with `native_redirect`, `native_state` and `native_challenge` (base64url SHA-256 of a fresh verifier). Use a configured loopback port or app scheme, or the customer HTTPS path `/auth/callback` with OS app links. Only a code and state return to the app. Check state and POST JSON containing `code`, `state` and `verifier` to `/api/auth/sso/handoff` within 60 seconds. The response contains `token` and `expires_in` for local bearer use. App manifests and desktop integrations live in their own repositories.
+- Native clients open the start URL in the system browser with `native_redirect`, `native_state` and `native_challenge` (base64url SHA-256 of a fresh verifier). Use a loopback port or `blasto-*://auth/callback` app scheme, or the customer HTTPS path `/auth/callback` with OS app links. Only a code and state return to the app. Check state and POST JSON containing `code`, `state` and `verifier` to `/api/auth/sso/handoff` within 60 seconds. The response contains `token` and `expires_in` for local bearer use. App manifests and desktop integrations live in their own repositories.
 - The broker also issues an opaque five-minute access token for `/userinfo`. Clients can authenticate at `/introspect` or `/revoke`. A broker policy with `refresh=true` enables rotating refresh grants limited by the original session. Core uses local sessions.
 - Local sign-out is independent. POST `/api/auth/sso/logout` also returns the optional broker logout URL. A same-origin confirmation at the broker clears its session and sends signed, five-minute `logout+jwt` tokens by form POST to the registered logout endpoints. Core validates the logout event and session ID, rejects ID tokens there and invalidates matching sessions and pending handoffs. Delivery failures are audited. A disconnected instance may retain sessions until local logout or expiry.
 - The Durable Object publishes the current and next public keys and retains the previous public key for overlap. Rotation occurs on first use after 30 days or on an operator-authenticated POST to `/admin/rotate`. For compromise send `{"emergency":true}` to drop the old public key and clear RP caches. Core caches JWKS for ten minutes and throttles unknown-key refresh to once per ten seconds. Broker audit entries expire after 90 days. Inspect failed delivery events and Core's bounded denial log without logging tokens or assertions.
@@ -134,7 +126,7 @@ A client with the same ID in `SSO_APP_CLIENTS` replaces a built-in one, and a cl
 2. Exchange the code at `/token` within 60 seconds with `code_verifier` and the client secret, if the app has one. ID and access tokens last five minutes. Each refresh returns a new refresh token, valid for seven days.
 3. Call `/introspect` or `/userinfo` when an app needs the current role. Both check the session, the user, the 2FA policy and the app role again. A role that was removed stops working there at once and in unexpired tokens within five minutes.
 
-A confidential server app can use `grant_type=password` for its own sign-in form. It returns 403 `mfa_required` when the 2FA policy needs an `mfa_code`. The grant is refused while `sso_only` is on.
+A confidential server app can use `grant_type=password` for its own sign-in form. It returns 403 `mfa_required` when the 2FA policy needs an `mfa_code`.
 
 ### Roles by app
 

@@ -228,6 +228,12 @@ class ImportTests(SystemContextApi):
             # A false count must not make ZipFile allocate an unbounded list.
             self.upload("notes.zip", many[:-12] + b"\x01\x00" + many[-10:], 400)
             parse.assert_not_called()
+        good = archive({".cursorrules": "Use tests"})
+        directory = int.from_bytes(good[-6:-2], "little")
+        for offset, value in ((directory + 8, 1), (directory + 10, 12), (30, 0x2f2f), (0, 0), (directory + 24, 10),
+                              (len(good) - 14, 0), (len(good) - 10, 1), (len(good) - 2, 1)):
+            with self.subTest(offset=offset):
+                self.upload("rules.zip", good[:offset] + value.to_bytes(2, "little") + good[offset + 2:], 400)
         self.upload("notes.zip", archive({"extra": b"x" * (50 * 1024**2 + 1)}), 413)
         with patch.object(memory_import, "UPLOAD_LIMIT", 128):
             self.upload("notes.zip", archive(files), 413)

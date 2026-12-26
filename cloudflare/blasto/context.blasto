@@ -1,7 +1,7 @@
 // Company and personal context. The host retains credentials and supplies only matching
 // evidence, normalized search results, timestamps and the metadata for one entry at a time.
 import {
-    parsed, text, yes, given, isText, isFlag, amount, whole, filled, choice, methodOf, pathOf,
+    parsed, text, yes, given, isText, isFlag, amount, whole, within, filled, choice, methodOf, pathOf,
     onlyFields, textList, quoted, units, item
 } from "./facts.blasto";
 
@@ -211,13 +211,21 @@ export function learnsFromJob(value: string): boolean {
     return yes(m, "/provider") && choice(m, "/status", "review completed");
 }
 
-/// Only a matching configured credential can open the peer sync path.
-/// Older responses without any company metadata support personal sync only.
+/// Only a matching configured credential can open the peer sync path. A reply without
+/// any company metadata supports personal sync only. Before a pull, require returned
+/// entries for the same user and organization. Only the owner may accept a personal
+/// reply that names no user, because older peers hold the owner's memory alone.
 export function contextPeer(value: string): string {
     const m = parsed(value);
     if (given(m, "/route")) { return text(m, "/route") === "sync" && yes(m, "/match") ? "peer" : "deny"; }
     if (!yes(m, "/success")) { return "failed"; }
-    return yes(m, "/company") && (!yes(m, "/supported") || yes(m, "/unsupported")) ? "personal" : "ok";
+    if (yes(m, "/personal")) {
+        if (yes(m, "/pull") && !yes(m, "/rows")) { return "failed"; }
+        if (given(m, "/sameUser") ? !yes(m, "/sameUser") : !yes(m, "/owner")) { return "failed"; }
+    }
+    if (!yes(m, "/company")) { return "ok"; }
+    if (!yes(m, "/supported") || yes(m, "/unsupported")) { return "personal"; }
+    return yes(m, "/sameOrg") ? "ok" : "failed";
 }
 
 /// Only the digit count and Luhn sum of a possible payment card reach the policy.
@@ -326,6 +334,41 @@ export function importFile(value: string): string {
     if (path.endsWith(".json")) { return "json"; }
     if (path.endsWith(".md")) { return "markdown"; }
     return path.endsWith(".txt") ? "text" : "reject";
+}
+
+/// Compare two header fields. A field outside the file is absent and never matches.
+export function sameField(m: Map<string,string>, left: string, right: string): boolean {
+    return whole(m, left, 0 - 1) >= 0 && whole(m, left, 0 - 1) === whole(m, right, 0 - 2);
+}
+
+/// Accept or reject one ZIP record. The host reads the header fields and inflates
+/// members, then sends only numbers and matches: the end record, one directory entry
+/// for a file that will be read, the end of the directory, and the inflated size.
+export function importZip(value: string): string {
+    const m = parsed(value);
+    const record = text(m, "/record");
+    let valid = false;
+    if (record === "end") {
+        // One disk only. The directory ends at this record, and its comment ends the file.
+        valid = whole(m, "/signature", 0) === 101010256 && whole(m, "/disk", 1) === 0 && whole(m, "/start_disk", 1) === 0 &&
+            sameField(m, "/disk_files", "/files") && whole(m, "/start", 0 - 1) >= 0 &&
+            whole(m, "/start", 0) + whole(m, "/size", 0 - 1) === whole(m, "/at", 0 - 1) &&
+            whole(m, "/at", 0) + 22 + whole(m, "/comment", 0) === whole(m, "/length", 0);
+    } else if (record === "entry") {
+        valid = whole(m, "/signature", 0) === 33639248 && whole(m, "/next", 0 - 1) >= 0 && whole(m, "/next", 0) <= whole(m, "/end", 0 - 1);
+    } else if (record === "member") {
+        // Stored or deflated, not encrypted, and described the same way by its local header.
+        valid = within(m, "/flags", 0, 65535) && whole(m, "/flags", 1) % 2 === 0 && whole(m, "/signature", 0) === 67324752 &&
+            (whole(m, "/method", 0 - 1) === 0 || whole(m, "/method", 0 - 1) === 8) && sameField(m, "/method", "/local_method") && yes(m, "/same_name") &&
+            whole(m, "/at", 0 - 1) >= 0 && whole(m, "/packed", 0 - 1) >= 0 &&
+            whole(m, "/at", 0) + whole(m, "/packed", 0) <= whole(m, "/start", 0 - 1);
+    } else if (record === "directory") {
+        valid = sameField(m, "/at", "/end");
+    } else if (record === "data") {
+        if (whole(m, "/total", 0) > whole(m, "/size", 0)) { return "import_too_large"; }
+        valid = sameField(m, "/total", "/size") && !yes(m, "/archive");
+    }
+    return valid ? "accept" : "invalid_request";
 }
 
 /// Select a decoder from the request, filename and structural evidence. Never

@@ -58,60 +58,60 @@ function fileType(name: string, member: boolean, archive = false) {
 const utf8 = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: false })
 const zipSignature = (bytes: Uint8Array) => bytes[0] === 80 && bytes[1] === 75 && bytes[2] === 3 && bytes[3] === 4
 
+/** Blasto accepts or rejects each ZIP record. A field outside the file stays undefined and is rejected. */
+function checkZip(record: string, evidence: Data) {
+  const result = decide("importZip", { record, ...evidence })
+  if (result !== "accept") throw new ImportError(result === "import_too_large" ? result : "invalid_request")
+}
+
 // Read the ZIP central directory first so skipped members also count toward both
 // limits. Decode only allowlisted files, one at a time, with bounded inflation.
 async function* archive(bytes: Uint8Array): AsyncGenerator<Document> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const u16 = (p: number) => view.getUint16(p, true)
-  const u32 = (p: number) => view.getUint32(p, true)
+  const u16 = (p: number) => p >= 0 && p + 2 <= bytes.length ? view.getUint16(p, true) : undefined
+  const u32 = (p: number) => p >= 0 && p + 4 <= bytes.length ? view.getUint32(p, true) : undefined
+  const name = (p: number, size = 0) => utf8().decode(bytes.subarray(p, p + size))
+  // The end record can follow only a comment of at most 65535 bytes.
   let end = bytes.length - 22
-  while (end >= 0 && end >= bytes.length - 65557 &&
-    (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== bytes.length)) end--
-  if (end < 0 || end < bytes.length - 65557 || u32(end + 4) !== 0 || u16(end + 8) !== u16(end + 10))
-    throw new ImportError()
-  const files = u16(end + 10)
+  const first = Math.max(0, bytes.length - 65557)
+  while (end > first && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20)! !== bytes.length)) end--
+  const files = u16(end + 10) ?? 0, start = u32(end + 16) ?? 0
+  checkZip("end", { signature: u32(end), disk: u16(end + 4), start_disk: u16(end + 6), disk_files: u16(end + 8), files: u16(end + 10),
+    size: u32(end + 12), start: u32(end + 16), comment: u16(end + 20), at: end, length: bytes.length })
   limits({ files })
-  const start = u32(end + 16)
-  if (start + u32(end + 12) !== end) throw new ImportError()
   const members = []
   let offset = start, unpacked = 0
   for (let i = 0; i < files; i++) {
-    if (u32(offset) !== 0x02014b50) throw new ImportError()
-    const size = u32(offset + 24), packed = u32(offset + 20), local = u32(offset + 42)
-    const name = utf8().decode(bytes.subarray(offset + 46, offset + 46 + u16(offset + 28)))
-    const type = fileType(name, true)
-    const method = u16(offset + 10), encrypted = u16(offset + 8) & 1
-    offset += 46 + u16(offset + 28) + u16(offset + 30) + u16(offset + 32)
+    const at = offset, length = u16(at + 28) ?? 0
+    offset += 46 + length + (u16(at + 30) ?? 0) + (u16(at + 32) ?? 0)
+    checkZip("entry", { signature: u32(at), next: offset, end })
+    const size = u32(at + 24)!, packed = u32(at + 20)!, local = u32(at + 42)!, method = u16(at + 10)
+    const path = name(at + 46, length), type = fileType(path, true)
     unpacked += size
     if (type === "ignore") continue
-    if (encrypted || u32(local) !== 0x04034b50 || u16(local + 8) !== method ||
-      utf8().decode(bytes.subarray(local + 30, local + 30 + u16(local + 26))) !== name) throw new ImportError()
-    const at = local + 30 + u16(local + 26) + u16(local + 28)
-    if (at + packed > start || (method !== 0 && method !== 8)) throw new ImportError()
-    members.push({ at, packed, size, type, method })
+    const data = local + 30 + (u16(local + 26) ?? 0) + (u16(local + 28) ?? 0)
+    checkZip("member", { flags: u16(at + 8), method, signature: u32(local), local_method: u16(local + 8),
+      same_name: name(local + 30, u16(local + 26)) === path, at: data, packed, start })
+    members.push({ at: data, packed, size, type, method })
   }
   limits({ unpacked })
-  if (offset !== end) throw new ImportError()
+  checkZip("directory", { at: offset, end })
   for (const { at, packed, size, type, method } of members) {
     const data = bytes.subarray(at, at + packed)
     const stream = new Response(data).body!
     const reader = (method ? stream.pipeThrough(new DecompressionStream("deflate-raw")) : stream).getReader()
     const decoder = utf8()
     let total = 0, text = ""
-    for (;;) {
+    // Stop inflating as soon as a member passes its declared size.
+    while (total <= size) {
       const { value, done } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > size) {
-        await reader.cancel()
-        throw new ImportError("import_too_large")
-      }
-      text += decoder.decode(value, { stream: true })
+      if (total <= size) text += decoder.decode(value, { stream: true })
     }
-    if (total !== size) throw new ImportError()
-    text += decoder.decode()
-    if (text.startsWith("PK\u0003\u0004")) throw new ImportError()
-    yield { type, text }
+    if (total > size) await reader.cancel()
+    checkZip("data", { total, size, archive: text.startsWith("PK\u0003\u0004") })
+    yield { type, text: text + decoder.decode() }
   }
 }
 

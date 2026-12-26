@@ -179,7 +179,7 @@ class LifecycleTests(unittest.TestCase):
             return self.api("intake/telemetry", dict(events=[dict(event, occurrences=n) for n in seen]))["item"]
 
         first = send(40)
-        self.assertEqual((first["occurrences"], first["state"]), (40, "confirmed"))
+        self.assertEqual((first["occurrences"], first["state"]), (40, "building"))
         self.assertEqual(send("9", -5)["occurrences"], 42)
         self.assertEqual(send(5000)["occurrences"], 1042)
         self.assertEqual(self.api("intake/feature-requests", dict(FEATURE, occurrences=40))["item"]["occurrences"], 1)

@@ -13,14 +13,24 @@ EDIT = "open('app','w').write('new')"
 
 
 class CoordinatorTests(RepoTestCase):
+    def setUp(self):
+        super().setUp()
+        remote = self.tmp / "origin.git"
+        self.git("init", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("config", "user.name", "tester")
+        self.git("config", "user.email", "test@example.com")
+
     def test_serial_tasks_resume_after_validation(self):
         runner = self.runner({"a": agent(EDIT)})
         coordinator = Coordinator(runner)
         first = Task("first", "edit")
-        [job] = coordinator.run([first], execute=True)
-        self.assertEqual(job.status, "validated")
+        with patch.object(coordinator, "gh", return_value="https://github.com/team/demo/pull/1"):
+            [job] = coordinator.run([first], execute=True)
+        self.assertEqual(job.status, "pr")
         follow = Task("follow", "investigate", kind="research", depends_on=["first"])
-        coordinator.run([first, follow], execute=True)
+        with patch.object(coordinator, "gh", return_value=json.dumps(dict(state="OPEN", headRefOid=job.pr_head, statusCheckRollup=[]))):
+            coordinator.run([first, follow], execute=True)
         self.assertEqual(runner.state.load(follow.id).status, "review")
 
     def test_safe_defaults(self):
@@ -56,11 +66,6 @@ class CoordinatorTests(RepoTestCase):
         self.assertEqual(runner.state.load("follow").status, "review")
 
     def test_pr_fix_merge_publish(self):
-        remote = self.tmp / "origin.git"
-        self.git("init", "--bare", str(remote))
-        self.git("remote", "add", "origin", str(remote))
-        self.git("config", "user.name", "tester")
-        self.git("config", "user.email", "test@example.com")
         marker = self.tmp / "published"
         code = "import sys;open('app','w').write('fixed' if 'Fix CI' in sys.argv[1] else 'new')"
         config = dict(auto_pr=True, auto_merge=True, test_command="test -s app",
@@ -142,9 +147,10 @@ class CoordinatorTests(RepoTestCase):
                              coordinator=dict(test_command=["test", "-s", "app"]))
         source = self.tmp / "tasks.json"
         source.write_text('[{"id":"spec","kind":"plan","prompt":"split"}]')
-        Daemon(runner, str(source), coordinate=True, max_cycles=2,
-               log_file=self.tmp / "daemon.log").run()
-        self.assertEqual(runner.state.load("child").status, "validated")
+        with patch.object(Coordinator, "gh", return_value="https://github.com/team/demo/pull/1"):
+            Daemon(runner, str(source), coordinate=True, max_cycles=2,
+                   log_file=self.tmp / "daemon.log").run()
+        self.assertEqual(runner.state.load("child").status, "pr")
         self.assert_repo_untouched()
 
     def test_merge_requires_opt_in_and_success_at_tested_head(self):

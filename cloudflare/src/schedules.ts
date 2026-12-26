@@ -21,12 +21,6 @@ function text(value: unknown) {
 }
 
 export function nextRun(trigger: Data, now: number) {
-  if (trigger.kind === "event") return null
-  if (trigger.kind === "interval") {
-    const next = now + trigger.every_seconds * 1000
-    check(next < Date.UTC(10000, 0, 1))
-    return stamp(next)
-  }
   const format = new Intl.DateTimeFormat(undefined, { timeZone: trigger.timezone, hourCycle: "h23",
     calendar: "gregory", numberingSystem: "latn",
     year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" })
@@ -37,12 +31,20 @@ export function nextRun(trigger: Data, now: number) {
   }
   const day = 86400000, [hour, minute] = trigger.time.split(":").map(Number)
   const today = Math.floor(wall(now) / day) * day
-  for (let date = today; date <= today + 3 * day; date += day) {
+  const last = today + (trigger.kind === "weekly" ? 16 : 3) * day
+  for (let date = today; date <= last; date += day) {
     const target = date + (hour * 60 + minute) * 60000
     const matches = [target - day, target, target + day].map(ms => target + ms - wall(ms))
       .filter(ms => wall(ms) === target)
     // Skip gaps. Only the first instant of a repeated local time counts.
-    if (matches.length && Math.min(...matches) > now) return stamp(Math.min(...matches))
+    if (matches.length && Math.min(...matches) > now) {
+      if (trigger.kind === "weekly") {
+        const local = Object.fromEntries(format.formatToParts(Math.min(...matches)).map(p => [p.type, Number(p.value)]))
+        const weekday = new Date(Date.UTC(local.year, local.month - 1, local.day)).getUTCDay()
+        if (weekday !== (trigger.weekday ?? 1)) continue
+      }
+      return stamp(Math.min(...matches))
+    }
   }
   throw new Reject()
 }
@@ -53,9 +55,10 @@ const shape = (value: unknown) => object(value) ? {} : value
 function normalize(value: Data) {
   check(object(value) && allows("scheduleTrigger", { ...value, ...("filter" in value && { filter: shape(value.filter) }) }))
   const { kind } = value
-  if (kind === "interval") return { kind, every_seconds: "every_seconds" in value ? value.every_seconds : value.every_minutes * 60 }
   if (kind === "daily") return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone) }
-  return { kind, event_type: text(value.event_type), ...("filter" in value && { filter: value.filter }) }
+  check(kind === "weekly")
+  return { kind, time: text(value.time), timezone: text(value.timezone === undefined ? "UTC" : value.timezone),
+    weekday: value.weekday === undefined ? 1 : value.weekday }
 }
 
 function source(value: Data = {}) {

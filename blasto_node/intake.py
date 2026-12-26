@@ -11,7 +11,6 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 
-from . import ai_keys
 from .connections import redact
 from .i18n import t
 from .redaction import MASK, scrub
@@ -26,7 +25,6 @@ TERMINAL = {"closed", "resolved", "merged", "rejected"}
 LIMITS = {r["name"]: r for r in RULES["limits"]}
 CHOICES = {r["name"]: r["values"] for r in RULES["choices"]}
 DEFAULTS = {k: r["initial"] for k, r in LIMITS.items()} | {k: v[0] for k, v in CHOICES.items()}
-DEFAULTS["pr_builder"] = dict(mode="core_managed", provider="", model="", configured=False)
 DAY = 86_400_000
 
 
@@ -122,36 +120,17 @@ def failure(status, code, lang):
 
 
 def settings(saved, data, vault, uid):
-    cfg = {**DEFAULTS, **saved}
+    cfg = {**DEFAULTS, **{k: saved[k] for k in DEFAULTS if k in saved}}
+    cfg["mode"] = "pr_only"
     for k, v in data.items():
         if k in LIMITS:
             require(type(v) is int and LIMITS[k]["low"] <= v <= LIMITS[k]["high"])
         elif k in CHOICES:
             require(v in CHOICES[k])
         else:
-            require(k == "pr_builder" and isinstance(v, dict) and v.keys() <= {"mode", "provider", "model", "api_key"})
-            continue
+            require(False)
         cfg[k] = v
-    if "pr_builder" in data:
-        change = data["pr_builder"]
-        prior = cfg["pr_builder"]
-        builder = {**prior, **change}
-        provider, model = builder["provider"], builder["model"]
-        for text, size in ((provider, 80), (model, 160)):
-            require(isinstance(text, str) and len(text) <= size and clean(text) == text and MASK not in text)
-        byok = builder["mode"] == "byok"
-        require(byok or builder["mode"] == "core_managed" and "api_key" not in change)
-        if byok:
-            require(provider in ai_keys.PROVIDERS and model.strip())
-            require("api_key" in change or prior["configured"] and provider == prior["provider"])
-        if "api_key" in change or not byok:
-            key = builder.pop("api_key", None)
-            if byok:
-                require(isinstance(key, str) and key.isprintable() and key.strip() and len(key) <= 8192)
-            if prior["configured"] and prior["provider"] != provider:
-                vault.set_ai_key("intake:" + prior["provider"], None, uid)
-            vault.set_ai_key("intake:" + provider, key.strip() if byok else None, uid)
-        cfg["pr_builder"] = dict(builder, configured=byok)
+    cfg["mode"] = "pr_only"
     return cfg
 
 
@@ -380,16 +359,12 @@ def sync(row, jobs):
 def decision(cfg, db, row, jobs, now, cutoff, manual, triage):
     if len(db["hits"]) > min(cfg["storm_threshold"], 999):  # a full window is always a storm
         return "storm_threshold"
-    if cfg["mode"] == "off":
-        return "off"
     if triage:
-        if cfg["ai_triage"] != "shortlist_only" or cfg["scoring_mode"] != "shortlist_ai" or score(row) < 60:
+        if cfg["ai_triage"] != "shortlist_only" or score(row) < 60:
             return "not_shortlisted"
         if len(db["triage"]) >= cfg["ai_triage_daily_cap"]:
             return "ai_triage_daily_cap"
     else:
-        if cfg["mode"] != "pr_only":
-            return cfg["mode"]
         if row["feature"]:
             if not manual or row["state"] not in ("approved_for_pr", "ready"):
                 return "approval_required"
@@ -431,6 +406,7 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
     reply = dict(ok=True, api_version="v1")
     db = state.setdefault("intake", {}).setdefault(uid, dict(rows={}, tasks=[], hits=[], triage=[]))
     cfg = {**DEFAULTS, **db.get("settings", {})}
+    cfg["mode"] = "pr_only"
     if parts == ["settings"] and method in ("GET", "PUT"):
         if method == "PUT":
             cfg = db["settings"] = settings(cfg, data, vault, uid)
@@ -519,17 +495,13 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
             reason = decision(cfg, db, row, jobs, now, cutoff, manual, triage)
             row["guardrail_decision"] = reason
             if reason == "submitted":
-                builder = cfg["pr_builder"]
                 prompt = t("intake_triage" if triage else "intake_build", lang)
                 prompt += "\n" + compact(row["event"]["detail"]) + "\n" + compact(row["event"]["route"])
                 task_id = "intake-" + secrets.token_hex(16)
                 body = dict(id=task_id, prompt=prompt, kind="research" if triage else "code")
-                body.update({k: builder[k] for k in ("provider", "model") if builder[k]})
                 submit(body)
                 job = state["queues"]["default"][task_id]
                 job.update(intake_id=key, pr_only=not triage, auto_merge=False, auto_deploy=False)
-                if builder["configured"]:
-                    job["intake_provider"] = builder["provider"]
                 jobs[task_id] = job
                 db["tasks"].append(now)
                 row["last_task"] = now

@@ -30,23 +30,14 @@ export function ssoClaims(value: string): boolean {
 /// Saved settings for the broker. Lists of any length arrive as the kinds of their items.
 export function ssoConfig(value: string): boolean {
     const m = parsed(value);
-    for (const field of ["/sso_broker_enabled", "/require_mfa", "/sso_only"]) {
-        if (!isFlag(m, field)) { return false; }
-    }
-    if (!choice(m, "/matching", "strict_link_only verified_email") || !choice(m, "/provisioning", "invited_only jit") ||
-        !yes(m, "/role_mapping") || !listOf(m, "/roles", "admin member viewer") || !yes(m, "/domain_mapping")) { return false; }
+    if (!isFlag(m, "/sso_broker_enabled") || text(m, "/matching") !== "verified_email") { return false; }
     for (let i: i64 = 0; i < units(m, "/lists"); i++) {
         if (!onlyTexts(m, item("/lists", i), false)) { return false; }
-    }
-    if (!isList(m, "/native_redirects")) { return false; }
-    for (let i: i64 = 0; i < units(m, "/native_redirects"); i++) {
-        if (!nativeRedirect(text(m, item("/native_redirects", i)))) { return false; }
     }
     return true;
 }
 
 export function nativeRedirect(uri: string): boolean {
-    if (uri === "http://127.0.0.1:*/auth/callback") { return true; }
     return uri.startsWith("blasto-") && uri.endsWith("://auth/callback") &&
         madeOf(uri.stripPrefix("blasto-").stripSuffix("://auth/callback"), "abcdefghijklmnopqrstuvwxyz");
 }
@@ -54,7 +45,7 @@ export function nativeRedirect(uri: string): boolean {
 /// Whether an identity may use this Core at all, before it is linked to a user.
 export function ssoAdmission(value: string): boolean {
     const m = parsed(value);
-    if (!yes(m, "/provider") || !yes(m, "/member") || (yes(m, "/require_mfa") && !yes(m, "/mfa"))) { return false; }
+    if (!yes(m, "/provider")) { return false; }
     const parts: string[] = text(m, "/email").slice(0, 1000).split("@");
     for (let i: i64 = 0; i < units(m, "/domains"); i++) {
         const key = item("/domains", i);
@@ -73,14 +64,14 @@ export function ssoLink(value: string): string {
     const m = parsed(value);
     const idp = text(m, "/idp");
     const authoritative = yes(m, "/verified") && yes(m, "/authoritative") && ["google", "microsoft", "apple"].includes(idp);
-    const automatic = authoritative && text(m, "/matching") === "verified_email";
+    const automatic = authoritative;
     const known = yes(m, "/known");
     const matches = amount(m, "/matches", 2.0);
     let action = "deny";
     if (!yes(m, "/conflict") && matches <= 1.0 && (!known || matches < 1.0 || yes(m, "/same"))) {
         if (known) { action = "use"; }
         else if (matches > 0.0) { if (automatic && !yes(m, "/owner") && !yes(m, "/linked")) { action = "link"; } }
-        else if (((automatic && yes(m, "/invited")) || text(m, "/provisioning") === "jit") && !["x", "instagram", "tiktok"].includes(idp)) {
+        else if (automatic && yes(m, "/invited") && !["x", "instagram", "tiktok"].includes(idp)) {
             action = "create";
         }
     }
@@ -99,8 +90,8 @@ export function ssoHandoff(value: string): boolean {
     const uri = text(m, "/uri");
     const port = uri.stripPrefix("http://127.0.0.1:").stripSuffix("/auth/callback");
     const loopback = uri === "http://127.0.0.1:" + port + "/auth/callback" && numeric(port) && port.chars() <= 5 && i64(port) > 0 &&
-        i64(port) <= 65535 && listHas(m, "/redirects", "http://127.0.0.1:*/auth/callback");
-    const known = uri !== "" && (uri === text(m, "/origin") + "/auth/callback" || (listHas(m, "/redirects", uri) && !uri.includes("*")) || loopback);
+        i64(port) <= 65535;
+    const known = uri !== "" && (uri === text(m, "/origin") + "/auth/callback" || nativeRedirect(uri) || loopback);
     const challenge = text(m, "/challenge");
     return known && yes(m, "/state") && challenge.chars() === 43 && alnum(challenge, "_-");
 }

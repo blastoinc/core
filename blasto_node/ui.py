@@ -1,5 +1,6 @@
 """Local dashboard. Only expose it to trusted clients."""
 
+import hashlib
 import json
 import logging
 import threading
@@ -10,8 +11,9 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
-from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, signup, trust, turnstile
+from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, signup, trust, turnstile, well_known
 from .redaction import scrub
 from .i18n import UI_KIT, format_date, format_time, normalize_language, render, resolve_language, t
 from .auto import model_catalog
@@ -40,7 +42,21 @@ from . import memory_import
 from .updater import SelfUpdater
 from .workspaces import WorkspaceManager
 
-ASSETS = {"/blasto-ui.css": (UI_KIT["css"], "text/css"), "/blasto-ui.js": (UI_KIT["js"], "text/javascript")}
+# Public files without account data. Everything else is sent with no-store.
+ASSETS = {"/blasto-ui.css": (UI_KIT["css"], "text/css"), "/blasto-ui.js": (UI_KIT["js"], "text/javascript"),
+          **{path: (icon, "image/svg+xml") for path, icon in ICONS.items()}}
+VERSIONS = {path: hashlib.sha256(body.encode()).hexdigest()[:16] for path, (body, _) in ASSETS.items()}
+
+
+def asset_cache(current):
+    """How long a browser may keep a public file. Same rule as assetCache in cloudflare/blasto/access.blasto."""
+    return "public, max-age=31536000, immutable" if current else "public, max-age=300, stale-while-revalidate=86400"
+
+
+def versioned_page(page):
+    """Name the content of every public file that a page loads, so a browser can keep the file until it changes."""
+    return re.sub(r'\b(href|src)="(/[\w./-]+)(?:\?v=[^"]*)?"',
+                  lambda m: f'{m[1]}="{m[2]}?v={VERSIONS[m[2]]}"' if m[2] in VERSIONS else m[0], page)
 
 
 def format_quota_reset(iso_str, now=None, lang="en"):
@@ -206,7 +222,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             data = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(code)
             self.send_header("Content-Type", mime + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
+            if code != 304:
+                self.send_header("Content-Length", str(len(data)))
             if "Cache-Control" not in (headers or {}):
                 self.send_header("Cache-Control", "no-store")
             if self.command in ("POST", "OPTIONS") and self.path.partition("?")[0] in signup.WAITLIST:
@@ -215,7 +232,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Blasto-Surface, X-Blasto-User-Id, X-Blasto-MFA, X-Foreman-MFA, X-QR-Poll-Token")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE")
             for cookie in filter(None, [cookie] if isinstance(cookie, str) else cookie):
                 if self.local() and not (os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL", "")).lower().startswith("https:"):
@@ -285,7 +302,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             license_snapshot = None
             if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
+                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke",
+                    "/api/auth/qr/create", "/api/auth/qr/redeem", "/api/auth/qr/approve"):
                 license_snapshot = license_request("CHECK", path, {})
                 state = license_snapshot
                 if not state["valid"]:
@@ -449,11 +467,12 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     uid,
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
                     ip=self.client_address[0], license=license_snapshot,
+                    poll_token=self.headers.get("X-QR-Poll-Token", ""),
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
                     lang = self.language(public=result not in ("dashboard", "settings"))
-                    html = render(page, lang).replace("__TURNSTILE__", turnstile.site_key())
+                    html = versioned_page(render(page, lang)).replace("__TURNSTILE__", turnstile.site_key())
                     extra = {"Content-Security-Policy": "img-src 'self' data: blob: https:"} if result == "dashboard" else {"Content-Security-Policy": turnstile.login_csp()}
                     self.send(html, "text/html", headers=extra)
                     return True
@@ -541,12 +560,17 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             return True
 
         def do_GET(self):
-            icon = ICONS.get(self.path.partition("?")[0])
-            if icon:
-                return self.send(icon, "image/svg+xml")
-            asset = ASSETS.get(self.path.partition("?")[0])
-            if asset:
-                return self.send(*asset, headers={"Cache-Control": "public, max-age=86400"})
+            path, _, query = self.path.partition("?")
+            if path in ASSETS:
+                body, mime = ASSETS[path]
+                etag = f'"{VERSIONS[path]}"'
+                seen = [tag.strip().removeprefix("W/") for tag in self.headers.get("If-None-Match", "").split(",")]
+                fresh = etag in seen or "*" in seen
+                headers = {"Cache-Control": asset_cache(parse_qs(query).get("v", [""])[0] == VERSIONS[path]), "ETag": etag}
+                return self.send("" if fresh else body, mime, 304 if fresh else 200, headers=headers)
+            known = well_known.body(path)
+            if known:
+                return self.send(known, headers={"Cache-Control": "no-store"})
             if self.route():
                 return
             path = self.path.split("?")[0]
@@ -587,7 +611,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return self.route(idp.parse_form(self.read_body(size).decode()))
                 if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
-                    from urllib.parse import parse_qs
                     form = parse_qs(self.read_body(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
                 if path.startswith("/api/files/") and self.command in ("PUT", "POST"):
@@ -662,6 +685,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         do_PUT = do_PATCH = do_DELETE = do_POST
 
     httpd = ThreadingHTTPServer((host, port), Handler)
+    # The dashboard asks for its parts at once. With the default of 5, more connections wait a second and try again.
+    httpd.socket.listen(128)
     serve_requests = httpd.serve_forever
 
     def serve_forever(poll_interval=0.5):
@@ -744,14 +769,12 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
 <a hidden id="ssoSign">[[sso_sign]]</a>
-<button class="btn btn-secondary" hidden id="emergency">[[sso_emergency]]</button>
-<form id="account" method="post">
-<label hidden id="emergencyKey">[[sso_recovery]]<input id="recoveryKey" type="password" autocomplete="off"></label>
-<label>[[username]]<input id="username" autocomplete="username" required pattern=".*\S.*"></label>
+<form id="account" method="post" action="/auth/login">
+<label>[[username]]<input id="username" name="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
 <label hidden id="inviteField">[[signup_code]]<input id="inviteCode" autocomplete="off"></label>
 <label hidden id="old">[[current_password]]<input type="password" id="current" autocomplete="current-password"></label>
-<label><span id="passwordLabel">[[password]]</span><input id="password" type="password" required autocomplete="new-password"></label>
+<label><span id="passwordLabel">[[password]]</span><input id="password" name="password" type="password" required autocomplete="current-password"></label>
 <label hidden id="upgrade">[[existing_api_token]]<input type="password" id="setupToken" autocomplete="off"></label>
 <div id="options" hidden>
 <section><label><input type="checkbox" id="gh"> [[enable_github_sign_in]]</label>
@@ -764,7 +787,15 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[aud_tag]]<input id="aud"></label><label>[[allowed_email]]<input type="email" id="email"></label></div></section>
 </div>
 <div class="cf-turnstile" data-action="login"></div>
-<button class="btn btn-primary" id="submit"></button></form>
+<button class="btn btn-primary" id="submit" type="submit"></button></form>
+<div id="qrBox" hidden>
+<p id="qrHint"></p>
+<div id="qrImage"></div>
+<p id="qrCountdown" role="status"></p>
+<button type="button" class="btn btn-secondary" id="qrRefresh">[[qr_refresh]]</button>
+</div>
+<p id="qrActions"><button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
+<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button></p>
 <details hidden id="waitlist"><summary>[[signup_toggle]]</summary>
 <form id="waitForm">
 <label>[[signup_name]]<input name="name" autocomplete="name" required></label>
@@ -816,17 +847,8 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <fieldset id="ssoProviders"><legend>[[sso_providers]]</legend></fieldset>
 <label>[[sso_custom]]<input id="customProviders"></label>
 <label>[[sso_domains]]<input id="domains"></label>
-<label>[[sso_matching]] <select id="matching"><option value="strict_link_only">[[sso_strict]]</option><option value="verified_email">[[sso_auto]]</option></select></label>
-<label>[[sso_provision]] <select id="provisioning"><option value="invited_only">[[sso_invited]]</option><option value="jit">[[sso_jit]]</option></select></label>
-<label>[[sso_role]] <select id="default_role"><option value="viewer">[[sso_viewer]]</option><option value="member">[[sso_member]]</option><option value="admin">[[sso_admin]]</option></select></label>
-<label><input type="checkbox" id="require_mfa"> [[sso_require]]</label>
-<label><input type="checkbox" id="sso_only"> [[sso_only]]</label>
-<label>[[sso_recovery]]<input type="password" autocomplete="off" id="break_glass"></label>
-<label>[[sso_policy]]<textarea rows="8" id="advancedPolicy"></textarea></label>
-<label>[[sso_apps]]<textarea rows="5" autocomplete="off" id="ssoApps"></textarea></label>
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
-<section><h2>[[programmatic_api_token]]</h2>[[for_cli_clients_and_automation]]
-<button class="btn btn-secondary" id="rotate">[[generate_token]]</button><button class="btn btn-secondary" hidden id="revoke">[[revoke_token]]</button><output id="issued"></output></section></div>
+</div>
 </main>
 <script src="/blasto-ui.js?v=2.1.0"></script>
 <script>
@@ -884,7 +906,7 @@ $('signin').hidden=mode!=='github'
 $('upgrade').hidden=!($('setupToken').required=mode==='protected')
 $('old').hidden=!($('current').required=settings)
 if(settings)$('passwordLabel').textContent=t('new_password')
-if(!settings&&!setup)$('password').autocomplete='current-password'
+if(settings||setup)$('password').autocomplete='new-password'
 $('callback').textContent=location.origin+'/auth/github/callback'
 $('options').hidden=!settings&&!setup
 function toggle(){
@@ -994,23 +1016,16 @@ if(!settings&&!setup)request(ssoPath+'providers').then(c=>{
   $('ssoSign').hidden=authView!=='signin'
   $('ssoSign').href=ssoPath+'start?'+langParam
   if(ssoStatus==='silent')location.replace($('ssoSign').href+'&prompt=none')
-  if(c.sso_only){
-    ssoOnly=true
-    $('account').hidden=true
-    $('emergency').hidden=authView!=='signin'
-    $('emergency').onclick=()=>{ssoOnly=false;$('account').hidden=authView!=='signin';$('emergencyKey').hidden=false}
-  }
 }).catch(()=>{})
 if(settings){
-  const fields=['client_id','instance_id','org_id','matching','provisioning','default_role']
-  const flags=['sso_broker_enabled','require_mfa','sso_only']
+  const fields=['client_id','instance_id','org_id']
   const names=Object.keys(messages).filter(k=>k.startsWith('sso_provider_')).map(k=>k.slice('sso_provider_'.length))
   const split=id=>$(id).value.split(',').map(v=>v.trim().toLowerCase()).filter(Boolean)
   const buttons=enabled=>{$('linkSso').hidden=$('logoutSso').hidden=!enabled}
   request(configPath).then(c=>{
     buttons(c.sso_broker_enabled)
     for(const key of fields)$(key).value=c[key]
-    for(const key of flags)$(key).checked=c[key]
+    $('sso_broker_enabled').checked=c.sso_broker_enabled
     for(const name of names){
       const label=document.createElement('label'),box=document.createElement('input')
       box.type='checkbox'
@@ -1021,24 +1036,22 @@ if(settings){
     }
     $('customProviders').value=c.providers.filter(v=>!names.includes(v)).join(', ')
     $('domains').value=c.domains.join(', ')
-    const {provider_domains,members,group_role_mapping,native_redirects}=c
-    $('advancedPolicy').value=JSON.stringify({provider_domains,members,group_role_mapping,native_redirects},null,2)
     $('ssoConfig').hidden=false
   }).catch(()=>{showLoginError(t('sso_error'))})
   $('ssoConfig').oninput=()=>BlastoUI.setFormDirty($('ssoConfig'))
   action($('ssoConfig'),async()=>{
     BlastoUI.setFormDirty($('ssoConfig'),'saving')
     try{
-      const data=JSON.parse($('advancedPolicy').value)
-      for(const key of [...fields,'client_secret','break_glass'])data[key]=$(key).value
-      for(const key of flags)data[key]=$(key).checked
+      const data={}
+      for(const key of [...fields,'client_secret'])if($(key))data[key]=$(key).value
+      data.sso_broker_enabled=$('sso_broker_enabled').checked
+      data.matching='verified_email'
       data.domains=split('domains')
       data.providers=[...$('ssoProviders').querySelectorAll('input:checked')].map(v=>v.value).concat(split('customProviders'))
-      if($('ssoApps').value.trim())data.connections=JSON.parse($('ssoApps').value)
       const res=await fetch(configPath,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
       if(!res.ok)throw Error()
       buttons(data.sso_broker_enabled)
-      $('client_secret').value=$('break_glass').value=$('ssoApps').value=''
+      $('client_secret').value=''
       BlastoUI.setFormDirty($('ssoConfig'),'saved')
       BlastoUI.toast(t('sso_saved'),{kind:'success'})
     }catch{
@@ -1062,7 +1075,7 @@ action($('waitForm'),async()=>{
   }catch(err){throw err instanceof TypeError?Error(t('signup_unavailable')):err}
 },t('sending'))
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
-let authView='signin', ssoReady=false, ssoOnly=false
+let authView='signin', ssoReady=false
 function recoveryNote(id,text){
   $(id).textContent=text
   $('message').textContent=text
@@ -1071,13 +1084,12 @@ function showAuthView(view,quiet){
   if(settings||setup)return
   authView=view
   const signin=view==='signin'
-  $('account').hidden=!signin||ssoOnly
+  $('account').hidden=!signin
   $('authLinks').hidden=!signin
   $('resetRequest').hidden=view!=='reset-request'
   $('resetConfirm').hidden=view!=='reset-confirm'
   $('verifyEmail').hidden=view!=='verify'
   $('ssoSign').hidden=!ssoReady||!signin
-  $('emergency').hidden=!ssoOnly||!signin
   $('signin').hidden=mode!=='github'||!signin
   $('title').textContent=signin?t('sign_in'):view==='verify'?t('verify_email'):t('reset_password')
   if(!quiet){
@@ -1136,16 +1148,11 @@ action($('resetPassword'),async()=>{
 })
 action($('account'),async()=>{
   const data={username:$('username').value,password:$('password').value}
-  if($('recoveryKey').value)data.break_glass=$('recoveryKey').value
   if(settings)Object.assign(data,{current:$('current').value,email:$('ownerEmail').value})
   if(setup)Object.assign(data,options(),{invite_code:$('inviteCode').value,setup_token:$('setupToken').value,email:$('ownerEmail').value})
   await request(settings?'/api/auth/password':setup?'/auth/setup':'/auth/login',settings?data:withTurnstile($('account'),data))
   location.replace(settings?'/#settings':'/'+location.search+location.hash)
 })
-function tokenStatus(active){
-  $('rotate').textContent=active?t('rotate_token'):t('generate_token')
-  $('revoke').hidden=!active
-}
 if(settings){
   $('back').hidden=false
   $('providers').prepend($('options'))
@@ -1160,16 +1167,43 @@ if(settings){
     $('cf').checked=!!access
     if(access)for(const key of ['domain','aud','email'])$(key).value=access[key]
     toggle()
-    tokenStatus(token)
     $('security').hidden=false
   }).catch(err=>showLoginError(loginFailure(err)))
   action($('providers'),async()=>{await request('/api/auth/providers',options());location.reload()})
-  for(const id of ['rotate','revoke'])action($(id),async()=>{
-    const {token}=await request('/api/auth/token',{revoke:id==='revoke'})
-    tokenStatus(!!token)
-    $('issued').textContent=token?t('copy_now_shown_only_once')+token:t('revoked')
-  })
 }
+let qrTimer=0, qrPoll=0, qrMode='', qrChallenge='', qrToken='', qrUntil=0
+function qrStop(){clearInterval(qrTimer);clearInterval(qrPoll);qrTimer=qrPoll=0}
+function qrTick(){
+  const left=Math.max(0,Math.ceil(qrUntil-Date.now()/1000))
+  $('qrCountdown').textContent=left?t('qr_expires_in',{seconds:left}):t('qr_expired')
+  if(!left)qrStop()
+}
+async function qrStart(mode){
+  qrStop()
+  qrMode=mode
+  $('qrBox').hidden=false
+  $('qrHint').textContent=mode==='link'?t('qr_link_hint'):t('qr_sign_in_hint')
+  $('qrImage').replaceChildren()
+  $('qrCountdown').textContent=''
+  const created=await request('/api/auth/qr/create',{mode})
+  qrChallenge=created.challengeId
+  qrToken=created.pollToken||''
+  qrUntil=Date.parse(created.expiresAt)/1000
+  $('qrImage').innerHTML=created.qrSvg||''
+  qrTick()
+  qrTimer=setInterval(qrTick,1000)
+  if(mode==='approve')qrPoll=setInterval(async()=>{
+    const res=await fetch('/api/auth/qr/status?challengeId='+encodeURIComponent(qrChallenge),{headers:{'X-QR-Poll-Token':qrToken},cache:'no-store'})
+    const data=await res.json().catch(()=>({}))
+    if(data.status==='approved'){qrStop();location.replace('/'+location.search+location.hash)}
+    if(data.status==='expired'){qrStop();$('qrCountdown').textContent=t('qr_expired')}
+  },2000)
+}
+$('qrSignIn').hidden=settings||setup||mode==='protected'
+$('qrLink').hidden=!settings
+$('qrSignIn').onclick=()=>qrStart('approve').catch(err=>showLoginError(loginFailure(err)))
+$('qrLink').onclick=()=>qrStart('link').catch(err=>showLoginError(loginFailure(err)))
+$('qrRefresh').onclick=()=>qrStart(qrMode|| (settings?'link':'approve')).catch(err=>showLoginError(loginFailure(err)))
 </script></body></html>
 """
 
@@ -1264,8 +1298,6 @@ dialog form>.row:last-child{justify-content:flex-end}
 #credentials,#hubFields,#mfaPolicy{display:grid;gap:12px}#hubFields:empty{display:none}#credentials textarea,#hubFields textarea{min-height:60px;-webkit-text-security:disc}
 #mailAdvanced{flex:1 1 100%;border:0}
 #workersAi label,#opSetup label,#remoteStart label,#coreVault label{max-width:none}
-#rolloutOptions{grid-column:1/-1}#rolloutOptions .fields{margin-bottom:12px}
-#workerPolicy .form-actions,#workerPolicy .action-error{grid-column:1/-1}
 .preset{padding:8px 0;border-bottom:1px solid var(--line)}.preset span{flex:1;min-width:0}.preset small{display:block}.preset pre{width:100%}
 [data-page] code{padding:4px}#error{padding:0 max(16px,3vw)}
 #topTools{min-width:0}.toolbar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:6px}
@@ -1335,11 +1367,11 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button><button class="nav-item" data-open="waitlist">[[waitlist]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
+<p><a class="btn btn-secondary" href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[get_blasto_node]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
 <p>[[database_recommendation]]</p>
-<p><button class="btn btn-primary" data-database="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</button> <button class="btn btn-secondary" data-database="d1">[[d1]]</button></p>
 <p>[[optional_remote_control_requires_a_trusted]]</p>
 <a href="https://github.com/blastoinc/core/blob/main/docs/SETUP.md" target="_blank" rel="noopener">[[deployment_and_pairing_guide]]</a> ·
 <a href="/security">[[verify_email_manage_sign_in]]</a>
@@ -1352,25 +1384,23 @@ dialog form>.row:last-child{justify-content:flex-end}
 <h3 id="themeLabel">[[theme]]</h3><div data-blasto-theme-control aria-labelledby="themeLabel"></div>
 <p><small>[[theme_help]]</small></p></article>
 <article id="aiConfig"><h2>[[global_ai_config]]</h2><div class="row">
-<label>[[prefer]] <select id="preferred"></select></label>
 <label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
 <label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
-<label><input type="checkbox" id="autoPick"> [[auto_pick_model_family_by]]</label>
-<label><input type="checkbox" id="autoPr"> [[auto_open_github_prs_auto]]</label></div>
+<label><input type="checkbox" id="autoPick"> [[auto_pick_model_family_by]]</label></div>
 <p><small>[[auto_pick_ranks_the_providers]]</small></p>
 <div class="row"><label>[[provider]] <select id="modelProvider"></select></label>
 <label>[[default_model]] <input id="providerModel" list="providerModels"></label><datalist id="providerModels"></datalist>
 <label>[[speed_mode]] <select id="providerSpeed"><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
 <span id="providerStatus" class="badge"></span></div>
 <details><summary>[[advanced_ai]]</summary>
-<div class="row"><label>[[routing]] <select id="policy"><option value="round_robin">[[take_turns]]</option><option value="least_busy">[[least_busy]]</option><option value="weighted">[[weighted]]</option></select></label>
-<label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
+<div class="row"><label>[[parallel_jobs]] <input type="number" id="cap" min="1" max="1024"></label>
 <button class="btn btn-secondary" id="addPool">[[server_pool]]</button></div><small>[[server_model_hint]]</small>
 <details id="catalog"><summary>[[popular_provider_presets]]</summary><div class="row">
 <select id="presetGroup" aria-label="[[preset_category]]"><option value="">[[all]]</option><option value="subscription_cli">[[subscription_cli]]</option><option value="cloud_api">[[cloud_api]]</option><option value="self_hosted">[[self_hosted]]</option></select>
 <input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
-<details id="advanced"><summary>[[advanced_json]]</summary><textarea id="json" rows="16"></textarea></details></details>
+</details>
 <p><button class="btn btn-primary" id="save">[[save_settings]]</button> <span class="form-status" role="status"></span> <small id="saved"></small></p></article>
+<details class="advanced"><summary>[[server_ai]] · [[voice_ai_models]]</summary>
 <article><h2>[[server_ai]]</h2>
 <form class="row" id="workersAi">
 <label>[[server_account]]<input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}"></label>
@@ -1380,11 +1410,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article><div class="row head"><h2>[[voice_ai_models]]</h2><button class="btn btn-primary" id="newVoice">[[add_voice_model]]</button></div>
 <small>[[connected_apps_read_these_settings_they]]</small>
 <div id="voiceModels" class="rows"></div>
-<div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label>
-<label><input type="checkbox" id="voiceRealtime"> [[realtime_speech]]</label>
-<label><input type="checkbox" id="voiceBargeIn"> [[let_people_interrupt]]</label>
-<label>[[fallback_voice]] <input id="voiceDefault" maxlength="100" placeholder="[[none]]"></label></div>
+<div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label></div>
 <small id="voiceStatus" role="status"></small></article>
+</details>
 <article><h2>[[email_delivery]]</h2>
 <button class="btn btn-secondary" id="guideOpen">[[reopen_setup_walkthrough]]</button>
 <p>[[email_provider_help]]</p>
@@ -1414,6 +1442,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" id="mailTest">[[send_test_email]]</button></div><p role="status" id="mailResult"></p>
 <h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
 <p>[[security_alerts_and_account_recovery_emails]]</p></article>
+<details class="advanced"><summary>[[memory]] · [[source_control]]</summary>
 <article id="systemContext">
 <h2>[[memory]]</h2>
 <small id="ctxSubtitle">[[memory_about]]</small>
@@ -1497,28 +1526,21 @@ dialog form>.row:last-child{justify-content:flex-end}
 </article>
 <article><h2>[[source_control]]</h2>
 <div class="row">
-<label>[[product]] <select id="vProduct"><option value="core">[[core]]</option><option value="vibe">[[vibe]]</option><option value="bots">[[bots]]</option><option value="blasto">[[blasto]]</option></select></label>
-<label>[[provider]] <select id="vProvider"><option value="">[[auto_label]]</option><option value="github">[[github]]</option><option value="bitbucket">[[bitbucket]]</option><option value="origin">[[origin_cursor_grok]]</option></select></label>
-<label>[[repository]] <span class="repoPick"><input id="vRepo" placeholder="[[url_or_blastoinc_core]]" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vRepoList" aria-label="[[search_repositories]]"><span id="vRepoList" role="listbox" hidden></span></span></label>
+<label>[[github]] <span class="repoPick"><input id="vRepo" placeholder="[[url_or_blastoinc_core]]" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vRepoList" aria-label="[[search_repositories]]"><span id="vRepoList" role="listbox" hidden></span></span></label>
 <button class="btn btn-secondary" id="vBind">[[save_binding]]</button><button class="btn btn-secondary" id="vClear">[[unbind]]</button></div>
 <div class="row" id="vRepoCreate" hidden>
 <label>[[repository_name]] <input id="vRepoName" autocomplete="off"></label>
 <label>[[github_organization]] <input id="vRepoOrg" autocomplete="off" placeholder="[[optional_label]]"></label>
 <label><input type="checkbox" id="vRepoPrivate" checked> [[private_repository]]</label>
 <button class="btn btn-secondary" type="button" id="vRepoCreateBtn">[[create_repository]]</button></div>
-<small id="vBound">[[leave_repository_blank_to_use_the]]</small>
-<div class="row"><button class="btn btn-secondary" id="vPrs">[[pull_requests]]</button><button class="btn btn-secondary" id="vCreate">[[open_pr]]</button>
-<button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button><button class="btn btn-secondary" id="vTrigger">[[trigger_run]]</button></div>
-<div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
+<small id="vBound"></small>
+<pre id="vDetail" role="status"></pre></article>
+</details>
 <article id="license">
 <h2>[[license_trial]]</h2>
 <p id="licenseStatus" aria-live="polite"></p>
-<div class="row">
-<form id="activateLicense"><input type="password" aria-label="[[license_key]]" placeholder="[[blasto_core_license_key]]" autocomplete="off" required>
-<button class="btn btn-secondary">[[activate_license_key]]</button></form>
-<form id="redeemLicense"><input type="password" aria-label="[[blasto_admin_code]]" placeholder="[[invite_trial_or_comp_code]]" autocomplete="off" required>
-<button class="btn btn-secondary">[[redeem_code]]</button></form>
-</div><small id="licenseNote" role="status"></small>
+<small id="licenseNote" role="status"></small>
+<p><small>[[license_admin_help]]</small></p>
 </article></section>
 <section data-page="access" hidden>
 <article class="row"><a href="/security">[[auth_security]]</a><button class="btn btn-secondary" id="logout">[[sign_out]]</button></article>
@@ -1592,92 +1614,33 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article>
 <h2>[[blasto_remote]]</h2>
 <p>[[start_a_session_then_connect_the]]</p>
-<form class="row" id="remoteStart"><label>[[worker]]<input name="worker" value="default" required></label>
-<label>[[mode]]<select name="mode"><option value="desktop">[[desktop]]</option><option value="browser">[[browser]]</option><option value="app">[[app]]</option></select></label>
-<label>[[browser_url]]<input name="url" type="url"></label><label>[[application]]<input name="app_name"></label>
-<button class="btn btn-primary">[[start_session]]</button></form>
-<select id="remoteList" aria-label="[[remote_session]]"></select>
+<form class="row" id="remoteStart"><input type="hidden" name="worker" value="default"><input type="hidden" name="mode" value="desktop">
+<button class="btn btn-primary">[[take_control]]</button></form>
+<select hidden id="remoteList" aria-label="[[remote_session]]"></select>
 <div hidden id="remoteTools">
-<p>[[session_id]] <code id="remoteCode"></code></p>
 <div class="row">
 <button class="btn btn-secondary" data-handoff="takeover">[[take_control]]</button>
-<button class="btn btn-secondary" data-handoff="release_to_ai">[[return_to_ai]]</button>
-<button class="btn btn-secondary" data-handoff="pause_ai">[[pause]]</button>
 <button class="btn btn-secondary" id="remoteClose">[[close_session]]</button>
-<small id="remoteOwner" role="status"></small>
-<select id="remoteWindow" aria-label="[[focus_window]]"></select>
-<label>[[stream]] <select id="remoteSpeed"><option value="15">[[balanced]]</option><option value="6">[[low_bandwidth]]</option><option value="30">[[smooth]]</option></select></label>
-<button class="btn btn-secondary" id="remoteRefresh">[[refresh_windows]]</button></div>
+<small id="remoteOwner" role="status"></small></div>
 <img draggable="false" referrerpolicy="no-referrer" id="remoteView" alt="[[waiting_for_a_frame_from_the]]" tabindex="0" style="display:block;width:100%;height:auto;touch-action:none;margin:12px 0;border-radius:10px;background:#191919;color:white">
 <form id="remoteType" class="row"><input name="text" required aria-label="[[type_on_remote_computer]]" placeholder="[[type_on_remote_computer]]"><button class="btn btn-secondary">[[send_text]]</button></form>
-<select id="remoteLogin" aria-label="[[saved_login]]"></select><button class="btn btn-secondary" id="remoteFill">[[fill_login]]</button><button class="btn btn-secondary" id="remoteOtp">[[fill_code]]</button>
+<select hidden id="remoteLogin" aria-label="[[saved_login]]"></select>
 </div></article></details></section>
 <section data-page="system" hidden>
 <article><h2>[[control_plane]] <span hidden class="badge" id="updateBadge">[[update_available]]</span></h2><p id="updateInfo">[[checking_for_updates]]</p>
 <div class="row"><button class="btn btn-secondary" id="updateCheck">[[check_for_updates]]</button><button class="btn btn-primary" id="updateStart" disabled>[[update_control_plane]]</button>
 <a hidden id="releaseLink" target="_blank" rel="noopener noreferrer">[[release_notes]]</a></div><p id="updateStatus" role="status"></p></article>
 <details class="advanced" id="systemAdvanced"><summary>[[advanced_system]]</summary>
-<article><h2>[[recovery_title]]</h2>
-<p id="watchdog"></p><div id="componentList"></div>
-<details><summary>[[recovery_history]]</summary><div id="migrationList"></div></details>
-<h3>[[recovery_snapshots]]</h3><div class="row">
-<label>[[recovery_component]]<select id="restoreScope"></select></label>
-<label>[[recovery_snapshot]]<select id="snapshotList"></select></label>
-<button class="btn btn-secondary" id="makeSnapshot">[[recovery_create]]</button>
-<button class="btn btn-primary" id="safeRollout">[[recovery_start]]</button>
-<button class="btn btn-secondary" id="recover">[[recovery_rollback]]</button></div>
-<p role="status" id="recoveryResult"></p></article>
 <article id="workerUpdates"><h2>[[worker_auto_updates]]</h2>
-<div class="action-group"><button class="btn btn-secondary" id="workerCheck">[[check_updates]]</button><button id="workerRollout" class="btn btn-primary">[[roll_out_now]]</button></div>
+<div class="action-group"><button class="btn btn-secondary" id="workerCheck">[[check_updates]]</button></div>
 <div id="workerStrip"></div>
-<section class="subsection"><h3>[[worker_policy]]</h3>
-<form class="fields" id="workerPolicy">
-<label>[[mode]] <select id="workerMode"><option value="manual">[[manual]]</option><option value="auto">[[auto]]</option><option value="pinned">[[pinned]]</option></select></label>
-<label>[[channel]] <select id="workerChannel"><option value="stable">[[stable]]</option><option value="beta">[[beta]]</option><option value="pinned">[[pinned]]</option></select></label>
-<label>[[batch_size]] <input id="workerBatch" type="number" min="1" required></label>
-<label><input id="workerRollback" type="checkbox"> [[auto_rollback]]</label>
-<details id="rolloutOptions"><summary>[[rollout_settings]]</summary>
-<div class="fields"><label><input data-policy="staged_rollout" type="checkbox"> [[rollout_staged]]</label>
-<label>[[rollout_waves]] <input data-policy="rollout_waves" required pattern="\s*\d{1,3}(\s*,\s*\d{1,3})*\s*"></label>
-<label>[[rollout_wave_interval]] <input data-policy="wave_interval_seconds" type="number" min="1" max="2592000" required></label>
-<label>[[rollout_start_jitter]] <input data-policy="start_jitter_seconds" type="number" min="0" max="2592000" required></label>
-<label>[[rollout_max_starts]] <input data-policy="max_update_starts" type="number" min="1" max="10000" placeholder="[[rollout_off]]"></label>
-<label>[[rollout_start_window]] <input data-policy="update_start_window_seconds" type="number" min="1" max="2592000" required></label>
-<label>[[rollout_check_in]] <input data-policy="check_in_interval_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label>
-<label>[[rollout_check_in_jitter]] <input data-policy="check_in_jitter_seconds" type="number" min="0" max="3600" required></label></div>
-<div class="fields"><label><input data-policy="circuit_breaker" type="checkbox"> [[breaker]]</label>
-<label>[[breaker_min_samples]] <input data-policy="breaker_min_samples" type="number" min="1" max="100" required></label>
-<label>[[breaker_failure_percent]] <input data-policy="breaker_failure_percent" type="number" min="1" max="100" required></label>
-<label>[[breaker_health_percent]] <input data-policy="breaker_health_percent" type="number" min="1" max="100" required></label>
-<label>[[breaker_rollback_percent]] <input data-policy="breaker_rollback_percent" type="number" min="1" max="100" required></label>
-<label>[[breaker_server_error_percent]] <input data-policy="breaker_server_error_percent" type="number" min="1" max="100" required></label>
-<label>[[breaker_server_load_percent]] <input data-policy="breaker_server_load_percent" type="number" min="1" max="100" required></label>
-<label>[[breaker_check_in]] <input data-policy="breaker_check_in_seconds" type="number" min="1" max="3600" placeholder="[[rollout_off]]"></label></div></details>
-<div class="form-actions"><button class="btn btn-secondary">[[save_policy]]</button><span class="form-status" role="status"></span></div></form></section>
 <section class="subsection"><h3>[[worker_rollout]]</h3><p><small id="rolloutInfo"></small></p>
 <div class="action-group"><button class="btn btn-secondary" id="rolloutPause">[[rollout_pause]]</button><button class="btn btn-secondary" id="rolloutResume" aria-describedby="rolloutHint">[[rollout_resume]]</button></div>
-<small id="rolloutHint" hidden>[[rollout_nothing_paused]]</small>
-<div class="row"><label>[[rollout_step]] <select id="rolloutWave"></select></label><button class="btn btn-secondary" id="rolloutOverride">[[rollout_open_wave]]</button></div></section>
+<small id="rolloutHint" hidden>[[rollout_nothing_paused]]</small></section>
 <section class="subsection"><h3>[[workers]]</h3><div id="workerVersions"></div></section></article>
 <article><h2>[[storage_recovery]]</h2><p id="storageStatus" role="status"></p>
-<details id="storageOptions"><summary>[[configure_storage]]</summary>
-<div class="row"><label>[[database]] <select id="database"><option value="hyperdrive_mysql">[[hyperdrive_mysql_recommended]]</option><option value="d1">[[d1]]</option>
-<optgroup label="[[other_databases]]"><option value="durable_object">[[durable_object_standalone]]</option><option value="hyperdrive">[[hyperdrive]]</option></optgroup></select></label>
-<label>[[objects]] <select id="objects"><option value="local">[[local]]</option><option value="r2">[[r2]]</option><option value="s3">[[s3]]</option><option value="azure_blob">[[azure_blob]]</option><option value="gcs">[[gcs]]</option><option value="node">[[node]]</option></select></label></div>
-<p>[[for_s3_or_standalone_r2_configure]]</p>
-<div class="row"><label>[[endpoint]] <input id="endpoint"></label><label>[[bucket]] <input id="bucket"></label>
-<label>[[region]] <input id="region"></label><label>[[prefix]] <input id="prefix"></label>
-</div><div class="row"><label>[[azure_account]] <input id="azureAccount"></label><label>[[container]] <input id="containerName"></label>
-<label>[[gcs_project]] <input id="project_id"></label></div>
-<details><summary>[[azure_gcs_credential_variable_names_never]]</summary><div class="row">
-<label>[[sas_token_env]] <input id="sas_token_env"></label>
-<label>[[shared_key_env]] <input id="shared_key_env"></label>
-<label>[[credential_env]] <input id="credential_env"></label>
-<label>[[hmac_access_key_env]] <input id="hmac_access_key_env"></label>
-<label>[[hmac_secret_env]] <input id="hmac_secret_env"></label>
-<label>[[service_account_env]] <input id="service_account_env"></label>
-</div></details><div class="row"><button class="btn btn-secondary" id="testStorage">[[test]]</button><button class="btn btn-secondary" id="saveStorage">[[save_storage]]</button></div></details>
-<div id="storageRules"></div><h3>[[recent_recoveries]]</h3><div id="recoveries"></div></article></details></section>
+<p><small>[[storage_fixed_help]]</small></p>
+<div id="storageRules"></div></article></details></section>
 <section data-page="schedules" hidden>
 <article><div class="row"><h2>[[schedules]]</h2><button class="btn btn-primary" id="scheduleNew">[[schedule_new]]</button></div>
 <form id="scheduleForm" hidden>
@@ -1685,12 +1648,11 @@ dialog form>.row:last-child{justify-content:flex-end}
 <label>[[schedule_prompt]]<textarea id="schedulePrompt" required></textarea></label>
 <label>[[speed_mode]] <select id="scheduleSpeed"><option value="">[[default]]</option><option value="standard">[[standard]]</option><option value="fast">[[fast]]</option><option value="speed">[[speed]]</option></select></label>
 <div class="row"><label>[[schedule_trigger]] <select id="scheduleKind">
-<option value="interval">[[schedule_interval]]</option><option value="daily">[[schedule_daily]]</option>
-<option value="event">[[schedule_event]]</option></select></label>
-<label id="scheduleInterval">[[schedule_seconds]] <input type="number" min="60" step="any" id="scheduleSeconds" required></label>
+<option value="daily">[[schedule_daily]]</option>
+<option value="weekly">[[schedule_weekly]]</option></select></label>
 <span class="row" id="scheduleDaily"><label>[[schedule_time]] <input type="time" id="scheduleTime" required></label>
-<label>[[schedule_zone]] <input id="scheduleZone" required></label></span>
-<label id="scheduleEvent">[[schedule_event_type]] <input id="scheduleType" required></label></div>
+<label id="scheduleWeekdayWrap" hidden>[[schedule_weekday]] <select id="scheduleWeekday"><option value="0">[[weekday_0]]</option><option value="1">[[weekday_1]]</option><option value="2">[[weekday_2]]</option><option value="3">[[weekday_3]]</option><option value="4">[[weekday_4]]</option><option value="5">[[weekday_5]]</option><option value="6">[[weekday_6]]</option></select></label></span>
+<input type="hidden" id="scheduleZone"></div>
 <p class="row"><button class="btn btn-primary" id="scheduleSave">[[save_changes]]</button>
 <button class="btn btn-secondary" type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
@@ -1732,9 +1694,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <datalist id="voiceProviders"><option value="openai"></option><option value="gemini_api"></option><option value="xai"></option></datalist>
 <label>[[model]]<input id="voiceModel" required maxlength="200" pattern="[^\s\-]\S*"></label>
 <label>[[family]]<input id="voiceFamily" maxlength="100" placeholder="[[detect_from_the_model]]"></label>
-<label>[[speed]]<select id="voiceSpeed"><option value="">[[detect_from_the_model]]</option><option value="fast">[[fast]]</option><option value="standard">[[standard]]</option><option value="deep">[[deep]]</option></select></label>
-<label>[[voice]]<input id="voiceName" maxlength="100" placeholder="[[use_the_fallback_voice]]"></label>
-<label class="row"><input type="checkbox" id="voiceModelRealtime"> [[supports_realtime_speech]]</label>
+<label>[[voice]]<input id="voiceName" maxlength="100" placeholder="[[none]]"></label>
 <p class="minus" role="alert"></p>
 <div class="row"><button class="btn btn-secondary" type="button" onclick="this.closest('dialog').close()">[[cancel]]</button><button class="btn btn-primary">[[save_voice_model]]</button></div>
 </form></dialog>
@@ -1813,6 +1773,17 @@ function notify(error){
   if(![...document.querySelectorAll('.toast-message')].some(node=>node.textContent===message))BlastoUI.toast(message,{kind:'error'})
 }
 const notice=message=>BlastoUI.toast(message,{kind:'success'})
+// Say that an empty list is on its way until the work draws it or fails.
+async function firstLoad(ids,work){
+  const notes=ids.map($).filter(box=>!box.childElementCount).map(box=>add(box,'p',t('loading')))
+  try{return await work()}
+  finally{for(const note of notes)note.remove()}
+}
+// Wait between two reads. A hidden tab waits until someone looks at it again.
+async function pause(ms){
+  await new Promise(done=>setTimeout(done,ms))
+  if(document.hidden)await new Promise(done=>document.addEventListener('visibilitychange',done,{once:true}))
+}
 // Whether a button may be used once it is idle. Buttons that are working stay locked.
 const allowed=new WeakMap()
 function allow(button,on){
@@ -2268,6 +2239,9 @@ function appSwitcher(){
     revision=next
     closeJump()
     switcher.update({apps:described(apps)})
+    const vibe=switcher.apps.find(app=>app.id==='vibe'),link=$('vibeLink')
+    link.hidden=!vibe
+    if(vibe)link.href=new URL('/vibe/settings.html#machines',vibe.web_url).href
   }
   const clear=()=>show([])
   function suspend(){
@@ -2309,9 +2283,8 @@ const schedulesPath='v1/schedules'
 let editingSchedule, scheduleRequest=0, lastSchedules=''
 function scheduleFields(){
   const kind=$('scheduleKind').value
-  $('scheduleInterval').hidden=$('scheduleSeconds').disabled=kind!=='interval'
-  $('scheduleDaily').hidden=$('scheduleTime').disabled=$('scheduleZone').disabled=kind!=='daily'
-  $('scheduleEvent').hidden=$('scheduleType').disabled=kind!=='event'
+  $('scheduleWeekdayWrap').hidden=$('scheduleWeekday').disabled=kind!=='weekly'
+  $('scheduleZone').value=Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
 }
 function scheduleEditor(record){
   editingSchedule=record
@@ -2323,25 +2296,24 @@ function scheduleEditor(record){
   $('scheduleProject').disabled=!!record
   $('schedulePrompt').value=record?.task.prompt||''
   $('scheduleSpeed').value=record?.task.speed_mode||''
-  $('scheduleKind').value=trigger?.kind||'interval'
-  $('scheduleSeconds').value=trigger?.every_seconds||3600
-  $('scheduleTime').value=trigger?.time||''
+  $('scheduleKind').value=trigger?.kind==='weekly'?'weekly':'daily'
+  $('scheduleTime').value=trigger?.time||'09:00'
+  $('scheduleWeekday').value=String(trigger?.weekday??1)
   $('scheduleZone').value=trigger?.timezone||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
-  $('scheduleType').value=trigger?.event_type||''
   $('scheduleError').textContent=''
   BlastoUI.setFormDirty($('scheduleForm'),false)
   scheduleFields()
   $('scheduleForm').hidden=false
   $('scheduleName').focus()
 }
-$('scheduleKind').onchange=scheduleFields
+$('scheduleKind').onchange=()=>scheduleFields()
 $('scheduleNew').onclick=()=>scheduleEditor()
 $('scheduleCancel').onclick=()=>{$('scheduleForm').hidden=true;BlastoUI.setFormDirty($('scheduleForm'),false)}
 onSave($('scheduleForm'),async()=>{
   const record=editingSchedule, kind=$('scheduleKind').value
-  const trigger=kind==='daily'?{kind,time:$('scheduleTime').value,timezone:$('scheduleZone').value}:
-    kind==='event'?{kind,event_type:$('scheduleType').value,filter:record?.trigger.filter}:
-    {kind,every_seconds:Number($('scheduleSeconds').value)}
+  const zone=$('scheduleZone').value||Intl.DateTimeFormat(locale).resolvedOptions().timeZone||'UTC'
+  const trigger=kind==='weekly'?{kind,time:$('scheduleTime').value,timezone:zone,weekday:Number($('scheduleWeekday').value)}:
+    {kind:'daily',time:$('scheduleTime').value,timezone:zone}
   const task={...record?.task,prompt:$('schedulePrompt').value}
   if($('scheduleSpeed').value)task.speed_mode=$('scheduleSpeed').value
   else delete task.speed_mode
@@ -2354,13 +2326,13 @@ onSave($('scheduleForm'),async()=>{
   await loadSchedules()
 },{button:$('scheduleSave'),errorBox:$('scheduleError')})
 function triggerSummary(trigger){
-  if(trigger.kind==='interval')return t('schedule_every',{count:trigger.every_seconds.toLocaleString(locale)})
-  if(trigger.kind==='event')return t('schedule_event')+' · '+trigger.event_type
   const clock=new Intl.DateTimeFormat(locale,{timeStyle:'short',timeZone:'UTC'})
-  return [t('schedule_daily'),clock.format(new Date('2000-01-01T'+trigger.time+'Z')),trigger.timezone].join(' · ')
+  const day=trigger.kind==='weekly'?t('weekday_'+trigger.weekday):t('schedule_daily')
+  return [day,clock.format(new Date('2000-01-01T'+trigger.time+'Z'))].join(' · ')
 }
 async function loadSchedules(){
   const request=++scheduleRequest, {schedules}=await api(schedulesPath)
+  quick=schedules.some(s=>s.status==='active'&&Date.parse(s.next_run_at)-Date.now()<60000)
   const snapshot=JSON.stringify(schedules)
   if(request!==scheduleRequest||snapshot===lastSchedules)return
   lastSchedules=snapshot
@@ -2450,14 +2422,14 @@ async function watchUpdate(){
       if(s.state==='succeeded')add($('updateStatus'),'button',t('reload_dashboard')).onclick=()=>location.reload()
       break
     }
-    await new Promise(done=>setTimeout(done,3000))
+    await pause(3000)
   }
   updating=false
   await checkUpdate(true)
 }
 async function updatePanel(){
-  await checkUpdate()
-  if(!updating&&showUpdate(await api('update/status')))await watchUpdate()
+  const progress=async()=>{if(!updating&&showUpdate(await api('update/status')))await watchUpdate()}
+  await Promise.all([checkUpdate(),progress()])
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
@@ -2466,22 +2438,6 @@ onAction($('updateStart'),()=>confirm(t('confirm_update',{version:release.latest
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 const workerStrip=BlastoUI.statusStrip.create($('workerStrip'),{})
 let workerCheck=null, workerRows=''
-const policyFields=[...document.querySelectorAll('[data-policy]')]
-const policyValue=f=>f.type==='checkbox'?f.checked:f.type==='number'?(f.value?Number(f.value):null):f.value.split(',').map(Number)
-for(const f of [...policyFields,$('workerBatch')]){
-  f.oninvalid=()=>{
-    if(f!==$('workerBatch'))$('rolloutOptions').open=true
-    f.setAttribute('aria-invalid','true')
-  }
-  f.onchange=()=>{if(f.validity.valid)f.removeAttribute('aria-invalid')}
-}
-onSave($('workerPolicy'),async()=>{
-  try{await api('updates/policy',{mode:$('workerMode').value,channel:$('workerChannel').value,
-    max_concurrent_updates:Number($('workerBatch').value),rollback_on_failure:$('workerRollback').checked,
-    ...Object.fromEntries(policyFields.map(f=>[f.dataset.policy,policyValue(f)]))},'PUT')}
-  catch(error){throw error.status===409?Error(t('worker_policy_conflict')):error}
-  await loadWorkers()
-})
 async function loadWorkers(){showWorkerUpdates(await api('updates/status'))}
 async function workerAction(path,data={}){
   await api('updates/'+path,data)
@@ -2490,18 +2446,13 @@ async function workerAction(path,data={}){
 }
 const workerFeedback=(pendingLabel,successLabel)=>({pendingLabel:t(pendingLabel),successLabel:t(successLabel),toast:t(successLabel),statusStrip:workerStrip})
 onAction($('workerCheck'),()=>workerAction('check'),workerFeedback('checking','checked'))
-onAction($('workerRollout'),()=>confirm(t('rollout_confirm'))&&workerAction('rollout',{scope:'all'}),workerFeedback('rollout_starting','rollout_started'))
 onAction($('rolloutPause'),()=>workerAction('pause'),workerFeedback('rollout_pausing','rollout_state_paused'))
 onAction($('rolloutResume'),()=>workerAction('resume'),workerFeedback('rollout_resuming','rollout_resumed'))
-onAction($('rolloutOverride'),()=>{
-  const wave=Number($('rolloutWave').value)
-  return confirm(t('rollout_open_wave_confirm',{wave}))&&workerAction('override',{wave})
-},workerFeedback('rollout_opening','rollout_opened'))
 const rolloutKinds={idle:'neutral',waiting:'queued',rolling:'info',paused:'warning',halted:'danger'}
 const workerKinds={update_available:'queued',draining:'info',updating:'info',verifying:'info',rolling_back:'warning',
   healthy:'success',rolled_back:'warning',failed:'danger'}
 function showRollout({policy,workers,rollout:r,breaker:b}){
-  const open=r.channels[policy.channel], tripped=b.enabled&&b.state==='open', waves=policy.rollout_waves, select=$('rolloutWave')
+  const open=r.channels[policy.channel], tripped=b.enabled&&b.state==='open'
   const progress=open&&t('rollout_wave_progress',{wave:open.wave,count:r.wave_count,percent:open.percent}), rolling=r.state==='rolling'
   const found=workerCheck&&t('worker_checked',{workers:workers.length.toLocaleString(locale),
     updates:workers.filter(w=>w.state==='update_available').length.toLocaleString(locale)})
@@ -2511,34 +2462,18 @@ function showRollout({policy,workers,rollout:r,breaker:b}){
   $('rolloutInfo').textContent=[
     progress,
     open?.next_wave_at&&t('rollout_next_wave',{time:new Date(open.next_wave_at*1000).toLocaleString(locale)}),
-    tripped?t('breaker_open',{reason:t('breaker_reason_'+b.reason)}):t(b.enabled?'breaker_closed':'breaker_off'),
+    tripped?t('updates_paused_auto',{reason:t('breaker_reason_'+b.reason)}):t(b.enabled?'updates_running':'updates_running'),
     b.samples&&t('breaker_results',{samples:b.samples,failures:b.failures,health:b.health_failures,rollbacks:b.rollbacks}),
   ].filter(Boolean).join(' · ')
   const resumable=policy.rollout_paused||b.state==='open'
   allow($('rolloutPause'),!policy.rollout_paused)
   allow($('rolloutResume'),resumable)
   $('rolloutHint').hidden=resumable
-  allow($('rolloutOverride'),!!open)
-  select.disabled=!open
-  if(select.dataset.waves!==String(waves)){
-    select.dataset.waves=waves
-    select.replaceChildren(...waves.map((percent,i)=>new Option(t('rollout_step_option',{wave:i+1,percent}),i+1)))
-  }
 }
 function showWorkerUpdates(status){
   const {policy,workers}=status
+  quick=status.rollout.state==='rolling'||workers.some(w=>['draining','updating','verifying','rolling_back'].includes(w.state))
   showRollout(status)
-  if(!isEditing($('workerPolicy'))){
-    $('workerMode').value=policy.mode
-    $('workerChannel').value=policy.channel
-    $('workerBatch').value=policy.max_concurrent_updates
-    $('workerRollback').checked=policy.rollback_on_failure
-    for(const f of policyFields){
-      const value=policy[f.dataset.policy]
-      if(f.type==='checkbox')f.checked=value
-      else f.value=Array.isArray(value)?value.join(', '):value??''
-    }
-  }
   // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
   const rows=JSON.stringify(workers,(key,value)=>key==='last_heartbeat'?undefined:value)
   if(rows===workerRows)return
@@ -2563,56 +2498,18 @@ function showWorkerUpdates(status){
 const databaseOption=c=>c.database==='hyperdrive'&&c.dialect==='mysql'?'hyperdrive_mysql':c.database
 const databaseConfig=id=>id==='hyperdrive_mysql'?{database:'hyperdrive',dialect:'mysql'}:id==='hyperdrive'?{database:id,dialect:'postgres'}:{database:id}
 const databaseLabel=id=>t(id==='durable_object'?'durable_object_standalone':id)
-const storageFields=['objects','endpoint','bucket','region','prefix','account','container','project_id','sas_token_env','shared_key_env','credential_env','hmac_access_key_env','hmac_secret_env','service_account_env']
-const storageField=k=>$(k==='container'?'containerName':k==='account'?'azureAccount':k)
-function storageVisibility(){
-  const type=$('objects').value
-  const azure=type==='azure_blob', google=type==='gcs', s3=type==='s3'||type==='r2'
-  const show={endpoint:type!=='local'&&type!=='node',prefix:type!=='local'&&type!=='node',
-    bucket:s3||google,region:s3,account:azure,container:azure,project_id:google,sas_token_env:azure,
-    shared_key_env:azure,credential_env:azure||google,hmac_access_key_env:google,hmac_secret_env:google,service_account_env:google}
-  for(const [k,visible] of Object.entries(show)){
-    const field=storageField(k)
-    field.disabled=!visible
-    field.parentElement.hidden=!visible
-  }
-  storageField('credential_env').closest('details').hidden=!(azure||google)
-}
-$('objects').onchange=()=>{
-  $('endpoint').value=''
-  $('credential_env').value=''
-  storageVisibility()
-}
-async function storagePanel(action){
+async function storagePanel(){
   try{
-    const input=action&&{...databaseConfig($('database').value),...Object.fromEntries(storageFields.filter(k=>!storageField(k).disabled).map(k=>[k,storageField(k).value.trim()]).filter(([,v])=>v))}
-    const {config,policy:p}=await api(action==='test'?'storage/test':'storage/config',input,action==='save'?'PUT':undefined)
-    $('storageStatus').textContent=(action==='test'?t('test_passed'):t('configured_label'))+databaseLabel(databaseOption(config))+' · '+config.objects
-    if(!action){
-      $('database').value=databaseOption(config)
-      for(const k of storageFields)storageField(k).value=config[k]||''
-    }
-    storageVisibility()
+    const {config,policy:p}=await api('storage/config')
+    $('storageStatus').textContent=t('configured_label')+databaseLabel(databaseOption(config))+' · '+config.objects
     const rules=$('storageRules')
     rules.replaceChildren()
     add(rules,'p',t('ephemeral')+p.ephemeral.join(', ')+' · '+p.ttl_seconds/3600+t('h_ttl'))
     add(rules,'p',t('durable')+p.durable.join(', ')+t('and_payloads_over')+p.max_bytes+t('bytes'))
-    add(rules,'p',t('warn_below')+p.warn_pct+t('free_disk_block_allocations_and_clean')+p.block_pct+'%.')
   }catch(e){
-    if(action)throw e
     $('storageStatus').textContent=e.message
   }
 }
-onAction($('testStorage'),()=>storagePanel('test'),{pendingLabel:t('testing')})
-onAction($('saveStorage'),()=>storagePanel('save'),{pendingLabel:t('saving'),successLabel:t('saved'),toast:true})
-for(const button of document.querySelectorAll('[data-database]'))onAction(button,async()=>{
-  // Load the saved settings first so they cannot replace the choice.
-  await storagePanel()
-  openPage('system')
-  $('systemAdvanced').open=$('storageOptions').open=true
-  $('database').value=button.dataset.database
-  $('storageOptions').scrollIntoView()
-})
 let waitlistPage=1, waitlistPending=[]
 const waitlistSelected=new Set()
 function waitlistNote(email){
@@ -2688,18 +2585,22 @@ onAction($('waitlistApproveSelected'),async()=>{
   waitlistSelected.clear()
   await loadWaitlist()
 })
+// Set while something on the open page is changing. The page then reads again sooner.
+let quick=false
 async function refresh(){
-  if(page==='schedules')return loadSchedules()
-  if(page==='waitlist')return loadWaitlist()
+  quick=false
+  if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
+  if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
-  await loadWorkers()
+  await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
-  try{
-    const {events}=await api('health/fleet'), log=$('recoveries')
+  const log=$('recoveries')
+  if(log)try{
+    const {events}=await api('health/fleet')
     log.replaceChildren()
     if(!events.length)add(log,'p',t('no_recoveries_recorded'))
     for(const e of events.slice(-5).reverse())add(log,'p',new Date(e.at*1000).toLocaleString(locale)+' · '+e.node_id+' · '+e.reason+' · '+e.scopes.length+t('released'))
-  }catch{$('recoveries').textContent=t('recovery_history_unavailable')}
+  }catch{log.textContent=t('recovery_history_unavailable')}
 }
 onAction($('emergency'),async()=>{
   await api('trust/kill-switch/pause',{scope:'tenant',surface:'admin'})
@@ -2773,13 +2674,11 @@ $('modelProvider').onchange=()=>{
 $('providerSpeed').onchange=()=>{
   const p=cfg.providers[$('modelProvider').value]
   p.options={...p.options,speed_mode:$('providerSpeed').value}
-  $('json').value=JSON.stringify(cfg,null,2)
 }
 $('providerModel').oninput=()=>{
   const p=cfg.providers[$('modelProvider').value], value=$('providerModel').value.trim()
   if(value)p.model=value
   else delete p.model
-  $('json').value=JSON.stringify(cfg,null,2)
 }
 $('addPool').onclick=()=>addPreset({id:'model_server',config:{model:serverModels[0]||''}})
 function addPreset(p){
@@ -2787,13 +2686,10 @@ function addPreset(p){
     const {model,cost,options}=p.config
     p={...p,env:null,config:{model,cost,options:{tier_models:options.tier_models}}}
   }
-  if($('advanced').open)cfg=JSON.parse($('json').value)
   if(!cfg.providers[p.id]){
     cfg.providers[p.id]=structuredClone(p.config)
-    $('preferred').add(new Option(p.id,p.id))
-    if(cfg.default_providers?.length)(cfg.default_fallback??=[]).push(p.id)
+    (cfg.default_fallback??=[]).push(p.id)
   }
-  $('json').value=JSON.stringify(cfg,null,2)
   modelSettings(p.id)
   const notes=[p.id+t('configured')]
   if(/YOUR|your-/.test(JSON.stringify(p.config)))notes.push(t('replace_the_placeholders_in_advanced'))
@@ -2808,14 +2704,10 @@ function cliProviders(){
   return Object.entries(cfg.providers).filter(([n,p])=>['codex','claude','gemini_cli','grok'].includes(p.type||n)).map(([,p])=>p)
 }
 $('paid').onchange=()=>{
-  if($('advanced').open)cfg=JSON.parse($('json').value)
   cfg.allow_paid_fallback=$('paid').checked
-  $('json').value=JSON.stringify(cfg,null,2)
 }
 $('autoPick').onchange=()=>{
-  if($('advanced').open)cfg=JSON.parse($('json').value)
   cfg.router={...cfg.router,auto_model_selection:$('autoPick').checked}
-  $('json').value=JSON.stringify(cfg,null,2)
 }
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
@@ -2847,9 +2739,10 @@ function renderConnections(){
     t('add_a_service_account_or'))
 }
 $('category').onchange=$('connectionSearch').oninput=renderConnections
-async function reloadConnections(message=''){
+const reloadConnections=async message=>showConnections(await api('connections'),message)
+function showConnections(found,message=''){
   // Accounts from Connectors already have a card above, with their own actions.
-  connections=(await api('connections')).connections.filter(c=>c.source!=='connectors')
+  connections=found.connections.filter(c=>c.source!=='connectors')
   renderConnections()
   $('vaultStatus').textContent=message
   if(message)notice(message)
@@ -3108,48 +3001,6 @@ async function loadHub(){
  }
  $('hubFilter').oninput=render;render();await accounts()
 }
-async function recoveryPanel(action){
-  const describe=value=>t('recovery_'+value.replaceAll(' ','_'))
-  const buttons=[$('makeSnapshot'),$('safeRollout'),$('recover')]
-  const result=$('recoveryResult')
-  let failure
-  buttons.forEach(b=>allow(b,false))
-  try{
-    if(action){
-      const r=await api(action,action==='updates/rollback'?{snapshot_id:$('snapshotList').value,component:$('restoreScope').value||undefined}:{})
-      if(!r.ok)failure=Error(describe(r.incident.reason)+' · '+t('recovery_check'))
-      result.textContent=!r.ok?'':r.steps?t('recovery_summary',{updated:r.steps.filter(x=>x.status==='updated').length,skipped:r.steps.filter(x=>x.status==='skipped').length}):t('done')
-    }
-    const {components,migrations,snapshots,watchdog,active,incidents}=await api('recovery/status')
-    const labels={core:'Blasto Core',admin:'Blasto Admin',bots:'Blasto Bots',vibe:'Blasto Vibe',pulse:'Blasto Pulse',
-      worker_regular:t('recovery_regular'),worker_ai:t('recovery_ai')}
-    const line=text=>Object.assign(document.createElement('p'),{textContent:text})
-    $('watchdog').textContent=t('recovery_watchdog',{count:watchdog.threshold,minutes:watchdog.window_seconds/60})+
-      (active?' · '+t('recovery_active'):incidents.length?' · '+t('recovery_last')+' · '+describe(incidents.at(-1).reason):'')
-    $('componentList').replaceChildren(...components.map(c=>line(labels[c.component]+' · '+c.current_version+
-      ' → '+c.target_version+' · '+t('recovery_schema')+' '+c.schema_version+' · '+describe(c.health_status)+' · '+t('recovery_crashes')+' '+c.crash_count+
-      (c.safe_mode?' · '+t('recovery_safe'):'')+(c.update_adapter_configured?'':' · '+t('recovery_adapter')))))
-    $('migrationList').replaceChildren(...(migrations.length?migrations.slice().reverse().map(m=>
-      line(labels[m.component]+' · '+t('recovery_schema')+' '+m.version+' · '+m.checksum.slice(0,12))):[line(t('recovery_empty'))]))
-    $('snapshotList').replaceChildren(...snapshots.reverse().map(s=>new Option(new Date(s.created_at*1000).toLocaleString(locale)+' · '+s.id.slice(0,8),s.id)))
-    $('snapshotList').onchange=()=>{
-      const scope=snapshots.find(s=>s.id===$('snapshotList').value)?.component
-      $('restoreScope').replaceChildren(...(scope?[new Option(labels[scope],scope)]:[new Option(t('recovery_all'),''),
-        ...components.filter(c=>c.update_adapter_configured).map(c=>new Option(labels[c.component],c.component))]))
-    }
-    $('snapshotList').onchange()
-    buttons.forEach(b=>allow(b,!active))
-    allow($('recover'),!active&&snapshots.length>0)
-    if(active)setTimeout(()=>recoveryPanel(),3000)
-  }catch(e){
-    failure=e.status===409?Error(t('recovery_busy')):e
-    if(!action)result.textContent=failure.message
-    buttons.forEach(b=>allow(b,true))
-  }
-  if(action&&failure)throw failure
-}
-for(const [id,path] of [['makeSnapshot','recovery/snapshots'],['safeRollout','updates/rollout'],['recover','updates/rollback']])
-  onAction($(id),()=>recoveryPanel(path),{toast:true})
 const opPath='connectors/1password', remotePath='remote-sessions'
 let remoteId='', remoteTimer, remoteFps=15, remotePoint, remoteGeneration=0
 const remoteView=$('remoteView')
@@ -3166,6 +3017,7 @@ const remoteError=notify
 async function refreshRemote(selected=''){
   const {sessions}=await api(remotePath)
   $('remoteList').replaceChildren(new Option(t('choose_session'),''),...sessions.map(s=>new Option(s.worker+' · '+(s.title||s.app_name||s.mode)+' · '+s.controller,s.id)))
+  if(!selected&&sessions[0])selected=sessions[0].id
   $('remoteList').value=selected
   await selectRemote()
 }
@@ -3174,17 +3026,14 @@ async function selectRemote(){
   clearTimeout(remoteTimer)
   remoteId=$('remoteList').value
   const id=remoteId
-  $('remoteCode').textContent=''
   $('remoteTools').hidden=!id
   remoteView.removeAttribute('src')
   $('remoteLogin').replaceChildren()
   if(!id)return
   const {session}=await remoteCall('')
   if(remoteId!==id)return
-  $('remoteCode').textContent=id
-  remoteFps=session.fps
+  remoteFps=session.fps||15
   $('remoteOwner').textContent=t('control')+session.controller
-  $('remoteWindow').replaceChildren(new Option(t('focus_window'),''),...session.windows.map(w=>new Option(w.title||w.app_name,w.id||w.window_id)))
   let seq=-1
   async function draw(){
     if(generation!==remoteGeneration||id!==remoteId||page!=='connections')return
@@ -3209,7 +3058,6 @@ async function selectRemote(){
   }
   if(id===remoteId)$('remoteLogin').replaceChildren(...logins)
 }
-onAction($('remoteRefresh'),selectRemote,{pendingLabel:t('loading')})
 $('remoteList').onchange=selectRemote
 onSave($('remoteStart'),async()=>{
   const data=Object.fromEntries(new FormData($('remoteStart')))
@@ -3222,12 +3070,6 @@ for(const btn of document.querySelectorAll('[data-handoff]'))onAction(btn,async(
   const {session}=await remoteCall('/control',{action:btn.dataset.handoff})
   $('remoteOwner').textContent=t('control')+session.controller
 })
-$('remoteWindow').onchange=e=>remoteCall('/focus',{mode:'app',window_id:e.target.value})
-$('remoteSpeed').onchange=async e=>{
-  const fps=Number(e.target.value)
-  await remoteCall('',{fps,scale:fps===6?.5:1,quality:fps===6?45:80},'PATCH')
-  remoteFps=fps
-}
 function sendRemote(type,data){return remoteCall('/input',{source:'human',type,...data}).catch(()=>notify(t('take_control_before_sending_input')))}
 function remoteCoords(e){
   const r=remoteView.getBoundingClientRect(),clamp=x=>Math.max(0,Math.min(1,x))
@@ -3258,8 +3100,8 @@ function fillRemote(fields){
   if(!$('remoteLogin').value)throw Error(t('remote_no_login'))
   return remoteCall('/fill-credential',{...JSON.parse($('remoteLogin').value),fields})
 }
-onAction($('remoteFill'),()=>fillRemote(['username','password']))
-onAction($('remoteOtp'),()=>fillRemote(['totp']))
+if($('remoteFill'))onAction($('remoteFill'),()=>fillRemote(['username','password']))
+if($('remoteOtp'))onAction($('remoteOtp'),()=>fillRemote(['totp']))
 async function coreEntries(){
   const {secrets}=await api('secrets?provider=core_secrets')
   $('coreEntries').replaceChildren(...secrets.map(i=>{
@@ -3420,7 +3262,11 @@ function drawContext(){
     $(id).tabIndex=selected?0:-1
   }
   $('ctxLearning').hidden=company
-  $('ctxForm').hidden=$('ctxFooter').hidden=$('ctxSyncTools').hidden=readOnly
+  $('ctxForm').hidden=$('ctxFooter').hidden=readOnly
+  // Show sync only where an app is connected or this person can connect one.
+  const connected=ctxTargets().length>0
+  $('ctxSync').hidden=!connected
+  $('ctxSyncTools').hidden=readOnly||!(connected||can_edit_global)
   $('ctxReadOnly').hidden=!readOnly
   $('ctxAdmin').hidden=!company||readOnly
   $('ctxClear').textContent=t(company?'memory_clear_company':'memory_clear')
@@ -3515,8 +3361,6 @@ onAction($('ctxExport'),async()=>{
 })
 function ctxLoadPeers(){
   const {peers,peer_auth,can_edit_global}=contextState
-  $('vibeLink').hidden=!peers.vibe_url
-  if(peers.vibe_url)$('vibeLink').href=peers.vibe_url+'/vibe/coding.html'
   const list=$('ctxPeers')
   list.replaceChildren()
   $('ctxPeerSettings').hidden=!can_edit_global
@@ -3561,10 +3405,10 @@ function ctxReport(scope,peers={}){
   if(ctxScope===scope)$('ctxPeerStatus').textContent=ctxResults[scope]
   if(results.some(([,s])=>!s.ok||s.unsupported_scopes?.length))notify(t('memory_check_sync'))
 }
+const ctxTargets=()=>Object.values(contextState.peers).filter(Boolean)
 $('ctxSync').onclick=()=>{
-  const scope=ctxScope,targets=Object.values(contextState.peers).filter(Boolean)
-  if(!targets.length)return notify(t('enter_a_peer_url_first'))
-  ctxConfirm(t('sync_now'),t('memory_confirm_sync',{targets:targets.join(', ')}),
+  const scope=ctxScope
+  ctxConfirm(t('sync_now'),t('memory_confirm_sync',{targets:ctxTargets().join(', ')}),
     ()=>contextAction(()=>api(ctxPath+'/sync',{scope})))
 }
 
@@ -3690,13 +3534,14 @@ async function showGuide(change){
 onAction($('guideDismiss'),()=>showGuide({dismissed:true}))
 onAction($('guideOpen'),async()=>{await showGuide({dismissed:false});$('guide').scrollIntoView()},{pendingLabel:t('loading')})
 onAction($('guideRefresh'),()=>showGuide(),{pendingLabel:t('loading')})
-const showMailServer=()=>{$('mailAdvanced').open=$('mailProvider').value==='smtp'}
-$('mailProvider').onchange=showMailServer
+const defaultMailTransport=provider=>provider==='microsoft'?'graph':(provider==='apple'||provider==='smtp'?'smtp':'api')
+const showMailServer=()=>{$('mailAdvanced').open=$('mailTransport').value==='smtp'}
+$('mailProvider').onchange=()=>{$('mailTransport').value=defaultMailTransport($('mailProvider').value);showMailServer()}
 async function mailSettings(){
-  const status=await api('email/status')
+  const [status,prefs]=await Promise.all([api('email/status'),api('notifications/email/preferences')])
   const config=status.config||{}
   $('mailProvider').value=config.provider||status.provider||'cloudflare'
-  $('mailTransport').value=config.transport||($('mailProvider').value==='microsoft'?'graph':'api')
+  $('mailTransport').value=config.transport||defaultMailTransport($('mailProvider').value)
   showMailServer()
   $('mailFrom').value=config.from||''
   $('mailFromName').value=config.from_name||''
@@ -3709,7 +3554,6 @@ async function mailSettings(){
   $('mailStatus').textContent=status.mode+' · '+(status.email||t('no_recovery_email'))+(status.verified?t('email_verified_badge'):'')+
     (status.tested?t('last_test_accepted'):'')
   $('testTo').value=status.email||''
-  const prefs=await api('notifications/email/preferences')
   $('mailPrefs').replaceChildren(...Object.entries(prefs).map(([key,value])=>{
     const label=document.createElement('label'),box=document.createElement('input')
     box.type='checkbox';box.checked=value
@@ -3772,19 +3616,14 @@ async function licensePanel(action='status',data){
     if(action!=='status')throw e
   }finally{if(action==='status')buttons.forEach(b=>b.disabled=false)}
 }
-for(const [id,action,field] of [['activateLicense','activate','license_key'],['redeemLicense','redeem','code']]){
-  onSave($(id),async()=>{
-    const input=$(id).querySelector('input')
-    await licensePanel(action,{[field]:input.value.trim()})
-    input.value=''
-  },{track:false,pendingLabel:t('checking'),toast:t('license_activated')})
-}
 let voice, voiceId=null
+function mSpeed(id){
+  return voice?.models.find(m=>m.id===id)?.speed||null
+}
 function showVoice(settings){
   voice=settings
   const mode=voice.conversation_mode
-  $('voiceEnabled').checked=mode.enabled;$('voiceRealtime').checked=mode.realtime
-  $('voiceBargeIn').checked=mode.barge_in;$('voiceDefault').value=mode.default_voice||''
+  $('voiceEnabled').checked=mode.enabled
   $('voiceModels').replaceChildren()
   for(const m of voice.models){
     const row=add($('voiceModels'),'div',''), info=add(row,'div',''), name=add(info,'div','')
@@ -3792,7 +3631,7 @@ function showVoice(settings){
     add(name,'b',m.label)
     if(m.id===voice.default_model)add(name,'span',t('default')).className='badge plus'
     else rowAction(row,t('set_default'),()=>saveVoice({default_model:m.id}))
-    add(info,'small',[m.provider,m.model,m.family,m.speed,m.voice&&t('voice_label')+m.voice,m.realtime&&t('realtime')].filter(Boolean).join(' · '))
+    add(info,'small',[m.provider,m.model,m.family,m.voice&&t('voice_label')+m.voice].filter(Boolean).join(' · '))
     add(row,'button',t('edit')).onclick=()=>openVoice(m)
     allow(rowAction(row,t('remove'),()=>{
       const models=voice.models.filter(x=>x!==m)
@@ -3801,36 +3640,37 @@ function showVoice(settings){
   }
 }
 async function saveVoice(update){
-  showVoice(await api('voice-models',update,'PUT'))
+  try{showVoice(await api('voice-models',update,'PUT'))}
+  catch(error){
+    $('voiceEnabled').checked=voice.conversation_mode.enabled
+    throw error
+  }
   // Save settings sends the whole config, so its copy must include this change.
-  if($('advanced').open)cfg=JSON.parse($('json').value)
   const {resolved,...saved}=voice
   cfg.voice_models=saved
-  $('json').value=JSON.stringify(cfg,null,2)
   notice(t('voice_settings_saved'))
 }
 function openVoice(m){
   voiceId=m?.id??null
   $('voiceTitle').textContent=m?t('edit_voice_model'):t('add_voice_model')
   $('voiceId').value=m?.id||'';$('voiceId').disabled=!!m
-  for(const [id,key] of [['voiceLabel','label'],['voiceProvider','provider'],['voiceModel','model'],['voiceFamily','family'],['voiceSpeed','speed'],['voiceName','voice']])
+  for(const [id,key] of [['voiceLabel','label'],['voiceProvider','provider'],['voiceModel','model'],['voiceFamily','family'],['voiceName','voice']])
     $(id).value=m?.[key]||''
-  $('voiceModelRealtime').checked=m?.realtime??true
   $('voiceForm').querySelector('.minus').textContent=''
   $('voiceDialog').showModal()
 }
 $('newVoice').onclick=()=>openVoice()
 onSave($('voiceForm'),async()=>{
+  const current=voice.models.find(m=>m.id===voiceId)
   const entry={id:$('voiceId').value,label:$('voiceLabel').value.trim()||$('voiceId').value,provider:$('voiceProvider').value,
-    model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:$('voiceSpeed').value||null,
-    voice:$('voiceName').value.trim()||null,realtime:$('voiceModelRealtime').checked}
+    model:$('voiceModel').value,family:$('voiceFamily').value.trim()||null,speed:mSpeed(voiceId),
+    voice:$('voiceName').value.trim()||null}
   if(!voiceId&&voice.models.some(m=>m.id===entry.id))throw Error(t('that_id_is_taken'))
   await saveVoice({models:voiceId?voice.models.map(m=>m.id===voiceId?entry:m):[...voice.models,entry]})
   $('voiceDialog').close()
 },{track:false,errorBox:$('voiceForm').querySelector('.minus'),pendingLabel:t('saving'),successLabel:t('saved')})
-$('voiceEnabled').onchange=$('voiceRealtime').onchange=$('voiceBargeIn').onchange=$('voiceDefault').onchange=()=>
-  saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked,realtime:$('voiceRealtime').checked,
-    barge_in:$('voiceBargeIn').checked,default_voice:$('voiceDefault').value.trim()||null}})
+$('voiceEnabled').onchange=()=>
+  saveVoice({conversation_mode:{enabled:$('voiceEnabled').checked}})
 const mfaNames={totp:t('authenticator_app'),security_key:t('security_key'),passkey:t('passkey')}
 let projectList=[], users=[], roles, mfaPolicy, me='', editingUser=null
 const userTitle=u=>u.display_name||u.username||u.email
@@ -3843,11 +3683,12 @@ function checkboxes(id,names,chosen){
   }
 }
 const chosen=id=>Array.from($(id).querySelectorAll(':checked'),box=>box.value)
-async function loadAccess(message=''){
-  roles??=await api('rbac/roles')
-  const {policy,status}=await api('mfa/policy')
+async function loadAccess(message='',projects){
+  // A user is edited together with the project grants, so the list waits for the projects.
+  const [names,{policy,status},found]=await Promise.all([roles??api('rbac/roles'),api('mfa/policy'),api('users'),projects,loadSessions()])
+  roles=names
   mfaPolicy=policy;me=status.user_id
-  users=(await api('users')).users
+  users=found.users
   if(!isEditing($('mfaPolicy'))){
     $('mfaMode').value=policy.mode
     $('mfaRolesRow').hidden=policy.mode!=='required_for_roles'
@@ -3859,7 +3700,6 @@ async function loadAccess(message=''){
   $('users').replaceChildren()
   $('appUsers').replaceChildren()
   for(const u of users){userRow(u);appRow(u)}
-  await loadSessions()
 }
 const appNames={core:'Core',vibe:'Vibe',bots:'Bots',pulse:'Pulse',command_center:'Command Center',admin:'Admin'}
 // Owners hold the top role of every Blasto app that is not set to none.
@@ -4123,36 +3963,47 @@ function unlock({user_id}){
 }
 async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
-  loadHub().catch(e=>$('hubStatus').textContent=e.message)
-  recoveryPanel()
+  firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction(null,true)
   updatePanel()
+  // These parts load side by side. Each one waits only for what it uses.
+  const projects=loadProjects(), models=loadModels()
+  await Promise.all([projects,models,
+    firstLoad(['voiceModels'],()=>loadVoice(models)),
+    firstLoad(['users','appUsers','ssoSessions'],()=>loadAccess('',projects)),
+    firstLoad(['accounts'],loadConnections)])
+}
+async function loadProjects(){
   const {projects}=await api('projects')
   projectList=projects
   $('projectIds').replaceChildren(...projects.map(p=>new Option(p.name,p.id)),new Option(t('all_projects'),'*'))
-  const doc=await api('config');cfg=doc.config
+}
+async function loadModels(){
+  const [doc,{nodes}]=await Promise.all([api('config'),api('nodes')]);cfg=doc.config
   configuredModels=doc.model_catalog?.providers||[]
-  serverModels=(await api('nodes')).nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
+  serverModels=nodes.filter(n=>n.role==='model_server'&&n.status==='online').flatMap(n=>n.models)
   modelSettings()
   aiConnected=doc.workers_ai_connected
   aiStatus().catch(()=>{$('workersAi').hidden=true})
-  $('json').value=JSON.stringify(cfg,null,2);$('advanced').open=false
-  $('policy').value=cfg.policy||'round_robin';$('cap').value=cfg.max_jobs||4
+  $('cap').value=cfg.max_jobs||4
   $('saved').textContent=t('version')+doc.config_version
-  $('preferred').replaceChildren(new Option(t('all_providers'),''))
-  for(const name in cfg.providers)$('preferred').add(new Option(name,name))
-  $('preferred').value=cfg.default_providers?.length===1?cfg.default_providers[0]:''
-  $('autoPr').checked=!!cfg.coordinator?.auto_pr
+  cfg.coordinator={...cfg.coordinator,auto_pr:true}
   $('paid').checked=!!cfg.allow_paid_fallback
   $('autoPick').checked=!!cfg.router?.auto_model_selection
   showPresets()
   $('included').checked=cliProviders().every(p=>p.included_only!==false)
-  showVoice(await api('voice-models'))
-  await loadAccess()
-  catalog=(await api('connections/catalog')).catalog.map(service=>({
+}
+// Saving a voice model also changes the open settings, so the list waits for them.
+async function loadVoice(models){
+  const [settings]=await Promise.all([api('voice-models'),models])
+  showVoice(settings)
+}
+async function loadConnections(){
+  const [services,found]=await Promise.all([api('connections/catalog'),api('connections')])
+  catalog=services.catalog.map(service=>({
     ...service,
     display_name:service.provider==='custom'?t('custom_secret'):service.display_name,
     hint:messages['hint_'+service.provider]||service.hint
@@ -4164,36 +4015,24 @@ async function settings(){
     const group=add($('service'),'optgroup','');group.label=categoryNames[name]||name
     for(const s of catalog.filter(s=>s.category===name))group.append(new Option(s.display_name,s.provider))
   }
-  await reloadConnections()
+  showConnections(found)
 }
 // Searching the presets is not a change to the settings.
 $('aiConfig').oninput=event=>{if(!event.target.closest('#catalog'))BlastoUI.setFormDirty($('aiConfig'))}
 onAction($('save'),async()=>{
-  if($('advanced').open)cfg=JSON.parse($('json').value)
-  else{
-    cfg.coordinator={...cfg.coordinator,auto_pr:$('autoPr').checked}
+    cfg.coordinator={...cfg.coordinator,auto_pr:true}
     cfg.allow_paid_fallback=$('paid').checked
-    cfg.max_jobs=Number($('cap').value);cfg.policy=$('policy').value
-    if($('preferred').value)cfg.default_providers=[$('preferred').value];else if(cfg.default_providers?.length===1)delete cfg.default_providers
+    cfg.max_jobs=Number($('cap').value)
+    delete cfg.policy
+    delete cfg.default_providers
     if($('included').checked!==cliProviders().every(p=>p.included_only!==false))for(const p of cliProviders())p.included_only=$('included').checked
-  }
   await api('config',cfg,'PUT')
   BlastoUI.setFormDirty($('aiConfig'),'saved')
   await settings()
 },{pendingLabel:t('saving'),successLabel:t('saved'),toast:t('settings_saved'),onError:()=>BlastoUI.setFormDirty($('aiConfig'),'error')})
 function sourceControl(){
-  const results=$('vResults'), detail=$('vDetail')
-  let saved={}
-  const product=()=>$('vProduct').value
-  const target=()=>{
-    const repo=$('vRepo').value.trim(), provider=$('vProvider').value
-    if(repo)return {repo,provider}
-    const binding=saved[product()]
-    if(!binding||provider&&provider!==binding.provider)throw Error(t('enter_a_repository_or_select_a'))
-    return binding
-  }
-  const read=(path,binding)=>api('vcs/'+path+'?'+new URLSearchParams(binding))
-  const write=(path,binding)=>api('vcs/'+path,binding)
+  const detail=$('vDetail')
+  const product=()=>'core'
   function action(button,fn){
     onAction(button,()=>{
       const work=fn()
@@ -4203,25 +4042,15 @@ function sourceControl(){
     },{pendingLabel:t('loading')})
   }
   function reset(){
-    results.replaceChildren()
     detail.textContent=''
   }
   function bound(bindings){
-    saved=bindings
     const b=bindings[product()]
-    $('vBound').textContent=b?t('saved_for')+product()+' · '+b.provider+' / '+b.repo+t('clear_the_repository_field_to_use'):t('no_binding_saved_for')+product()
-  }
-  $('vProduct').onchange=()=>{
-    $('vRepo').value=$('vProvider').value=''
-    reset()
-    bound(saved)
+    $('vBound').textContent=b?t('saved_for')+'GitHub · '+b.repo:t('no_binding_saved_for')+'GitHub'
   }
   let repos=null, listing=null
   const repoList=$('vRepoList'), repoCreate=$('vRepoCreate')
-  const githubPicker=()=>{
-    const provider=$('vProvider').value
-    return !provider||provider==='github'
-  }
+  const githubPicker=()=>true
   function hideRepos(){
     if(!repoList)return
     repoList.hidden=true
@@ -4229,7 +4058,6 @@ function sourceControl(){
   }
   function pickGithub(fullName){
     $('vRepo').value=fullName
-    if($('vProvider'))$('vProvider').value='github'
     hideRepos()
     reset()
   }
@@ -4250,7 +4078,6 @@ function sourceControl(){
     create.onmousedown=event=>event.preventDefault()
     create.onclick=()=>{
       hideRepos()
-      if($('vProvider'))$('vProvider').value='github'
       if(repoCreate)repoCreate.hidden=false
       const typed=$('vRepo').value.trim(), parts=typed.split('/')
       if($('vRepoName'))$('vRepoName').value=parts.length>1?parts.at(-1):typed
@@ -4298,11 +4125,6 @@ function sourceControl(){
       hideRepos()
     },150)
   }
-  $('vProvider').onchange=()=>{
-    reset()
-    hideRepos()
-    if(!githubPicker()&&repoCreate)repoCreate.hidden=true
-  }
   if($('vRepoCreateBtn'))action($('vRepoCreateBtn'),async()=>{
     const name=($('vRepoName')?.value||'').trim(), org=($('vRepoOrg')?.value||'').trim()
     const created=await api('github/repos',{name,org:org||undefined,private:!!$('vRepoPrivate')?.checked,auto_init:true})
@@ -4312,81 +4134,15 @@ function sourceControl(){
     return created
   })
   action($('vBind'),async()=>{
-    if(!$('vRepo').value.trim())throw Error(t('enter_a_repository_first'))
+    const repo=$('vRepo').value.trim()
+    if(!repo)throw Error(t('enter_a_repository_first'))
     reset()
-    bound(await write('bindings',{...target(),product:product()}))
+    bound(await api('vcs/bindings',{repo,provider:'github',product:product()}))
   })
   action($('vClear'),async()=>{
     reset()
     bound(await api('vcs/bindings',{product:product()},'DELETE'))
   })
-  action($('vCreate'),()=>{
-    const binding=target(), title=prompt(t('pr_title'))
-    if(!title)return
-    const head=prompt(t('source_branch'))
-    if(!head)return
-    const base=prompt(t('target_branch'),'main')
-    if(base)return write('prs',{...binding,title,head,base})
-  })
-  action($('vTrigger'),()=>{
-    const binding=target(), workflow=prompt(t('workflow_file_or_custom_pipeline_blank'))
-    if(workflow===null)return
-    const ref=prompt(t('branch'),'main')
-    if(ref)return write('actions/trigger',{...binding,workflow,ref})
-  })
-  async function list(pr){
-    reset()
-    const binding=target(), path=pr?'prs':'actions', items=await read(path,binding)
-    if(JSON.stringify(binding)!==JSON.stringify(target()))return
-    if(!items.length)add(results,'p',t('no_results'))
-    for(const item of items){
-      const id=pr?(item.number??item.pullNumber??item.id):(item.uuid??item.id)
-      const route=path+'/'+encodeURIComponent(id)
-      const row=add(results,'div','')
-      row.className='row'
-      const button=(name,fn)=>action(add(row,'button',name),fn)
-      add(row,'strong','#'+id+' '+(item.title||item.name||item.target?.ref_name||'')+' '+(item.status||item.state?.name||item.state||''))
-      if(!pr){
-        const steps=add(row,'div','')
-        button(t('steps'),async()=>{
-          steps.replaceChildren()
-          const list=await read(route+'/steps',binding)
-          for(const step of list){
-            if(!step.uuid||step.state?.name!=='PENDING')continue
-            const start=add(steps,'button',t('resume')+(step.name||step.uuid))
-            action(start,()=>confirm(t('resume_this_pipeline_step'))?
-              write(route+'/steps/'+encodeURIComponent(step.uuid)+'/trigger',binding):undefined)
-          }
-          return list
-        })
-        button(t('cancel_run'),()=>confirm(t('cancel_run_label')+id+'?')?write(route+'/cancel',binding):undefined)
-        continue
-      }
-      button(t('details'),()=>read(route,binding))
-      button(t('reviews'),()=>read(route+'/reviews',binding))
-      button(t('comments'),()=>read(route+'/comments',binding))
-      button(t('comment'),()=>{
-        const body=prompt(t('comment'))
-        if(body)return write(route+'/comments',{...binding,body})
-      })
-      for(const event of ['APPROVE','REQUEST_CHANGES']){
-        button(event==='APPROVE'?t('approve'):t('request_changes'),()=>{
-          const body=prompt(t('review_message_bitbucket_records_the_decision'))
-          if(body!==null)return write(route+'/reviews',{...binding,event,body})
-        })
-      }
-      button(t('merge_status'),()=>read(route+'/merge-status',binding))
-      const select=add(row,'select','')
-      select.setAttribute('aria-label',t('merge_method'))
-      for(const method of ['merge','squash','rebase'])add(select,'option',method)
-      button(t('merge_label'),()=>{
-        if(confirm(t('apply')+select.value+t('to')+id+t('in')+(binding.repo||binding.product)+t('origin_may_merge_parent_prs_in')))
-          return write(route+'/merge',{...binding,method:select.value,sha:item.head?.sha||item.version?.headSha})
-      })
-    }
-  }
-  action($('vPrs'),()=>list(true))
-  action($('vRuns'),()=>list(false))
   api('vcs/bindings').then(bound).catch(e=>detail.textContent=e.message)
 }
 sourceControl()
@@ -4399,8 +4155,17 @@ window.onunhandledrejection=e=>{
   }
 }
 settings()
+// Read every 5 seconds while something is changing and every 15 seconds otherwise, one read at a time.
 // Pause while hidden, and leave rows alone while one of their buttons reports its state.
-setInterval(()=>{if(!document.hidden&&!document.querySelector('.btn[data-state]'))refresh()},5000)
+let waited=0, polling=false
+async function poll(){
+  if(document.hidden||polling||document.querySelector('.btn[data-state]'))return
+  waited=0
+  polling=true
+  try{await refresh()}finally{polling=false}
+}
+setInterval(()=>{if(++waited>2||quick)poll()},5000)
+document.addEventListener('visibilitychange',()=>poll())
 </script></body></html>
 """.replace("__PRESETS__", presets.ui_json())
 

@@ -20,10 +20,11 @@ test("Built-in voice models resolve provider, model, family and speed", () => {
 test("Overrides, partial updates and validation", () => {
   const saved = updateVoice(undefined, { models: [{ id: "grok-voice", voice: "Eve" },
     { id: "mine", provider: "local", model: "tts-large" }], default_model: "mine" })
-  const merged = updateVoice(saved, { conversation_mode: { enabled: true, default_voice: "Sage", realtime: false } })
+  const merged = updateVoice(saved, { conversation_mode: { enabled: true },
+    models: [{ id: "grok-voice", voice: "Eve" }, { id: "mine", provider: "local", model: "tts-large", voice: "Sage" }] })
   const { resolved, models } = resolveVoice(merged)
   assert.deepEqual(resolved, { id: "mine", provider: "local", model: "tts-large", family: "Other", speed: "deep",
-    voice: "Sage", realtime: false })
+    voice: "Sage" })
   assert.deepEqual([models[0].provider, models[0].voice], ["xai", "Eve"])
   for (const bad of [[], { other: 1 }, { default_model: "nope" }, { models: [] }, { models: [{ id: "x" }] },
     { models: [{ id: "grok-voice" }, { id: "grok-voice" }] }, { models: [{ id: "grok-voice", speed: "warp" }] },

@@ -13,7 +13,8 @@ from urllib.error import HTTPError
 
 from blasto_node.models import ProviderConfig
 from blasto_node.providers import CodingProvider, ProviderRegistry
-from blasto_node.providers.base import classify_failure
+from blasto_node.i18n import t
+from blasto_node.providers.base import TaskSecrets, classify_failure, user_facing_cli_error
 
 
 def make(type_name, **kwargs):
@@ -290,6 +291,41 @@ class RunTests(unittest.TestCase):
         result = script("import sys; sys.exit('boom')").run("x", ".")
         self.assertEqual(result.outcome, "error")
         self.assertIn("boom", result.error)
+
+    def test_auth_failures_are_plain_language(self):
+        expired = '{"type":"result","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}'
+        result = script(f"import sys; sys.stdout.write({expired!r}); sys.exit(1)").run("x", ".")
+        self.assertEqual(result.error, t("cli_session_expired"))
+        self.assertNotIn("{", result.error)
+        self.assertNotIn("OAuth session expired", result.error)
+        missing = script("import sys; sys.exit('Not logged in. Set CODEX_API_KEY')").run("x", ".")
+        self.assertEqual(missing.error, t("cli_not_signed_in"))
+        self.assertEqual(
+            user_facing_cli_error("", "login_expired", 1),
+            t("cli_session_expired"),
+        )
+
+    def test_cli_failures_use_the_job_owners_language(self):
+        for code, key in (
+            ("import sys; sys.exit('OAuth session expired')", "cli_session_expired"),
+            ("import sys; sys.exit('Not logged in')", "cli_not_signed_in"),
+            ("print('{\"failed\":1}'); raise SystemExit(1)", "cli_run_failed"),
+        ):
+            for language in ("es", "en", None):
+                with self.subTest(key=key, language=language):
+                    secrets = TaskSecrets({})
+                    secrets.language = language
+                    result = script(code).with_secrets(secrets).run("x", ".")
+                    self.assertEqual(result.error, t(key, language))
+
+    def test_cli_json_failures_stay_out_of_chat(self):
+        blob = '{"ok":0,"failed":0,"usage":{"input":12,"output":3}}'
+        result = script(f"import sys; sys.stdout.write({blob!r}); sys.exit(1)").run("x", ".")
+        self.assertEqual(result.error, t("cli_run_failed"))
+        self.assertNotIn("{", result.error)
+        self.assertNotIn("failed\":0", result.error)
+        self.assertNotIn("exit code", result.error)
+        self.assertIn(blob, result.stdout)
 
     def test_timeout_kills_child_processes(self):
         with tempfile.TemporaryDirectory() as tmp:

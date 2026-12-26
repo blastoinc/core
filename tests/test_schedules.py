@@ -14,7 +14,7 @@ TOKEN = "installation-test"
 SOURCE = dict(kind="bots", bot_id="bot", conversation_id="chat", vibe_project_id="vibe",
               workspace_id="space", repo="org/repo", metadata={"topic": "test"})
 BODY = dict(name="Check", task={"prompt": "Review changes"}, source=SOURCE, owner_user_id="bob",
-            trigger={"kind": "interval", "every_minutes": 2})
+            trigger={"kind": "daily", "time": "09:00"})
 
 
 class ScheduleTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class ScheduleTests(unittest.TestCase):
         item = self.api(data=BODY, status=201)["schedule"]
         path = "/" + item["id"]
         self.assertEqual(item["owner_user_id"], "alice")
-        self.assertEqual(item["trigger"], dict(kind="interval", every_seconds=120))
+        self.assertEqual(item["trigger"], dict(kind="daily", time="09:00", timezone="UTC"))
         self.assertEqual(self.api(path)["schedule"], item)
         query = "?project=default&bot_id=bot&source_kind=bots&conversation_id=chat&vibe_project_id=vibe&status=active"
         self.assertEqual(self.api(query)["schedules"], [item])
@@ -61,12 +61,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.api(path, method="DELETE"), dict(ok=True, api_version="v1", deleted=True, id=item["id"]))
         self.api(path, status=404)
 
-    def test_manual_event_history_and_guardrails(self):
-        trigger = dict(kind="event", event_type="opened", filter={"label": "ready"})
-        item = self.api(data=BODY | dict(trigger=trigger), status=201)["schedule"]
-        self.assertEqual(item["trigger"], trigger)
-        self.assertIsNone(item["next_run_at"])
+    def test_manual_run_history_and_guardrails(self):
+        item = self.api(data=BODY, status=201)["schedule"]
         path = "/" + item["id"]
+        self.api(path + "/pause", {})
         first = self.api(path + "/run", {})["run"]
         self.assertEqual((first["status"], first["triggered_by"]), ("submitted", "manual"))
         self.api("/api/trust/kill-switch/pause", dict(scope="tenant"))
@@ -89,7 +87,8 @@ class ScheduleTests(unittest.TestCase):
         self.api("/api/projects", dict(id="demo", name="Demo", repos=["org/repo"]))
         with patch("time.time", return_value=1800000000):
             item = self.api(data=BODY | dict(project="demo"), status=201)["schedule"]
-        with patch("time.time", return_value=1800000120), ThreadPoolExecutor(2) as pool:
+        due = datetime.fromisoformat(item["next_run_at"].replace("Z", "+00:00")).timestamp()
+        with patch("time.time", return_value=due), ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda _: self.fleet.tick_schedules(lambda: True), range(2)))
         self.assertEqual(sum(map(len, results)), 1)
         path = "/" + item["id"]
@@ -99,7 +98,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((job["schedule_id"], job["schedule_run_id"]), (item["id"], run["run_id"]))
         self.assertEqual((job["source_context"], job["owner_user_id"]), (SOURCE, "alice"))
         self.assertIn("submission_id", job)
-        with patch("time.time", return_value=1800000240):
+        with patch("time.time", return_value=due + 86400):
             failed, = self.fleet.tick_schedules(lambda: False)
             self.assertEqual(failed["error"], "license_suspended")
             self.assertEqual(self.fleet.tick_schedules(lambda: True), [])
@@ -129,6 +128,14 @@ class ScheduleTests(unittest.TestCase):
         ):
             trigger = dict(kind="daily", time=clock, timezone="America/New_York")
             self.assertEqual(next_run(trigger, datetime.fromisoformat(now).timestamp()), expected)
+        weekly = dict(kind="weekly", time="09:00", timezone="UTC", weekday=1)
+        monday = datetime.fromisoformat("2026-03-09T08:00Z").timestamp()
+        self.assertEqual(next_run(weekly, monday), "2026-03-09T09:00:00.000Z")
+        self.assertEqual(next_run(weekly, datetime.fromisoformat("2026-03-09T10:00Z").timestamp()),
+                         "2026-03-16T09:00:00.000Z")
+        skipped = dict(kind="weekly", time="02:30", timezone="America/New_York", weekday=0)
+        self.assertEqual(next_run(skipped, datetime.fromisoformat("2027-03-07T07:31Z").timestamp()),
+                         "2027-03-21T06:30:00.000Z")
         for trigger in [dict(kind="interval", every_seconds=59), dict(kind="interval", every_minutes=True),
                         dict(kind="daily", time="25:00"), dict(kind="daily", time="09:00", timezone="Bad/Zone"),
                         dict(kind="event", event_type="test", filter=[])]:

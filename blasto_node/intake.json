@@ -83,16 +83,7 @@
     {
       "name": "mode",
       "values": [
-        "off",
-        "alert_only",
         "pr_only"
-      ]
-    },
-    {
-      "name": "scoring_mode",
-      "values": [
-        "deterministic_only",
-        "shortlist_ai"
       ]
     },
     {
@@ -182,6 +173,10 @@
         "/api/auth/login",
         "/api/auth/me",
         "/api/auth/providers",
+        "/api/auth/qr/approve",
+        "/api/auth/qr/create",
+        "/api/auth/qr/redeem",
+        "/api/auth/qr/status",
         "/api/auth/settings",
         "/api/auth/token",
         "/api/auth/verify",
@@ -355,6 +350,8 @@
     {
       "name": "sso",
       "paths": [
+        "/.well-known/apple-app-site-association",
+        "/.well-known/assetlinks.json",
         "/.well-known/jwks.json",
         "/.well-known/openid-configuration",
         "/api/admin/sso/clients",

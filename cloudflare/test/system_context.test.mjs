@@ -98,7 +98,9 @@ test("old data stays personal and identical IDs and text in the company store st
   const original = await owner()
   assert.equal(original.scope, "user")
   assert.deepEqual(original.entries, [{ ...legacy, scope: "user", clear_epoch: 0, status: "approved" }])
-  assert.equal(original.peers.vibe_url, "https://vibe.test")
+  // Peer addresses belong to the organization. Retired personal ones are removed, not used.
+  assert.equal(original.peers.vibe_url, "")
+  assert.equal("peers" in storage.get("system_context"), false)
   assert.equal(original.peers.command_center_url, "")
   assert.equal(original.global_auto_learn, false)
   for (const name of ["system_context", "context_global", "memory_clear", "memory_export", "memory_import", "clear_epoch"])
@@ -303,6 +305,90 @@ test("personal and company clears advance independently and block unseen stale p
   assert.deepEqual((await peer()).entries, [restored])
 })
 
+function peers(t, replies) {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  globalThis.fetch = async (url, init) => Response.json(await replies[new URL(url).host.split(".")[0]](JSON.parse(init.body)))
+}
+
+test("a sync pulls newer entries, tombstones and clears from peers before it reports success", async t => {
+  const storage = new Map(), remoteStorage = new Map()
+  const owner = context(storage), remote = context(remoteStorage)
+  const entry = id => ({ ...legacy, id, content: "Item " + id })
+  peers(t, { vibe: async body => {
+    const result = await remote("POST", "/sync", body)
+    // A local edit while the peer answers must survive the merge.
+    await owner("POST", "/learn", { entry: entry("during") })
+    return result
+  } })
+  await owner("PUT", "/settings", { peers: { vibe_url: "https://vibe.test" } })
+  const both = { entries: [entry("same"), entry("edited")], global_entries: [entry("rule"), entry("old")] }
+  for (const api of [owner, remote]) await api("POST", "/sync", both)
+  await remote("DELETE", "/same")
+  await remote("PATCH", "/edited", { content: "Edited by the peer" })
+  await remote("POST", "/learn", { entry: entry("peer") })
+  await remote("POST", "/clear", { scope: "global", confirm: "CLEAR" })
+  await remote("POST", "/learn", { scope: "global", entry: entry("new") })
+  const { revision } = await owner()
+  const synced = await owner("POST", "/sync", { scope: "all", revision })
+  assert.deepEqual(synced.peer_status, { vibe: { ok: true, unsupported_scopes: [] } })
+  assert.equal(synced.merged_count, 6)
+  const state = Object.fromEntries(synced.entries.map(e => [e.id, e]))
+  assert.deepEqual([state.same.active, state.edited.content, state.peer.active, state.during.active],
+    [false, "Edited by the peer", true, true])
+  assert.deepEqual(synced.delta.map(e => e.id).sort(), ["during", "edited", "peer", "same"])
+  assert.equal(synced.global_clear_epoch, 1)
+  assert.deepEqual((await owner("GET", "?scope=global")).entries.map(e => [e.id, e.updated_by]), [["new", "peer:vibe"]])
+  assert.deepEqual((await owner()).entries.map(e => e.id).sort(), ["during", "edited", "peer"])
+  const again = await owner("POST", "/sync", { scope: "all" })
+  assert.equal(again.merged_count, 0)
+  assert.deepEqual((await remote()).entries.map(e => e.id).sort(), ["during", "edited", "peer"])
+})
+
+test("a sync rejects a reply it cannot verify and a clear never pulls", async t => {
+  const storage = new Map()
+  const owner = context(storage), sam = context(storage, "sam", "member")
+  const good = { ok: true, user_ref: "owner", org_id: "default", entries: [{ ...legacy, id: "good" }], global_entries: [] }
+  let reply
+  peers(t, { vibe: () => reply, bots: () => ({ ok: true, entries: [{ ...legacy, id: "bots", content: "From Bots" }] }) })
+  await owner("PUT", "/settings", { peers: { vibe_url: "https://vibe.test" } })
+  const before = structuredClone(storage)
+  for (reply of [
+    { ok: true },
+    { ...good, entries: undefined },
+    { ...good, entries: [null] },
+    { ...good, user_ref: "sam" },
+    { ...good, org_id: "other" },
+    { ...good, org_id: undefined },
+    { ...good, entries: [...good.entries, { ...legacy, id: "bad", confidence: 2 }] },
+    { ...good, entries: [...good.entries, { id: "partial", content: "Partial" }] },
+    { ...good, global_entries: [{ ...legacy, content: "Bearer test_token_123" }] },
+    { ...good, global_entries: "none", capabilities: ["context_global"] },
+    { ...good, clear_epoch: 2, cleared_at: "yesterday" },
+  ]) {
+    const result = await owner("POST", "/sync", { scope: "all" })
+    assert.deepEqual(result.peer_status, { vibe: { ok: false } }, JSON.stringify(reply))
+    assert.equal(result.merged_count, 0)
+    assert.deepEqual(storage, before)
+  }
+  // A personal sync never imports company entries.
+  reply = { ...good, entries: [...good.entries, { ...legacy, scope: "global" }] }
+  assert.equal((await owner("POST", "/sync", {})).peer_status.vibe.ok, false)
+  assert.deepEqual(storage, before)
+  // An older peer names no user, so its entries are the owner's.
+  reply = { ok: true, entries: good.entries }
+  assert.equal((await sam("POST", "/sync", {})).peer_status.vibe.ok, false)
+  assert.deepEqual((await sam()).entries, [])
+  assert.equal((await owner("POST", "/clear", { confirm: "CLEAR" })).peer_status.vibe.ok, true)
+  assert.deepEqual((await owner()).entries, [])
+  // One bad peer does not stop the others.
+  await owner("PUT", "/settings", { peers: { bots_url: "https://bots.test" } })
+  reply = { ok: true }
+  const mixed = await owner("POST", "/sync", {})
+  assert.deepEqual([mixed.peer_status.vibe.ok, mixed.peer_status.bots.ok, mixed.merged_count], [false, true, 1])
+  assert.deepEqual(mixed.unsupported_scopes, [])
+})
+
 test("two Durable Objects sync the same user, reject cross-organization changes and support legacy peers", async t => {
   const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm", alias,
     external: ["cloudflare:workers"], write: false }).outputFiles[0].text
@@ -363,9 +449,18 @@ test("two Durable Objects sync the same user, reject cross-organization changes 
   assert.equal((await target(base + "/sync", { entries: [legacy] }, peer, 400)).error.code, "user_required")
   await target(base + "/sync", { org_id: "elsewhere", global_entries: [legacy] }, peer, 403)
   await target(base, undefined, peer, 401)
+  await target(base + "/learn", { explicit: true, entry: { content: "From the peer" } }, remote)
+  await target(base + "/learn", { scope: "global", entry: { content: "Shared by the peer" } })
+  const pulled = await source(base + "/sync", {}, sam)
+  assert.deepEqual([pulled.merged_count, pulled.peer_status.vibe.ok], [1, true])
+  assert.deepEqual((await source(base, undefined, sam)).entries.map(e => e.content), [legacy.content, "From the peer"])
+  assert.deepEqual((await source(base + "?scope=all")).entries, [])
+  await source(base + "/sync", { scope: "global" })
+  assert.equal((await source(base + "?scope=global")).entries[0].updated_by, "peer:vibe")
   await source(base + "/clear", { confirm: "CLEAR" }, sam)
-  assert.equal(received[1].body.clear_epoch, 1)
-  assert.equal(received[1].body.entries[0].active, false)
+  const sentClear = received.at(-1).body
+  assert.equal(sentClear.clear_epoch, 1)
+  assert.ok(sentClear.entries.every(e => !e.active))
   assert.deepEqual((await target(base, undefined, remote)).entries, [])
   await source(base + "/learn", { scope: "global", entry: legacy })
   await source(base + "/settings", { peers: { pulse_url: "https://legacy.test", command_center_url: "https://redirect.test" },
@@ -378,7 +473,7 @@ test("two Durable Objects sync the same user, reject cross-organization changes 
   const snapshot = received.find(call => call.url.startsWith("https://legacy.test/")).body
   assert.deepEqual(snapshot.entries, [])
   assert.equal(snapshot.global_entries[0].org_id, "default")
-  assert.equal((await target(base + "?scope=global", undefined, remote)).entries.length, 1)
+  assert.equal((await target(base + "?scope=global", undefined, remote)).entries.length, 2)
   assert.equal("updated_by" in snapshot.global_entries[0], false)
   await target(base + "/clear", { confirm: "CLEAR" })
   const company = await target(base + "/sync", { org_id: "default", global_entries: [] }, peer)
@@ -412,7 +507,7 @@ test("two Durable Objects sync the same user, reject cross-organization changes 
   const last = received.filter(call => call.url.startsWith("https://peer.test/")).at(-1).body
   assert.equal(last.org_id, "default")
   assert.equal("entries" in last || "user_ref" in last, false)
-  assert.deepEqual((await target(base + "?scope=global", undefined, remote)).entries.map(e => e.content), [legacy.content, "Use tests"])
+  assert.deepEqual((await target(base + "?scope=global", undefined, remote)).entries.map(e => e.content), ["Shared by the peer", legacy.content, "Use tests"])
   const cleared = await target(base + "/settings", { peer_tokens: { core_token: "" } })
   assert.equal(cleared.peer_auth.core, false)
   await target(base + "/sync", { user_ref: "sam", entries: [] }, peer, 401)
@@ -609,4 +704,45 @@ test("ZIP allowlist, traversal, nested files and compressed, declared and actual
   await upload(zip(Array.from({ length: 2001 }, (_, i) => [String(i), ""])), 413)
   await upload("bad", 400)
   assert.equal((await api()).revision, 0)
+})
+
+test("ZIP records that disagree, use encryption or leave the archive are rejected", async () => {
+  const api = context()
+  const name = ".cursorrules", good = zip([[name, "Use tests"]])
+  const end = good.length - 22, directory = good.readUInt32LE(end + 16)
+  const upload = (bytes, status) => api("POST", preview, { file: new File([bytes], "export.zip") }, status)
+  assert.equal((await upload(good)).items[0].content, "Use tests")
+  // Stored members and a trailing comment are valid.
+  const stored = zip([[name, "Use tests"]]), body = deflateRawSync(Buffer.from("Use tests")).length
+  const raw = Buffer.concat([stored.subarray(0, 30 + name.length), Buffer.from("Use tests"), stored.subarray(30 + name.length + body), Buffer.from("hi")])
+  const shift = 9 - body
+  raw.writeUInt16LE(0, 8)
+  raw.writeUInt16LE(0, directory + shift + 10)
+  raw.writeUInt32LE(9, directory + shift + 20)
+  raw.writeUInt32LE(directory + shift, end + shift + 16)
+  raw.writeUInt16LE(2, end + shift + 20)
+  assert.equal((await upload(raw)).items[0].content, "Use tests")
+  for (const [label, offset, value, bits = 16] of [
+    ["encrypted", directory + 8, 1],
+    ["unsupported method", directory + 10, 12],
+    ["another method in the local header", 8, 0],
+    ["another name in the local header", 30, 0x2f2f],
+    ["local header signature", 0, 0, 32],
+    ["local header outside the file", directory + 42, 0xfffffff0, 32],
+    ["member past the directory", directory + 20, 0xffffff, 32],
+    ["directory signature", directory, 0, 32],
+    ["name past the directory", directory + 28, 0xffff],
+    ["smaller than declared", directory + 24, 10, 32],
+    ["second disk", end + 4, 1],
+    ["directory on another disk", end + 6, 1],
+    ["fewer files on this disk", end + 8, 0],
+    ["directory size", end + 12, 1, 32],
+    ["comment length", end + 20, 1],
+  ]) {
+    const bad = Buffer.from(good)
+    if (bits === 32) bad.writeUInt32LE(value, offset)
+    else bad.writeUInt16LE(value, offset)
+    assert.equal((await upload(bad, 400)).error.code, "invalid_request", label)
+  }
+  for (const size of [0, 10, 21, good.length - 1]) await upload(good.subarray(0, size), 400)
 })

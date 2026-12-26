@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import json
 import os
@@ -14,7 +15,7 @@ from test_ui import serve
 from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, merge_config
 from blasto_node.i18n import UI_KIT, render
-from blasto_node.ui import DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, LOGIN, server
+from blasto_node.ui import ASSETS, DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, LOGIN, VERSIONS, server
 
 
 class FleetTests(RepoTestCase):
@@ -251,7 +252,7 @@ class FleetTests(RepoTestCase):
         for name, kind in (("css", "text/css"), ("js", "text/javascript")):
             with urlopen(self.url + "/blasto-ui." + name, timeout=5) as response:
                 self.assertEqual(response.headers["Content-Type"], kind + "; charset=utf-8")
-                self.assertEqual(response.headers["Cache-Control"], "public, max-age=86400")
+                self.assertEqual(response.headers["Cache-Control"], "public, max-age=300, stale-while-revalidate=86400")
                 self.assertEqual(response.read().decode(), UI_KIT[name])
         request = Request(self.url + "/api/profile/theme", b'{"theme_preference":"dark"}', method="PUT",
                           headers={"Content-Type": "application/json", "Authorization": "Bearer offline-test"})
@@ -267,6 +268,43 @@ class FleetTests(RepoTestCase):
             self.assertIn("/blasto-ui.css?v=" + UI_KIT["version"], page)
         for part in ("data-blasto-theme-control", 'id="workerStrip"', 'id="navSheet"', "BlastoUI.runAction"):
             self.assertIn(part, HTML)
+
+    def test_public_files_are_cached_by_content(self):
+        forever = "public, max-age=31536000, immutable"
+        brief = "public, max-age=300, stale-while-revalidate=86400"
+        setup = Request(self.url + "/auth/setup", json.dumps({
+            "username": "chris", "password": "owner-password", "invite_code": "TEST", "setup_token": "offline-test",
+        }).encode(), {"Content-Type": "application/json", "Origin": self.url})
+        with patch.dict(os.environ, BLASTO_INVITE_CODES="TEST"), urlopen(setup, timeout=5) as response:
+            auth = {"Cookie": response.headers["Set-Cookie"].split(";")[0]}
+
+        def get(path, **headers):
+            try:
+                with urlopen(Request(self.url + path, headers=headers), timeout=5) as response:
+                    return response.status, response.headers, response.read().decode()
+            except HTTPError as exc:
+                with exc:
+                    return exc.code, exc.headers, exc.read().decode()
+
+        for path, (body, mime) in ASSETS.items():
+            version = hashlib.sha256(body.encode()).hexdigest()[:16]
+            for query, cache in (("?v=" + version, forever), ("", brief), ("?v=2.1.0", brief)):
+                status, headers, text = get(path + query)
+                self.assertEqual((status, headers["Cache-Control"], headers.get_content_type(), text), (200, cache, mime, body))
+            for seen in (f'"{version}"', f'W/"{version}"', f'"old", "{version}"'):
+                status, headers, text = get(path, **{"If-None-Match": seen})
+                self.assertEqual((status, headers["ETag"], text), (304, f'"{version}"', ""))
+            self.assertEqual(get(path, **{"If-None-Match": '"old"'})[0], 200)
+        # Pages name their files by content. Pages, API answers and unknown files are never stored.
+        for headers in ({}, auth):
+            _, answer, page = get("/", **headers)
+            self.assertEqual(answer["Cache-Control"], "no-store")
+            self.assertEqual('id="signOut"' in page, bool(headers))
+            for path in ("/blasto-ui.css", "/blasto-ui.js", "/repo-icons/core.svg"):
+                self.assertIn(f'="{path}?v={VERSIONS[path]}"', page)
+            for path in ("/api/projects", "/api/users", "/api/config", "/api/preferences", "/repo-icons/other.svg"):
+                self.assertNotRegex(get(path + "?v=" + VERSIONS["/blasto-ui.css"], **headers)[1].get("Cache-Control", ""),
+                                    "public|immutable|max-age")
 
     def test_workspace_language(self):
         self.assertEqual(self.api("preferences"), {"preferred_language": "en", "theme_preference": "system"})

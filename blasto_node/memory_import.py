@@ -63,10 +63,10 @@ def check_directory(raw):
     end = raw.rfind(b"PK\x05\x06", max(0, len(raw) - 65557))
     if end < 0 or end + 22 > len(raw):
         raise ValueError()
-    count, size, offset, comment = struct.unpack_from("<HIIH", raw, end + 10)
-    limit(count, ENTRY_LIMIT)
-    if offset + size != end or end + 22 + comment != len(raw):
+    disk, start_disk, disk_files, count, size, offset, comment = struct.unpack_from("<4HIIH", raw, end + 4)
+    if disk or start_disk or disk_files != count or offset + size != end or end + 22 + comment != len(raw):
         raise ValueError()
+    limit(count, ENTRY_LIMIT)
     # ZipFile reads until the end of the directory, regardless of its advertised count.
     for _ in range(count):
         if offset + 46 > end or raw[offset:offset + 4] != b"PK\x01\x02":

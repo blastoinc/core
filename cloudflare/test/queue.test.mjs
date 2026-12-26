@@ -338,14 +338,15 @@ for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
     ui.scheduleNew.onclick()
     ui.scheduleName.value = "Nightly"
     ui.schedulePrompt.value = "Run the tests"
-    ui.scheduleSeconds.value = "3600"
+    ui.scheduleKind.value = "daily"
+    ui.scheduleTime.value = "09:00"
     ui.scheduleProject.value = "store"
     const pending = ui.scheduleForm.onsubmit({ preventDefault() {} })
     assert.equal(ui.scheduleSave.disabled, true)
     const [post, ...others] = ui.posts.filter(({ path }) => path === "/api/v1/schedules")
     assert.equal(others.length, 0)
     assert.deepEqual(post.body, { name: "Nightly", task: { prompt: "Run the tests" }, project: "store",
-      trigger: { kind: "interval", every_seconds: 3600 } })
+      trigger: { kind: "daily", time: "09:00", timezone: ui.scheduleZone.value || "UTC" } })
     post.resolve(Response.json({}, { status: 400 }))
     await pending
     assert.equal(ui.scheduleError.textContent, en.schedule_invalid)

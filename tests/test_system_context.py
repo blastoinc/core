@@ -98,7 +98,7 @@ class SystemContextTests(SystemContextApi):
         self.api("PATCH", "/missing", {}, 404)
 
     def test_settings_and_job(self):
-        settings = self.api("PUT", "/settings", dict(auto_learn=False, peers=dict(vibe_url="https://vibe.test")))
+        settings = self.api("PUT", "/settings", dict(auto_learn=False, vibe_url="https://vibe.test"))
         self.assertFalse(settings["auto_learn"])
         self.assertEqual(self.api()["peers"]["vibe_url"], "https://vibe.test")
         body = dict(entry=dict(content="Use tests"))
@@ -148,14 +148,12 @@ class SystemContextTests(SystemContextApi):
         admin = self.personal_token("bob", "admin")
         legacy = dict(id="shared", content="Private", source_service="core", source_ref="", confidence=1,
                       category="preference", updated_at="2026-01-01T00:00:00Z", version=1, active=True, pinned=False)
-        original = json.dumps(dict(revision=1, entries=[legacy], changes={"shared": 1}, auto_learn=True,
-                                   peers={"vibe_url": "https://legacy.test"}))
+        original = json.dumps(dict(revision=1, entries=[legacy], changes={"shared": 1}, auto_learn=True))
         self.store.path.write_text(original)
         personal = self.api()
         self.assertEqual(personal["entries"], [dict(legacy, scope="user", clear_epoch=0, status="approved")])
         self.assertEqual(self.store.path.read_text(), original)
         self.assertEqual(personal["peers"]["pulse_url"], "")
-        self.assertFalse(self.api(token=member)["peers"]["vibe_url"])
         self.assertFalse(self.api(token=member)["entries"])
         entry = dict(id="shared", content="Company", org_id="elsewhere", updated_by="alice")
         result = self.api("POST", "/learn", dict(scope="global", entry=entry, required=True), token=admin)
@@ -415,6 +413,83 @@ class SystemContextTests(SystemContextApi):
         self.api("PUT", "/settings", dict(peer_tokens=dict(vibe_token="")))
         self.assertFalse(self.api()["peer_auth"]["vibe"])
         self.api("POST", "/sync", dict(user_ref="alice", entries=[]), 401, token=key)
+
+    def test_sync_pulls_peer_changes_before_reporting_success(self):
+        other = SystemContextStore(self.root / "other")
+        self.api("PUT", "/settings", dict(peers=dict(vibe_url="https://vibe.test")))
+
+        def entry(key):
+            return dict(id=key, content="Item " + key, category="goal", source_service="vibe", source_ref="",
+                        confidence=1, active=True, pinned=False, updated_at="2026-01-01T00:00:00Z", version=1)
+
+        both = dict(entries=[entry("same"), entry("edited")], global_entries=[entry("rule"), entry("old")])
+        self.api("POST", "/sync", both)
+        other.request("POST", "sync", both)
+        other.request("DELETE", "same")
+        other.request("PATCH", "edited", dict(content="Edited by the peer"))
+        other.request("POST", "learn", dict(entry=entry("peer")))
+        other.request("POST", "clear", dict(scope="global", confirm="CLEAR"))
+        other.request("POST", "learn", dict(scope="global", entry=entry("new")))
+        revision = self.api()["revision"]
+
+        def send(request, timeout):
+            result = other.request("POST", "sync", json.loads(request.data))
+            # A local edit while the peer answers must survive the merge.
+            self.api("POST", "/learn", dict(entry=entry("during")))
+            return io.BytesIO(json.dumps(result).encode())
+
+        with patch("urllib.request.build_opener") as build:
+            build.return_value.open.side_effect = send
+            synced = self.api("POST", "/sync", dict(scope="all", revision=revision))
+            self.assertEqual(synced["peer_status"], {"vibe": {"ok": True, "unsupported_scopes": []}})
+            self.assertEqual(synced["merged_count"], 6)
+            state = {e["id"]: e for e in synced["entries"]}
+            self.assertFalse(state["same"]["active"])
+            self.assertEqual(state["edited"]["content"], "Edited by the peer")
+            self.assertEqual({e["id"] for e in synced["delta"]}, {"during", "edited", "peer", "same"})
+            self.assertEqual(synced["global_clear_epoch"], 1)
+            company = self.api(path="?scope=global")["entries"]
+            self.assertEqual([(e["id"], e["updated_by"]) for e in company], [("new", "peer:vibe")])
+            build.return_value.open.side_effect = lambda request, timeout: io.BytesIO(json.dumps(
+                other.request("POST", "sync", json.loads(request.data))).encode())
+            self.assertEqual(self.api("POST", "/sync", dict(scope="all"))["merged_count"], 0)
+        self.assertEqual({e["id"] for e in other.request("GET")["entries"]}, {"during", "edited", "peer"})
+        audit = json.loads((self.root / "fleet.json").read_text())["trust"]["u:peer:vibe"]["audit"]
+        self.assertEqual(audit[-1]["action"], "context.global.sync")
+        self.assertNotIn("Item new", json.dumps(audit))
+
+    def test_sync_rejects_unverified_replies_and_clear_never_pulls(self):
+        member = self.personal_token("alice")
+        self.api("PUT", "/settings", dict(peers=dict(vibe_url="https://vibe.test")))
+        entry = dict(id="good", content="Use tabs", category="goal", source_service="vibe", source_ref="",
+                     confidence=1, active=True, pinned=False, updated_at="2026-01-01T00:00:00Z", version=1)
+        good = dict(ok=True, user_ref="owner", org_id="default", entries=[entry], global_entries=[])
+        before = self.api(path="?scope=all&include_inactive=true")
+        with patch("urllib.request.build_opener") as build:
+            def reply(value):
+                build.return_value.open.side_effect = lambda request, timeout: io.BytesIO(json.dumps(value).encode())
+
+            for bad in (dict(ok=True), dict(good, entries=None), dict(good, entries=[None]), dict(good, user_ref="sam"),
+                        dict(good, org_id="other"), dict(good, org_id=None),
+                        dict(good, entries=[entry, dict(entry, id="bad", confidence=2)]),
+                        dict(good, entries=[entry, dict(id="partial", content="Partial")]),
+                        dict(good, global_entries=[dict(entry, content="Bearer test_token_123")]),
+                        dict(good, global_entries="none", capabilities=["context_global"]),
+                        dict(good, clear_epoch=2, cleared_at="yesterday")):
+                with self.subTest(reply=bad):
+                    reply(bad)
+                    result = self.api("POST", "/sync", dict(scope="all"))
+                    self.assertEqual((result["peer_status"], result["merged_count"]), ({"vibe": {"ok": False}}, 0))
+                    self.assertEqual(self.api(path="?scope=all&include_inactive=true"), before)
+            # A personal sync never imports company entries.
+            reply(dict(good, entries=[entry, dict(entry, scope="global")]))
+            self.assertFalse(self.api("POST", "/sync", {})["peer_status"]["vibe"]["ok"])
+            # An older peer names no user, so its entries are the owner's.
+            reply(dict(ok=True, entries=[entry]))
+            self.assertFalse(self.api("POST", "/sync", {}, token=member)["peer_status"]["vibe"]["ok"])
+            self.assertFalse(self.api(token=member)["entries"])
+            self.assertTrue(self.api("POST", "/clear", dict(confirm="CLEAR"))["peer_status"]["vibe"]["ok"])
+            self.assertFalse(self.api()["entries"])
 
     def test_peer_settings_and_transport_failures_never_reveal_credentials(self):
         key = token_hex()

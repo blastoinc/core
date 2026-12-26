@@ -8,12 +8,11 @@
   "capabilities": ["schedules", "schedules_api_version"],
   "envelope": {"success":["ok","api_version"], "failure":["ok","api_version","code","error"], "fields":"Route fields are top-level. Existing license suspension responses remain unchanged."},
   "contracts": {
-    "Interval": {"kind":"interval", "every_seconds":"number >= 60. Accept every_minutes instead and store seconds."},
     "Daily": {"kind":"daily", "time":"HH:MM", "timezone":"IANA name, default UTC"},
-    "Event": {"kind":"event", "event_type":"string", "filter":"object?"},
+    "Weekly": {"kind":"weekly", "time":"HH:MM", "timezone":"IANA name, default UTC", "weekday":"integer 0-6, Sunday is 0, default 1"},
     "Source": {"kind":"core (default), bots, vibe or another string", "bot_id":"string?", "conversation_id":"string?", "vibe_project_id":"string?", "workspace_id":"string?", "repo":"string?", "metadata":"object?"},
     "Task": {"prompt":"nonempty string", "speed_mode":"standard | fast | speed, optional", "options":"Single tasks/submit task, including optional routing and worker requirements. Resolve legacy model selections using the schedule owner's providers on read, save and submission. Supply labels, usage, risk_tier, store_id and org_id on the task. Core generates each job ID."},
-    "Input": {"name":"string, defaults to the first 80 prompt characters", "project":"project ID, defaults to the default project", "task":"Task or prompt string", "source":"Source?", "trigger":"Interval | Daily | Event"},
+    "Input": {"name":"string, defaults to the first 80 prompt characters", "project":"project ID, defaults to the default project", "task":"Task or prompt string", "source":"Source?", "trigger":"Daily | Weekly"},
     "Schedule": {"extends":"Input", "id":"string", "owner_user_id":"authenticated identity", "owner_created_at":"local account creation instant or null", "status":"active | paused", "next_run_at":"UTC datetime or null", "created_at":"UTC datetime", "updated_at":"UTC datetime", "last_run":"Run or null"},
     "Run": {"run_id":"string", "schedule_id":"string", "job_id":"string or null", "triggered_by":"schedule | manual", "status":"submitted | failed", "started_at":"UTC datetime", "error":"machine code on failure"}
   },
@@ -32,8 +31,9 @@
     "Only the owner or a user with an explicit project grant and matching permission can access a schedule or its history. Viewer grants are read-only. Ignore body ownership fields.",
     "Submit through POST /api/tasks/submit as the saved owner in the saved project. Apply current license, permission and trust gates. Never persist execution credentials. Source context is provenance only and never grants bot authority.",
     "Attach schedule_id, schedule_run_id and source_context to the job. A submitted run records queue admission. Use the ordinary job API to follow execution.",
-    "Commit the next deadline, queue admission and history together under the fleet lock or Durable Object transaction. Coalesce missed intervals into one attempt and count the next interval from dispatch. A failed attempt advances the deadline too.",
-    "Daily triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times. Event triggers are stored for future use. Event and paused schedules have null next_run_at.",
+    "Commit the next deadline, queue admission and history together under the fleet lock or Durable Object transaction. Coalesce missed deadlines into one attempt. A failed attempt advances the deadline too.",
+    "Daily and weekly triggers use local calendar dates. Skip nonexistent wall times and use the first occurrence of repeated times. A weekly search continues past a skipped daylight-saving occurrence to the next valid week. The dashboard offers Daily and Weekly in the device time zone. Paused schedules have null next_run_at.",
+    "Saved interval and event schedules are deleted with their run history the first time Core reads them.",
     "Pausing or deleting a schedule leaves existing jobs unchanged. Core wakes via the shared Durable Object alarm or the self-hosted Core server loop."
   ],
   "errors": {"400":"invalid_request", "401":"unauthorized", "402":"license suspended", "403":"forbidden | carplay_forbidden", "404":"not_found"}

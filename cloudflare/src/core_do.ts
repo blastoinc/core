@@ -13,8 +13,7 @@ import { importBody, ImportError } from "./memory_import"
 import { contextFailure, contextError, contextPath, contextPeerName, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
-import icons from "./icons.json"
-import kit from "../../blasto_node/blasto_ui.json"
+import { versioned } from "./assets"
 import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
 import { databaseConfig, metadata, failure } from "./contract"
@@ -29,6 +28,8 @@ import {
 } from "./auth"
 import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
+import { association } from "./well_known"
+import { handles as qrHandles, isPublic as qrPublic, route as qrRoute } from "./qr_login"
 import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
 import { DurableObject } from "cloudflare:workers"
 
@@ -432,12 +433,8 @@ export class ForemanState extends DurableObject<Env> {
     let path = invoke("intakePath", url.pathname)
     const context = path === contextPath || path.startsWith(contextPath + "/")
     const get = request.method === "GET"
-    const icon = get && path.match(/^\/repo-icons\/([a-z-]+)\.svg$/)
-    if (icon && Object.hasOwn(icons, icon[1]))
-      return new Response(icons[icon[1] as keyof typeof icons], { headers: { "Content-Type": "image/svg+xml" } })
-    if (get && (path === "/blasto-ui.css" || path === "/blasto-ui.js"))
-      return new Response(path.endsWith("css") ? kit.css : kit.js, { headers: { "Cache-Control": "public, max-age=86400",
-        "Content-Type": (path.endsWith("css") ? "text/css" : "text/javascript") + "; charset=utf-8" } })
+    const known = get && association(path, this.env as unknown as Record<string, string | undefined>)
+    if (known) return Response.json(known, { headers: { "Cache-Control": "no-store" } })
     const post = request.method === "POST"
     if (this.env.BLASTO_DATABASE && !this.databaseChecked) {
       this.databaseChecked = true
@@ -496,7 +493,7 @@ export class ForemanState extends DurableObject<Env> {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : apiToken || legacyGithub(this.env) ? "protected" : "setup"
         const login = !((signed || local) && path === "/")
-        const page = render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)
+        const page = (await versioned(render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)))
           .replace("__TURNSTILE__", siteKey(this.env))
         return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
           "Content-Security-Policy": login ? loginCsp(this.env) : "img-src 'self' data: blob: https:" } })
@@ -534,7 +531,7 @@ export class ForemanState extends DurableObject<Env> {
       const latest = get && path.match(/^\/api\/state\/checkpoints\/([\w.:-]+)\/latest$/)
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       const contextPeer = context && !caller && token && contextPeerName(this.fleet, request.method, url, digest)
-      if (!admin && !contextPeer && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
+      if (!admin && !contextPeer && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config" || qrHandles(request.method, path))))
         return context ? contextError(401, "unauthorized", t("context_unauthorized", lang)) : refuse(401)
       // Check for room before the license check-in, the body and the state, which all cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
@@ -543,7 +540,8 @@ export class ForemanState extends DurableObject<Env> {
       }
       if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-            "/api/auth/sso/backchannel-logout"].includes(path)) {
+            "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
+            "/api/auth/qr/approve"].includes(path)) {
         const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
         if (blocked) return blocked
         this.fleet.license = await this.licensing.periodicStatus(lang)
@@ -559,7 +557,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (path.startsWith("/api/updates/") && (!body || typeof body !== "object" || Array.isArray(body)))
         throw new TypeError()
-      const readOnly = get && path !== "/api/updates/status"
+      const readOnly = get && path !== "/api/updates/status" && path !== "/api/auth/qr/status"
       if (!readOnly && path !== "/api/trust/dry-run") this.initialize()
       if (contextPeer) return await systemContext(this.fleet, request.method, url, body, current, "member", true, lang, "peer:" + contextPeer)
       if ((trust || schedules || bundles || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
@@ -716,7 +714,11 @@ export class ForemanState extends DurableObject<Env> {
         savePreference(this.fleet, current, { theme_preference })
         return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
       }
-      if (path === "/auth/login" && !await sso.passwordAllowed(this.fleet.get("sso"),body)) return refuse(401)
+      if (qrHandles(request.method, path)) {
+        // An app may also use the access token Core gave it.
+        const app = caller ? null : await idp.appSession(provider, request.method + " " + path, token)
+        return await qrRoute(provider, request, body, app?.user ?? caller?.user ?? null, app?.session ?? session, verified)
+      }
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
         // Do not consume two invites while concurrent requests await Admin.
         const claiming = post && path === "/auth/setup"

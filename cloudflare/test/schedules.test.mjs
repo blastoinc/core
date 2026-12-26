@@ -41,7 +41,7 @@ const base = "/api/v1/schedules"
 const source = { kind: "bots", bot_id: "bot", conversation_id: "chat", vibe_project_id: "vibe",
   workspace_id: "space", repo: "org/repo", metadata: { topic: "test" } }
 const body = { name: "Check", task: { prompt: "Review changes" }, source, owner_user_id: "bob",
-  trigger: { kind: "interval", every_minutes: 2 } }
+  trigger: { kind: "daily", time: "09:00" } }
 
 function server(t) {
   const mf = new Miniflare({
@@ -75,7 +75,7 @@ test("CRUD, filters, owner isolation, pause, edit and resume", async t => {
   const { schedule } = await api(base, body, { status: 201 })
   const path = base + "/" + schedule.id
   assert.equal(schedule.owner_user_id, "alice")
-  assert.deepEqual(schedule.trigger, { kind: "interval", every_seconds: 120 })
+  assert.deepEqual(schedule.trigger, { kind: "daily", time: "09:00", timezone: "UTC" })
   assert.deepEqual((await api(path)).schedule, schedule)
   const query = "?project=default&bot_id=bot&source_kind=bots&conversation_id=chat&vibe_project_id=vibe&status=active"
   assert.deepEqual((await api(base + query)).schedules, [schedule])
@@ -129,12 +129,11 @@ test("alarm claims once, submits through the ordinary queue and rearms", async t
   assert.ok(job.submission_id)
 })
 
-test("manual event runs retain history and obey the emergency stop", async t => {
-  const api = server(t), trigger = { kind: "event", event_type: "opened", filter: { label: "ready" } }
-  const { schedule } = await api(base, { ...body, trigger }, { status: 201 })
+test("manual runs retain history and obey the emergency stop", async t => {
+  const api = server(t)
+  const { schedule } = await api(base, body, { status: 201 })
   const path = base + "/" + schedule.id
-  assert.deepEqual(schedule.trigger, trigger)
-  assert.equal(schedule.next_run_at, null)
+  await api(path + "/pause", {})
   const { run } = await api(path + "/run", {})
   assert.equal(run.triggered_by, "manual")
   assert.equal(run.status, "submitted")
@@ -153,6 +152,11 @@ test("DST gaps, repeated times and invalid triggers", async t => {
     ["2026-11-01T04:00Z", "01:30", "2026-11-01T05:30:00.000Z"],
     ["2026-11-01T05:31Z", "01:30", "2026-11-02T06:30:00.000Z"],
   ]) assert.equal(await api("/clock", { now, trigger: { kind: "daily", time, timezone: "America/New_York" } }), expected)
+  const weekly = { kind: "weekly", time: "09:00", timezone: "UTC", weekday: 1 }
+  assert.equal(await api("/clock", { now: "2026-03-09T08:00Z", trigger: weekly }), "2026-03-09T09:00:00.000Z")
+  assert.equal(await api("/clock", { now: "2026-03-09T10:00Z", trigger: weekly }), "2026-03-16T09:00:00.000Z")
+  assert.equal(await api("/clock", { now: "2027-03-07T07:31Z",
+    trigger: { kind: "weekly", time: "02:30", timezone: "America/New_York", weekday: 0 } }), "2027-03-21T06:30:00.000Z")
   for (const trigger of [{ kind: "interval", every_seconds: 59 }, { kind: "interval", every_minutes: true },
     { kind: "daily", time: "25:00" }, { kind: "daily", time: "09:00", timezone: "Bad/Zone" },
     { kind: "event", event_type: "test", filter: [] }])

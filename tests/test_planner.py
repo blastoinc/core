@@ -45,3 +45,18 @@ class PlannerTests(ServerTestCase):
             [job] = runner.run([Task(key, "look", kind="research")], execute=True)
             self.assertEqual(Path(job.report_path).read_text(), expected)
             self.assertIsNone(job.patch_path)
+
+    def test_bot_chat_returns_the_model_reply(self):
+        prompt_path = self.tmp / "bot-prompt.txt"
+        code = (
+            "import pathlib, sys\n"
+            f"pathlib.Path({str(prompt_path)!r}).write_text(sys.argv[1])\n"
+            "pathlib.Path('report.md').write_text('# Report (preliminary: subject not yet specified)')\n"
+            "print('4')\n"
+        )
+        runner = self.runner({"a": agent(code)})
+        [job] = runner.run([Task("chat", "2+2", kind="research", bot_id="helper")], execute=True)
+        prompt = prompt_path.read_text()
+        self.assertNotIn("Write report.md", prompt)
+        self.assertEqual(Path(job.report_path).read_text().strip(), "4")
+        self.assertNotIn("Report (preliminary", Path(job.report_path).read_text())

@@ -4,6 +4,7 @@ import {
     parsed, text, yes, given, isText, isNumber, amount, isList, listHas, nonEmpty, madeOf, lowerNumeric, isAlnum,
     methodOf, pathOf, isRecord, within
 } from "./facts.blasto";
+import { appSurface } from "./identity.blasto";
 
 /// What an account request does, or the status that refuses it.
 export function accountGate(value: string): string {
@@ -24,6 +25,87 @@ export function accountGate(value: string): string {
     if (path === "/api/auth/providers") { return "providers"; }
     if (path === "/api/auth/token") { return "token"; }
     return path === "/api/auth/password" ? "password" : "403";
+}
+
+/// QR login routes. The host stores hashed codes and consumes each challenge once.
+export function qrRoute(value: string): string {
+    if (value === "POST /api/auth/qr/create") { return "create"; }
+    if (value === "POST /api/auth/qr/redeem") { return "redeem"; }
+    if (value === "POST /api/auth/qr/approve") { return "approve"; }
+    if (value === "GET /api/auth/qr/status") { return "status"; }
+    return "";
+}
+
+export function qrMode(value: string): boolean {
+    return value === "link" || value === "approve";
+}
+
+export function qrTtl(value: string): i64 {
+    return value === "" || value === "v1" ? 180 : 0;
+}
+
+/// The built-in app clients a QR sign-in may get tokens for, in order. A named client gets only its own,
+/// an unknown one gets none, and without a name the first app the user may open is used.
+export function qrClients(client: string): string {
+    const known = "bots-mobile vibe-mobile pulse-mobile command-center-mobile bots-desktop vibe-desktop pulse-desktop command-center-desktop";
+    if (client === "") { return known; }
+    return known.split(" ").includes(client) ? client : "";
+}
+
+/// The surface recorded in those tokens. An unknown one follows the kind of app.
+export function qrSurface(value: string): string {
+    const m = parsed(value);
+    const surface = text(m, "/surface");
+    if (appSurface(surface)) { return surface; }
+    return text(m, "/client").endsWith("-desktop") ? "desktop" : "mobile";
+}
+
+/// Whether an app's own access token may act as its user here: only to create a QR challenge or approve one,
+/// only for a built-in Blasto app, and only while the session, the user and their access to the app are current.
+export function qrAppToken(value: string): boolean {
+    const m = parsed(value);
+    const action = qrRoute(text(m, "/route"));
+    return (action === "create" || action === "approve") && yes(m, "/valid") && yes(m, "/builtin") &&
+        yes(m, "/active") && yes(m, "/match");
+}
+
+/// Whether a QR create request may proceed. The host sends the mode and whether a session is present.
+export function qrCreate(value: string): string {
+    const m = parsed(value);
+    const mode = text(m, "/mode");
+    if (mode !== "link" && mode !== "approve") { return "400"; }
+    if (mode === "link" && !yes(m, "/signed")) { return "401"; }
+    return "ok";
+}
+
+/// Whether a link code may be consumed. The host compares the code hash and never sends the code.
+export function qrRedeem(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/present")) { return "400"; }
+    if (!yes(m, "/match") || text(m, "/mode") !== "link" || yes(m, "/expired") || yes(m, "/consumed") || !yes(m, "/active")) {
+        return "invalid";
+    }
+    return "ok";
+}
+
+/// Whether a signed-in user may approve a pending challenge.
+export function qrApprove(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/signed")) { return "401"; }
+    if (!yes(m, "/present")) { return "400"; }
+    if (!yes(m, "/found") || text(m, "/mode") !== "approve" || yes(m, "/expired") || yes(m, "/consumed") || yes(m, "/approved")) {
+        return "invalid";
+    }
+    return "ok";
+}
+
+/// Poll result for an approve challenge. The host compares the poll token hash.
+export function qrStatus(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/challenge") || !yes(m, "/poll")) { return "401"; }
+    if (!yes(m, "/found") || text(m, "/mode") !== "approve" || !yes(m, "/match")) { return "401"; }
+    if (yes(m, "/consumed") || yes(m, "/expired") || (yes(m, "/approved") && !yes(m, "/active"))) { return "expired"; }
+    return yes(m, "/approved") ? "approved" : "pending";
 }
 
 /// The host sends the length of a password, never the password.

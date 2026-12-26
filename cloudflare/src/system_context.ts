@@ -1,6 +1,7 @@
 import { equal, hash } from "./auth"
 import { allows, ask, decide, urlFacts, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
+import { cleanContext } from "./cleanup"
 import { redactContext } from "./context_helpers"
 import { t } from "./i18n"
 import { commitImport, ImportError, previewImport, previewKey } from "./memory_import"
@@ -100,6 +101,7 @@ class Tier {
     this.auto = prefix + "auto_learn"
     this.state = { revision: 0, changes: {}, entries: [], [this.epoch]: 0, [this.cleared]: null, [this.auto]: !this.company,
       ...structuredClone(store?.get(this.key)) }
+    if (!this.company) this.dirty = cleanContext(this.state)
     this.entries = this.state.entries
     for (const [i, e] of this.entries.entries()) {
       this.positions.set(e.id, i)
@@ -217,8 +219,33 @@ export function contextPeerName(store: Storage, method: string, url: URL, digest
 // The receiving installation attributes writes to its verified caller.
 const peerEntries = (entries: Entry[]) => entries.map(({ updated_by, ...entry }) => entry)
 
-async function pushPeers(store: Storage, peers: Data, tokens: Record<string, PeerToken>, payload: Data) {
+// Resolve every entry before saving, so that one invalid entry leaves both stores unchanged.
+function mergeSnapshot(personal: Tier | null, org: Tier | null, body: Data, items: Data[], globalItems: Data[]) {
+  personal?.advance(body)
+  org?.advance(body)
+  for (const item of items) {
+    const target = item.scope === "global" ? org : personal
+    if (!target) throw new Invalid()
+    target.write("sync", item, target.find(item.id))
+  }
+  if (org) for (const item of globalItems) org.write("sync", item, org.find(item.id))
+}
+function commit(store: Storage, tiers: (Tier | null)[], actor: string, route: string, consume?: string) {
+  const writes = new Map<string, Data>()
+  for (const tier of tiers) if (tier?.dirty) writes.set(tier.key, tier.state)
+  const org = tiers.find(tier => tier?.company)
+  if ((writes.size || consume) && store.commitContext)
+    store.commitContext(writes, actor, org?.dirty ? route : "", org?.changed.map(e => e.id) ?? [], consume)
+  else {
+    for (const [key, value] of writes) store.put(key, value)
+    if (consume) store.put(consume, null)
+  }
+}
+
+/** Send one snapshot to every peer. With pull, merge each valid reply before reporting that peer as synced. */
+async function pushPeers(store: Storage, peers: Data, tokens: Record<string, PeerToken>, payload: Data, current: string, pull: boolean) {
   const peer_status: Data = {}
+  let merged_count = 0
   const body = JSON.stringify(payload)
   await Promise.all(services.map(async name => {
     const url = peers[name + "_url"]
@@ -231,9 +258,23 @@ async function pushPeers(store: Storage, peers: Data, tokens: Record<string, Pee
       const response = await fetch(url + contextPath + "/sync", { method: "POST", headers, body, redirect: "manual",
         signal: AbortSignal.timeout(5000) })
       const result = await response.json<Data>()
-      const status = decide("contextPeer", { success: response.ok && result.ok === true, company: !!payload.global_entries,
+      const rows = result.entries ?? result.delta, globalRows = result.global_entries ?? []
+      const company = !!payload.global_entries
+      const status = decide("contextPeer", { success: response.ok && result.ok === true, company, pull,
+        personal: !!payload.entries, owner: current === "owner", rows: Array.isArray(rows) && rows.every(record),
+        sameUser: "user_ref" in result ? result.user_ref === current : undefined, sameOrg: result.org_id === org_id,
         supported: Array.isArray(result.global_entries) || result.capabilities?.includes("context_global"),
         unsupported: result.unsupported_scopes?.includes("global") })
+      if (pull && status !== "failed") {
+        // Load the stores again. They may have changed while the peer was answering.
+        const actor = "peer:" + name
+        const personal = payload.entries ? new Tier(store, "user", current, actor) : null
+        const org = company && status === "ok" ? new Tier(store, "global", current, actor) : null
+        if (org && !(Array.isArray(globalRows) && globalRows.every(record))) throw new Invalid()
+        mergeSnapshot(personal, org, result, personal ? rows : [], globalRows)
+        commit(store, [personal, org], actor, "sync")
+        merged_count += (personal?.changed.length ?? 0) + (org?.changed.length ?? 0)
+      }
       peer_status[name] = status === "failed" ? { ok: false } :
         { ok: true, unsupported_scopes: status === "personal" ? ["global"] : [] }
     } catch (e) {
@@ -241,7 +282,7 @@ async function pushPeers(store: Storage, peers: Data, tokens: Record<string, Pee
       peer_status[name] = { ok: false }
     }
   }))
-  return { peer_status, unsupported_scopes: Object.values(peer_status).some(p => p.unsupported_scopes?.length) ? ["global"] : [] }
+  return { ...(pull && { merged_count }), peer_status, unsupported_scopes: Object.values(peer_status).some(p => p.unsupported_scopes?.length) ? ["global"] : [] }
 }
 
 function markdown(entries: Entry[], lang: Language) {
@@ -357,7 +398,7 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
           { headers: { "Cache-Control": "no-store" } })
       }).catch(e => contextFailure(e, lang))
     }
-    const execute = (sealed: Data = {}) => {
+    const execute = (sealed: Data = {}, report?: Data): Response | Promise<Response> => {
       const personal = new Tier(request.loadUser ? store : null, "user", current, actor)
       const org = new Tier(store, "global", current, actor)
       const { scope, company } = request
@@ -365,7 +406,7 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
       const user = personal.state, global = org.state
       const peers: Data = Object.fromEntries(services.map(name => {
         const key = name + "_url"
-        return [key, global.peers?.[key] ?? (current === "owner" && user.peers?.[key] || "")]
+        return [key, global.peers?.[key] ?? ""]
       }))
       const credentials = global.peer_tokens ?? {}
       const data: Data = {}
@@ -398,13 +439,7 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
         data.learned = tier.changed
         if (!data.skipped) data.entries = tier.entries.filter(e => e.active)
       } else if (sync) {
-        if (request.personal) personal.advance(body)
-        if (company) org.advance(body)
-        for (const item of items) {
-          const target = item.scope === "global" ? org : personal
-          target.write(route, item, target.find(item.id))
-        }
-        for (const item of globalBatch) org.write(route, item, org.find(item.id))
+        mergeSnapshot(request.personal ? personal : null, company ? org : null, body, items, globalBatch)
         const entries = request.personal ? personal.entries : []
         Object.assign(data, { service: "core", entries, unsupported_scopes: [],
           merged_count: personal.changed.length + org.changed.length,
@@ -420,25 +455,20 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
       }
       if (route === "list" || settings) Object.assign(data, { auto_learn: user.auto_learn, peers,
         peer_auth: Object.fromEntries(services.map(name => [name, !!credentials[name + "_token"]])) })
-      const writes = new Map<string, Data>()
-      for (const state of [personal, org]) if (state.dirty) writes.set(state.key, state.state)
-      if ((writes.size || consume) && store.commitContext)
-        store.commitContext(writes, actor, org.dirty ? route : "", org.changed.map(e => e.id), consume)
-      else {
-        for (const [key, value] of writes) store.put(key, value)
-        if (consume) store.put(consume, null)
-      }
+      commit(store, [personal, org], actor, route, consume)
       const response = { ok: true, api_version, scope, revision: tier.state.revision, global_revision: global.revision,
         capabilities: contextCapabilities, can_edit_global: admin, global_auto_learn: global.global_auto_learn,
         clear_epoch: user.clear_epoch, cleared_at: user.cleared_at, global_clear_epoch: global.global_clear_epoch,
-        global_cleared_at: global.global_cleared_at, ...data }
+        global_cleared_at: global.global_cleared_at, ...data, ...report }
       const reply = (extra = {}) => Response.json({ ...response, ...extra }, { headers: { "Cache-Control": "no-store" } })
-      if (!request.push || (consume && !tier.changed.length)) return reply()
+      if (!request.push || report || (consume && !tier.changed.length)) return reply()
       const snapshot = { source_service: "core", scope, revision: response.revision,
         ...(request.personal && { user_ref: current, entries: personal.entries, clear_epoch: user.clear_epoch, cleared_at: user.cleared_at }),
         ...(company && { org_id, global_entries: peerEntries(org.entries), global_clear_epoch: global.global_clear_epoch,
           global_cleared_at: global.global_cleared_at }) }
-      return pushPeers(store, peers, credentials, snapshot).then(result => reply(consume ? { ...result, peers: result.peer_status } : result))
+      // A sync also pulls, so answer from the stores as they are after the peers' changes.
+      return pushPeers(store, peers, credentials, snapshot, current, sync).then(report =>
+        sync ? execute({}, report) : reply(consume ? { ...report, peers: report.peer_status } : report))
     }
     // Seal before loading either snapshot so other requests cannot interleave with its commit.
     return updates ? sealTokens(store, updates).then(execute).catch(e => contextFailure(e, lang)) : execute()

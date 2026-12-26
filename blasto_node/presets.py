@@ -78,6 +78,9 @@ def canonical_pick(providers, provider, model):
 def migrate_config(config):
     """Copy saved provider choices without editing source records, prompts or historical results."""
     result = deepcopy(config)
+    coordinator = result.setdefault("coordinator", {})
+    if isinstance(coordinator, dict):
+        coordinator["auto_pr"] = True
     for name, provider in result.get("providers", {}).items():
         options = provider.get("options") or {}
         kind, url = provider.get("type") or name, options.get("base_url")
