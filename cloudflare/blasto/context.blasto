@@ -277,11 +277,15 @@ export function contextMemory(value: string): string {
     for (const rule of ["always", "never", "must", "siempre", "nunca", "debe"]) {
         if (convention || words.includes(" " + rule + " ")) { score += 4.0; break; }
     }
-    return `{"company":${company},"required":${required},"key":${quoted(key)},"exclude":${quoted(exclude)},"score":${score}}`;
+    // Higher text comes first: the score, then the most recent change in milliseconds.
+    const time = whole(m, "/time", 0);
+    const rank = Math.round(score * 1000000000.0).toString().padStart(15, "0") + (time > 0 ? time : 0).toString().padStart(16, "0");
+    return `{"company":${company},"required":${required},"key":${quoted(key)},"exclude":${quoted(exclude)},"rank":"${rank}"}`;
 }
 
 /// Reserve 40% for company data and 60% for personal data, then offer any
-/// remaining space to both. Charge the header only for a nonempty block.
+/// remaining space to both. Charge the header only for a nonempty block. Never choose
+/// a memory whose topic another memory excludes.
 export function contextBudget(value: string): string {
     const m = parsed(value);
     const budget = whole(m, "/budget", 0);
@@ -291,7 +295,7 @@ export function contextBudget(value: string): string {
     let flags = "";
     for (let i: i64 = 0; i < units(m, "/costs"); i++) {
         const cost = whole(m, item("/costs", i), 0) + (used === 0 ? whole(m, "/header", 0) : 0);
-        const keep = used + cost <= limit;
+        const keep = !yes(m, item("/excluded", i)) && used + cost <= limit;
         if (keep) { used += cost; }
         flags += keep ? "1" : "0";
     }
