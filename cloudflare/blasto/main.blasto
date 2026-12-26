@@ -6,6 +6,7 @@ import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest, licenseIncludesCore, licenseTrialFree, licenseMaxWorkers } from "./licensing.blasto";
+import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
@@ -15,7 +16,9 @@ import { accountGate, passwordOk, signInProviders, accessClaims } from "./auth.b
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextRoute, contextEntry, contextMerge, peerUrl, learnsFromJob } from "./context.blasto";
-import { helpRequest, helpSources, helpProvider } from "./help.blasto";
+import {
+    parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
+} from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting } from "./workers.blasto";
@@ -29,6 +32,54 @@ import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAu
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
+
+function sized(m: Map<string,string>, key: string, limit: i64): boolean {
+    return filled(m, key) && trimmedSize(m, key) <= limit;
+}
+
+/// Up to 24 messages, the last one a question.
+function helpRequest(value: string): boolean {
+    const m = parsed(value);
+    if (given(m, "/product") && !choice(m, "/product", "core vibe pulse bots")) { return false; }
+    const count = units(m, "/messages");
+    if (!isList(m, "/messages") || count < 1 || count > 24) { return false; }
+    for (let i: i64 = 0; i < count; i++) {
+        const message = item("/messages", i);
+        if (!choice(m, message + "/role", "user assistant") || !sized(m, message + "/content", 4000)) { return false; }
+    }
+    return text(m, item("/messages", count - 1) + "/role") === "user";
+}
+
+/// A batch of articles from another product. The host counts the characters of each trimmed body.
+function helpSources(value: string): boolean {
+    const m = parsed(value);
+    if (!isList(m, "")) { return false; }
+    for (let i: i64 = 0; i < units(m, ""); i++) {
+        const article = item("", i);
+        const body = whole(m, article + "/body", 0);
+        if (!sized(m, article + "/id", 128) || !sized(m, article + "/title", 256) || body < 1 || body > 50000) { return false; }
+        const category = article + "/category";
+        const summary = article + "/summary";
+        if (given(m, category) && !(isText(m, category) && units(m, category) === 0) && !sized(m, category, 128)) { return false; }
+        if (given(m, summary) && !(isText(m, summary) && units(m, summary) === 0) && !sized(m, summary, 2000)) { return false; }
+    }
+    return true;
+}
+
+/// Only a local provider may use HTTP or run without a key.
+function helpProvider(value: string): boolean {
+    const m = parsed(value);
+    const provider = text(m, "/provider");
+    const model = text(m, "/model");
+    if (!sized(m, "/model", 200) || (provider !== "local" && !within(m, "/key", 1, 8192))) { return false; }
+    if (provider === "anthropic") { return true; }
+    if (provider === "workers_ai") {
+        return alnum(text(m, "/account"), "_-") && alnum(model, "@_./:-") && !model.includes("..");
+    }
+    const protocol = text(m, "/protocol");
+    return (provider === "openai" && protocol === "https:") || (provider === "local" && (protocol === "https:" || protocol === "http:"));
+}
+
 function route(request: string): string {
     if (request === "GET /api/capabilities") { return "capabilities"; }
     if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
@@ -217,6 +268,32 @@ test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:free\",\"/max_workers\":\"z\
 test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:free\",\"/max_workers\":\"i3\"}") === "1");
 test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:solo\",\"/max_workers\":\"i3\"}") === "3");
 test(licenseMaxWorkers("{\"\":\"o2\",\"/plan\":\"s4:team\",\"/max_workers\":\"z\"}") === "0");
+test(machineHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === true);
+test(machineHash("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") === false);
+test(machineHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === false);
+test(machineHash("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg") === false);
+test(licenseClaim("machine_already_claimed") === "{\"http\":402,\"status\":\"machine_already_claimed\",\"code\":\"MACHINE_ALREADY_CLAIMED\"}");
+test(licenseClaim("transfer_cooldown") === "{\"http\":402,\"status\":\"machine_transfer_cooldown\",\"code\":\"MACHINE_TRANSFER_COOLDOWN\"}");
+test(licenseClaim("machine_transfer_cooldown") === "{\"http\":402,\"status\":\"machine_transfer_cooldown\",\"code\":\"MACHINE_TRANSFER_COOLDOWN\"}");
+test(licenseClaim("suspended") === "");
+test(freePremium("{\"\":\"o1\",\"/plan\":\"s4:free\"}") === true);
+test(freePremium("{\"\":\"o1\",\"/plan\":\"s4:team\"}") === false);
+test(freePremium("{\"\":\"o2\",\"/plan\":\"s4:team\",\"/entitlements\":\"o1\",\"/entitlements/free_premium_caps\":\"o0\"}") === true);
+test(freePremiumLimit("{\"\":\"o4\",\"/plan\":\"s4:team\",\"/daily\":\"i50\",\"/burst\":\"i10\",\"/concurrent\":\"i2\"}") === "{\"allow\":true}");
+test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i49\",\"/burst\":\"i9\",\"/concurrent\":\"i1\",\"/adding\":\"i1\"}") === "{\"allow\":true}");
+test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i50\",\"/burst\":\"i0\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
+test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i0\",\"/burst\":\"i10\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
+test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i0\",\"/burst\":\"i0\",\"/concurrent\":\"i2\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
+test(freePremiumLimit("{\"\":\"o6\",\"/plan\":\"s4:team\",\"/entitlements\":\"o1\",\"/entitlements/free_premium_caps\":\"o3\",\"/entitlements/free_premium_caps/daily_jobs\":\"i2\",\"/entitlements/free_premium_caps/burst_jobs_10m\":\"i2\",\"/entitlements/free_premium_caps/max_concurrent_jobs\":\"i2\",\"/daily\":\"i2\",\"/burst\":\"i0\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
+test(freePremiumDaily("{\"\":\"o3\",\"/day\":\"s10:2026-12-26\",\"/saved_day\":\"s10:2026-12-26\",\"/daily\":\"i7\"}") === "7");
+test(freePremiumDaily("{\"\":\"o3\",\"/day\":\"s10:2026-12-26\",\"/saved_day\":\"s10:2026-12-25\",\"/daily\":\"i7\"}") === "0");
+test(freePremiumLive("1000000 400001") === true);
+test(freePremiumLive("1000000 400000") === false);
+test(freePremiumActive("waiting") === true);
+test(freePremiumActive("running") === true);
+test(freePremiumActive("paused") === false);
+test(freePremiumAdd("{\"\":\"o2\",\"/daily\":\"i4\",\"/adding\":\"i2\"}") === "6");
+test(freePremiumBurst("{\"\":\"o3\",\"/now\":\"i1000000\",\"/adding\":\"i1\",\"/burst\":\"a2\",\"/burst/0\":\"i400001\",\"/burst/1\":\"i400000\"}") === "[400001,1000000]");
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s5:RS256\",\"/kid\":\"t\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === true);
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s4:none\",\"/kid\":\"t\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === false);
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s5:RS256\",\"/kid\":\"f\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === false);
@@ -1682,6 +1759,15 @@ function main(op: string, value: string): void {
     if (op === "licenseIncludesCore") { console.log(licenseIncludesCore(value)); }
     if (op === "licenseTrialFree") { console.log(licenseTrialFree(value)); }
     if (op === "licenseMaxWorkers") { console.log(licenseMaxWorkers(value)); }
+    if (op === "machineHash") { console.log(machineHash(value)); }
+    if (op === "licenseClaim") { console.log(licenseClaim(value)); }
+    if (op === "freePremium") { console.log(freePremium(value)); }
+    if (op === "freePremiumLimit") { console.log(freePremiumLimit(value)); }
+    if (op === "freePremiumDaily") { console.log(freePremiumDaily(value)); }
+    if (op === "freePremiumLive") { console.log(freePremiumLive(value)); }
+    if (op === "freePremiumActive") { console.log(freePremiumActive(value)); }
+    if (op === "freePremiumAdd") { console.log(freePremiumAdd(value)); }
+    if (op === "freePremiumBurst") { console.log(freePremiumBurst(value)); }
     if (op === "tenantUser") { console.log(tenantUser(value)); }
     if (op === "tenantRoute") { console.log(tenantRoute(value)); }
     if (op === "shareRole") { console.log(shareRole(value)); }

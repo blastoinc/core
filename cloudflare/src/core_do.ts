@@ -407,6 +407,7 @@ export class ForemanState extends DurableObject<Env> {
       for (const record of this.fleet.schedules()) {
         if (record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > Date.now()) continue
         const blocked = await this.licensing.gate()
+        this.fleet.license = await this.licensing.periodicStatus()
         const url = new URL(scheduleBase + "/" + record.id + "/run", "https://core.blasto.dev")
         await this.fleet.schedule(url, "POST", {}, record.owner_user_id, undefined, !!blocked)
         this.broadcast(record.project)
@@ -483,7 +484,7 @@ export class ForemanState extends DurableObject<Env> {
       if (idp.handles(path)) {
         this.initialize()
         if (post && ["/token", "/introspect"].includes(path)) {
-          const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate()
+          const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
           if (blocked) return blocked
         }
         return await idp.route(provider, request)
@@ -539,8 +540,9 @@ export class ForemanState extends DurableObject<Env> {
       if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
             "/api/auth/sso/backchannel-logout"].includes(path)) {
-        const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate()
+        const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
         if (blocked) return blocked
+        this.fleet.license = await this.licensing.periodicStatus(lang)
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
@@ -669,7 +671,7 @@ export class ForemanState extends DurableObject<Env> {
             { status: state.status === "unavailable" ? 503 : 402, headers })
           return Response.json(switcher(state, this.access.users()[current], this.env, url.hostname), { headers })
         }
-        if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body)
+        if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body, lang)
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)
         if (idp.manages(path)) return await idp.manage(provider, request.method, path, body)
@@ -858,6 +860,8 @@ export class ForemanState extends DurableObject<Env> {
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
+      if (res?.ok && post && path === "/api/nodes/register" && typeof body.machine_hash === "string")
+        await this.ctx.storage.put("machine-hash", body.machine_hash)
       const database = res?.ok && !readOnly && this.fleet.get("storage")?.database
       if (database && database !== "durable_object")
         await this.scheduleAlarm(Date.now() + 1000)
@@ -905,6 +909,8 @@ export class ForemanState extends DurableObject<Env> {
       return this.legacy(prefix, path, get, post, body, current)
     } catch (e) {
       if (isBlastoRuntimeError(e)) throw e
+      if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
+        return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)
       if (trust || schedules || bundles || intake) {
         if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",

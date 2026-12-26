@@ -199,4 +199,24 @@ if (process.argv[1] === import.meta.filename) {
     assert.equal(stale.valid, false)
     assert.equal(stale.status, "suspended_unpaid")
   })
+
+  test("machine-claim denial clears the cached grant", async t => {
+    let now = Date.UTC(2026, 0, 1)
+    t.mock.method(Date, "now", () => now)
+    let body = active
+    const ADMIN = { fetch: t.mock.fn(async () => Response.json(body)) }
+    const storage = licenseStorage()
+    const licensing = new Licensing({ ...licenseEnv, ADMIN }, storage)
+    assert.equal(await licensing.gate(), undefined)
+    body = { ok: false, code: "machine_already_claimed" }
+    now += 60_000
+    const denied = await licensing.gate()
+    assert.equal(denied.status, 402)
+    assert.equal((await denied.json()).code, "MACHINE_ALREADY_CLAIMED")
+    assert.equal((await storage.get("blasto-license")).signed, undefined)
+    ADMIN.fetch = async () => { throw Error("offline") }
+    const unavailable = await licensing.gate()
+    assert.equal(unavailable.status, 503)
+    assert.equal((await unavailable.json()).code, "LICENSE_UNAVAILABLE")
+  })
 }

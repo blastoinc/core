@@ -54,8 +54,11 @@ class LicenseTests(unittest.TestCase):
     @patch("blasto_node.licensing._post", return_value={"ok": True, "signed": signed()})
     def test_signature_activation_and_expiry(self, post):
         self.assertEqual(self.manager.status()["plan"], "team")
-        post.assert_called_once_with("https://admin.blasto.dev", "checkin",
-                                     {"license_key": "issued-key", "tenant_id": "t1"})
+        body = {"license_key": "issued-key", "tenant_id": "t1"}
+        from blasto_node.fleet import machine_hash
+        if digest := machine_hash():
+            body["machine_hash"] = digest
+        post.assert_called_once_with("https://admin.blasto.dev", "checkin", body)
         for token in (signed(expires_at="2000-01-01T00:00:00Z"), signed(tenant_id="other"),
                       signed(entitlements={"products": ["bots"]}), signed(state="revoked"),
                       signed(issuedAt="2099-01-01T00:00:00Z"), signed().split(".")[0] + "." + signed(plan="other").split(".")[1]):
@@ -161,6 +164,17 @@ class LicenseTests(unittest.TestCase):
         self.assertNotIn("signed", LicenseManager(self.root).cache)
         request.side_effect = TimeoutError()
         self.assertFalse(self.manager.status()["valid"])
+
+    @patch("blasto_node.licensing._post")
+    def test_machine_claim_clears_cached_grant(self, post):
+        post.return_value = {"ok": True, "signed": signed()}
+        self.assertTrue(self.manager.status()["valid"])
+        post.return_value = {"ok": False, "code": "machine_already_claimed"}
+        denied = self.manager.status()
+        self.assertEqual(denied["code"], "MACHINE_ALREADY_CLAIMED")
+        self.assertNotIn("signed", LicenseManager(self.root).cache)
+        post.side_effect = TimeoutError()
+        self.assertEqual(self.manager.status()["code"], "LICENSE_UNAVAILABLE")
 
     @patch("blasto_node.licensing._post")
     def test_registration_distinguishes_denial_from_outage(self, post):

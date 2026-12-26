@@ -79,6 +79,8 @@ if (path === "/api/after") {}
         # An API path still counts, whatever the variable is called.
         self.assertEqual(found('for (const key of m.keys()) { if (key.startsWith("/api/real/")) {} }'), {"/api/real/*"})
         self.assertEqual(found('if (path === "/api/v1/validate") {}'), {"/api/v1/validate"})
+        self.assertEqual(found('profile = "GET https://api.example.test/abilities";'), set())
+        self.assertEqual(found('profile = "GET " + base + (both ? "/api/v2/validate_keys" : "/api/v1/validate");'), set())
 
     def test_prefix_lists_and_relative_prefixes(self):
         self.assertEqual(found('const hit = ["/auth", "/api/tasks"].some(r => path.startsWith(r));'), {"/api/tasks*"})

@@ -19,6 +19,12 @@ import { metadata, failure } from "./contract"
 import { heartbeat, recoverLeases, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
 import { allows, decide, holds, verdict } from "./blasto-policy"
+
+const verdictLimit = (license: Data, usage: { daily: number, burst: number[] }, concurrent: number, adding: number) =>
+  verdict<{ allow: boolean, code?: string }>("freePremiumLimit", {
+    plan: license.plan, entitlements: license.entitlements, daily: usage.daily, burst: usage.burst.length,
+    concurrent, adding,
+  })
 import { checkpointKey, scopeId } from "./state_sync"
 import * as vcs from "./vcs"
 import { advertisement, matches, registry } from "./toolchains"
@@ -124,6 +130,21 @@ export function transition(action: string, status: string) {
 }
 const reject = (lang: Language) => (status: number) => Response.json({ ok: false, error: t("rejected", lang) }, { status })
 const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
+function usageWindow(record: Data | undefined, now: number) {
+  const day = utcDay(now)
+  const daily = Number(decide("freePremiumDaily", { day, saved_day: record?.day, daily: record?.daily }))
+  const burst = (Array.isArray(record?.burst) ? record.burst : []).filter((stamp: unknown) =>
+    typeof stamp === "number" && holds("freePremiumLive", now + " " + stamp))
+  return { day, daily, burst }
+}
+function concurrentJobs(queues: Data) {
+  let count = 0
+  for (const queue of Object.values<Data>(queues ?? {}))
+    for (const job of Object.values<Data>(queue ?? {}))
+      if (holds("freePremiumActive", String(job?.status ?? ""))) count++
+  return count
+}
 const apiProviders = ["openrouter", "openai_compatible", "workers_ai", "model_server"]
 const modelId = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9@_][a-zA-Z0-9@_+./:-]{0,255}$/.test(v) && !v.includes("..")
 const accountId = (v: unknown) => typeof v === "string" && /^[\w-]{1,128}$/.test(v)
@@ -408,8 +429,6 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
 }
 
 export class Fleet {
-  license: { plan?: string | null, entitlements?: Record<string, unknown> } = {}
-
   constructor(
     private sql: SqlStorage,
     private env: Env,
@@ -421,8 +440,8 @@ export class Fleet {
 
   private maxWorkers() {
     return Number(decide("licenseMaxWorkers", {
-      plan: this.license.plan ?? "",
-      max_workers: this.license.entitlements?.max_workers,
+      plan: this.license?.plan ?? "",
+      max_workers: this.license?.entitlements?.max_workers,
     })) || 0
   }
 
@@ -437,7 +456,7 @@ export class Fleet {
 
   private workerLimitBody(enabled: number, lang: Language) {
     const cap = this.maxWorkers()
-    const plan = this.license.plan ?? ""
+    const plan = this.license?.plan ?? ""
     const notice = t(plan === "free" || cap === 1 ? "worker_limit_free" : "worker_limit", lang, { max_workers: String(cap) })
     return Response.json({ ok: false, code: "WORKER_LIMIT", error: notice, notice, plan: plan || null,
       max_workers: cap, enabled_workers: enabled, upgrade: true }, { status: 409, headers: { "Cache-Control": "no-store" } })
@@ -448,6 +467,7 @@ export class Fleet {
 
   private aiTokens = new Map<string, string>()
   private aiKeys: AIKeys
+  license: Data | undefined
 
   private async encrypt(value: unknown) {
     const local = !this.env.BLASTO_CONNECTOR_KEY
@@ -1131,6 +1151,7 @@ export class Fleet {
           for (const { body, meta, command, prepared } of commands) {
             new Trust(s, uid, Date.now() / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
             const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "")
+            if (res?.status === 402) throw Object.assign(new Error("FREE_PREMIUM_LIMIT"), { response: res })
             if (!res?.ok) throw new Reject()
             Object.assign(s.queues.default[body.id], meta)
           }
@@ -1187,6 +1208,7 @@ export class Fleet {
         const jobId = body.tasks[0].id
         try {
           const result = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, "en", uid, "")
+          if (result?.status === 402) throw Object.assign(new Error("FREE_PREMIUM_LIMIT"), { code: "FREE_PREMIUM_LIMIT" })
           if (!result?.ok) throw new Reject()
           return jobId
         } catch (error) {
@@ -1469,6 +1491,30 @@ export class Fleet {
       if (models.size) proxies.set(name, { name, spec, project, models, intake_provider: job.intake_provider, speed_mode: pick.options.speed_mode })
     }
     return proxies
+  }
+
+  private tenantId() {
+    return this.env.LICENSE_TENANT_ID?.trim() || "owner"
+  }
+
+  private freeLimit(s: Data, adding: number, lang: Language, concurrentOnly = false) {
+    if (!this.license || !allows("freePremium", this.license)) return
+    const tenant = this.tenantId(), now = Date.now()
+    const usage = usageWindow(s.free_premium_usage?.[tenant], now)
+    const verdict = verdictLimit(this.license, concurrentOnly ? { day: usage.day, daily: 0, burst: [] } : usage,
+      concurrentJobs(s.queues), adding)
+    if (verdict.allow) return
+    return Response.json({ ok: false, code: "FREE_PREMIUM_LIMIT", error: t("free_premium_limit", lang) },
+      { status: 402, headers: { "Cache-Control": "no-store" } })
+  }
+
+  private recordFreeUsage(s: Data, adding: number) {
+    if (!this.license || !allows("freePremium", this.license)) return
+    const tenant = this.tenantId(), now = Date.now()
+    const usage = usageWindow(s.free_premium_usage?.[tenant], now)
+    usage.daily = Number(decide("freePremiumAdd", { daily: usage.daily, adding }))
+    usage.burst = verdict<number[]>("freePremiumBurst", { now, adding, burst: usage.burst })
+    s.free_premium_usage = { ...(s.free_premium_usage ?? {}), [tenant]: usage }
   }
 
   private dispatch(
@@ -1756,11 +1802,17 @@ export class Fleet {
           return json({ ok: true })
         }
         if (j.status === "needs_human") delete j.human_answer // it was to another question
+        if (status === "waiting") {
+          const blocked = this.freeLimit(s, 1, lang, true)
+          if (blocked) return blocked
+        }
         release(j) // the worker sees its lease is gone and kills the agent
         Object.assign(j, { status, error: null })
         return json({ ok: true })
       }
       valid(j.status === "needs_human" && d.answer.trim())
+      const blocked = this.freeLimit(s, 1, lang, true)
+      if (blocked) return blocked
       Object.assign(j, { status: "waiting", human_answer: { answer: d.answer } })
       return json({ ok: true })
     }
@@ -1842,6 +1894,9 @@ export class Fleet {
       const { serial = false, depends_on: common = [] } = d
       valid(typeof serial === "boolean" && Array.isArray(common) && common.every(safe))
       for (const item of [d, ...(d.tasks ?? [])]) boundAttachments(item)
+      const adding = (d.tasks ?? [d]).length
+      const blocked = this.freeLimit(s, adding, lang)
+      if (blocked) return blocked
       const task_ids: string[] = []
       for (const raw of d.tasks ?? [{ id: d.id, prompt: d.spec || d.spec_url || d.prompt, title: d.title, kind: d.kind, difficulty: d.difficulty,
         work_type: d.work_type }]) {
@@ -1914,6 +1969,7 @@ export class Fleet {
       }
       valid(task_ids.length)
       new Trust(s, current, now, surface(d.surface)).queued(pid, task_ids.map(id => jobs[id]), d)
+      this.recordFreeUsage(s, task_ids.length)
       return json({ task_ids, routes: task_ids.map((task_id) => ({ task_id, ...resolved(c, jobs[task_id]) })) })
     }
     const revoke = path.match(/^\/api\/nodes\/([\w.-]+)\/revoke$/)
@@ -1937,6 +1993,7 @@ export class Fleet {
       if (nodes[name] && !entry.node_id && !nodes[name].revoked) return fail(409)
       const { role = "worker" } = d
       valid(["worker", "model_server", "file_server"].includes(role))
+      if (d.machine_hash != null) valid(typeof d.machine_hash === "string" && holds("machineHash", d.machine_hash))
       if ((entry.role && entry.role !== role) || (entry.node_id && (nodes[name].role ?? "worker") !== role))
         return fail(403)
       entry.node_id = name
@@ -1944,6 +2001,7 @@ export class Fleet {
       if (role === "model_server") {
         this.live.delete(name)
         nodes[name] = { ...modelServer(d, now, false), paused: keepPaused(nodes[name] ?? {}) }
+        if (typeof d.machine_hash === "string") nodes[name].machine_hash = d.machine_hash
         return json({ ok: true, config_version: s.config_version })
       }
       if (role === "file_server") {
@@ -1953,6 +2011,7 @@ export class Fleet {
         nodes[name] = { node_id: name, role: "file_server", endpoint_url: String(d.endpoint_url).replace(/\/+$/, ""),
           labels: d.labels ?? [], providers: [], last_heartbeat: now, retry_at: 0,
           paused: keepPaused(nodes[name] ?? {}) }
+        if (typeof d.machine_hash === "string") nodes[name].machine_hash = d.machine_hash
         s.file_secrets = { ...(s.file_secrets ?? {}), [name]: token }
         return json({ ok: true, config_version: s.config_version })
       }
@@ -1970,6 +2029,7 @@ export class Fleet {
       valid(strings(providers) && strings(requires_model) && strings(labels) && positive(max_concurrency))
       valid(typeof requires_env === "object" && !Array.isArray(requires_env) &&
         Object.entries(requires_env).every(([p, key]) => safe(p) && typeof key === "string" && /^[A-Za-z_]\w*$/.test(key)))
+      const previousHash = nodes[name]?.revoked ? undefined : nodes[name]?.machine_hash
       if (nodes[name]?.revoked) {
         delete s.worker_updates?.workers[name]
         delete s.worker_updates?.overrides[name]
@@ -2004,6 +2064,8 @@ export class Fleet {
         ...advertisement(d),
         last_heartbeat: now,
       }
+      if (typeof d.machine_hash === "string") nodes[name].machine_hash = d.machine_hash
+      else if (typeof previousHash === "string") nodes[name].machine_hash = previousHash
       heartbeat(nodes[name], d, now)
       this.live.delete(name) // buffered heartbeats describe the previous registration
       return json({ ok: true, config_version: s.config_version, ...(nodes[name].paused ? { paused: true } : {}) })
