@@ -232,10 +232,8 @@ dialog form>.row:last-child{justify-content:flex-end}
 <label>[[github_organization]] <input id="vRepoOrg" autocomplete="off" placeholder="[[optional_label]]"></label>
 <label><input type="checkbox" id="vRepoPrivate" checked> [[private_repository]]</label>
 <button class="btn btn-secondary" type="button" id="vRepoCreateBtn">[[create_repository]]</button></div>
-<small id="vBound">[[leave_repository_blank_to_use_the]]</small>
-<div class="row"><button class="btn btn-secondary" id="vPrs">[[pull_requests]]</button>
-<button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button></div>
-<div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
+<small id="vBound"></small>
+<pre id="vDetail" role="status"></pre></article>
 </details>
 <article id="license">
 <h2>[[license_trial]]</h2>
@@ -939,6 +937,9 @@ function appSwitcher(){
     revision=next
     closeJump()
     switcher.update({apps:described(apps)})
+    const vibe=switcher.apps.find(app=>app.id==='vibe'),link=$('vibeLink')
+    link.hidden=!vibe
+    if(vibe)link.href=new URL('/vibe/settings.html#machines',vibe.web_url).href
   }
   const clear=()=>show([])
   function suspend(){
@@ -2416,18 +2417,8 @@ onAction($('save'),async()=>{
   await settings()
 },{pendingLabel:t('saving'),successLabel:t('saved'),toast:t('settings_saved'),onError:()=>BlastoUI.setFormDirty($('aiConfig'),'error')})
 function sourceControl(){
-  const results=$('vResults'), detail=$('vDetail')
-  let saved={}
+  const detail=$('vDetail')
   const product=()=>'core'
-  const target=()=>{
-    const repo=$('vRepo').value.trim()
-    if(repo)return {repo,provider:'github'}
-    const binding=saved[product()]
-    if(!binding)throw Error(t('enter_a_repository_or_select_a'))
-    return binding
-  }
-  const read=(path,binding)=>api('vcs/'+path+'?'+new URLSearchParams(binding))
-  const write=(path,binding)=>api('vcs/'+path,binding)
   function action(button,fn){
     onAction(button,()=>{
       const work=fn()
@@ -2437,11 +2428,9 @@ function sourceControl(){
     },{pendingLabel:t('loading')})
   }
   function reset(){
-    results.replaceChildren()
     detail.textContent=''
   }
   function bound(bindings){
-    saved=bindings
     const b=bindings[product()]
     $('vBound').textContent=b?t('saved_for')+'GitHub · '+b.repo:t('no_binding_saved_for')+'GitHub'
   }
@@ -2531,67 +2520,15 @@ function sourceControl(){
     return created
   })
   action($('vBind'),async()=>{
-    if(!$('vRepo').value.trim())throw Error(t('enter_a_repository_first'))
+    const repo=$('vRepo').value.trim()
+    if(!repo)throw Error(t('enter_a_repository_first'))
     reset()
-    bound(await write('bindings',{...target(),product:product()}))
+    bound(await api('vcs/bindings',{repo,provider:'github',product:product()}))
   })
   action($('vClear'),async()=>{
     reset()
     bound(await api('vcs/bindings',{product:product()},'DELETE'))
   })
-  async function list(pr){
-    reset()
-    const binding=target(), path=pr?'prs':'actions', items=await read(path,binding)
-    if(JSON.stringify(binding)!==JSON.stringify(target()))return
-    if(!items.length)add(results,'p',t('no_results'))
-    for(const item of items){
-      const id=pr?(item.number??item.pullNumber??item.id):(item.uuid??item.id)
-      const route=path+'/'+encodeURIComponent(id)
-      const row=add(results,'div','')
-      row.className='row'
-      const button=(name,fn)=>action(add(row,'button',name),fn)
-      add(row,'strong','#'+id+' '+(item.title||item.name||item.target?.ref_name||'')+' '+(item.status||item.state?.name||item.state||''))
-      if(!pr){
-        const steps=add(row,'div','')
-        button(t('steps'),async()=>{
-          steps.replaceChildren()
-          const list=await read(route+'/steps',binding)
-          for(const step of list){
-            if(!step.uuid||step.state?.name!=='PENDING')continue
-            const start=add(steps,'button',t('resume')+(step.name||step.uuid))
-            action(start,()=>confirm(t('resume_this_pipeline_step'))?
-              write(route+'/steps/'+encodeURIComponent(step.uuid)+'/trigger',binding):undefined)
-          }
-          return list
-        })
-        button(t('cancel_run'),()=>confirm(t('cancel_run_label')+id+'?')?write(route+'/cancel',binding):undefined)
-        continue
-      }
-      button(t('details'),()=>read(route,binding))
-      button(t('reviews'),()=>read(route+'/reviews',binding))
-      button(t('comments'),()=>read(route+'/comments',binding))
-      button(t('comment'),()=>{
-        const body=prompt(t('comment'))
-        if(body)return write(route+'/comments',{...binding,body})
-      })
-      for(const event of ['APPROVE','REQUEST_CHANGES']){
-        button(event==='APPROVE'?t('approve'):t('request_changes'),()=>{
-          const body=prompt(t('review_message_bitbucket_records_the_decision'))
-          if(body!==null)return write(route+'/reviews',{...binding,event,body})
-        })
-      }
-      button(t('merge_status'),()=>read(route+'/merge-status',binding))
-      const select=add(row,'select','')
-      select.setAttribute('aria-label',t('merge_method'))
-      for(const method of ['merge','squash','rebase'])add(select,'option',method)
-      button(t('merge_label'),()=>{
-        if(confirm(t('apply')+select.value+t('to')+id+t('in')+(binding.repo||binding.product)+t('origin_may_merge_parent_prs_in')))
-          return write(route+'/merge',{...binding,method:select.value,sha:item.head?.sha||item.version?.headSha})
-      })
-    }
-  }
-  action($('vPrs'),()=>list(true))
-  action($('vRuns'),()=>list(false))
   api('vcs/bindings').then(bound).catch(e=>detail.textContent=e.message)
 }
 sourceControl()

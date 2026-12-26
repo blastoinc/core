@@ -6,7 +6,7 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -332,7 +332,7 @@ Enable the [optional container binding](cloudflare/container/README.md) once, th
 
 In **Connections & Secrets → Saved Keys**, add a GitHub, Bitbucket Cloud or Origin (Cursor/Grok) account. Use `GITHUB_TOKEN`, `BITBUCKET_TOKEN` or `ORIGIN_TOKEN` respectively. Bitbucket needs an access token here. In **Settings → Source control**, search the connected GitHub repositories, pick one, or create a new repository. You can still paste a repository URL or enter `blastoinc/core` when GitHub is not connected. Auto detects GitHub, Bitbucket and Origin URLs, including `origin://blastoinc/core`. A bare repository defaults to GitHub.
 
-Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Clear the repository field to use the saved binding. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
+Save one repository per product (`core`, `vibe`, `bots`, `blasto`) within each project. Project repository restrictions and connection scopes still apply. The API accepts an optional `account_id` to override the project's default account.
 
 Use the following routes under `/api/vcs/`. Pass `project` and either `repo` with optional `provider`, or a bound `product`. GET takes query parameters and writes take JSON. Lists return the provider's first page as an array of native records.
 
@@ -352,7 +352,7 @@ Use the following routes under `/api/vcs/`. Pass `project` and either `repo` wit
 | `actions/{id}/steps/{step}` | GET a Bitbucket step or POST to its `/trigger` subpath to resume it |
 | `actions/{id}/cancel` | POST to cancel the entire run |
 
-Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cursor.com/v1`. The adapter appends `/origin/repos/{owner}/{repo}` and assumes GitHub-style Actions routes under that path. Confirm Actions support and allowed merge methods on your Origin deployment. Origin may merge parent PRs in a stack. The dashboard requests confirmation before merging and never enables automatic merging.
+Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cursor.com/v1`. The adapter appends `/origin/repos/{owner}/{repo}` and assumes GitHub-style Actions routes under that path. Confirm Actions support and allowed merge methods on your Origin deployment. Origin may merge parent PRs in a stack. The dashboard only saves the binding. It has no pull request or pipeline controls.
 
 ### GitHub and the dashboard
 
