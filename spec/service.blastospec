@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 46,
+  "revision": 47,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1426,7 +1426,7 @@
           "method": "POST",
           "path": "/api/auth/qr/create",
           "auth": "none",
-          "notes": "Implemented in both runtimes. Blasto QR Login Protocol v=1. mode link requires a signed-in session and returns challengeId, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=link&code=<code>, qrSvg and expiresAt. mode approve is unauthenticated and returns challengeId, pollToken, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=approve&challenge=<challengeId>, qrSvg and expiresAt. Codes last 180 seconds, are cryptographically random and single use. The signed-in Core security page shows Link a device (QR code). The signed-out login page shows Sign in with QR code."
+          "notes": "Implemented in both runtimes. Blasto QR Login Protocol v=1. mode link requires a signed-in session or a live Core access token and returns challengeId, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=link&code=<code>, qrSvg and expiresAt. mode approve is unauthenticated and returns challengeId, pollToken, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=approve&challenge=<challengeId>, qrSvg and expiresAt. Codes last 180 seconds, are cryptographically random and single use. The signed-in Core security page shows Link a device (QR code). The signed-out login page shows Sign in with QR code."
         },
         {
           "method": "POST",
@@ -1438,7 +1438,7 @@
           "method": "POST",
           "path": "/api/auth/qr/approve",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A signed-in user approves a pending mode approve challengeId."
+          "notes": "Implemented in both runtimes. A signed-in session or a live Core access token approves a pending mode approve challengeId."
         },
         {
           "method": "GET",

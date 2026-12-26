@@ -282,6 +282,15 @@ QR_CLIENTS = ("bots-mobile", "vibe-mobile", "pulse-mobile", "command-center-mobi
               "bots-desktop", "vibe-desktop", "pulse-desktop", "command-center-desktop")
 
 
+def access_session(s, base, token):
+    """Return the live session and user of a Core access token, or None. The token's role is not trusted."""
+    claims = _verify(s, token, "access") if token else None
+    if not claims or not isinstance(claims.get("sid"), str) or not isinstance(claims.get("app"), str):
+        return None
+    found = _resolve(Context(s, (base or "").rstrip("/"), "en", False, None, None, "", ""), claims["sid"], claims["app"])
+    return found if found and found[1]["id"] == claims.get("sub") else None
+
+
 def qr_tokens(s, base, user, session, surface="mobile", client_id=""):
     """Issue app tokens for a QR sign-in. Empty when the user cannot open the requested app."""
     c = Context(s, base.rstrip("/"), "en", False, session, None, "", "")
