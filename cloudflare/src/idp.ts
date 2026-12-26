@@ -238,6 +238,14 @@ function claims(c: Context, found: Resolved, surface: string) {
   }
 }
 
+/** The user and session behind a Blasto app's own access token, or null unless Blasto lets it act on this route. */
+export async function appSession(c: Context, route: string, bearer: string) {
+  const token = bearer ? await verify(c.fleet, bearer, "access") : null
+  const found = token && resolve(c, token.sid, token.app)
+  return allows("qrAppToken", { route, valid: !!token, builtin: !!token && Object.hasOwn(BUILTIN, token.azp),
+    active: !!found, match: !!found && found.user.id === token.sub }) ? found : null
+}
+
 const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
 
 /** Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app. */
