@@ -187,6 +187,38 @@ class LicenseTests(unittest.TestCase):
         for name in ("docker-compose.yml", "Caddyfile", ".env.example"):
             self.assertTrue((root / name).is_file())
 
+    @patch("blasto_node.licensing._post")
+    def test_free_plan_includes_core(self, post):
+        post.return_value = {"ok": True, "signed": signed(plan="free", entitlements={})}
+        state = self.manager.status()
+        self.assertTrue(state["valid"])
+        self.assertEqual(state["plan"], "free")
+        self.assertEqual(state["entitlements"]["max_workers"], 1)
+        self.assertEqual(state["entitlements"]["max_users"], 1)
+        self.assertEqual(state["entitlements"]["max_projects"], 1)
+        self.assertIn("core", state["entitlements"]["products"])
+        self.assertIsNone(state["expires_at"])
+
+    @patch("blasto_node.licensing._post")
+    def test_expired_trial_drops_to_free(self, post):
+        post.return_value = {"ok": True, "signed": signed(
+            plan="trial", is_trial=True, expires_at="2000-01-01T00:00:00Z",
+            entitlements={"products": ["core"], "max_workers": 3, "max_users": 1, "max_projects": 5})}
+        state = self.manager.status()
+        self.assertTrue(state["valid"])
+        self.assertEqual(state["plan"], "free")
+        self.assertFalse(state["is_trial"])
+        self.assertEqual(state["entitlements"]["max_workers"], 1)
+        self.assertIsNone(state["expires_at"])
+        post.return_value = {"ok": False, "signed": signed(
+            plan="trial", is_trial=True, expires_at="2000-01-01T00:00:00Z",
+            entitlements={"products": ["core"], "max_workers": 3})}
+        dropped = LicenseManager(self.root).status()
+        self.assertTrue(dropped["valid"])
+        self.assertEqual(dropped["plan"], "free")
+        post.return_value = {"ok": True, "signed": signed(expires_at="2000-01-01T00:00:00Z")}
+        self.assertFalse(self.manager.activate("paid")["valid"])
+
 
 class EndpointTests(RepoTestCase):
     mock_license = False

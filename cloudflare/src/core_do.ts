@@ -837,6 +837,9 @@ export class ForemanState extends DurableObject<Env> {
       const claimOwner = completing ? this.fleet.completionOwner(token, digest, body)
         : path === "/api/nodes/secrets" ? this.fleet.claimOwner(token, digest, body) : undefined
       if (claimOwner && !completing) await this.fleet.refreshOAuth(url.origin, claimOwner)
+      if (post && (path === "/api/nodes/register" || path === "/api/nodes/container" ||
+          /\/api\/nodes\/[\w.-]+\/(resume|claim)$/.test(path)))
+        this.fleet.license = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).periodicStatus()
       const execute = () =>
         this.fleet.run(
           url,

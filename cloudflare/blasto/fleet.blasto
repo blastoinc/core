@@ -1,7 +1,7 @@
 // Per-node pause, resume, delete-after-revoke and claim policy. The TypeScript
 // host authenticates the caller and applies the durable mutations this module
 // returns. Client data never selects a different node than the request path.
-import { parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes } from "./facts.blasto";
+import { parsed, isNumber, amount, isList, units, item, text, isWhole, whole, choice, given, truthy, yes, listHas } from "./facts.blasto";
 
 export interface NodeFlag {
     id: string; paused: boolean; health: string; reported: string;
@@ -178,4 +178,29 @@ export function lateCompletion(value: string): boolean {
     if (text(d, "/node_id") === "" || text(d, "/lost/node_id") !== text(d, "/node_id")) { return false; }
     if (!isNumber(d, "/lost/at") || !isNumber(d, "/now")) { return false; }
     return amount(d, "/now", 0.0) - amount(d, "/lost/at", 0.0) < 86400.0;
+}
+
+/// Whether another worker may be enabled. max_workers 0 means the license has no cap.
+export function workerLimit(value: string): boolean {
+    const m = parsed(value);
+    const cap = isWhole(m, "/max_workers") ? whole(m, "/max_workers", 0) : 0;
+    if (cap <= 0) { return true; }
+    if (yes(m, "/already")) { return true; }
+    const enabled = isWhole(m, "/enabled") ? whole(m, "/enabled", 0) : 0;
+    return enabled < cap;
+}
+
+/// Extra enabled workers beyond max_workers finish running jobs and claim nothing new.
+export function workerMaySchedule(value: string): boolean {
+    const m = parsed(value);
+    const cap = isWhole(m, "/max_workers") ? whole(m, "/max_workers", 0) : 0;
+    if (cap <= 0) { return true; }
+    const id = text(m, "/node_id");
+    if (!isList(m, "/enabled")) { return false; }
+    const n = units(m, "/enabled");
+    if (n <= cap) { return listHas(m, "/enabled", id); }
+    for (let i: i64 = 0; i < cap; i++) {
+        if (text(m, item("/enabled", i)) === id) { return true; }
+    }
+    return false;
 }

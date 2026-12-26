@@ -408,6 +408,8 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
 }
 
 export class Fleet {
+  license: { plan?: string | null, entitlements?: Record<string, unknown> } = {}
+
   constructor(
     private sql: SqlStorage,
     private env: Env,
@@ -415,6 +417,28 @@ export class Fleet {
   ) {
     this.ready = !!sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credentials'").toArray().length
     this.aiKeys = new AIKeys(env)
+  }
+
+  private maxWorkers() {
+    return Number(decide("licenseMaxWorkers", {
+      plan: this.license.plan ?? "",
+      max_workers: this.license.entitlements?.max_workers,
+    })) || 0
+  }
+
+  private enabledWorkers(nodes: Data) {
+    return Object.values<Data>(nodes)
+      .filter((n) => !["model_server", "file_server"].includes(n.role) && n.revoked !== true && n.paused !== true)
+      .map((n) => String(n.node_id))
+      .sort()
+  }
+
+  private workerLimitBody(enabled: number, lang: Language) {
+    const cap = this.maxWorkers()
+    const plan = this.license.plan ?? ""
+    const notice = t(plan === "free" || cap === 1 ? "worker_limit_free" : "worker_limit", lang, { max_workers: String(cap) })
+    return Response.json({ ok: false, code: "WORKER_LIMIT", error: notice, notice, plan: plan || null,
+      max_workers: cap, enabled_workers: enabled, upgrade: true }, { status: 409, headers: { "Cache-Control": "no-store" } })
   }
 
   private cached: Connections["accounts"] = []
@@ -1761,6 +1785,11 @@ export class Fleet {
         recoverLeases("manual", id, all, now, expire, release)
         return json({ ok: true })
       }
+      if (nodeAction === "resume" && !["model_server", "file_server"].includes(nodes[id].role)) {
+        const enabled = this.enabledWorkers(nodes)
+        if (!allows("workerLimit", { max_workers: this.maxWorkers(), enabled: enabled.length, already: enabled.includes(id) }))
+          return this.workerLimitBody(enabled.length, lang)
+      }
       nodes[id].paused = decision.paused === true
       return json({ ok: true })
     }
@@ -1781,8 +1810,10 @@ export class Fleet {
       valid(safe(name) && positive(max_concurrency) && strings(labels) && strings(providers) && providers.length)
       valid(providers.every((p: string) => safe(p) && apiProviders.includes(c.providers[p]?.type ?? p)))
       if (nodes[name]) return fail(409)
+      const enabled = this.enabledWorkers(nodes)
+      const paused = !allows("workerLimit", { max_workers: this.maxWorkers(), enabled: enabled.length, already: false })
       const node = nodes[name] = { node_id: name, role: "worker", managed: true, kind: "container", max_concurrency,
-        labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0, paused: false }
+        labels, providers, repo: projects[pid].primary_repo, last_heartbeat: 0, paused }
       if (!this.containerBinding) return json({ node, status: "setup_required",
         hint: t("container_hint", lang) })
       tokens[d.tid] = { owner_user_id: current, hash: d.hash, node_id: name }
@@ -1942,6 +1973,11 @@ export class Fleet {
         delete s.worker_updates?.overrides[name]
         delete nodes[name]
       }
+      const already = this.enabledWorkers(nodes).includes(name)
+      let paused = keepPaused(nodes[name] ?? {})
+      if (!paused && !already && !allows("workerLimit", {
+        max_workers: this.maxWorkers(), enabled: this.enabledWorkers(nodes).length, already: false,
+      })) paused = true
       nodes[name] = {
         node_id: name, role,
         installed_versions: nodes[name]?.installed_versions,
@@ -1949,7 +1985,7 @@ export class Fleet {
         healthy: nodes[name]?.healthy,
         update_result: nodes[name]?.update_result,
         managed: nodes[name]?.managed, kind: nodes[name]?.kind,
-        paused: keepPaused(nodes[name] ?? {}),
+        paused,
         hostname,
         version,
         repo,
@@ -1968,7 +2004,7 @@ export class Fleet {
       }
       heartbeat(nodes[name], d, now)
       this.live.delete(name) // buffered heartbeats describe the previous registration
-      return json({ ok: true, config_version: s.config_version })
+      return json({ ok: true, config_version: s.config_version, ...(nodes[name].paused ? { paused: true } : {}) })
     }
     if (!worker) return null
     const n = nodes[name]
@@ -2062,7 +2098,8 @@ export class Fleet {
             n.providers.includes(name) && !(n.provider_metrics?.[name]?.cooldown_remaining_s > 0)
         })
       }
-      if (mayClaim(s, n) && own.length < n.max_concurrency)
+      if (mayClaim(s, n) && own.length < n.max_concurrency &&
+          allows("workerMaySchedule", { max_workers: this.maxWorkers(), node_id: name, enabled: this.enabledWorkers(nodes) }))
         for (const j of all) {
           const project = j.project ?? "default"
           if (full.has(project) || j.status !== "waiting") continue

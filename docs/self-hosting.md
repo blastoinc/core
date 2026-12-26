@@ -272,6 +272,18 @@ only a previously confirmed license until the earliest of signed expiry,
 `nextCheckInAt` plus `offlineGraceHours` or `LICENSE_OFFLINE_GRACE_HOURS` since confirmation
 (default 72). Explicit denial cancels grace.
 
+Plan `free` is permanent Blasto Free. Core is included. When Admin omits
+them, Free entitlements default to `max_workers` 1, `max_users` 1 and
+`max_projects` 1. When `entitlements.max_workers` is greater than 0, Core
+runs at most that many enabled workers. A further registration stays
+paused. Resume beyond the cap returns HTTP 409 `WORKER_LIMIT` and a short
+localized notice with no price. Extra enabled workers claim no new jobs.
+Running jobs finish.
+
+An expired trial whose signed grant still has active Core access drops to
+Free worker capacity instead of suspending the deployment. Data stays in
+place and running jobs finish.
+
 Suspension returns HTTP 402 with `status: suspended_unpaid`,
 `code: LICENSE_SUSPENDED` and `renewUrl`. New work stops and connected
 workers cancel active jobs when they receive the denial. Disconnected

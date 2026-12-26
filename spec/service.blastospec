@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 42,
+  "revision": 43,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -112,7 +112,7 @@
     },
     {
       "id": "commercial-license",
-      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Requests that arrive during a periodic check-in share it, so a slow Admin never delays them one after another. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
+      "rule": "Python and Cloudflare, including local installs, POST license_key and optional tenant_id to Admin /api/v1/licenses/checkin. Verify the signed manifest with the Ed25519 SPKI public key, require core or * and enforce LICENSE_TENANT_ID when set. Plan free is a permanent Blasto Free grant: Core is included, and missing max_workers, max_users and max_projects default to 1. Outages allow cached signed access for up to 72 hours by default, bounded by nextCheckInAt plus offlineGraceHours and any non-null expires_at. Allow up to five minutes of future skew on issuedAt and cached check time only. Redirects, HTTP 408, 429, 5xx and transport failures preserve cached approval. Requests that arrive during a periodic check-in share it, so a slow Admin never delays them one after another. Without a usable grant during an outage, protected operations return HTTP 503 LICENSE_UNAVAILABLE. Signed HTTP 402 cancels grace. Denial or expiry of a non-trial grant suspends writes and worker leases with HTTP 402, code LICENSE_SUSPENDED and renewUrl. An expired trial whose signed grant still has active access and Core drops to plan free with max_workers 1, keeps customer data, and lets running jobs finish. Retain customer data and permit sign-in and renewal. Only explicit local mode permits HTTP session cookies on loopback hosts.",
       "severity": "must"
     },
     {
@@ -144,6 +144,11 @@
       "id": "optional-turnstile",
       "severity": "must",
       "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, forgot-password, verify-email request, waitlist, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh, authenticated API calls, reset-password or verify-email confirm. The Core sign-in page mounts at most one Turnstile widget at a time."
+    },
+    {
+      "id": "worker-capacity",
+      "severity": "must",
+      "rule": "When entitlements.max_workers is greater than 0, both runtimes enforce that many enabled workers. Free workspaces run 1 enabled worker, Solo 3, and Team or Enterprise 2 per paid seat plus any 5-worker packs, as Admin signs in max_workers. Model servers and file servers do not count. Registering or creating a worker beyond the cap leaves it registered and paused. Resume beyond the cap returns HTTP 409, code WORKER_LIMIT, and a localized notice without prices. Extra enabled workers claim no new jobs. Running jobs finish. Missing or non-positive max_workers leaves older licenses uncapped."
     },
     {
       "id": "invite-only-signup",
@@ -1340,7 +1345,7 @@
           "method": "GET",
           "path": "/api/license/status",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Owner only. Returns license and trial status. An invalid license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. Returns unwrapped license state including mode, valid and status."
+          "notes": "Implemented. Owner only. Returns license and trial status, including plan free for permanent Blasto Free. An invalid non-trial license returns suspended_unpaid with code LICENSE_SUSPENDED and renewUrl. An expired trial with Core returns a valid free grant. Returns unwrapped license state including mode, valid, status, plan and entitlements."
         },
         {
           "method": "POST",
@@ -1743,13 +1748,13 @@
           "method": "POST",
           "path": "/api/nodes/register",
           "auth": "worker_token",
-          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout."
+          "notes": "Implemented. Bind a node token and ID. Optional role defaults to worker. Model servers report endpoint_url, backend, models, active_requests and max_concurrency. File servers report endpoint_url and optional labels. Workers advertise speed_modes and ai_proxy support with optional boolean flags, both default false. A null or missing repo means the worker is not bound to one checkout. When entitlements.max_workers is greater than 0 and that many workers are already enabled, a newly registered worker stays registered and paused. The response may include paused true."
         },
         {
           "method": "POST",
           "path": "/api/nodes/{id}/claim",
           "auth": "worker_token",
-          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings. A paused node or a paused fleet returns task null and does not take a new lease. An already running job may finish."
+          "notes": "Select an eligible job under its owner, checking credentials, payment, availability and existing lease policy. Degraded workers and workers without the job's repo may claim but yield first; see degraded-worker-dispatch and multi-repo-worker. A lease includes the selected task with optional canonical model and speed_mode. Legacy workers receive compatible settings. A paused node or a paused fleet returns task null and does not take a new lease. When more workers are enabled than entitlements.max_workers, only the first max_workers enabled worker IDs may claim new jobs. An already running job may finish."
         },
         {
           "method": "POST",
@@ -1851,7 +1856,7 @@
               "description": "Parallel jobs."
             }
           },
-          "notes": "Implemented. Creates a container worker, or returns setup_required and a hint without a container binding. Used by Blasto Vibe."
+          "notes": "Implemented. Creates a container worker, or returns setup_required and a hint without a container binding. Used by Blasto Vibe. When entitlements.max_workers is already reached, the new worker is created paused."
         },
         {
           "method": "POST",
@@ -1881,7 +1886,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/resume",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Requires fleet:manage. Clears the node's paused flag so it can claim jobs again on the next heartbeat or claim. Unknown nodes return 404."
+          "notes": "Implemented in both runtimes. Requires fleet:manage. Clears the node's paused flag so it can claim jobs again on the next heartbeat or claim. Unknown nodes return 404. When enabling the worker would exceed entitlements.max_workers, both runtimes return HTTP 409 with code WORKER_LIMIT, the localized notice, plan, max_workers and enabled_workers. The notice names no price."
         },
         {
           "method": "POST",

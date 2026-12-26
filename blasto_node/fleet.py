@@ -500,6 +500,41 @@ def node_paused(fleet_paused, node):
     return bool(fleet_paused or held(node))
 
 
+def enabled_workers(nodes):
+    return sorted(
+        name for name, node in nodes.items()
+        if node.get("role", "worker") not in ("model_server", "file_server")
+        and not node.get("revoked") and not held(node)
+    )
+
+
+def license_capacity(root):
+    from .licensing import FREE_PLAN, LicenseManager, worker_capacity
+    state = LicenseManager(root).status(periodic=True)
+    if state.get("plan") == FREE_PLAN:
+        return state, 1
+    return state, worker_capacity(state.get("entitlements"))
+
+
+def worker_limit_notice(state, enabled, lang):
+    from .i18n import t
+    cap = (state.get("entitlements") or {}).get("max_workers") or 0
+    plan = state.get("plan") or ""
+    key = "worker_limit_free" if plan == "free" or cap == 1 else "worker_limit"
+    notice = t(key, lang, max_workers=cap)
+    return dict(ok=False, code="WORKER_LIMIT", error=notice, notice=notice, plan=plan or None,
+                max_workers=cap, enabled_workers=enabled, upgrade=True)
+
+
+def may_schedule_worker(nodes, node_id, cap):
+    if cap <= 0:
+        return True
+    enabled = enabled_workers(nodes)
+    if node_id not in enabled:
+        return False
+    return len(enabled) <= cap or node_id in enabled[:cap]
+
+
 def node_status(node, now, ttl):
     age = 0 if node.get("external") else now - node["last_heartbeat"]
     if node.get("revoked") or node.get("health") == "offline" or age >= ttl or node.get("retry_at", 0) > now:
@@ -2035,9 +2070,11 @@ class Fleet:
                 kind = configured.get(provider, {}).get("type", provider)
                 if kind not in ("openrouter", "openai_compatible", "workers_ai", "model_server"):
                     raise ValueError()
+            _, cap = license_capacity(self.root)
+            paused_for_limit = bool(cap and len(enabled_workers(nodes)) >= cap)
             nodes[name] = dict(node_id=name, role="worker", managed=True, kind="container", last_heartbeat=0,
                                labels=strings(data.get("labels", [])), providers=providers,
-                               repo=project["primary_repo"], max_concurrency=capacity, paused=False)
+                               repo=project["primary_repo"], max_concurrency=capacity, paused=paused_for_limit)
             return {"node": nodes[name], "status": "setup_required",
                     "hint": t("container_hint", lang)}
         if path == "/api/nodes/tokens":
@@ -2132,6 +2169,12 @@ class Fleet:
             name = match[1]
             if name not in nodes:
                 return 404, {}, ""
+            if match[2] == "resume" and nodes[name].get("role", "worker") not in ("model_server", "file_server"):
+                already = name in enabled_workers(nodes)
+                state, cap = license_capacity(self.root)
+                enabled = enabled_workers(nodes)
+                if cap and not already and len(enabled) >= cap:
+                    return 409, worker_limit_notice(state, len(enabled), lang or "en"), ""
             nodes[name]["paused"] = match[2] == "pause"
             return {"ok": True}
         if match := re.fullmatch(r"/api/nodes/([\w.-]+)/revoke", path):
@@ -2214,6 +2257,11 @@ class Fleet:
             if nodes.get(node_id, {}).get("managed"):
                 node.update(managed=True, kind="container")
             node["paused"] = bool(nodes.get(node_id) and not nodes[node_id].get("revoked") and held(nodes[node_id]))
+            if not node["paused"]:
+                _, cap = license_capacity(self.root)
+                others = {key: value for key, value in nodes.items() if key != node_id}
+                if cap and node_id not in enabled_workers(nodes) and len(enabled_workers(others)) >= cap:
+                    node["paused"] = True
             if nodes.get(node_id, {}).get("revoked"):
                 updates = s.get("worker_updates", {})
                 updates.get("workers", {}).pop(node_id, None)
@@ -2223,7 +2271,10 @@ class Fleet:
                     node[key] = nodes[node_id][key]
             heartbeat(node, data, now)
             nodes[node_id] = dict(node, node_id=node_id, role=role)
-            return {"ok": True, "config_version": s["config_version"]}
+            result = {"ok": True, "config_version": s["config_version"]}
+            if node.get("paused"):
+                result["paused"] = True
+            return result
         if not worker:
             return None
         node = nodes[node_id]
@@ -2276,7 +2327,9 @@ class Fleet:
         if worker[2] == "claim":
             if worker_updates.blocked(s, node_id):
                 return {"task": None}
-            if claimable(node) and not paused and len(own) < node.get("max_concurrency", 1):
+            _, cap = license_capacity(self.root)
+            if (claimable(node) and not paused and len(own) < node.get("max_concurrency", 1)
+                    and may_schedule_worker(nodes, node_id, cap)):
                 @functools.lru_cache(maxsize=None)
                 def job_router(uid):
                     return TaskRouter(QueueConfig.from_dict(user_config(s, uid)))

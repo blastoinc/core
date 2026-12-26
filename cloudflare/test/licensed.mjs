@@ -170,4 +170,27 @@ if (process.argv[1] === import.meta.filename) {
     assert.equal(unavailable.status, 503)
     assert.equal((await unavailable.json()).code, "LICENSE_UNAVAILABLE")
   })
+
+  test("free plan includes Core and expired trials drop to free", async () => {
+    let token = signed({ plan: "free", entitlements: {} })
+    const ADMIN = { fetch: async () => Response.json({ ok: true, signed: token }) }
+    const licensing = new Licensing({ ...licenseEnv, ADMIN }, licenseStorage())
+    const status = async () => (await licensing.handle("GET", "/api/license/status", {})).json()
+    const free = await status()
+    assert.equal(free.valid, true)
+    assert.equal(free.plan, "free")
+    assert.equal(free.entitlements.max_workers, 1)
+    assert.equal(free.entitlements.max_users, 1)
+    assert.equal(free.entitlements.max_projects, 1)
+    assert.equal(free.entitlements.products.includes("core"), true)
+    token = signed({ plan: "trial", is_trial: true, expires_at: "2000-01-01T00:00:00Z",
+      entitlements: { products: ["core"], max_workers: 3, max_projects: 5 } })
+    const dropped = await status()
+    assert.equal(dropped.valid, true)
+    assert.equal(dropped.plan, "free")
+    assert.equal(dropped.is_trial, false)
+    assert.equal(dropped.entitlements.max_workers, 1)
+    token = signed({ expires_at: "2000-01-01T00:00:00Z" })
+    assert.equal((await status()).valid, false)
+  })
 }

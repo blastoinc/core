@@ -1,5 +1,5 @@
 // Signed license rules. src/licensing.ts verifies the signature, parses the dates and stores the result.
-import { parsed, text, yes, isList, listHas, isNumber, amount, isNull, numeric, choice } from "./facts.blasto";
+import { parsed, text, yes, given, isList, listHas, isNumber, amount, isNull, numeric, choice, isWhole, whole } from "./facts.blasto";
 
 export function licenseRoute(request: string): string {
     if (request === "GET /api/license/status") { return "status"; }
@@ -72,7 +72,9 @@ export function licenseManifest(value: string): string {
     const tenant = text(m, "/tenant");
     if (tenant !== "" && text(m, "/claims/tenant_id") !== tenant) { return ""; }
     const products = "/claims/products";
-    if (!isList(m, products) || !(listHas(m, products, "core") || listHas(m, products, "*"))) { return ""; }
+    const free = text(m, "/claims/plan") === "free";
+    if (!free && (!isList(m, products) || !(listHas(m, products, "core") || listHas(m, products, "*")))) { return ""; }
+    if (free && given(m, products) && !isList(m, products)) { return ""; }
     const grace = amount(m, "/claims/offlineGraceHours", 0.0 - 1.0);
     if (!isNumber(m, "/claims/offlineGraceHours") || grace < 0.0) { return ""; }
     if (!isNumber(m, "/issued") || !isNumber(m, "/due") || !(isNumber(m, "/expiry") || isNull(m, "/expiry"))) { return ""; }
@@ -89,4 +91,31 @@ export function licenseManifest(value: string): string {
         licenseWindow(amount(m, "/issued", 0.0), now, limit);
     const status = valid ? (now < due ? "active" : "grace") : "suspended_unpaid";
     return "{\"valid\":" + valid.toString() + ",\"status\":\"" + status + "\",\"limit\":" + `${limit}` + ",\"trial_days\":" + days + "}";
+}
+
+/// Permanent Blasto Free includes Core. Other plans keep the signed product list.
+export function licenseIncludesCore(value: string): boolean {
+    const m = parsed(value);
+    if (text(m, "/plan") === "free") { return true; }
+    return isList(m, "/products") && (listHas(m, "/products", "core") || listHas(m, "/products", "*"));
+}
+
+/// An expired trial with Core drops to Free instead of suspending the deployment.
+export function licenseTrialFree(value: string): boolean {
+    const m = parsed(value);
+    if (!yes(m, "/is_trial") || !isNumber(m, "/expiry") || !isNumber(m, "/now") || !isNumber(m, "/issued")) { return false; }
+    if (amount(m, "/now", 0.0) < amount(m, "/expiry", 0.0)) { return false; }
+    if (amount(m, "/issued", 0.0) > amount(m, "/now", 0.0) + 300000.0) { return false; }
+    if (text(m, "/access") !== "active" || !choice(m, "/state", "active grace")) { return false; }
+    return licenseIncludesCore(value);
+}
+
+/// Positive max_workers from entitlements. Free always runs 1 worker. 0 means no cap.
+export function licenseMaxWorkers(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/plan") === "free") { return "1"; }
+    if (isWhole(m, "/max_workers") && whole(m, "/max_workers", 0) > 0) {
+        return `${whole(m, "/max_workers", 0)}`;
+    }
+    return "0";
 }

@@ -53,15 +53,39 @@ async function manifest(signed: string, publicKey: string, tenant: string, now: 
     throw Error("invalid manifest encoding")
   const c = JSON.parse(json)
   const { tenant_id, offlineGraceHours, access } = c
+  const products = Array.isArray(c.entitlements?.products) ? [...c.entitlements.products] : c.entitlements?.products
+  if (c.plan === "free") {
+    const list = Array.isArray(products) ? products : []
+    if (!list.includes("core") && !list.includes("*")) list.push("core")
+    c.entitlements = { ...(c.entitlements ?? {}), products: list }
+  }
+  if (!allows("licenseIncludesCore", { plan: c.plan ?? "", products: c.entitlements?.products ?? [] }))
+    throw Error("invalid manifest")
   const judged = decide("licenseManifest", { tenant, now, denied,
-    claims: { tenant_id, offlineGraceHours, access, state: c.state, products: c.entitlements?.products },
+    claims: { tenant_id, offlineGraceHours, access, state: c.state, products: c.entitlements?.products, plan: c.plan, is_trial: c.is_trial === true },
     due: timestamp(c.nextCheckInAt), issued: timestamp(c.issuedAt), expiry: c.expires_at === null ? null : timestamp(c.expires_at) })
   if (!judged) throw Error("invalid manifest")
-  const { valid, status, limit, trial_days }: { valid: boolean, status: string, limit: number, trial_days: number | null } = JSON.parse(judged)
-  const result: State = { ...state("online", status, valid), expires_at: c.expires_at,
-    plan: c.plan ?? null, is_comped: c.is_comped ?? false, is_trial: c.is_trial ?? false,
-    trial_days_remaining: c.trial_days_remaining ?? null, entitlements: c.entitlements, renewUrl: c.renewUrl }
-  if (result.is_trial && trial_days !== null) result.trial_days_remaining = trial_days
+  let { valid, status, limit, trial_days }: { valid: boolean, status: string, limit: number, trial_days: number | null } = JSON.parse(judged)
+  const converted = allows("licenseTrialFree", { is_trial: c.is_trial === true, expiry: c.expires_at === null ? null : timestamp(c.expires_at),
+    now, issued: timestamp(c.issuedAt), access, state: c.state, plan: c.plan ?? "", products: c.entitlements?.products ?? [] })
+  if (converted) {
+    valid = true
+    status = "active"
+    limit = Math.max(limit, timestamp(c.nextCheckInAt) + Number(offlineGraceHours) * 3600000)
+  }
+  const result: State = { ...state("online", status, valid), expires_at: converted || c.plan === "free" ? null : c.expires_at,
+    plan: converted ? "free" : c.plan ?? null, is_comped: c.is_comped ?? false, is_trial: converted ? false : c.is_trial ?? false,
+    trial_days_remaining: converted ? null : c.trial_days_remaining ?? null, entitlements: c.entitlements ?? {}, renewUrl: c.renewUrl }
+  if (result.plan === "free") {
+    const entitlements = { ...(result.entitlements ?? {}) } as Record<string, unknown>
+    const list = Array.isArray(entitlements.products) ? [...entitlements.products as string[]] : []
+    if (!list.includes("core") && !list.includes("*")) list.push("core")
+    entitlements.products = list
+    Object.assign(entitlements, { max_workers: 1, max_users: 1, max_projects: 1 })
+    result.entitlements = entitlements
+    result.is_trial = false
+    result.trial_days_remaining = null
+  } else if (result.is_trial && trial_days !== null) result.trial_days_remaining = trial_days
   return { result, limit }
 }
 

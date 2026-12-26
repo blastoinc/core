@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 CLOCK_SKEW_SECONDS = 300
+FREE_PLAN = "free"
+FREE_ENTITLEMENTS = {"max_workers": 1, "max_users": 1, "max_projects": 1}
 
 
 def _state(mode, status, valid=False, **fields):
@@ -36,6 +38,46 @@ def admin_url():
 
 def suspended(state):
     return dict(state, status="suspended_unpaid", code="LICENSE_SUSPENDED", renewUrl=state.get("renewUrl") or admin_url() + "/renew")
+
+
+def worker_capacity(entitlements):
+    """Return max_workers when it is a positive integer; otherwise 0 (no cap)."""
+    value = (entitlements or {}).get("max_workers")
+    return value if type(value) is int and value > 0 else 0
+
+
+def _products(claims):
+    entitlements = claims.get("entitlements") if isinstance(claims.get("entitlements"), dict) else {}
+    products = entitlements.get("products")
+    if claims.get("plan") == FREE_PLAN:
+        if not isinstance(products, list):
+            products = []
+        if "core" not in products and "*" not in products:
+            products = [*products, "core"]
+        claims = dict(claims, entitlements=dict(entitlements, products=products))
+    return claims
+
+
+def apply_free(state):
+    """Permanent Blasto Free: Core included, one user, one project, one worker."""
+    entitlements = dict(state.get("entitlements") or {})
+    products = list(entitlements.get("products") or [])
+    if "core" not in products and "*" not in products:
+        products.append("core")
+    entitlements["products"] = products
+    entitlements.update(FREE_ENTITLEMENTS)
+    return dict(state, plan=FREE_PLAN, is_trial=False, trial_days_remaining=None,
+                entitlements=entitlements, expires_at=None)
+
+
+def trial_to_free(claims, now):
+    expiry = claims.get("expires_at")
+    products = (claims.get("entitlements") or {}).get("products") if isinstance(claims.get("entitlements"), dict) else None
+    if not isinstance(products, list):
+        products = []
+    return (claims.get("is_trial") is True and expiry is not None and now >= _timestamp(expiry)
+            and claims.get("access") == "active" and claims.get("state") in ("active", "grace")
+            and ("core" in products or "*" in products or claims.get("plan") == FREE_PLAN))
 
 
 def _timestamp(value):
@@ -58,7 +100,7 @@ def _manifest(signed, public, tenant, now, denied=False):
     if base64.urlsafe_b64encode(sig).rstrip(b"=") != signature.encode():
         raise ValueError()
     verifier.verify(sig, payload.encode())
-    claims = json.loads(_decode(payload).decode())
+    claims = _products(json.loads(_decode(payload).decode()))
     products = claims.get("entitlements", {}).get("products")
     hours = claims.get("offlineGraceHours")
     if ((tenant and claims.get("tenant_id") != tenant) or
@@ -70,15 +112,24 @@ def _manifest(signed, public, tenant, now, denied=False):
     limit = due + hours * 3600
     if expiry is not None:
         limit = min(limit, _timestamp(expiry))
-    valid = (not denied and claims.get("access") == "active" and
+    issued_ok = _timestamp(claims["issuedAt"]) <= now + CLOCK_SKEW_SECONDS
+    converted = trial_to_free(claims, now) and issued_ok
+    valid = converted or (not denied and claims.get("access") == "active" and
              claims.get("state") in ("active", "grace") and
-             _timestamp(claims["issuedAt"]) <= now + CLOCK_SKEW_SECONDS and now < limit)
-    status = ("active" if now < due else "grace") if valid else "suspended_unpaid"
+             issued_ok and now < limit)
+    status = ("active" if now < due or converted else "grace") if valid else "suspended_unpaid"
     state = _state("online", status, valid, expires_at=expiry)
     for field in ("plan", "is_comped", "is_trial", "trial_days_remaining", "entitlements", "renewUrl"):
         if field in claims:
             state[field] = claims[field]
-    if state["is_trial"] and expiry is not None:
+    if converted or state.get("plan") == FREE_PLAN:
+        state = apply_free(state)
+        if converted:
+            state["valid"] = True
+            state["ok"] = True
+            state["status"] = "active"
+            limit = max(limit, due + hours * 3600)
+    elif state["is_trial"] and expiry is not None:
         state["trial_days_remaining"] = max(0, math.ceil((_timestamp(expiry) - now) / 86400))
     return state, limit
 

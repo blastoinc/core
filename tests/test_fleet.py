@@ -386,6 +386,46 @@ class FleetTests(RepoTestCase):
         self.assertEqual(401, caught.exception.code)
         self.rejected(401, "nodes/keep/delete", {}, token)
 
+    def test_free_worker_limit_and_trial_drop(self):
+        free = {"valid": True, "plan": "free",
+                "entitlements": {"products": ["core"], "max_workers": 1, "max_users": 1, "max_projects": 1}}
+        with patch("blasto_node.licensing.LicenseManager.status", return_value=free):
+            alpha = self.node("alpha")
+            minted = self.api("nodes/tokens", {})
+            registered = self.api("nodes/register", {"node_id": "beta", "providers": ["codex"]}, minted["token"])
+            self.assertTrue(registered.get("paused"))
+            with self.assertRaises(HTTPError) as caught:
+                self.api("nodes/beta/resume", {})
+            self.assertEqual(caught.exception.code, 409)
+            body = json.load(caught.exception)
+            self.assertEqual(body["code"], "WORKER_LIMIT")
+            self.assertEqual(body["max_workers"], 1)
+            self.assertEqual(body["plan"], "free")
+            self.assertNotRegex(body["notice"], r"\$\d")
+            self.assertIn("1 enabled worker", body["notice"])
+            self.api("tasks/submit", {"id": "keep", "prompt": "keep"})
+            lease = self.api("nodes/alpha/claim", {}, alpha)
+            self.assertEqual(lease["task"]["id"], "keep")
+            self.api("nodes/alpha/pause", {})
+            self.api("nodes/beta/resume", {})
+            self.assertFalse({n["node_id"]: n["paused"] for n in self.api("nodes")["nodes"]}["beta"])
+            self.api("nodes/alpha/complete", {"lease_id": lease["lease_id"], "status": "review"}, alpha)
+            self.assertEqual(self.api("jobs/keep")["status"], "review")
+
+        trial = {"valid": True, "plan": "trial", "entitlements": {"products": ["core"], "max_workers": 3}}
+        with patch("blasto_node.licensing.LicenseManager.status", return_value=trial):
+            self.api("nodes/alpha/resume", {})
+            self.api("nodes/beta/resume", {})
+            self.api("tasks/submit", {"tasks": [{"id": "run", "prompt": "run"}, {"id": "wait", "prompt": "wait"}]})
+            running = self.api("nodes/beta/claim", {}, minted["token"])
+            self.assertEqual(running["task"]["id"], "run")
+        with patch("blasto_node.licensing.LicenseManager.status", return_value=free):
+            self.assertIsNone(self.api("nodes/beta/claim", {}, minted["token"])["task"])
+            self.assertEqual(self.api("jobs/run")["status"], "running")
+            self.api("nodes/beta/complete", {"lease_id": running["lease_id"], "status": "review"}, minted["token"])
+            self.assertEqual(self.api("jobs/run")["status"], "review")
+            self.assertEqual(self.api("nodes/alpha/claim", {}, alpha)["task"]["id"], "wait")
+
     def test_no_insecure_worker_transport(self):
         args = build_parser().parse_args(
             ["worker", "--control-plane", "http://example.org", "--token", "test"]
