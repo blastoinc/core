@@ -18,7 +18,7 @@ from blasto_node.tenants import user_root
 from blasto_node.ui import DASHBOARD_TEMPLATE, HTML, server
 
 
-class SystemContextTests(unittest.TestCase):
+class SystemContextApi(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = SystemContextStore(self.root)
@@ -30,12 +30,13 @@ class SystemContextTests(unittest.TestCase):
             server(self.runner)
             self.handler = http.call_args.args[1]
 
-    def api(self, method="GET", path="", body=None, status=200, authorized=True, *, token=None, headers=""):
+    def api(self, method="GET", path="", body=None, status=200, authorized=True, *, token=None, headers="",
+            content_type="application/json"):
         # Exercise BaseHTTPRequestHandler's parser and the actual dashboard routes in memory.
-        data = json.dumps(body or {}).encode()
+        data = body if isinstance(body, bytes) else json.dumps(body or {}).encode()
         auth = f"Authorization: Bearer {token or self.token}\r\n" if authorized else ""
         request = (f"{method} {BASE}{path} HTTP/1.0\r\nHost: localhost\r\n{auth}{headers}"
-                   f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n")
+                   f"Content-Type: {content_type}\r\nContent-Length: {len(data)}\r\n\r\n")
         stream = Mock()
         stream.makefile.return_value = io.BytesIO(request.encode() + data)
         out = io.BytesIO()
@@ -57,6 +58,8 @@ class SystemContextTests(unittest.TestCase):
         fleet.handle("POST", "/api/users", dict(id=uid, username=uid, core_role=role), auth, "")
         return fleet.handle("POST", f"/api/users/{uid}/token", {}, auth, "")["token"]
 
+
+class SystemContextTests(SystemContextApi):
     def test_sources(self):
         for client in ("core", "vibe", "bots", "bots-mobile", "vibe-mobile", "bots-app", "vibe-app",
                        "pulse", "command-center", "pulse-app", "pulse-mobile", "command-center-app",
@@ -137,7 +140,7 @@ class SystemContextTests(unittest.TestCase):
         self.assertEqual(result["entries"][0], forgotten)
 
     def test_dashboard_parity(self):
-        self.assertIn("System Context", HTML)
+        self.assertIn('<article id="systemContext">\n<h2>Memory</h2>', HTML)
         self.assertIn(DASHBOARD_TEMPLATE, (Path(__file__).parents[1] / "cloudflare/src/ui.ts").read_text())
 
     def test_legacy_defaults_and_isolation(self):
@@ -225,7 +228,7 @@ class SystemContextTests(unittest.TestCase):
             self.api("DELETE", "/" + name, {}, 404)
             self.api("POST", "/" + name + "/pin", {}, 404)
         self.api("POST", "/import/commit", dict(scope="global"), 404)
-        self.api("POST", "/import/preview", {}, 404)
+        self.api("POST", "/import/preview", {}, 400)
         self.api("POST", "/clear", dict(scope="all", confirm="CLEAR"), 400)
         self.api("GET", "?scope=other", status=400)
 
@@ -241,6 +244,7 @@ class SystemContextTests(unittest.TestCase):
         self.assertFalse(self.api(path="?scope=all")["entries"])
         self.assertEqual(self.api(path="?scope=global&include_suggested=true")["entries"], [suggestion])
         self.assertFalse(self.api(path="/export?scope=global&include_suggested=true", token=member)["entries"])
+        self.assertFalse(self.api(path="/export?scope=global&include_suggested=true", token=admin)["entries"])
         approved = self.api("POST", "/global/approve", dict(ids=["rule"]), token=admin)["approved"]
         self.assertEqual((approved[0]["status"], approved[0]["updated_by"]), ("approved", "bob"))
         pin = "/rule/pin?scope=global"

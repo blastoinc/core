@@ -48,7 +48,8 @@ def component_request(updates, fleet, method, path, body, headers, base):
         raise Conflict() from exc
 
 
-def system_context_route(root, method, path, query, data, *, caller, current, auth, role, audit, received, lang):
+def system_context_route(root, method, path, query, data, *, caller, current, auth, role, audit, received, lang,
+                         multi_user=False):
     action = unquote(path[len(BASE):].removeprefix("/"))
 
     def error(code, status):
@@ -78,8 +79,11 @@ def system_context_route(root, method, path, query, data, *, caller, current, au
                     return error("user_required", 400)
         store = SystemContextStore(root, current=current, core_role=role, actor=actor,
                                    audit=lambda verb, ids: audit(actor, verb, ids), received=received)
-        return store.request(method, action, data, dict(parse_qsl(query, keep_blank_values=True)),
-                             lang=lang, defer=True, peer=bool(peer), service=service)
+        result = store.request(method, action, data, dict(parse_qsl(query, keep_blank_values=True)),
+                               lang=lang, defer=True, peer=bool(peer), service=service)
+        if method == "GET" and not action:
+            result["multi_user"] = multi_user
+        return result
     except ContextError as exc:
         return error(exc.code, exc.status)
     except LookupError:

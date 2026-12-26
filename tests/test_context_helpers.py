@@ -4,7 +4,7 @@ from pathlib import Path
 
 from blasto_node.context_limit import estimate_tokens
 from blasto_node.context_prompt import build_context_prompt
-from blasto_node.redaction import MASK, redact_context
+from blasto_node.redaction import MASK, redact_context, scrub_memory
 
 
 class ContextHelpersTests(unittest.TestCase):
@@ -14,9 +14,23 @@ class ContextHelpersTests(unittest.TestCase):
             for index, value in enumerate(values):
                 for company in (True, False):
                     with self.subTest(kind=kind, index=index, company=company):
-                        secret = kind == "secret" or company and kind == "personal"
-                        self.assertEqual(redact_context(value, company), MASK if secret else value)
+                        status = ("dropped_secret" if kind == "secret" else
+                                  "secret_removed" if company and kind == "personal" else None)
+                        expected = MASK if status else value
+                        self.assertEqual(redact_context(value, company), expected)
+                        self.assertEqual(scrub_memory(value, company), (expected, status))
+                        self.assertEqual(scrub_memory("Keep this. " + value, company),
+                                         ("Keep this. " + expected, "secret_removed" if status else None))
         self.assertEqual(redact_context("Keep this. OTP: 123456. Keep that."), "Keep this. [REDACTED]. Keep that.")
+
+    def test_import_recognizes_secrets_masked_before_line_splitting(self):
+        text = ("Keep this\nMy credit card number is 4111 1111 1111 1111\n"
+                "private_key=-----BEGIN PRIVATE KEY-----\nEXAMPLE\n-----END PRIVATE KEY-----\n"
+                "SSN 123-45-6789, password=synthetic\nUse tabs. OTP: 123456")
+        items = [scrub_memory(line) for line in redact_context(text).splitlines()]
+        self.assertEqual(items, [("Keep this", None), ("My credit card number is " + MASK, "dropped_secret"),
+                                 (MASK, "dropped_secret"), ("SSN " + MASK + ", " + MASK, "dropped_secret"),
+                                 ("Use tabs. " + MASK, "secret_removed")])
 
     def test_precedence_and_ranking(self):
         case = json.loads(Path(__file__).with_name("context_prompt.json").read_text())

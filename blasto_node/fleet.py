@@ -1571,9 +1571,14 @@ class Fleet:
                     audit(actor, "sync", ids, state)
                     self._write_state(path, json.dumps(state, allow_nan=False))
 
-            role = (access.users_of(s).get(current) or {}).get("core_role", "member") if caller else "member"
-            return system_context_route(self.root, method, path, query, data, caller=caller, current=current,
-                                        auth=auth, role=role, audit=audit, received=received, lang=lang)
+            users = access.users_of(s) if caller else {}
+            role = (users.get(current) or {}).get("core_role", "member")
+            multi_user = current != "owner" or any(k != "owner" and u.get("active", True) for k, u in users.items())
+            route = functools.partial(system_context_route, self.root, method, path, query, data, caller=caller,
+                                      current=current, auth=auth, role=role, audit=audit, received=received, lang=lang,
+                                      multi_user=multi_user)
+            # Parsing an archive doesn't mutate fleet state and can run after releasing the fleet lock.
+            return route if method == "POST" and path == BASE + "/import/preview" else route()
         if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
                 and not admin and not browser_auth.legacy_github()):
             return tenants.route({}, method, path, data, "owner")

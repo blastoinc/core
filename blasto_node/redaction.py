@@ -5,19 +5,26 @@ import re
 MASK = "[REDACTED]"
 _KEY = r"(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|secret(?:[_-]?access[_-]?key)?|password|passwd|authorization|private[_-]?key|credentials?|(?:access[_-]?|refresh[_-]?|lease[_-]?|id[_-]?)?token)"
 _FIELD = re.compile(r"(?:^|[_-])" + _KEY + "$", re.I)
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.I)
 _SECRET = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
-    r"|\b(?:Bearer|Basic)\s+[\w.+/=-]+|(?:AKIA|ASIA)[A-Z0-9]{16}"
-    r"|bt_[a-f0-9-]{64,}|(?<![a-z0-9])(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{6,}"
+    r"\b(?:Bearer|Basic)\s+[\w.+/=-]+|(?:AKIA|ASIA)[A-Z0-9]{16}"
+    r"|bt_[a-f0-9-]{64,}|(?<![a-z0-9])(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[a-z]-|AIza)[\w-]{3,}"
     r"|eyJ[\w-]+\.[\w-]+\.[\w-]+"
     r"|(?:\b|_)" + _KEY + r"""["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:Bearer\s+|Basic\s+)?[^\s,;&}]+)""",
     re.I,
 )
 
 
+def _scrub_text(text, extra=None):
+    # Mask whole blocks before a field such as private_key= can consume just the header.
+    text = _PRIVATE_KEY.sub(MASK, text)
+    return _SECRET.sub(MASK, extra.sub(MASK, text) if extra else text)
+
+
 def scrub(value):
     if isinstance(value, str):
-        return _SECRET.sub(MASK, value)
+        return _scrub_text(value)
     if isinstance(value, dict):
         return {scrub(k): MASK if _FIELD.search(str(k)) else scrub(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -25,10 +32,13 @@ def scrub(value):
     return value
 
 
-# These additional rules apply only to shared context and exported copies.
+# These additional rules apply only to shared context, imports and exports.
 _CONTEXT_SECRET = re.compile(
     r"\b[a-z][a-z0-9+.-]{0,31}://[^\s/:@]*:[^\s/@]+@\S*"
-    r"""|\bapi\s+key["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&}]+)"""
+    r"|\b(?:[a-z0-9_]{1,48}[_-])?(?:(?:client|access|refresh|auth|api|db)[ _-]?)?"
+    r"(?:api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?(?:access[ _-]?)?key)?|"
+    r"password|passwd|token|private[ _-]?key)"
+    r"""["']?\s*(?:[:=]|\bis\b)\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:Bearer\s+|Basic\s+)?[^\s,;&}]+)"""
     r"|(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"
     r"|(?:\b|_)(?:(?:bank[\s_-]*)?(?:account|acct|routing)|bank|aba)"
     r"""(?:[\s_-]*(?:number|num|no))?\b\.?["']?(?:\s*(?:is\b|[:=#-]))?\s*["']?\d(?:[ -]?\d){3,}"""
@@ -55,5 +65,22 @@ def _mask_card(match):
 
 def redact_context(text, company=False):
     """Redact context without changing how other event sinks handle numbers."""
-    value = _CARD.sub(_mask_card, _CONTEXT_SECRET.sub(MASK, scrub(text)))
+    value = _CARD.sub(_mask_card, _scrub_text(text, _CONTEXT_SECRET))
     return _CONTACT.sub(MASK, value) if company else value
+
+
+_LABEL = re.compile(
+    r"\b(?:my|our|the|is|and|key|token|password|card|credit|debit|number|ssn|social|security|"
+    r"api|secret|aws|github|slack|google|authorization|connection|string|database|url|jwt|ssh|private)\b", re.I)
+
+
+def scrub_memory(text, company=False):
+    """Recognize masks from a whole document scrubbed before splitting it into candidates."""
+    value = redact_context(text)
+    content = _CONTACT.sub(MASK, value) if company else value
+    if MASK not in content:
+        return content, None
+    remaining = _LABEL.sub("", content.replace(MASK, " "))
+    if content != value or any(c.isalnum() for c in remaining):
+        return content, "secret_removed"
+    return content, "dropped_secret"

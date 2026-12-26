@@ -529,9 +529,17 @@ export class Fleet {
 
   get contextSecret() { return this.env.BLASTO_CONNECTOR_KEY }
 
-  commitContext(writes: Map<string, Data>, actor: string, action: string, ids: string[]) {
+  expireContextPreviews() {
+    const previews = "id GLOB 'memory_import_preview:*'"
+    this.sql.exec("DELETE FROM credentials WHERE " + previews + " AND json_extract(data, '$.expires_at') <= ?", new Date().toISOString())
+    const next = this.sql.exec("SELECT min(json_extract(data, '$.expires_at')) AS expiry FROM credentials WHERE " + previews).toArray()[0]
+    return Date.parse(String(next?.expiry))
+  }
+
+  commitContext(writes: Map<string, Data>, actor: string, action: string, ids: string[], consume?: string) {
     this.ctx.storage.transactionSync(() => {
       for (const [key, value] of writes) this.put(key, value)
+      if (consume) this.clearKey(consume)
       if (action) this.trust(actor, "api", policy =>
         policy.audit("context.global." + action, "completed", {}, { ids }))
     })

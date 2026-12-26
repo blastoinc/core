@@ -79,7 +79,183 @@ const python = readFileSync(new URL("../../blasto_node/ui.py", import.meta.url),
   .split("DASHBOARD_TEMPLATE = ")[1].split("<script>")[1].split("</script>")[0]
   .replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").replace("__PRESETS__", "[]")
 
+// Exercise the dashboard's actual event handlers and request payloads without a browser.
+const submit = { preventDefault() {} }
+const memory = (id, scope = "user") => ({ id, scope, content: "Memory " + id, category: "preference",
+  active: true, source_service: "core", status: "approved", pinned: false })
+async function memoryPanel(source, overrides = {}) {
+  const ui = dashboard(source), calls = []
+  function node(tag) {
+    return { tag, children: [], dataset: {}, files: [], focus() {}, reset() {}, setAttribute() {},
+      append(...items) {
+        for (const item of items) if (typeof item !== "string") {
+          if (item.parentElement) item.parentElement.children = item.parentElement.children.filter(c => c !== item)
+          item.parentElement = this
+          this.children.push(item)
+        }
+      },
+      replaceChildren(...items) { this.children = []; this.append(...items) },
+      showModal() { this.open = true }, close() { this.open = false; this.onclose?.() } }
+  }
+  ui.context.document.createElement = node
+  ui.context.FormData = FormData
+  for (const [id, el] of Object.entries(ui)) if (id.startsWith("ctx")) Object.assign(el, node(id))
+  const data = { entries: [memory("one")], can_edit_global: true, multi_user: false, auto_learn: true,
+    peers: { vibe_url: "https://vibe.example" }, peer_auth: {}, ...overrides }
+  const replies = {}
+  ui.context.api = async (path, body, method = "POST") => {
+    if (!body) {
+      assert.equal(path, "context/system?scope=all&include_inactive=true&include_suggested=true")
+      return data
+    }
+    calls.push({ path, method, body: body instanceof FormData ? body : JSON.parse(JSON.stringify(body)) })
+    const reply = replies[path]
+    if (reply instanceof Error) throw reply
+    return reply || {}
+  }
+  await ui.context.contextAction(null, true)
+  const find = (parent, tag) => (parent.children || []).flatMap(el => el.tag === tag ? [el] : find(el, tag))
+  const buttons = (parent = ui.ctxList) => find(parent, "button")
+  const advanced = open => { ui.ctxAdvanced.open = open; ui.ctxAdvanced.ontoggle() }
+  return { ...ui, data, calls, replies, find, buttons, advanced }
+}
+
+test("Memory keeps advanced controls collapsed and offers an input-only quick add bar", () => {
+  const panel = html.split('<article id="systemContext">')[1].split("</article>")[0]
+  const quick = panel.split('id="ctxForm">')[1].split("</form>")[0]
+  assert.equal(quick.match(/<input/g).length, 1)
+  assert.doesNotMatch(quick, /<select/)
+  const advanced = panel.split('<details id="ctxAdvanced">')[1].split('id="ctxSimpleRows"')[0]
+  for (const id of ["ctxSearch", "ctxSource", "ctxGroup", "ctxForgotten", "ctxGlobalAuto", "ctxSuggested",
+    "ctxAdvancedRows", "ctxExport", "ctxPeers", "ctxSync", "ctxPeerStatus"]) assert.ok(advanced.includes('id="' + id + '"'))
+  assert.doesNotMatch(script.split("const ctxPath=")[1].split("async function showGuide")[0], /prompt\(/)
+})
+
 for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
+  test(runtime + " solo memory uses inline edits, confirms forget and scopes clear", async () => {
+    const ui = await memoryPanel(source)
+    assert.ok(ui.ctxTabs.hidden && !ui.ctxLearning.hidden && !ui.ctxForm.hidden)
+    assert.equal(ui.ctxSearch.parentElement, ui.ctxSearchMore)
+    assert.deepEqual(ui.buttons().map(b => b.textContent), [en.edit, en.delete_alt])
+    ui.ctxContent.value = "Prefer compact examples"
+    await ui.ctxForm.onsubmit(submit)
+    assert.deepEqual(ui.calls.pop().body, { scope: "user", explicit: true,
+      entry: { category: "preference", content: "Prefer compact examples" } })
+    ui.buttons()[0].onclick()
+    ui.buttons()[1].onclick() // Cancel
+    assert.equal(ui.calls.length, 0)
+    ui.buttons()[0].onclick()
+    const [form] = ui.find(ui.ctxList, "form")
+    ui.find(form, "textarea")[0].value = "Ship on time"
+    ui.find(form, "select")[0].value = "goal"
+    await form.onsubmit(submit)
+    assert.deepEqual(ui.calls.pop(), { path: "context/system/one?scope=user", method: "PATCH",
+      body: { content: "Ship on time", category: "goal" } })
+    ui.buttons()[1].onclick()
+    assert.ok(ui.ctxConfirm.open)
+    assert.equal(ui.ctxConfirmMessage.textContent, en.memory_forget)
+    assert.equal(ui.calls.length, 0)
+    await ui.buttons(ui.ctxConfirmAction)[0].onclick()
+    assert.equal(ui.calls.pop().method, "DELETE")
+    ui.ctxClear.onclick()
+    assert.equal(ui.calls.length, 0)
+    assert.equal(ui.ctxConfirmMessage.textContent, en.memory_clear_one)
+    ui.ctxStop.checked = true
+    await ui.buttons(ui.ctxConfirmAction)[0].onclick()
+    assert.deepEqual(ui.calls.pop().body, { scope: "user", confirm: "CLEAR", disable_auto_learn: true })
+    ui.data.entries = Array.from({ length: 9 }, (_, i) => memory(String(i)))
+    ui.context.drawContext()
+    assert.equal(ui.ctxSearch.parentElement, ui.ctxSearchTop)
+  })
+
+  test(runtime + " Company visibility, member read-only view and advanced admin controls", async () => {
+    const member = await memoryPanel(source, { multi_user: true, can_edit_global: false })
+    assert.equal(member.ctxTabs.hidden, false)
+    member.data.entries.push(memory("team", "global"))
+    member.ctxCompany.onclick()
+    member.advanced(true)
+    assert.ok(member.ctxForm.hidden && member.ctxFooter.hidden && member.ctxAdmin.hidden && member.ctxPeerSettings.hidden)
+    assert.equal(member.ctxReadOnly.hidden, false)
+    assert.equal(member.ctxExportScope.value, "global")
+    assert.equal(member.buttons().length, 0)
+    const ui = await memoryPanel(source, { entries: [memory("team", "global"),
+      { ...memory("past", "global"), active: false }, { ...memory("idea", "global"), status: "suggested" }] })
+    assert.equal(ui.ctxTabs.hidden, false)
+    ui.ctxCompany.onclick()
+    assert.equal(ui.buttons().length, 2)
+    ui.advanced(true)
+    assert.equal(ui.ctxList.parentElement, ui.ctxAdvancedRows)
+    ui.ctxForgotten.checked = true
+    ui.ctxForgotten.onchange()
+    const [required] = ui.find(ui.ctxList, "input")
+    required.checked = true
+    await required.onchange()
+    assert.deepEqual(ui.calls.pop().body, { required: true })
+    ui.ctxGlobalAuto.checked = true
+    await ui.ctxGlobalAuto.onchange()
+    assert.deepEqual(ui.calls.pop().body, { global_auto_learn: true })
+    await ui.buttons().find(b => b.textContent === en.memory_restore).onclick()
+    assert.deepEqual(ui.calls.pop(), { path: "context/system/past?scope=global", method: "PATCH", body: { active: true } })
+    await ui.buttons(ui.ctxSuggested)[0].onclick()
+    assert.deepEqual(ui.calls.pop().body, { ids: ["idea"] })
+    ui.ctxClear.onclick()
+    assert.equal(ui.ctxConfirmMessage.textContent, en.memory_clear_company_message.replace("{{count}}", "2"))
+    assert.ok(ui.ctxStopLearning.hidden)
+    await ui.buttons(ui.ctxConfirmAction)[0].onclick()
+    assert.deepEqual(ui.calls.pop().body, { scope: "global", confirm: "CLEAR", disable_auto_learn: false })
+    ui.replies["context/system/sync"] = { scope: "global", peer_status: { vibe: { ok: true } } }
+    ui.ctxSync.onclick()
+    await ui.buttons(ui.ctxConfirmAction)[0].onclick()
+    assert.deepEqual(ui.calls.pop().body, { scope: "global" })
+    assert.ok(ui.ctxPeerStatus.textContent.includes(en.memory_synced))
+  })
+
+  test(runtime + " import previews before writing and submits only checked edited candidates", async () => {
+    const ui = await memoryPanel(source)
+    ui.ctxImport.onclick()
+    ui.ctxImportScope.value = "global"
+    ui.ctxImportSource.value = "cursor"
+    ui.ctxText.value = "Our coding rules"
+    ui.replies["context/system/import/preview"] = { scope: "global", preview_id: "imp_123", counts: {}, items:
+      ["new", "new", "forgotten_before", "dropped_secret"].map((status, index) =>
+        ({ index, status, content: "Rule " + index, category: "convention", selected: status === "new" })) }
+    await ui.ctxUpload.onsubmit(submit)
+    assert.deepEqual(ui.calls.pop().body, { scope: "global", source: "cursor", text: "Our coding rules" })
+    assert.equal(ui.ctxText.value, "")
+    assert.ok(ui.ctxUpload.hidden && !ui.ctxReview.hidden)
+    const boxes = ui.find(ui.ctxItems, "input")
+    assert.deepEqual(boxes.map(b => b.checked), [true, true, false, false])
+    assert.ok(boxes[3].disabled)
+    boxes[0].checked = false
+    boxes[0].onchange()
+    const [commit] = ui.buttons(ui.ctxCommitBar)
+    assert.equal(commit.textContent, en.memory_commit_one)
+    ui.find(ui.ctxItems, "textarea")[1].value = "Focus on quality"
+    ui.find(ui.ctxItems, "select")[1].value = "goal"
+    await commit.onclick()
+    assert.deepEqual(ui.calls.pop().body, { scope: "global", preview_id: "imp_123", sync: true,
+      items: [{ index: 1, category: "goal", content: "Focus on quality" }] })
+    assert.ok(!ui.ctxImportDialog.open && !ui.ctxItems.children.length)
+  })
+
+  test(runtime + " file drop uses multipart and an expired preview returns to upload", async () => {
+    const ui = await memoryPanel(source, { can_edit_global: false })
+    ui.ctxImport.onclick()
+    assert.ok(ui.ctxDestination.hidden)
+    ui.ctxImportSource.value = "auto"
+    ui.ctxDrop.ondrop({ ...submit, dataTransfer: { files: [new File(["data"], "example.zip")] } })
+    ui.replies["context/system/import/preview"] = { scope: "user", preview_id: "imp_expired", counts: {},
+      items: [{ index: 0, content: "Use tabs", category: "convention", selected: true, status: "new" }] }
+    await ui.ctxUpload.onsubmit(submit)
+    const { body } = ui.calls.pop()
+    assert.equal(body.get("file").name, "example.zip")
+    assert.equal(body.get("scope"), "user")
+    ui.replies["context/system/import/commit"] = Object.assign(Error("not_found"), { status: 404 })
+    await ui.buttons(ui.ctxCommitBar)[0].onclick()
+    assert.ok(ui.ctxReview.hidden && !ui.ctxUpload.hidden && ui.ctxImportDialog.open)
+    assert.equal(ui.ctxImportError.textContent, en.memory_expired)
+  })
+
   test(runtime + " header, mobile menu and Access sign out with feedback", async () => {
     for (const id of ["signOut", "sheetLogout", "logout"]) {
       const ui = dashboard(source)

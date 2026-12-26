@@ -38,6 +38,7 @@ from .access import THEME_PATH, users_of
 from .switcher import ICONS, switcher
 from .rbac import Refused
 from .system_context import BASE, CAPABILITIES as CONTEXT, failure
+from . import memory_import
 from .updater import SelfUpdater
 from .workspaces import WorkspaceManager
 
@@ -177,7 +178,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             if (key and len(tokens) == 1 and "Transfer-Encoding" not in self.headers
                     and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,8}", lengths[0])):
                 size = int(lengths[0])
-                if size <= 16000000:
+                preview = self.command == "POST" and self.path.partition("?")[0] == BASE + "/import/preview"
+                if size <= (memory_import.MULTIPART_LIMIT if preview else 16000000):
                     body = self.rfile.read(size)
                     if len(body) == size and core_safety.verify(key, tokens[0], self.command, self.path, body):
                         self.verified_body = body
@@ -618,7 +620,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if (intake.canonical(path) == intake.BASE + "feature-requests" and self.command == "POST" and 0 < size <= 16000000
                         and self.headers.get_content_type() == "multipart/form-data"):
                     return self.route(intake.multipart(self.headers["Content-Type"], self.read_body(size)))
-                if not 0 <= size <= 16000000 or (
+                preview = path == BASE + "/import/preview" and self.command == "POST"
+                if preview:
+                    if size > memory_import.MULTIPART_LIMIT:
+                        return self.send(failure("import_too_large", t("context_import_too_large", self.language())), code=413)
+                    if size > 0 and self.headers.get_content_type() == "multipart/form-data":
+                        return self.route(memory_import.multipart(self.headers["Content-Type"], self.read_body(size)))
+                if not 0 <= size <= (memory_import.MULTIPART_LIMIT if preview else 16000000) or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
                     raise ValueError("expected JSON")
@@ -685,9 +693,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         stopped = threading.Event()
 
         def scheduler():
+            next_cleanup = 0
             while not stopped.is_set():
                 try:
                     fleet.tick_schedules(lambda: license_request("CHECK", "/api/tasks/submit", {})["valid"])
+                    if time.monotonic() >= next_cleanup:
+                        next_cleanup = time.monotonic() + 60
+                        memory_import.expire_previews(fleet.root)
                 except Exception:
                     logging.exception("Core scheduler tick failed")
                 stopped.wait(5)
@@ -1228,6 +1240,27 @@ pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid 
 .login-error strong{font-weight:800}
 .badge{font-size:12px;border-radius:20px;padding:3px 9px;background:var(--blasto-neutral-bg);color:var(--blasto-neutral-text);font-weight:600;border:1px solid var(--blasto-neutral-border)}
 .badge.plus{background:var(--blasto-success-bg);color:var(--blasto-success-text);border-color:var(--blasto-success-border)}
+#systemContext{overflow-wrap:anywhere}
+#systemContext .btn{white-space:normal;min-height:44px;height:auto}
+#ctxSubtitle{display:block;margin-bottom:10px}
+#ctxTabs [aria-selected=true]{background:var(--blasto-accent-soft);border-color:var(--accent)}
+#ctxForm{flex-wrap:nowrap;margin:8px 0}
+#ctxContent,#ctxSearchMore{flex:1 1 14rem;min-width:0}
+#systemContext :is(input,select,label){max-width:100%;min-width:0}
+#ctxSearch{width:100%}
+#ctxAdvanced{border:0}
+#ctxAdvanced[open]{border-bottom:1px solid var(--line);margin-bottom:12px}
+#ctxList .identity{white-space:pre-wrap}
+#ctxList form,#ctxItems textarea{width:100%}
+#systemContext textarea{min-height:72px}
+#ctxPeers .row,#ctxSync{margin:10px 0}
+#ctxStatus:not(:empty){display:block;margin-top:12px}
+#systemContext dialog .row{justify-content:flex-end}
+#ctxImportTitle{margin:0 auto 0 0}
+#ctxDrop{padding:12px;border:1px dashed var(--blasto-line-strong);border-radius:var(--blasto-radius-md)}
+#ctxItems label{margin-right:auto}
+#ctxItems select{flex:1 1 10rem}
+#ctxCommitBar{position:sticky;bottom:0;background:var(--blasto-surface-raised);padding:8px 0}
 #helpPanel{width:min(760px,95vw)}
 #helpPanel .row{margin-bottom:14px}#helpSearch{flex:1;min-width:0}
 #helpList,#helpLog{max-height:36vh;overflow:auto;margin:12px 0}
@@ -1409,17 +1442,88 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" id="mailTest">[[send_test_email]]</button></div><p role="status" id="mailResult"></p>
 <h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
 <p>[[security_alerts_and_account_recovery_emails]]</p></article>
-<details class="advanced"><summary>[[system_context]] · [[source_control]]</summary>
+<details class="advanced"><summary>[[memory]] · [[source_control]]</summary>
 <article id="systemContext">
-<div class="row"><h2>[[system_context]]</h2><label><input type="checkbox" id="ctxAuto"> [[learn_from_successful_jobs]]</label></div>
-<p>[[shared_across_all_projects_pinned_entries]]</p>
-<div class="row"><input type="search" id="ctxSearch" placeholder="[[search_learned_context]]" aria-label="[[search_context]]">
-<select id="ctxFilter" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select></div>
-<div id="ctxList"></div>
-<form class="row" id="ctxForm"><select id="ctxCategory" aria-label="[[new_entry_category]]"></select>
-<input id="ctxContent" required placeholder="[[what_should_we_remember]]" aria-label="[[new_context]]"><button class="btn btn-secondary">[[add_entry]]</button></form>
-<p><small>[[context_sync_auto]]</small></p>
-<small role="status" id="ctxStatus"></small></article>
+<h2>[[memory]]</h2>
+<small id="ctxSubtitle">[[memory_about]]</small>
+<div class="row" id="ctxTabs" role="tablist" aria-label="[[memory]]" hidden>
+<button class="btn btn-secondary" id="ctxPersonal" role="tab" aria-controls="ctxPanel">[[memory_personal]]</button>
+<button class="btn btn-secondary" id="ctxCompany" role="tab" aria-controls="ctxPanel">[[memory_company]]</button>
+</div>
+<div id="ctxPanel" hidden>
+<p id="ctxReadOnly" hidden>[[memory_read_only]]</p>
+<label id="ctxLearning"><input type="checkbox" id="ctxAuto" role="switch"> [[memory_auto]]</label>
+<form class="row" id="ctxForm">
+<input id="ctxContent" required placeholder="[[memory_add]]" aria-label="[[memory_add]]"><button class="btn btn-primary">[[add]]</button></form>
+<div id="ctxSearchTop"></div>
+<details id="ctxAdvanced"><summary>[[memory_advanced]]</summary>
+<div class="row" id="ctxFilters">
+<div id="ctxSearchMore"><input type="search" id="ctxSearch" placeholder="[[memory_search]]" aria-label="[[memory_search]]"></div>
+<select id="ctxFilter" aria-label="[[filter_by_category]]"><option value="">[[all_categories]]</option></select>
+<select id="ctxSource" aria-label="[[memory_source_app]]"></select>
+<label><input type="checkbox" id="ctxGroup"> [[memory_group]]</label>
+<label><input type="checkbox" id="ctxForgotten"> [[memory_forgotten]]</label>
+</div>
+<div id="ctxAdmin" hidden>
+<label><input type="checkbox" id="ctxGlobalAuto" role="switch"> [[memory_global_auto]]</label>
+<p><small>[[memory_required_help]]</small></p>
+<div id="ctxSuggested" class="rows"></div>
+</div>
+<div id="ctxAdvancedRows"></div>
+<div class="row">
+<select id="ctxExportScope" aria-label="[[memory_export_scope]]">
+<option value="user">[[memory_personal]]</option><option value="global">[[memory_company]]</option><option value="all">[[all]]</option></select>
+<select id="ctxFormat" aria-label="[[memory_export_format]]">
+<option value="json">[[memory_json]]</option><option value="markdown">[[memory_markdown]]</option></select>
+<button class="btn btn-secondary" id="ctxExport">[[memory_export]]</button></div>
+<div id="ctxSyncTools">
+<h3>[[memory_sync]]</h3>
+<details id="ctxPeerSettings" hidden><summary>[[memory_sync_settings]]</summary>
+<p>[[memory_sync_help]]</p>
+<form id="ctxPeerForm" autocomplete="off"><div id="ctxPeers"></div><button class="btn btn-secondary">[[save_changes]]</button></form>
+</details>
+<button class="btn btn-secondary" id="ctxSync">[[sync_now]]</button>
+<div id="ctxPeerStatus" role="status"></div>
+</div>
+</details>
+<div id="ctxSimpleRows"><div id="ctxList" class="rows" aria-label="[[memory_saved]]"></div></div>
+<div class="row" id="ctxFooter">
+<button class="btn btn-secondary" id="ctxImport">[[memory_import]]</button>
+<button class="btn btn-ghost minus" id="ctxClear">[[memory_clear]]</button>
+</div>
+</div>
+<small role="status" id="ctxStatus"></small>
+<dialog id="ctxConfirm" aria-labelledby="ctxConfirmTitle" aria-describedby="ctxConfirmMessage">
+<h2 id="ctxConfirmTitle"></h2><p id="ctxConfirmMessage"></p>
+<label id="ctxStopLearning" hidden><input type="checkbox" id="ctxStop"> [[memory_stop]]</label>
+<div class="row"><button class="btn btn-secondary" autofocus onclick="this.closest('dialog').close()">[[cancel]]</button><div id="ctxConfirmAction"></div></div>
+</dialog>
+<dialog id="ctxImportDialog" aria-labelledby="ctxImportTitle">
+<div class="row"><h2 id="ctxImportTitle">[[memory_import_title]]</h2><button class="btn btn-ghost" id="ctxImportCancel">[[cancel]]</button></div>
+<p id="ctxTarget"></p>
+<form id="ctxUpload" autocomplete="off">
+<div class="row">
+<label id="ctxDestination" hidden>[[memory_scope]] <select id="ctxImportScope">
+<option value="user">[[memory_personal]]</option><option value="global">[[memory_company]]</option></select></label>
+<label>[[memory_from]] <select id="ctxImportSource">
+<option value="auto">[[memory_detect]]</option><option value="chatgpt">[[memory_chatgpt]]</option>
+<option value="claude">[[memory_claude]]</option><option value="cursor">[[memory_cursor]]</option>
+<option value="blasto">[[memory_blasto]]</option><option value="generic">[[memory_other]]</option></select></label>
+</div>
+<small id="ctxHint"></small>
+<label>[[memory_paste]]<textarea id="ctxText" spellcheck="false"></textarea></label>
+<label id="ctxDrop">[[memory_choose]]<input type="file" id="ctxFile" accept=".zip,.json,.md,.txt,.cursorrules,.mdc"></label>
+<small>[[memory_limits]]</small>
+<button class="btn btn-primary" id="ctxPreview">[[memory_preview]]</button>
+</form>
+<div id="ctxReview" hidden>
+<p id="ctxCounts" role="status" tabindex="-1"></p>
+<div id="ctxItems" class="rows"></div>
+<div id="ctxCommitBar" class="row"></div>
+</div>
+<div id="ctxImportError" class="minus" role="alert"></div>
+</dialog>
+</article>
 <article><h2>[[source_control]]</h2>
 <div class="row">
 <label>[[github]] <span class="repoPick"><input id="vRepo" placeholder="[[url_or_blastoinc_core]]" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vRepoList" aria-label="[[search_repositories]]"><span id="vRepoList" role="listbox" hidden></span></span></label>
@@ -1742,11 +1846,12 @@ function placeNav(){
 BlastoUI.initNavSheet($('navSheet'))
 phone.onchange=placeNav
 placeNav()
-async function api(path,data,method=data?'POST':'GET'){
+async function api(path,data,method=data?'POST':'GET',download=false){
   const url=new URL('/api/'+path,location.origin)
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
-  const headers={'Content-Type':'application/json'}
-  const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
+  const upload=typeof FormData!=='undefined'&&data instanceof FormData
+  const headers=upload?{}:{'Content-Type':'application/json'}
+  const r=await fetch(url,{headers,method,body:upload?data:JSON.stringify(data)})
   if(r.status===402){const denied=r.clone?await r.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')switcherUI.suspend()}
   if(r.status===401){
     switcherUI.clear()
@@ -1757,18 +1862,18 @@ async function api(path,data,method=data?'POST':'GET'){
     const {error,mfa}=await r.json().catch(()=>({}))
     if(mfa&&!/\/mfa\b/.test(path)){
       await unlock(mfa)
-      return api(path,data,method)
+      return api(path,data,method,download)
     }
-    if(error)throw Object.assign(Error(error),{status:r.status})
+    if(error)throw Object.assign(Error(error.message||error),{status:r.status})
   }
   if(r.status===409&&path==='update')throw Object.assign(Error(t('already_up_to_date_or')),{status:r.status})
   if(r.status===409)throw Object.assign(Error(t('not_saved_conflict')),{status:r.status})
   if(!r.ok){
     const body=await r.json().catch(()=>({}))
-    throw Object.assign(Error(body.error||t('request_failed',{status:r.status})),{status:r.status})
+    throw Object.assign(Error(body.error?.message||body.error||t('request_failed',{status:r.status})),{status:r.status})
   }
   $('error').textContent=''
-  return r.json()
+  return download?r.blob():r.json()
 }
 // Render GitHub Flavored Markdown as safe HTML. All source text is escaped, only the tags below are added, and links
 // keep only web, email and relative addresses. \x60 is a backtick, which cannot appear in this page.
@@ -3029,50 +3134,387 @@ onSave($('opSetup'),async()=>{
 onAction($('opRemove'),async()=>{await api(opPath,undefined,'DELETE');await opStatus()},{toast:t('disconnected')})
 
 const ctxPath='context/system'
-let contextState
-for(const category of ['preference','convention','background','interest','project_learning','goal']){
-  for(const id of ['ctxFilter','ctxCategory'])add($(id),'option',category.replace('_',' ')).value=category
+const ctxCategories=['preference','convention','background','interest','project_learning','goal']
+const ctxApps={core:t('blasto_core'),vibe:t('schedule_vibe'),bots:t('schedule_bots'),pulse:t('memory_pulse'),command_center:t('memory_command')}
+const ctxResults={}
+let contextState,ctxScope='user'
+function ctxApp(source){
+  const name=source.replace(/-(app|mobile|desktop)$/,'').replace('-','_')
+  const app=ctxApps[name]||source
+  return name===source.replace('-','_')?app:t(source.endsWith('-desktop')?'memory_desktop':'memory_mobile',{app})
+}
+function ctxOptions(select){
+  for(const c of ctxCategories)select.append(new Option(t('memory_'+c),c))
+}
+ctxOptions($('ctxFilter'))
+function ctxFields(parent,item){
+  const text=add(parent,'textarea',''),category=add(parent,'select','')
+  text.setAttribute('aria-label',t('memory'))
+  text.value=item.content
+  category.setAttribute('aria-label',t('memory_category'))
+  ctxOptions(category)
+  category.value=item.category
+  return {text,category,values:()=>({content:text.value.trim(),category:category.value})}
+}
+function ctxGroup(parent,entries,draw){
+  for(const category of ctxCategories){
+    const matching=entries.filter(e=>e.category===category)
+    if(!matching.length)continue
+    add(parent,'h3',t('memory_'+category))
+    matching.forEach(draw)
+  }
+}
+function ctxSelect(scope){
+  ctxScope=scope
+  // Never carry a draft from the private tab into the shared tab.
+  $('ctxContent').value=$('ctxSearch').value=$('ctxFilter').value=$('ctxSource').value=''
+  $('ctxForgotten').checked=$('ctxGroup').checked=false
+  $('ctxExportScope').value=scope
+  $('ctxStatus').textContent=''
+  drawContext()
+}
+for(const [id,scope] of [['ctxPersonal','user'],['ctxCompany','global']]){
+  $(id).onclick=()=>ctxSelect(scope)
+  $(id).onkeydown=event=>{
+    if(!['ArrowRight','ArrowLeft','Home','End'].includes(event.key))return
+    event.preventDefault()
+    const company=event.key==='End'||(event.key!=='Home'&&scope==='user')
+    ctxSelect(company?'global':'user')
+    $(company?'ctxCompany':'ctxPersonal').focus()
+  }
+}
+function ctxConfirm(title,message,work,stop=false){
+  const dialog=$('ctxConfirm'),actions=$('ctxConfirmAction')
+  $('ctxConfirmTitle').textContent=title
+  $('ctxConfirmMessage').textContent=message
+  $('ctxStopLearning').hidden=!stop
+  $('ctxStop').checked=false
+  actions.replaceChildren()
+  rowAction(actions,title,async()=>{
+    await work()
+    dialog.close()
+  },'btn-danger')
+  dialog.showModal()
+}
+function ctxRow(parent,e){
+  const row=add(parent,'div',''),copy=add(row,'div',e.content),actions=add(row,'div','')
+  row.className='row'
+  copy.className='identity'
+  actions.className='row'
+  const advanced=$('ctxAdvanced').open,company=e.scope==='global'
+  const path='/'+encodeURIComponent(e.id),scope='?scope='+(e.scope||'user')
+  const patch=changes=>contextAction(()=>api(ctxPath+path+scope,changes,'PATCH'))
+  if(advanced){
+    add(copy,'small',[t('memory_'+e.category),ctxApp(e.source_service),!e.active&&t('memory_inactive'),
+      company&&contextState.can_edit_global&&e.updated_by&&t('memory_updated_by',{user:e.updated_by})].filter(Boolean).join(' · '))
+  }
+  if(company&&!contextState.can_edit_global)return
+  const forget=label=>rowAction(actions,label,()=>ctxConfirm(label,t(company?'memory_forget_company':'memory_forget'),
+    ()=>contextAction(()=>api(ctxPath+path+scope,{},'DELETE'))),'btn-ghost minus')
+  if(e.status==='suggested'){
+    rowAction(actions,t('approve'),()=>contextAction(()=>api(ctxPath+'/global/approve',{ids:[e.id]})))
+    forget(t('memory_discard'))
+    return
+  }
+  if(!e.active){
+    rowAction(actions,t('memory_restore'),()=>patch({active:true}))
+    return
+  }
+  rowAction(actions,t('edit'),()=>{
+    row.replaceChildren()
+    const form=add(row,'form','')
+    form.className='row'
+    const fields=ctxFields(form,e)
+    fields.text.required=true
+    const save=add(form,'button',t('memory_save'),'btn-primary')
+    const cancel=add(form,'button',t('cancel'))
+    cancel.type='button'
+    cancel.onclick=drawContext
+    onSave(form,()=>patch(fields.values()),{button:save,track:false})
+    fields.text.focus()
+  },'btn-ghost')
+  forget(t('delete_alt'))
+  if(advanced){
+    rowAction(actions,e.pinned?t('unpin'):t('pin'),()=>contextAction(()=>api(ctxPath+path+'/pin'+scope,{pinned:!e.pinned})))
+    if(company){
+      const label=add(actions,'label',''),box=add(label,'input','')
+      box.type='checkbox'
+      box.checked=e.required
+      label.append(t('memory_required'))
+      box.onchange=()=>patch({required:box.checked}).catch(()=>{box.checked=e.required})
+    }
+  }
 }
 function drawContext(){
-  const list=$('ctxList'),q=$('ctxSearch').value.trim().toLowerCase(),cat=$('ctxFilter').value
-  list.replaceChildren()
-  const entries=(contextState?.entries||[]).filter(e=>(!cat||e.category===cat)&&e.content.toLowerCase().includes(q))
-  for(const e of entries.sort((a,b)=>b.pinned-a.pinned)){
-    const row=add(list,'p',''),path=ctxPath+'/'+encodeURIComponent(e.id)
-    add(row,'small',e.category.replace('_',' ')+' · '+e.source_service+(e.pinned?t('pinned_label'):''))
-    add(row,'div',e.content)
-    const actions=add(row,'div','');actions.className='row'
-    const saved={toast:t('saved')}
-    rowAction(actions,t('edit'),()=>{
-      const content=prompt(t('edit_context'),e.content)?.trim()
-      return content&&contextAction(()=>api(path,{content},'PATCH'))
-    },undefined,saved)
-    rowAction(actions,e.pinned?t('unpin'):t('pin'),()=>contextAction(()=>api(path,{pinned:!e.pinned},'PATCH')),undefined,saved)
-    rowAction(actions,t('forget'),()=>confirm(t('forget_this_entry_across_services_on'))&&contextAction(()=>api(path,{},'DELETE')),'btn-danger',saved)
+  if(!contextState)return
+  const {entries,can_edit_global,multi_user}=contextState
+  const tabs=multi_user||entries.some(e=>e.scope==='global')
+  if(!tabs&&ctxScope==='global')return ctxSelect('user')
+  const company=ctxScope==='global',readOnly=company&&!can_edit_global
+  $('ctxPanel').hidden=false
+  $('ctxSubtitle').textContent=t(tabs?'memory_about_shared':'memory_about')
+  $('ctxTabs').hidden=!tabs
+  $('ctxPanel').setAttribute('role',tabs?'tabpanel':'group')
+  $('ctxPanel').setAttribute('aria-label',t(company?'memory_company':'memory_personal'))
+  for(const id of ['ctxPersonal','ctxCompany']){
+    const selected=company===(id==='ctxCompany')
+    $(id).setAttribute('aria-selected',String(selected))
+    $(id).tabIndex=selected?0:-1
   }
-  if(!entries.length)add(list,'p',q||cat?t('no_matching_entries'):t('no_learned_entries_yet'))
+  $('ctxLearning').hidden=company
+  $('ctxForm').hidden=$('ctxFooter').hidden=readOnly
+  // Show sync only where an app is connected or this person can connect one.
+  const connected=ctxTargets().length>0
+  $('ctxSync').hidden=!connected
+  $('ctxSyncTools').hidden=readOnly||!(connected||can_edit_global)
+  $('ctxReadOnly').hidden=!readOnly
+  $('ctxAdmin').hidden=!company||readOnly
+  $('ctxClear').textContent=t(company?'memory_clear_company':'memory_clear')
+  const scoped=entries.filter(e=>(e.scope||'user')===ctxScope)
+  const active=scoped.filter(e=>e.active)
+  $('ctxClear').disabled=!active.length
+  const suggested=$('ctxSuggested')
+  suggested.replaceChildren()
+  const queue=active.filter(e=>e.status==='suggested')
+  if(company&&can_edit_global&&queue.length){
+    add(suggested,'h3',t('memory_suggested'))
+    queue.forEach(e=>ctxRow(suggested,e))
+  }
+  const list=$('ctxList'),advanced=$('ctxAdvanced').open,source=$('ctxSource')
+  const saved=scoped.filter(e=>e.status!=='suggested')
+  const large=saved.filter(e=>e.active).length>8
+  // Keep a single list and move it into Advanced only while its extra actions are visible.
+  const parent=$(advanced?'ctxAdvancedRows':'ctxSimpleRows')
+  if(list.parentElement!==parent)parent.append(list)
+  const search=$('ctxSearch')
+  const slot=$(large?'ctxSearchTop':'ctxSearchMore')
+  if(search.parentElement!==slot)slot.append(search)
+  $('ctxSearchMore').hidden=large
+  const sources=[...new Set(saved.map(e=>e.source_service))]
+  const selected=source.value
+  source.replaceChildren(new Option(t('memory_all_apps'),''),...sources.map(s=>new Option(ctxApp(s),s)))
+  source.value=sources.includes(selected)?selected:''
+  const q=large||advanced?search.value.trim().toLowerCase():''
+  const cat=advanced&&$('ctxFilter').value,app=advanced&&source.value
+  const matches=saved.filter(e=>(e.active||advanced&&$('ctxForgotten').checked)&&(!cat||e.category===cat)
+    &&(!app||e.source_service===app)&&e.content.toLowerCase().includes(q)).sort((a,b)=>b.pinned-a.pinned)
+  list.replaceChildren()
+  if(!matches.length)add(list,'p',t(q||cat||app?'memory_no_match':'memory_empty'))
+  const draw=e=>ctxRow(list,e)
+  if(advanced&&$('ctxGroup').checked)ctxGroup(list,matches,draw)
+  else matches.forEach(draw)
+  $('ctxPeerStatus').textContent=ctxResults[ctxScope]||''
 }
-$('ctxSearch').oninput=$('ctxFilter').onchange=drawContext
-async function contextAction(action){
+$('ctxSearch').oninput=$('ctxAdvanced').ontoggle=drawContext
+for(const id of ['ctxFilter','ctxSource','ctxGroup','ctxForgotten'])$(id).onchange=drawContext
+async function contextAction(action,loadPeers=false){
   const status=$('ctxStatus')
   status.textContent=t('working_label')
+  let result
   try{
-    const result=await action?.()
-    contextState=await api(ctxPath)
-    $('ctxAuto').checked=contextState.auto_learn
-    drawContext()
-    status.textContent=typeof result==='string'?result:action?t('saved_label'):''
+    result=await action?.()
   }catch(err){
-    if(contextState)$('ctxAuto').checked=contextState.auto_learn
-    status.textContent=action?'':err.message
-    if(action)throw err
+    if(contextState){
+      $('ctxAuto').checked=contextState.auto_learn
+      $('ctxGlobalAuto').checked=contextState.global_auto_learn
+    }
+    if(err.status===403&&ctxScope==='global')err.message=t('memory_read_only')
+    status.textContent=err.message
+    throw err
   }
+  // A failed refresh must not offer to repeat a completed write.
+  try{
+    const couldEdit=contextState?.can_edit_global
+    contextState=await api(ctxPath+'?scope=all&include_inactive=true&include_suggested=true')
+    $('ctxAuto').checked=contextState.auto_learn
+    $('ctxGlobalAuto').checked=contextState.global_auto_learn
+    if(loadPeers||couldEdit!==contextState.can_edit_global)ctxLoadPeers()
+    if(result?.imported_count!==undefined)ctxSelect(result.scope)
+    else drawContext()
+    if(result?.peer_status||result?.imported_count!==undefined)ctxReport(result.scope,result.peer_status||result.peers)
+    status.textContent=action?t('saved_label'):''
+    if(result?.cleared_count!==undefined)status.textContent=t(result.cleared_count===1?'memory_cleared_one':'memory_cleared',{count:result.cleared_count})
+    if(result?.imported_count!==undefined)status.textContent=t('memory_imported',{count:result.imported_count,merged:result.merged_count,skipped:result.skipped_count})
+  }catch(err){status.textContent=err.message}
 }
-$('ctxAuto').onchange=()=>contextAction(()=>api(ctxPath+'/settings',{auto_learn:$('ctxAuto').checked},'PUT'))
+for(const [id,key] of [['ctxAuto','auto_learn'],['ctxGlobalAuto','global_auto_learn']]){
+  $(id).onchange=()=>contextAction(()=>api(ctxPath+'/settings',{[key]:$(id).checked},'PUT')).catch(notify)
+}
 onSave($('ctxForm'),()=>contextAction(async()=>{
-  await api(ctxPath+'/learn',{explicit:true,entry:{category:$('ctxCategory').value,content:$('ctxContent').value}})
+  await api(ctxPath+'/learn',{scope:ctxScope,explicit:true,entry:{category:'preference',content:$('ctxContent').value.trim()}})
   $('ctxContent').value=''
 }),{track:false,pendingLabel:t('saving'),successLabel:t('saved')})
+$('ctxClear').onclick=()=>{
+  const scope=ctxScope
+  const count=contextState.entries.filter(e=>e.active&&(e.scope||'user')===scope).length
+  ctxConfirm($('ctxClear').textContent,t((scope==='user'?'memory_clear':'memory_clear_company')+(count===1?'_one':'_message'),{count}),
+    ()=>contextAction(()=>api(ctxPath+'/clear',{scope,confirm:'CLEAR',disable_auto_learn:scope==='user'&&$('ctxStop').checked})),scope==='user')
+}
+onAction($('ctxExport'),async()=>{
+  const scope=$('ctxExportScope').value,format=$('ctxFormat').value
+  const file=await api(ctxPath+'/export?scope='+scope+'&format='+format+'&include_inactive='+$('ctxForgotten').checked,undefined,'GET',true)
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(file)
+  link.download='blasto-'+scope+(format==='json'?'.json':'.md')
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+})
+function ctxLoadPeers(){
+  const {peers,peer_auth,can_edit_global}=contextState
+  const list=$('ctxPeers')
+  list.replaceChildren()
+  $('ctxPeerSettings').hidden=!can_edit_global
+  if(!can_edit_global)return
+  for(const [name,app] of Object.entries(ctxApps)){
+    const row=add(list,'div','')
+    row.className='row'
+    const url=add(add(row,'label',t('memory_peer_url',{app})),'input','')
+    url.type='url'
+    url.name=name+'_url'
+    url.value=peers[url.name]||''
+    const token=add(add(row,'label',t('memory_peer_token',{app})),'input','')
+    token.type='password'
+    token.autocomplete='new-password'
+    token.name=name+'_token'
+    if(peer_auth[name]){
+      token.placeholder=t('saved_leave_blank_to_keep')
+      const label=add(row,'label',''),box=add(label,'input','')
+      box.type='checkbox'
+      box.name=name+'_remove'
+      box.onchange=()=>{token.disabled=box.checked}
+      label.append(t('memory_remove_token'))
+    }
+  }
+}
+onSave($('ctxPeerForm'),()=>contextAction(()=>{
+  const fields=new FormData($('ctxPeerForm')),peers={},peer_tokens={}
+  for(const name of Object.keys(ctxApps)){
+    const url=name+'_url',token=name+'_token'
+    peers[url]=fields.get(url).trim()
+    if(fields.has(name+'_remove'))peer_tokens[token]=''
+    else if(fields.get(token).trim())peer_tokens[token]=fields.get(token).trim()
+  }
+  return api(ctxPath+'/settings',{peers,peer_tokens},'PUT')
+},true))
+function ctxReport(scope,peers={}){
+  const results=Object.entries(peers)
+  ctxResults[scope]=results.map(([name,status])=>{
+    const key=!status.ok?'memory_failed':status.unsupported_scopes?.length?'memory_unsupported':'memory_synced'
+    return ctxApps[name]+' · '+t(key)
+  }).join(' / ')
+  if(ctxScope===scope)$('ctxPeerStatus').textContent=ctxResults[scope]
+  if(results.some(([,s])=>!s.ok||s.unsupported_scopes?.length))notify(t('memory_check_sync'))
+}
+const ctxTargets=()=>Object.values(contextState.peers).filter(Boolean)
+$('ctxSync').onclick=()=>{
+  const scope=ctxScope
+  ctxConfirm(t('sync_now'),t('memory_confirm_sync',{targets:ctxTargets().join(', ')}),
+    ()=>contextAction(()=>api(ctxPath+'/sync',{scope})))
+}
+
+const ctxDialog=$('ctxImportDialog'),ctxUpload=$('ctxUpload'),ctxFile=$('ctxFile'),ctxText=$('ctxText')
+function ctxTarget(){
+  $('ctxTarget').textContent=t($('ctxImportScope').value==='global'?'memory_into_company':'memory_into_personal')
+}
+$('ctxImportScope').onchange=ctxTarget
+$('ctxImportSource').onchange=()=>{$('ctxHint').textContent=t('memory_hint_'+$('ctxImportSource').value)}
+function ctxStart(scope){
+  $('ctxDestination').hidden=!contextState.can_edit_global
+  $('ctxImportScope').value=scope
+  ctxTarget()
+  $('ctxImportSource').onchange()
+}
+$('ctxImport').onclick=()=>{
+  ctxStart(ctxScope)
+  ctxDialog.showModal()
+}
+function ctxReset(){
+  ctxUpload.reset()
+  ctxUpload.hidden=false
+  $('ctxReview').hidden=true
+  $('ctxItems').replaceChildren()
+  $('ctxCommitBar').replaceChildren()
+  $('ctxImportError').textContent=''
+}
+$('ctxImportCancel').onclick=()=>ctxDialog.close()
+ctxDialog.onclose=ctxReset
+ctxDialog.oncancel=event=>{if($('ctxImportCancel').disabled)event.preventDefault()}
+$('ctxDrop').ondragover=event=>event.preventDefault()
+$('ctxDrop').ondrop=event=>{
+  event.preventDefault()
+  if(event.dataTransfer.files.length){
+    ctxFile.files=event.dataTransfer.files
+    ctxFile.onchange()
+  }
+}
+ctxFile.onchange=()=>{if(ctxFile.files.length)ctxText.value=''}
+ctxText.oninput=()=>{if(ctxText.value)ctxFile.value=''}
+function ctxReview(preview){
+  const {scope,items,counts,preview_id}=preview
+  ctxStart(scope)
+  ctxUpload.hidden=true
+  $('ctxReview').hidden=false
+  const rows=[],list=$('ctxItems')
+  const commit=add($('ctxCommitBar'),'button','','btn-primary')
+  function count(){
+    const selected=rows.filter(row=>row.check.checked).length
+    $('ctxCounts').textContent=t('memory_counts',{total:items.length,selected,skipped:counts.skipped||0})
+    commit.textContent=t(selected===1?'memory_commit_one':'memory_commit',{count:selected})
+    allow(commit,selected>0)
+  }
+  ctxGroup(list,items,item=>{
+    const row=add(list,'div',''),label=add(row,'label',''),check=add(label,'input','')
+    row.className='row'
+    check.type='checkbox'
+    check.disabled=item.status==='dropped_secret'
+    check.checked=!check.disabled&&item.selected
+    check.onchange=count
+    label.append(t('memory_include',{number:item.index+1}))
+    const badge=add(row,'span',t('memory_'+item.status))
+    badge.className='badge'+(item.status==='new'?' plus':'')
+    if(item.status==='forgotten_before')add(row,'small',t(scope==='user'?'memory_you_forgot':'memory_admin_forgot'))
+    if(item.note==='company_as_personal')add(row,'small',t('memory_as_personal'))
+    const fields=ctxFields(row,item)
+    fields.text.disabled=fields.category.disabled=check.disabled
+    rows.push({index:item.index,check,fields})
+  })
+  count()
+  $('ctxCounts').focus()
+  onAction(commit,async()=>{
+    const selected=rows.filter(row=>row.check.checked).map(row=>({index:row.index,...row.fields.values()}))
+    if(!selected.length)return
+    $('ctxImportCancel').disabled=true
+    try{
+      await contextAction(()=>api(ctxPath+'/import/commit',{preview_id,scope,items:selected,sync:true}))
+      ctxDialog.close()
+    }catch(err){
+      if(err.status===403&&scope==='global')throw Error(t('memory_read_only'))
+      if(err.status!==404)throw err
+      ctxReset()
+      ctxStart(scope)
+      $('ctxImportError').textContent=t('memory_expired')
+    }finally{$('ctxImportCancel').disabled=false}
+  },{errorBox:$('ctxImportError')})
+}
+onSave(ctxUpload,async()=>{
+  const scope=$('ctxImportScope').value,source=$('ctxImportSource').value
+  let body={scope,source,text:ctxText.value}
+  if(ctxFile.files.length){
+    body=new FormData()
+    body.append('file',ctxFile.files[0])
+    body.append('scope',scope)
+    body.append('source',source)
+  }else if(!ctxText.value.trim())throw Error(t('memory_need_input'))
+  $('ctxImportCancel').disabled=true
+  try{
+    const preview=await api(ctxPath+'/import/preview',body)
+    ctxText.value=ctxFile.value=''
+    ctxReview(preview)
+  }catch(err){
+    if(err.status===403&&scope==='global')throw Error(t('memory_read_only'))
+    throw err
+  }finally{$('ctxImportCancel').disabled=false}
+},{track:false,errorBox:$('ctxImportError')})
 async function showGuide(change){
   const walkthrough=await api('setup/walkthrough'+(change?'/progress':''),change)
   const {progress,steps,backend,database}=walkthrough
@@ -3525,7 +3967,7 @@ async function settings(){
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
   licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
-  contextAction()
+  contextAction(null,true)
   updatePanel()
   // These parts load side by side. Each one waits only for what it uses.
   const projects=loadProjects(), models=loadModels()

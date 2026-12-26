@@ -15,7 +15,7 @@ import { browserRoute, browserAction, browserOpen, browserControl, browserTurn }
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
-import { contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
+import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
@@ -777,7 +777,52 @@ test(contextRoute("POST e1/pin") === "pin");
 test(contextRoute("PATCH learn") === "missing");
 test(contextRoute("DELETE import") === "missing");
 test(contextRoute("POST global/pin") === "missing");
-test(contextRoute("POST import/commit") === "reserved");
+test(contextRoute("POST import/commit") === "commit");
+test(contextRoute("POST import/preview") === "preview");
+test(contextPlan("{\"/route\":\"s7:preview\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextPlan("{\"/route\":\"s6:commit\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextScrub("{\"/contact\":\"t\"}") === "secret_removed");
+test(contextScrub("{}") === "dropped_secret");
+test(importLimits("{\"/bytes\":\"i1048577\"}") === "{\"error\":\"import_too_large\"}");
+test(importLimits("{\"/files\":\"i2001\"}") === "{\"error\":\"import_too_large\"}");
+test(importFile("{\"/member\":\"t\",\"/path\":\"s15:../.cursorrules\"}") === "ignore");
+test(importFile("{\"/member\":\"t\",\"/path\":\"s6:in.zip\"}") === "reject");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "accept");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i1\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i1\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i1\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i1\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i49\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i2\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s5:entry\",\"/signature\":\"i33639248\",\"/next\":\"i150\",\"/end\":\"i150\"}") === "accept");
+test(importZip("{\"/record\":\"s5:entry\",\"/signature\":\"i1\",\"/next\":\"i150\",\"/end\":\"i150\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s5:entry\",\"/signature\":\"i33639248\",\"/next\":\"i151\",\"/end\":\"i150\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "accept");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i0\",\"/local_method\":\"i0\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "accept");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i1\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i1\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i12\",\"/local_method\":\"i12\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i0\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"f\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i61\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s9:directory\",\"/at\":\"i150\",\"/end\":\"i150\"}") === "accept");
+test(importZip("{\"/record\":\"s9:directory\",\"/at\":\"i149\",\"/end\":\"i150\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i9\",\"/size\":\"i9\"}") === "accept");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i10\",\"/size\":\"i9\"}") === "import_too_large");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i8\",\"/size\":\"i9\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i9\",\"/size\":\"i9\",\"/archive\":\"t\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s5:other\"}") === "invalid_request");
+test(importFormat("{\"/format\":\"s4:auto\",\"/json\":\"t\",\"/claude\":\"t\"}") === "{\"detected\":\"claude\",\"source\":\"claude\",\"mode\":\"messages\"}");
+test(importAuthor("{\"/role\":\"s9:assistant\"}") === false);
+test(importAuthor("{\"/role\":\"s4:user\"}") === true);
+test(importCandidate("{\"/message\":\"t\",\"/length\":\"i12\",\"/prefix\":\"s12:what is this\"}") === "null");
+test(importCandidate("{\"/length\":\"i12\",\"/prefix\":\"s12:i prefer tea\",\"/matches/preference\":\"f\"}") === "{\"category\":\"preference\",\"confidence\":0.7,\"status\":\"forgotten_before\",\"selected\":false,\"pinned\":false}");
+test(importCommit("{\"/match\":\"t\",\"/expires\":\"i20\",\"/now\":\"i20\",\"/list\":\"t\"}") === "not_found");
+test(importChoice("{\"/known\":\"t\",\"/length\":\"i15\",\"/dropped\":\"t\"}") === "skip");
+test(importChoice("{\"/known\":\"t\",\"/content\":\"t\",\"/category\":\"s4:goal\",\"/length\":\"i15\"}") === "save");
 test(globalContextAdmin("{\"/core_role\":\"s5:admin\"}") === true);
 test(globalContextAdmin("{\"/core_role\":\"s5:owner\"}") === true);
 test(globalContextAdmin("{\"/core_role\":\"s6:member\"}") === false);
@@ -1938,6 +1983,15 @@ function main(op: string, value: string): void {
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
     if (op === "scheduleVisible") { console.log(scheduleVisible(value)); }
     if (op === "globalContextAdmin") { console.log(globalContextAdmin(value)); }
+    if (op === "contextScrub") { console.log(contextScrub(value)); }
+    if (op === "importLimits") { console.log(importLimits(value)); }
+    if (op === "importFile") { console.log(importFile(value)); }
+    if (op === "importZip") { console.log(importZip(value)); }
+    if (op === "importFormat") { console.log(importFormat(value)); }
+    if (op === "importAuthor") { console.log(importAuthor(value)); }
+    if (op === "importCandidate") { console.log(importCandidate(value)); }
+    if (op === "importCommit") { console.log(importCommit(value)); }
+    if (op === "importChoice") { console.log(importChoice(value)); }
     if (op === "contextPlan") { console.log(contextPlan(value)); }
     if (op === "contextEpoch") { console.log(contextEpoch(value)); }
     if (op === "contextWrite") { console.log(contextWrite(value)); }

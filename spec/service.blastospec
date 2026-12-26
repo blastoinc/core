@@ -177,7 +177,7 @@
     },
     {
       "id": "plain-dashboard",
-      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs, including server AI, voice models, system context and source control in General. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once and shows no pull request or pipeline controls; the /api/vcs routes are unchanged. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
+      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs, including server AI, voice models, memory and source control in General. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once and shows no pull request or pipeline controls; the /api/vcs routes are unchanged. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
       "severity": "should"
     },
     {
@@ -304,6 +304,16 @@
       "id": "system-context-scope",
       "rule": "Keep personal system context in each user's system_context.json or system_context:<user> (system_context for owner). Existing entries default to scope user, status approved and clear_epoch 0. Keep company context separately at org_context/<org_id>.json under the installation root or system_context_global:<org_id>. Core sets org_id to default and records updated_by for admins only. Never promote personal entries automatically. Core owners and admins manage global entries and peer settings. Trusted peers in the same organization can sync global changes. Deny member writes with 403 forbidden. Reject secrets and personal email or phone details on global writes with 400 secret_detected. Audit changes without content.",
       "severity": "must"
+    },
+    {
+      "id": "memory-import",
+      "rule": "Keep each import preview separate from memory and bound to the authenticated user and one target scope, including Company previews. Store only scrubbed candidates for 30 minutes, consume once and discard the upload. Recheck Company permissions and scrub edits before saving. Mask credentials, payment cards passing Luhn, SSNs, labeled bank, routing and one-time codes, password connection strings and Company contact details on preview, commit and export. Never log uploads or detected values. Import cannot change settings or peer credentials.",
+      "severity": "must"
+    },
+    {
+      "id": "memory-panel",
+      "rule": "Keep Memory beside source control in the collapsed section of General. There, show automatic learning, quick Add, saved memories, inline editing, confirmed forgetting, Import and scoped Clear all by default. Hide scope tabs for solo users without Company entries. Keep filters, pinning, forgotten items, exports, peer settings, sync and Company administration inside closed Advanced controls. Offer Sync now only when an app is connected, and peer settings only to owners and admins. Members can read and export approved Company memory.",
+      "severity": "should"
     },
     {
       "id": "system-context-merge",
@@ -2396,6 +2406,7 @@
             "api_version": { "type": "string", "description": "2026-12-22 on system context routes." },
             "scope": { "type": "string" },
             "can_edit_global": { "type": "boolean" },
+            "multi_user": { "type": "boolean", "default": false, "description": "The installation has an active user besides the owner. Show scope tabs when this is true or Company entries exist." },
             "entries": { "type": "array", "description": "id, category, content, source_service, source_ref, confidence, pinned, active, updated_at, version and optional scope (user or global), status (approved or suggested), clear_epoch (default 0). Global entries also have server-set org_id, required (default false) and admin-visible updated_by." },
             "revision": { "type": "integer" },
             "global_revision": { "type": "integer" },
@@ -2407,7 +2418,7 @@
             "global_auto_learn": { "type": "boolean", "default": false },
             "peers": { "type": "object" },
             "peer_auth": { "type": "object", "description": "Token presence booleans for core, vibe, bots, pulse and command_center." },
-            "capabilities": { "type": "array", "description": "system_context, context_global, memory_clear, memory_export, memory_import and clear_epoch. Discovery reports memory_import false until import ships." }
+            "capabilities": { "type": "array", "description": "system_context, context_global, memory_clear, memory_export, memory_import and clear_epoch. Discovery reports memory_import true." }
           },
           "notes": "Implemented. Members can read their own personal entries and approved company entries. The all scope combines both. Reserve learn, settings, sync, clear, export, import and global before matching entry IDs."
         },
@@ -2531,13 +2542,48 @@
           "method": "POST",
           "path": "/api/context/system/import/preview",
           "auth": "bearer_or_session",
-          "notes": "Planned: reserved for external memory import preview."
+          "request_fields": {
+            "scope": { "type": "string", "default": "user", "description": "user or global. Company imports require an owner or admin." },
+            "format": { "type": "string", "default": "auto", "description": "auto, chatgpt_export, chatgpt_memory, claude, cursor, blasto, text, markdown or json." },
+            "source": { "type": "string", "description": "Alternative format hint of auto, chatgpt, claude, cursor, blasto or generic." },
+            "text": { "type": "string", "description": "Pasted text or serialized JSON, up to 1 MiB." },
+            "file": { "type": "file", "description": "Multipart alternative to text. Accept .zip, .json, .md, .txt, .cursorrules and .mdc files up to 20 MiB." }
+          },
+          "response_fields": {
+            "api_version": { "type": "string", "description": "2026-12-22" },
+            "preview_id": { "type": "string" },
+            "expires_at": { "type": "string", "description": "UTC expiry 30 minutes after preview." },
+            "scope": { "type": "string" },
+            "source": { "type": "string" },
+            "format_detected": { "type": "string" },
+            "counts": { "type": "object", "description": "Counts by status plus skipped. previously_forgotten and redacted alias forgotten_before and secret_removed." },
+            "items": { "type": "array", "description": "Each has a zero-based index, candidate_id, category, content, confidence, pinned, duplicate_of, redactions, selected and status. Only new is preselected. Other statuses are duplicate, forgotten_before, secret_removed and dropped_secret. A dropped_secret cannot be imported." },
+            "candidates": { "type": "array", "description": "Alias of items with forgotten_before named previously_forgotten." }
+          },
+          "notes": "Implemented. Preview never learns or syncs. Inspect only user-authored learning statements in conversations, plus Claude project instructions. Preserve Blasto categories and pins within the explicitly chosen target. Compare only with that target's live entries and tombstones. ZIP allows up to 2000 members and 50 MiB unpacked. Reject nested archives and ignore unsafe or unrelated paths. Read only conversations.json, .cursorrules and .cursor/rules/*.mdc. Offer up to 1000 candidates of 3 to 500 characters. Return 413 import_too_large for excess input and 403 forbidden for unauthorized Company imports."
         },
         {
           "method": "POST",
           "path": "/api/context/system/import/commit",
           "auth": "bearer_or_session",
-          "notes": "Planned: reserved for external memory import commit. Global import requires an owner or admin."
+          "request_fields": {
+            "preview_id": { "type": "string", "description": "Use the live preview ID returned to this caller. Missing or unknown IDs return 404 not_found." },
+            "scope": { "type": "string", "default": "user" },
+            "items": { "type": "array", "description": "Checked items identified by index or candidate_id, with optional edited content and category. Skip selected false and repeated items. Unknown identifiers invalidate the batch." },
+            "selected_indices": { "type": "array", "description": "Alternative to items for unedited selections." },
+            "sync": { "type": "boolean", "default": true }
+          },
+          "response_fields": {
+            "api_version": { "type": "string", "description": "2026-12-22" },
+            "scope": { "type": "string" },
+            "revision": { "type": "integer" },
+            "imported_count": { "type": "integer" },
+            "merged_count": { "type": "integer" },
+            "skipped_count": { "type": "integer" },
+            "peers": { "type": "object", "description": "Per-peer sync results, also returned as peer_status." },
+            "peer_status": { "type": "object" }
+          },
+          "notes": "Implemented. A different user or scope, expiry or reuse returns 404 not_found. Global commit requires an owner or admin, otherwise 403 forbidden. Save reviewed items through explicit learning as core with source_ref import:<source>:<preview_id>. Merge duplicates, revive explicitly selected tombstones and approve Company entries. Sync only the chosen scope, using the authenticated user_ref for personal entries."
         }
       ]
     },
