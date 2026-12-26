@@ -2477,7 +2477,13 @@ function watchStack(busy){
   clearTimeout(stackTimer)
   if(busy)stackTimer=setTimeout(()=>stackPanel().catch(()=>watchStack(true)),5000)
 }
-const stackPanel=async()=>showStack(await api('update/stack'))
+// False stands for an account without the permission, which need not ask again.
+async function stackPanel(){
+  try{showStack(await api('update/stack'))}catch(error){
+    if(error.status===403)stack=false
+    throw error
+  }
+}
 const stackAsk=action=>api('update/stack',{action}).then(showStack)
 onAction($('stackCheck'),()=>stackAsk('check'),{pendingLabel:t('checking')})
 onAction($('stackUpdate'),()=>confirm(t('stack_confirm_update',{version:stack.offered}))&&stackAsk('update'),{pendingLabel:t('working_label')})
@@ -2653,7 +2659,7 @@ async function refresh(){
   if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
   // The computer that updates the stack can come back at any time.
-  if(stack)stackPanel().catch(()=>{})
+  if(stack!==false)stackPanel().catch(()=>{})
   await firstLoad(['workerVersions'],loadWorkers)
   if(!$('storageStatus').textContent)storagePanel()
   const log=$('recoveries')

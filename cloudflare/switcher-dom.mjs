@@ -527,13 +527,17 @@ for (const runtime of Object.keys(pages)) {
 
   test(runtime + " dashboard updates an installed stack and keeps looking while Core restarts", async t => {
     const { get, messages, finish, window, waiting, open, pass } = await dashboard(t, runtime)
-    const timers = []
-    window.setTimeout = (work, ms) => { if (ms === 5000) timers.push(work) }
-    window.clearTimeout = () => {}
+    // The card looks again after five seconds. A button shows its result for 1.5 seconds, and the page is not read during that time.
+    const timers = [], later = window.setTimeout.bind(window)
+    window.setTimeout = (work, ms) => ms === 5000 ? -timers.push(work) : later(work, ms === 1500 ? 0 : ms)
     window.confirm = () => true
     const stack = { known: true, installed: "1.0.0", target: "cloudflare", offered: "1.1.0", available: true, undo: "", connected: true, state: "idle",
       step: "", problem: "", requested: "", automatic: false }
     const show = extra => finish({ "update/stack": { ...stack, ...extra } })
+    // The first look fails, and the page finds the stack with its next read.
+    await finish({ "update/stack": { error: "restarting", status_code: 503 } })
+    assert.equal(get("stackCard").hidden, true)
+    open("system")
     await show()
     assert.deepEqual([get("stackCard").hidden, get("controlPlane").hidden, get("stackUpdate").disabled, get("stackAway").hidden, get("stackUndo").hidden],
       [false, true, false, true, true])
@@ -549,7 +553,7 @@ for (const runtime of Object.keys(pages)) {
     timers.pop()()
     await show({ installed: "1.1.0", available: false, undo: "1.0.0", problem: "" })
     // Without a change the card is read again with the rest of the page, so a computer that comes back shows up.
-    open("system")
+    for (let i = 0; i < 3; i++) await pass()
     await show({ connected: false, undo: "1.0.0" })
     assert.deepEqual([get("stackAway").hidden, get("stackUndo").disabled], [false, true])
     for (let i = 0; i < 3; i++) await pass()
