@@ -21,7 +21,7 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice } from "./workers.blasto";
+import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
@@ -728,6 +728,15 @@ test((cleanupRule("sso").includes("require_mfa") && cleanupRule("sso").includes(
 test(cleanupRule("workerPolicy").includes("rollout_waves") === true);
 test(cleanupRule("workerPolicy").includes("max_concurrent_updates") === false);
 test(cleanupRule("other") === "{}");
+test(jobLanguage("{\"\":\"o3\",\"/owner\":\"f\",\"/saved\":\"s2:es\",\"/legacy\":\"s2:en\"}") === "es");
+test(jobLanguage("{\"\":\"o3\",\"/owner\":\"t\",\"/saved\":\"s2:en\",\"/legacy\":\"s2:es\"}") === "en");
+test(jobLanguage("{\"\":\"o2\",\"/owner\":\"t\",\"/legacy\":\"s2:es\"}") === "es");
+test(jobLanguage("{\"\":\"o3\",\"/owner\":\"t\",\"/saved\":\"z\",\"/legacy\":\"s2:es\"}") === "es");
+test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/legacy\":\"s2:es\"}") === "");
+test(jobLanguage("{\"\":\"o1\",\"/owner\":\"t\"}") === "");
+test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/saved\":\"s5:ES-mx\"}") === "es");
+test(jobLanguage("{\"\":\"o3\",\"/owner\":\"t\",\"/saved\":\"s2:fr\",\"/legacy\":\"s2:es\"}") === "");
+test(jobLanguage("{\"\":\"o2\",\"/owner\":\"f\",\"/saved\":\"i1\"}") === "");
 test(scheduleRoute("GET /api/v1/schedules") === "{\"action\":\"list\",\"id\":\"\"}");
 test(scheduleRoute("GET /api/v1/schedules/s1") === "{\"action\":\"read\",\"id\":\"s1\"}");
 test(scheduleRoute("PUT /api/v1/schedules/s1") === "{\"action\":\"\",\"id\":\"s1\"}");
@@ -1985,5 +1994,6 @@ function main(op: string, value: string): void {
     if (op === "voiceSettings") { console.log(voiceSettings(value)); }
     if (op === "voiceModel") { console.log(voiceModel(value)); }
     if (op === "voiceChoice") { console.log(voiceChoice(value)); }
+    if (op === "jobLanguage") { console.log(jobLanguage(value)); }
     if (op === "cleanupRule") { console.log(cleanupRule(value)); }
 }

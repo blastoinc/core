@@ -207,7 +207,7 @@
     },
     {
       "id": "worker-without-git",
-      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo run in a clone, see multi-repo-worker. Other code tasks, and code tasks under auto_pr without a stated work type, complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees.",
+      "rule": "A worker may start in an empty or non-git workspace. Research, plan and bot tasks, and code tasks whose stated or detected work type is chat, voice or review_analysis, then run in a temporary copy of the workspace files without Blasto state. They produce no patch, and their checkpoints omit workspace.git_ref. The worker never initializes git or writes task output in the workspace. Tasks that select a repo run in a clone, see multi-repo-worker. Other code tasks, and code tasks under auto_pr without a stated work type, complete as blocked with an error that names the workspace and how to fix it. Git failures in a checkout also complete as blocked with the git error. Git checkouts keep using detached worktrees. Research jobs without a bot write report.md. Bot turns, including jobs with bot_id, and chat turns return the model reply and do not ask for or substitute report.md.",
       "severity": "must"
     },
     {
@@ -222,7 +222,7 @@
     },
     {
       "id": "isolated-cli-home",
-      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. Other tenants and unrelated providers receive neither. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. Each job gets its own home, and the worker deletes that home when the job ends.",
+      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. Other tenants and unrelated providers receive neither. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. When an owner-owned job refreshes those login files, the worker writes the changed files back to the host with mode 0600, using a lock and an atomic replace, before it deletes the job home. The saved file keeps the time the login was refreshed, so the newest refresh wins whichever job finishes first. A job replaces only the login it started with or one saved by another job. If the owner signs out, signs in or switches accounts on the host during a job, the host keeps that choice. Each job gets its own home, and the worker deletes that home when the job ends, including after an error.",
       "severity": "must"
     },
     {
@@ -1991,7 +1991,7 @@
           "method": "POST",
           "path": "/api/nodes/secrets",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A node fetches its secrets using the live lease. Optional ai_providers lists provider names available via /api/nodes/ai-chat. Never include managed AI keys. Bot jobs receive an empty env."
+          "notes": "Implemented in both runtimes. A node fetches its secrets using the live lease. Optional ai_providers lists provider names available via /api/nodes/ai-chat. Never include managed AI keys. Bot jobs receive an empty env. Optional language is the job owner's saved language. In the Worker, the jobLanguage operation in Blasto selects it. The worker uses it for AI provider errors and falls back to English."
         },
         {
           "method": "POST",

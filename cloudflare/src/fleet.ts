@@ -9,6 +9,7 @@ import { compressMessages, expandMessage } from "./prompt_compression"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
+import { userPreferences } from "./access"
 import { info } from "./remote_desktop"
 import { API } from "./component_updates"
 import { autoLearnFromJob } from "./system_context"
@@ -1575,11 +1576,14 @@ export class Fleet {
         const claim = liveClaim(s, entry.node_id, d, now)
         if (!claim) return fail(403)
         const providers = [...this.leaseProviders(s, node, claim.project, claim.job, true).keys()]
-        const proxy = providers.length ? { ai_providers: providers } : {}
+        const uid = claim.job.owner_user_id ?? "owner"
+        const language = decide("jobLanguage", { owner: uid === "owner",
+          saved: userPreferences(this, uid).preferred_language, legacy: this.get("preferred_language") })
+        const proxy = { ...(providers.length && { ai_providers: providers }), ...(language && { language }) }
         if (claim.job.bot_id) return json({ env: {}, ...proxy })
         const requested = ["connection_ids", "secret_ids"].filter(k => k in d).map(k => d[k])
         if (!requested.every(strings)) return fail(403)
-        const vault = this.connections("", claim.job.owner_user_id ?? "owner")
+        const vault = this.connections("", uid)
         const selected = vault.selected(claim.project, requested.length ? requested.flat() : undefined)
         if (!selected) return fail(403)
         return json({ env: Object.assign({}, ...selected.map(a => a.env)), ...proxy })
