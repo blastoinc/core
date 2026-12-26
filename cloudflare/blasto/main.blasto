@@ -23,12 +23,12 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus, githubRefusal } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorDeviceStart, connectorDevicePoll, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1135,6 +1135,15 @@ test(githubCreateStatus("403") === "403");
 test(githubCreateStatus("422") === "422");
 test(githubCreateStatus("404") === "400");
 test(githubCreateStatus("500") === "400");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i401\",\"/org\":\"f\",\"/taken\":\"f\"}") === "github_sign_in_ended");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s4:list\",\"/status\":\"i401\",\"/org\":\"f\",\"/taken\":\"f\"}") === "github_sign_in_ended");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i422\",\"/org\":\"f\",\"/taken\":\"t\"}") === "name_taken");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i422\",\"/org\":\"t\",\"/taken\":\"f\"}") === "");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i403\",\"/org\":\"t\",\"/taken\":\"f\"}") === "github_org_blocked");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i404\",\"/org\":\"t\",\"/taken\":\"f\"}") === "github_org_blocked");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i403\",\"/org\":\"f\",\"/taken\":\"f\"}") === "");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s4:list\",\"/status\":\"i403\",\"/org\":\"t\",\"/taken\":\"t\"}") === "");
+test(githubRefusal("{\"\":\"o4\",\"/action\":\"s6:create\",\"/status\":\"i500\",\"/org\":\"t\",\"/taken\":\"f\"}") === "");
 test(workspaceRoute("GET /api/workspaces") === "{\"action\":\"list\",\"id\":\"\"}");
 test(workspaceRoute("POST /api/workspaces") === "{\"action\":\"create\",\"id\":\"\"}");
 test(workspaceRoute("PUT /api/workspaces/zz") === "{\"action\":\"\",\"id\":\"zz\"}");
@@ -1642,6 +1651,33 @@ test(connectorGrant("{\"\":\"o2\",\"/status\":\"i401\",\"/token\":\"t\"}") === "
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i400\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":400}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i503\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":503}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i0\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":0}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":true,\"expires_in\":899,\"interval\":5,\"reason\":\"\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i86400\",\"/interval\":\"i1\"}") === "{\"ok\":true,\"expires_in\":900,\"interval\":5,\"reason\":\"\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i600\"}") === "{\"ok\":true,\"expires_in\":899,\"interval\":60,\"reason\":\"\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"f\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s0:\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s3:A\\nB\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s26:https://evil.example/login\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i0\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i400\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i404\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"unavailable\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i0\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"busy\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i429\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"busy\"}");
+test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i503\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":false,\"expires_in\":0,\"interval\":0,\"reason\":\"busy\"}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s0:\",\"/token\":\"t\",\"/interval\":\"i5\"}") === "{\"status\":\"connected\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s21:authorization_pending\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"pending\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i400\",\"/error\":\"s21:authorization_pending\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"pending\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s9:slow_down\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"pending\",\"interval\":10}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s13:access_denied\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"declined\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s13:expired_token\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"expired\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s21:incorrect_device_code\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"expired\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s20:device_flow_disabled\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"unavailable\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s28:incorrect_client_credentials\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"unavailable\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i200\",\"/error\":\"s0:\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"unavailable\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i0\",\"/error\":\"s0:\",\"/token\":\"f\",\"/interval\":\"i10\"}") === "{\"status\":\"pending\",\"interval\":10}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i429\",\"/error\":\"s0:\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"pending\",\"interval\":5}");
+test(connectorDevicePoll("{\"\":\"o4\",\"/status\":\"i502\",\"/error\":\"s0:\",\"/token\":\"f\",\"/interval\":\"i5\"}") === "{\"status\":\"pending\",\"interval\":5}");
 test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"t\",\"/error\":\"t\"}") === false);
 test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"t\",\"/error\":\"f\"}") === true);
 test(connectorToolsReply("{\"\":\"o2\",\"/test\":\"f\",\"/error\":\"t\"}") === true);
@@ -2055,6 +2091,7 @@ function main(op: string, value: string): void {
     if (op === "githubRoute") { console.log(githubRoute(value)); }
     if (op === "githubCreate") { console.log(githubCreate(value)); }
     if (op === "githubCreateStatus") { console.log(githubCreateStatus(value)); }
+    if (op === "githubRefusal") { console.log(githubRefusal(value)); }
     if (op === "workspaceCreate") { console.log(workspaceCreate(value)); }
     if (op === "workspaceSandbox") { console.log(workspaceSandbox(value)); }
     if (op === "workspaceRoute") { console.log(workspaceRoute(value)); }
@@ -2111,6 +2148,8 @@ function main(op: string, value: string): void {
     if (op === "connectorHandshake") { console.log(connectorHandshake(value)); }
     if (op === "connectorStream") { console.log(connectorStream(value)); }
     if (op === "connectorGrant") { console.log(connectorGrant(value)); }
+    if (op === "connectorDeviceStart") { console.log(connectorDeviceStart(value)); }
+    if (op === "connectorDevicePoll") { console.log(connectorDevicePoll(value)); }
     if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
     if (op === "connectorSecret") { console.log(connectorSecret(value)); }
     if (op === "connectorCredentials") { console.log(connectorCredentials(value)); }

@@ -49,7 +49,7 @@ from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
-from . import ai_keys, cleanup, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
+from . import ai_keys, cleanup, connector_rules, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -703,13 +703,19 @@ def github_repo_view(repo):
     }
 
 
-def github_error_message(exc, lang=None):
+def github_create_refusal(exc, org, lang=None):
+    """The message of GitHub, and a code for apps when Core knows the reason."""
     try:
         payload = json.loads(exc.read().decode() or "{}")
     except (OSError, ValueError, UnicodeDecodeError):
         payload = {}
-    message = payload.get("message") if isinstance(payload, dict) else None
-    return message if isinstance(message, str) and message else t("github_create_failed", lang)
+    payload = payload if isinstance(payload, dict) else {}
+    errors = payload.get("errors") if isinstance(payload.get("errors"), list) else []
+    taken = any(isinstance(e, dict) and "already exists" in str(e.get("message")).lower() for e in errors)
+    code = connector_rules.github_refusal("create", exc.code, bool(org), taken)
+    message = payload.get("message")
+    return (message if isinstance(message, str) and message else t("github_create_failed", lang),
+            {"code": code} if code else {})
 
 
 def github(store, project, path, data, query, jobs, repos, owner_user_id="owner", method="GET", lang=None):
@@ -739,7 +745,12 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
         result = []
         needle = q.lower()
         for page in range(1, 101):
-            batch = request_json(api + f"user/repos?per_page=100&page={page}", token)
+            try:
+                batch = request_json(api + f"user/repos?per_page=100&page={page}", token)
+            except HTTPError as exc:
+                if not (code := connector_rules.github_refusal("list", exc.code, False, False)):
+                    raise
+                raise Refused(t("github_sign_in_ended", lang), 400, code=code) from None
             for repo in batch:
                 name = str(repo.get("full_name") or "")
                 if not needle or needle in name.lower():
@@ -749,7 +760,7 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
         return result
     if path == "repos" and method == "POST":
         if not token:
-            raise Refused(t("github_not_connected", lang), 403)
+            raise Refused(t("github_not_connected", lang), 403, code="github_not_connected")
         plan = github_create_plan(data, lang)
         body = {"name": plan["name"], "private": plan["private"], "auto_init": plan["auto_init"]}
         if plan["description"]:
@@ -760,7 +771,8 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
             created = request_json(url, token, body, "POST")
         except HTTPError as exc:
             status = exc.code if exc.code in (400, 401, 403, 422) else 400
-            raise Refused(redact(github_error_message(exc, lang), private_values), status) from None
+            message, code = github_create_refusal(exc, plan["org"], lang)
+            raise Refused(redact(message, private_values), status, **code) from None
         repo = redact(github_repo_view(created), private_values, keys=False)
         return 201, {"repo": repo, "full_name": repo["full_name"], "private": repo["private"],
                      "html_url": repo["html_url"]}, ""
@@ -1647,6 +1659,12 @@ class Fleet:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged, current
             )
+        if device := re.fullmatch(r"/api/connections/device/github(/poll)?", path):
+            if not privileged:
+                raise Denied()
+            if method != "POST":
+                return 405, {}, ""
+            return browser_auth.connection_device(s, store, bool(device[1]), data, current, lang)
         if remote_desktop.accepts(path, method, data):
             if not caller:
                 raise Denied()

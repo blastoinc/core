@@ -351,6 +351,41 @@ def grant(status, token):
     return dict(ok=ok, status=400 if success and not ok else status)
 
 
+def device_start(e):
+    """Whether a sign-in with a code can start, how long the code lasts and how often to ask. See connectorDeviceStart."""
+    status, seconds, pause = (n if type(n := e.get(k)) is int else d for k, d in (("status", 0), ("expires_in", 0), ("interval", 5)))
+    code, page, address = (v if isinstance(v := e.get(k), str) else "" for k in ("user_code", "page", "verification_uri"))
+    if (200 <= status < 300 and e.get("device_code") is True and code.strip() and len(code) <= 40 and code.isprintable()
+            and page and address.startswith(page) and not re.search(r"\s", address) and seconds > 0):
+        return dict(ok=True, expires_in=min(seconds, 900), interval=min(max(pause, 5), 60), reason="")
+    busy = status in (0, 429) or status >= 500
+    return dict(ok=False, expires_in=0, interval=0, reason="busy" if busy else "unavailable")
+
+
+def device_poll(status, error, token, interval):
+    """Where a sign-in with a code stands, and the seconds until the next question. See connectorDevicePoll."""
+    slow = error == "slow_down"
+    if 200 <= status < 300 and token:
+        state = "connected"
+    elif slow or error == "authorization_pending" or status in (0, 429) or status >= 500:
+        state = "pending"
+    else:
+        state = {"access_denied": "declined", "expired_token": "expired",
+                 "incorrect_device_code": "expired"}.get(error, "unavailable")
+    return dict(status=state, interval=interval + 5 if slow else interval)
+
+
+def github_refusal(action, status, org, taken):
+    """A code that tells an app why GitHub refused, or "". See githubRefusal."""
+    if status == 401:
+        return "github_sign_in_ended"
+    if action != "create":
+        return ""
+    if status == 422 and taken:
+        return "name_taken"
+    return "github_org_blocked" if status in (403, 404) and org else ""
+
+
 def tools_reply(test, error):
     """Whether the last reply of an MCP server stands. See connectorToolsReply."""
     return not (test and error)

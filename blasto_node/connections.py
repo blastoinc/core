@@ -280,6 +280,27 @@ class SecretStore:
                 item["oauth"] = {"refresh_token": credentials["refresh_token"]}
             self._linked.append(item)
 
+    def _cipher(self):
+        """The key file of a store without FOREMAN_SECRET_KEY, created on first use."""
+        root, key_file = self.path.parent, self.path.with_suffix(".key")
+        root.mkdir(parents=True, exist_ok=True)
+        if not (root / ".gitignore").exists():
+            (root / ".gitignore").write_text("*\n")
+        if not key_file.exists():
+            with os.fdopen(os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
+                f.write(Fernet.generate_key())
+        return Fernet(key_file.read_bytes())
+
+    def seal(self, value):
+        """Encrypt a value that waits outside this store, such as the code of a sign-in in progress."""
+        return _seal(value, self._key) if self._key else {"fernet": self._cipher().encrypt(json.dumps(value).encode()).decode()}
+
+    def unseal(self, sealed):
+        try:
+            return _open(sealed, self._key) if "encrypted" in sealed else json.loads(self._cipher().decrypt(sealed["fernet"].encode()))
+        except InvalidToken as exc:
+            raise ValueError("Cannot decrypt a pending sign-in") from exc
+
     def _save(self):
         document = dict(connections=self._items, github_app=self.app, workers_ai=self.workers_ai,
                         user_workers_ai=self.user_workers_ai, ai_defaults=self.ai_defaults,
@@ -291,12 +312,7 @@ class SecretStore:
         if not (root / ".gitignore").exists():
             (root / ".gitignore").write_text("*\n")
         if not self._key:
-            key_file = self.path.with_suffix(".key")
-            if not key_file.exists():
-                with os.fdopen(os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
-                    f.write(Fernet.generate_key())
-            cipher = Fernet(key_file.read_bytes())
-            document = {"fernet": cipher.encrypt(json.dumps(document).encode()).decode()}
+            document = {"fernet": self._cipher().encrypt(json.dumps(document).encode()).decode()}
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
             try:
                 os.fchmod(tmp.fileno(), 0o600)
@@ -448,6 +464,15 @@ class SecretStore:
             if item["id"] == key:
                 return item
         raise KeyError("Unknown connection")
+
+    def sign_in(self, provider, label, options, env, oauth, owner_user_id="owner"):
+        """Save a sign-in. The same account signing in again replaces its credential instead of adding a duplicate."""
+        data = dict(provider=provider, auth_mode="oauth", env=env, oauth=oauth)
+        old = next((i for i in self._owned(owner_user_id) if label and i["provider"] == provider
+                    and i["auth_mode"] == "oauth" and i["account_label"] == label), None)
+        if old:
+            return self.update(old["id"], data | dict(is_default=options["is_default"] or old["is_default"]), owner_user_id)
+        return self.create(data | options, owner_user_id)
 
     def update(self, key, data, owner_user_id="owner"):
         return self._upsert(data, self._find(key, owner_user_id), owner_user_id)

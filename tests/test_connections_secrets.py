@@ -1,13 +1,16 @@
 """Exercise the dashboard and node APIs through the local HTTP server."""
 
 import base64
+import io
 import json
 import os
 import secrets
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import test_fleet
@@ -271,6 +274,118 @@ class ConnectionsTests(RepoTestCase):
         body = response.read()
         self.assertEqual(response.status, status, path)
         return response.headers, body
+
+    def test_github_sign_in_with_a_code(self):
+        start = {"device_code": "private-device-code", "user_code": "WDJB-MJHT", "expires_in": 899, "interval": 5,
+                 "verification_uri": "https://github.com/login/device"}
+        path, poll = "connections/device/github", "connections/device/github/poll"
+        clock = time.time()
+
+        def code(status, *args, **kwargs):
+            with self.assertRaises(HTTPError) as caught:
+                self.api(*args, **kwargs)
+            self.assertEqual(caught.exception.code, status)
+            return json.load(caught.exception).get("code")
+
+        # Nothing to sign in with yet, and nothing is asked.
+        with patch.object(auth, "exchange") as exchange:
+            self.assertEqual(code(409, path, {}), "device_unavailable")
+            exchange.assert_not_called()
+        self.enterContext(patch.dict(os.environ, BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID="public-id"))
+        self.rejected(401, path, {}, "wrong")
+        self.assertEqual(self.api(poll, {}), {"status": "expired"})
+        with patch("blasto_node.auth.time.time", side_effect=lambda: clock), patch.object(auth, "exchange") as exchange:
+            exchange.side_effect = OSError()
+            self.assertEqual(code(503, path, {}), "device_busy")
+            exchange.side_effect = None
+            exchange.return_value = {"error": "device_flow_disabled"}
+            self.assertEqual(code(409, path, {}), "device_unavailable")
+            exchange.return_value = dict(start, verification_uri="https://evil.example/login")
+            self.assertEqual(code(409, path, {}), "device_unavailable")
+            exchange.reset_mock()
+            exchange.return_value = start
+            shown = self.api(path, {})
+            self.assertEqual(shown, {"user_code": "WDJB-MJHT", "verification_uri": "https://github.com/login/device",
+                                     "expires_in": 899, "interval": 5})
+            self.assertEqual(exchange.call_args.args, ("https://github.com/login/device/code",
+                                                       {"client_id": "public-id", "scope": "repo"}))
+            self.assertNotIn("private-device-code", (self.root / "fleet.json").read_text())
+            # A second window continues with the same code. Asking too early does not reach GitHub.
+            self.assertEqual(self.api(path, {}), shown)
+            self.assertEqual(self.api(poll, {}), {"status": "pending", "interval": 5})
+            self.assertEqual(exchange.call_count, 1)
+            for reply, answer in (({"error": "authorization_pending"}, 5), ({"error": "slow_down"}, 10)):
+                clock += 20
+                exchange.return_value = reply
+                self.assertEqual(self.api(poll, {}), {"status": "pending", "interval": answer})
+            clock += 9
+            self.assertEqual(self.api(poll, {})["status"], "pending")
+            self.assertEqual(exchange.call_count, 3)
+            clock += 1
+            exchange.side_effect = OSError()
+            self.assertEqual(self.api(poll, {}), {"status": "pending", "interval": 10})
+            clock += 10
+            exchange.side_effect = None
+            exchange.return_value = {"access_token": "gho_private-token"}
+            with patch("blasto_node.fleet.request_json", return_value={"login": "casey"}):
+                done = self.api(poll, {})
+            self.assertEqual(exchange.call_args.args[1]["device_code"], "private-device-code")
+            self.assertEqual((done["status"], done["account"]["account_label"], done["account"]["auth_mode"]),
+                             ("connected", "casey", "oauth"))
+            self.assertNotIn("gho_private-token", json.dumps(done))
+            # The answer can get lost on the way, so it stays until the code ends.
+            self.assertEqual(self.api(poll, {}), done)
+            self.assertEqual(SecretStore(self.root).resolve("demo"), {"GITHUB_TOKEN": "gho_private-token"})
+            # The same account signs in again: its token is replaced, not added.
+            exchange.return_value = start
+            self.api(path, {})
+            clock += 6
+            exchange.return_value = {"access_token": "gho_second-token"}
+            with patch("blasto_node.fleet.request_json", return_value={"login": "casey"}):
+                self.assertEqual(self.api(poll, {})["account"]["id"], done["account"]["id"])
+            self.assertEqual(len(self.api("connections")["connections"]), 1)
+            self.assertEqual(SecretStore(self.root).resolve("demo"), {"GITHUB_TOKEN": "gho_second-token"})
+            # A refused or ended code is over.
+            for error, status in (("access_denied", "declined"), ("expired_token", "expired")):
+                exchange.return_value = start
+                self.api(path, {})
+                clock += 6
+                exchange.return_value = {"error": error}
+                self.assertEqual(self.api(poll, {}), {"status": status})
+                self.assertEqual(self.api(poll, {}), {"status": "expired"})
+            exchange.return_value = start
+            self.api(path, {"account_label": "Team"})
+            clock += 900
+            self.assertEqual(self.api(poll, {}), {"status": "expired"})
+            exchange.return_value = dict(start, user_code="NEXT-CODE")
+            self.assertEqual(self.api(path, {"account_label": "Team"})["user_code"], "NEXT-CODE")
+            clock += 6
+            # GitHub gives the token once, so it is saved even when the name of the account cannot be read.
+            exchange.return_value = {"access_token": "gho_third-token"}
+            with patch("blasto_node.fleet.request_json", side_effect=OSError()):
+                self.assertEqual(self.api(poll, {})["account"]["account_label"], "Team")
+        self.assertNotIn("gho_", (self.root / "fleet.json").read_text())
+
+    def test_github_refusals_carry_a_code(self):
+        def refused(status, body):
+            return HTTPError("https://api.github.com/", status, "", {}, io.BytesIO(json.dumps(body).encode()))
+
+        def answer(status, path, data=None):
+            with self.assertRaises(HTTPError) as caught:
+                self.api(path, data)
+            self.assertEqual(caught.exception.code, status)
+            return json.load(caught.exception).get("code")
+
+        self.assertEqual(answer(403, "github/repos", {"name": "shop"}), "github_not_connected")
+        self.api("connections", {"provider": "github", "token": "github-private"})
+        taken = {"message": "Repository creation failed.", "errors": [{"field": "name", "message": "name already exists on this account"}]}
+        for status, body, org, code in ((422, taken, "", "name_taken"), (422, {"message": "No"}, "", None),
+                                        (401, {"message": "Bad credentials"}, "", "github_sign_in_ended"),
+                                        (403, {"message": "Blocked"}, "acme", "github_org_blocked")):
+            with patch("blasto_node.fleet.request_json", side_effect=refused(status, body)):
+                self.assertEqual(answer(status, "github/repos", {"name": "shop", "org": org}), code)
+        with patch("blasto_node.fleet.request_json", side_effect=refused(401, {})):
+            self.assertEqual(answer(400, "github/repos"), "github_sign_in_ended")
 
     def test_oauth_availability_state_cookie_and_replay(self):
         def catalog():

@@ -54,6 +54,10 @@ curl -fsS https://oauth.blasto.dev/providers
 
 Use `account_id` in query parameters for reads and JSON for writes. Repeat requests per account. Use `q` for provider-specific searches. A draft takes `to`, `subject` and `body`. Sending requires a separate POST to `/api/connectors/mail/send` with the literal JSON boolean `confirm_send: true`. Always review recipients and content first.
 
+## GitHub without a callback
+
+Blasto Vibe signs in to GitHub with a short code, which needs no callback and no client secret. Register a GitHub OAuth app, turn on **Enable Device Flow** in its settings and set `BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID` to its public client ID, or leave it unset to use the ID that ships with Core. The app asks for the `repo` scope, the same access that a sign-in under Saved Keys asks for. GitHub limits how many codes one app can accept in an hour, so a large installation should register its own.
+
 ## Work apps
 
 1. Create an app in the provider's developer console. Choose a server OAuth application where available and register the callback above using the exact provider slug. Read `required_scopes` in discovery and grant only the operations needed. Empty scopes can indicate app-level permissions.

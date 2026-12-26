@@ -275,6 +275,92 @@ test("GitHub repository listing filters by name and creates a repository", async
   await request("/api/github/repos", { name: "fresh" }, { token: "", status: 401 })
 })
 
+test("GitHub signs in with a code, without a secret or a callback", async t => {
+  const start = { device_code: "private-device-code", user_code: "WDJB-MJHT", expires_in: 899, interval: 5,
+    verification_uri: "https://github.com/login/device" }
+  const path = "/api/connections/device/github", poll = path + "/poll"
+  let reply = { error: "device_flow_disabled" }, login = "casey"
+  const calls = []
+  const request = worker(t, { BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID: "public-id" }, async req => {
+    if (req.url === "https://api.github.com/user")
+      return login ? Response.json({ login }) : new Response("", { status: 502 })
+    calls.push([req.url, await req.json()])
+    return reply ? Response.json(reply) : new Response("", { status: 502 })
+  })
+  const api = async (...args) => (await request(...args)).json()
+  const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
+  await request(path, {}, { token: "invalid", status: 401 })
+  await request(path, undefined, { status: 405 })
+  assert.deepEqual(await api(poll, {}), { status: "expired" })
+  assert.equal((await api(path, {}, { status: 409 })).code, "device_unavailable")
+  reply = undefined
+  assert.equal((await api(path, {}, { status: 503 })).code, "device_busy")
+  reply = { ...start, verification_uri: "https://evil.example/login" }
+  assert.equal((await api(path, {}, { status: 409 })).code, "device_unavailable")
+  reply = start
+  calls.length = 0
+  const shown = await api(path, {})
+  assert.equal(shown.user_code, "WDJB-MJHT")
+  assert.equal(shown.verification_uri, "https://github.com/login/device")
+  assert.ok(shown.expires_in > 890 && shown.expires_in <= 899)
+  assert.ok(!JSON.stringify(shown).includes("private-device-code"))
+  assert.deepEqual(calls, [["https://github.com/login/device/code", { client_id: "public-id", scope: "repo" }]])
+  // A second window continues with the same code, and an early question does not reach GitHub.
+  assert.equal((await api(path, {})).user_code, "WDJB-MJHT")
+  assert.deepEqual(await api(poll, {}), { status: "pending", interval: 5 })
+  assert.equal(calls.length, 1)
+  reply = { access_token: "gho_private-token" }
+  await wait(5.1)
+  const done = await api(poll, {})
+  assert.equal(calls[1][1].device_code, "private-device-code")
+  assert.equal(calls[1][1].grant_type, "urn:ietf:params:oauth:grant-type:device_code")
+  assert.equal(done.status, "connected")
+  assert.equal(done.account.account_label, "casey")
+  assert.equal(done.account.auth_mode, "oauth")
+  assert.ok(!JSON.stringify(done).includes("gho_private-token"))
+  // The answer can get lost on the way, so it stays until the code ends.
+  assert.deepEqual(await api(poll, {}), done)
+  assert.equal(calls.length, 2)
+  // The same account signs in again: its token is replaced, not added.
+  reply = { ...start, user_code: "NEXT-CODE" }
+  assert.equal((await api(path, {})).user_code, "NEXT-CODE")
+  reply = { access_token: "gho_second-token" }
+  await wait(5.1)
+  assert.equal((await api(poll, {})).account.id, done.account.id)
+  assert.equal((await api("/api/connections")).connections.length, 1)
+  // A refused code is over.
+  reply = start
+  await api(path, {})
+  reply = { error: "access_denied" }
+  await wait(5.1)
+  assert.deepEqual(await api(poll, {}), { status: "declined" })
+  assert.deepEqual(await api(poll, {}), { status: "expired" })
+  // GitHub gives the token once, so it is saved even when the name of the account cannot be read.
+  reply = start
+  login = ""
+  await api(path, { account_label: "Team" })
+  reply = { access_token: "gho_third-token" }
+  await wait(5.1)
+  assert.equal((await api(poll, {})).account.account_label, "Team")
+})
+
+test("a sign-in with a code needs an app, and refusals carry a code for apps", async t => {
+  let answer
+  const request = worker(t, {}, () => Response.json(answer[1], { status: answer[0] }))
+  const code = async (status, ...args) => (await (await request(...args, { status })).json()).code
+  assert.equal(await code(409, "/api/connections/device/github", {}), "device_unavailable")
+  assert.equal(await code(403, "/api/github/repos", { name: "shop" }), "github_not_connected")
+  await request("/api/connections", { provider: "github", token: "github-private" })
+  const taken = { message: "Repository creation failed.", errors: [{ field: "name", message: "name already exists on this account" }] }
+  for (const [status, body, org, expected] of [[422, taken, "", "name_taken"], [422, { message: "No" }, "", undefined],
+    [401, { message: "Bad credentials" }, "", "github_sign_in_ended"], [403, { message: "Blocked" }, "acme", "github_org_blocked"]]) {
+    answer = [status, body]
+    assert.equal(await code(status, "/api/github/repos", { name: "shop", org }), expected)
+  }
+  answer = [401, {}]
+  assert.equal(await code(400, "/api/github/repos", undefined), "github_sign_in_ended")
+})
+
 test("a GitHub account from Connectors works everywhere without writing on GET", async t => {
   const calls = []
   const request = worker(t, { BLASTO_CONNECTOR_KEY: "test-encryption" }, async req => {

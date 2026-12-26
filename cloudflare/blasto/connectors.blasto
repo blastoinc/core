@@ -1,7 +1,7 @@
 // Connected accounts and custom connections. src/connectors.ts and src/connections.ts keep the sealed credentials.
 import {
     parsed, text, yes, isText, isFlag, isList, isRecord, given, units, choice, item, alnum, numeric, plainId, hasControl,
-    spaces, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole, trimmed, truthy, part, isNull, filled,
+    spaces, hasSpace, methodOf, pathOf, quoted, madeOf, onlyTexts, factKind, unset, isWhole, whole, trimmed, truthy, part, isNull, filled,
     isNumber, amount
 } from "./facts.blasto";
 
@@ -644,6 +644,41 @@ export function connectorGrant(value: string): string {
     const success = status >= 200 && status < 300;
     const ok = success && yes(m, "/token");
     return "{\"ok\":" + (ok ? "true" : "false") + ",\"status\":" + (success && !ok ? 400 : status).toString() + "}";
+}
+
+/// Whether a sign-in with a code can start: {"ok":true,"expires_in":...,"interval":...,"reason":""} in seconds, or a
+/// reason. "busy" can be tried again. "unavailable" needs another way to sign in, because no app is registered or the
+/// app does not allow codes. A code lasts at most 15 minutes. Evidence has the code that the user types and the page
+/// that takes it, which must belong to the service, and says only whether the reply has a device code.
+export function connectorDeviceStart(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    const seconds = whole(m, "/expires_in", 0);
+    const pause = whole(m, "/interval", 5);
+    const good = status >= 200 && status < 300 && yes(m, "/device_code") && filled(m, "/user_code") &&
+        text(m, "/user_code").length <= 40 && !hasControl(text(m, "/user_code")) && filled(m, "/page") &&
+        text(m, "/verification_uri").startsWith(text(m, "/page")) && !hasSpace(text(m, "/verification_uri")) && seconds > 0;
+    const busy = status === 0 || status === 429 || status >= 500;
+    return "{\"ok\":" + (good ? "true" : "false") + ",\"expires_in\":" + (!good ? 0 : seconds > 900 ? 900 : seconds).toString() +
+        ",\"interval\":" + (!good ? 0 : pause < 5 ? 5 : pause > 60 ? 60 : pause).toString() +
+        ",\"reason\":" + quoted(good ? "" : busy ? "busy" : "unavailable") + "}";
+}
+
+/// Where a sign-in with a code stands: "connected", "pending", "declined", "expired" or "unavailable", and the seconds to
+/// wait before the next question. A service that does not answer changes nothing, because the user may still be typing.
+/// Evidence says whether the reply has a token, never the token.
+export function connectorDevicePoll(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    const error = text(m, "/error");
+    const interval = whole(m, "/interval", 5);
+    const slow = error === "slow_down";
+    let state = "unavailable";
+    if (status >= 200 && status < 300 && yes(m, "/token")) { state = "connected"; }
+    else if (slow || error === "authorization_pending" || status === 0 || status === 429 || status >= 500) { state = "pending"; }
+    else if (error === "access_denied") { state = "declined"; }
+    else if (error === "expired_token" || error === "incorrect_device_code") { state = "expired"; }
+    return "{\"status\":" + quoted(state) + ",\"interval\":" + (slow ? interval + 5 : interval).toString() + "}";
 }
 
 /// Whether the last reply of an MCP server stands. A JSON-RPC error fails a connection test. A caller who ran a tool

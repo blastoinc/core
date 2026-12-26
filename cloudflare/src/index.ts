@@ -53,6 +53,7 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   ORIGIN_API_URL?: string
   GITHUB_CLIENT_ID?: string
   GITHUB_CLIENT_SECRET?: string
+  BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID?: string
   CLOUDFLARE_ACCOUNT_ID?: string
   CLOUDFLARE_API_TOKEN?: string
   [name: `${string}_API_KEY`]: string | undefined

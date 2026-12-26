@@ -1,7 +1,7 @@
 // Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
 import {
     parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted,
-    unset, optionalText, isFlag, hasControl, trimmed
+    unset, optionalText, isFlag, hasControl, trimmed, whole
 } from "./facts.blasto";
 
 /// The host of a clone URL, or nothing for a plain owner/name.
@@ -186,6 +186,17 @@ export function githubCreateFault(field: string): string {
 /// Map a GitHub create failure onto a Core status. Keep 400, 401, 403 and 422; otherwise 400.
 export function githubCreateStatus(status: string): string {
     return ["400", "401", "403", "422"].includes(status) ? status : "400";
+}
+
+/// A code that tells an app why GitHub refused, or "" when there is no more to say than its message. The status is the one
+/// of GitHub, "taken" says whether the account already has a repository with that name.
+export function githubRefusal(value: string): string {
+    const m = parsed(value);
+    const status = whole(m, "/status", 0);
+    if (status === 401) { return "github_sign_in_ended"; }
+    if (text(m, "/action") !== "create") { return ""; }
+    if (status === 422 && yes(m, "/taken")) { return "name_taken"; }
+    return (status === 403 || status === 404) && yes(m, "/org") ? "github_org_blocked" : "";
 }
 
 /// Normalized create request, or {"ok":false,"error":"name"|"org"|"description"|"private"|"auto_init"}.

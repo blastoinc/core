@@ -204,6 +204,8 @@
         "/api/config",
         "/api/connections/catalog",
         "/api/connections/context",
+        "/api/connections/device/github",
+        "/api/connections/device/github/poll",
         "/api/connections/providers",
         "/api/connectors/1password",
         "/api/connectors/1password/configure",

@@ -35,7 +35,7 @@ import type { Env } from "./index"
 import { equal, hash, cookie, setCookie, startSession, legacyGithub, type Owner, type Session } from "./auth"
 import { Connections, definition, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { AIKeys, keyId, keyProvider } from "./ai_keys"
-import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
+import { authorize, continueWithPost, deviceClient, devicePoll, deviceStart, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
 import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, wantsRepo, workerReport,
   automatic, inferProvider, modelCatalog, offered, smartRouting, canonicalModel, migrateConfig,
@@ -393,6 +393,20 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
   return json({ server: { node_id, endpoint_url, backend }, reservation_id })
 }
 
+class GithubError extends Error {
+  constructor(readonly status: number) {
+    super("Invalid request")
+  }
+}
+
+/** What GitHub refused, as a code for apps. The policy learns the status and whether the name is taken, never the reply. */
+function githubRefusal(action: "create" | "list", status: number, org = false, data: Data = {}) {
+  const errors = Array.isArray(data?.errors) ? data.errors : []
+  const taken = errors.some(e => typeof e?.message === "string" && /already exists/i.test(e.message))
+  const code = decide("githubRefusal", { action, status, org, taken })
+  return code ? { code } : {}
+}
+
 async function githubApi(path: string, token: string, body?: Data, method?: string) {
   const result = await fetch("https://api.github.com/" + path, {
     method: method ?? (body ? "PUT" : "GET"), redirect: "manual",
@@ -400,7 +414,7 @@ async function githubApi(path: string, token: string, body?: Data, method?: stri
       "User-Agent": "blasto-node", "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   })
-  valid(result.ok)
+  if (!result.ok) throw new GithubError(result.status)
   return result.json<Data>()
 }
 
@@ -425,7 +439,8 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
   const data = await result.json<Data>().catch(() => ({} as Data))
   if (!result.ok) {
     const detail = typeof data.message === "string" && data.message ? data.message : t("github_create_failed", lang)
-    throw new Refused(detail, Number(ask("githubCreateStatus", String(result.status))))
+    throw new Refused(detail, Number(ask("githubCreateStatus", String(result.status))),
+      githubRefusal("create", result.status, !!payload.org, data))
   }
   return data
 }
@@ -722,6 +737,79 @@ export class Fleet {
     return this.get("gh_app") ?? this.get("owner")?.github
   }
 
+  /** Sign in to GitHub with a code. No callback address or secret is needed, so it works on every installation. */
+  private async deviceSignIn(poll: boolean, d: Data, lang: Language, current: string) {
+    const flow = userKey("connect_device_github", current)
+    const reply = (value: Data) => Response.json(value, { headers: { "Cache-Control": "no-store" } })
+    const client = deviceClient(this.env)
+    const unavailable = () => new Refused(t("github_device_unavailable", lang), 409, { code: "device_unavailable" })
+    if (!client) throw unavailable()
+    const live = () => {
+      const saved = this.get(flow)
+      return saved && saved.expires > Date.now() && saved.client === client.id ? saved : undefined
+    }
+    const shown = async (saved: Data) => {
+      const { user_code, verification_uri } = await this.decrypt(saved.sealed)
+      return reply({ user_code, verification_uri, expires_in: Math.floor((saved.expires - Date.now()) / 1000),
+        interval: saved.interval })
+    }
+    // A second window or a reload continues with the code that the user may already be typing.
+    const reusable = () => {
+      const saved = live()
+      return saved?.sealed && saved.expires - Date.now() > 120000 ? saved : undefined
+    }
+    if (!poll) {
+      const chosen = options(d)
+      const open = reusable()
+      if (open) return shown(open)
+      const start = await deviceStart(client)
+      if (start.reason === "busy") throw new Refused(t("github_device_busy", lang), 503, { code: "device_busy" })
+      if (!start.ok) throw unavailable()
+      const { device_code, user_code, verification_uri, interval } = start
+      const sealed = await this.encrypt({ device_code, user_code, verification_uri })
+      const other = reusable()
+      if (other) return shown(other)
+      const saved = { id: crypto.randomUUID(), sealed, client: client.id, options: chosen, interval, expires: Date.now() + start.expires_in * 1000,
+        next: Date.now() + interval * 1000 }
+      this.put(flow, saved)
+      return shown(saved)
+    }
+    const saved = live()
+    if (!saved) return reply({ status: "expired" })
+    if (saved.result) return reply(saved.result)
+    if (saved.next > Date.now()) return reply({ status: "pending", interval: saved.interval })
+    // Reserve the next question before asking, so two windows never ask GitHub at the same time.
+    this.put(flow, { ...saved, next: Date.now() + saved.interval * 1000 + 15000 })
+    const { device_code } = await this.decrypt(saved.sealed)
+    const answer = await devicePoll(client, device_code, saved.interval)
+    const same = this.get(flow)?.id === saved.id
+    if (answer.status === "pending") {
+      if (same) this.put(flow, { ...saved, interval: answer.interval, next: Date.now() + answer.interval * 1000 })
+      return reply({ status: "pending", interval: answer.interval })
+    }
+    const finish = (result: Data) => {
+      if (this.get(flow)?.id === saved.id)
+        this.put(flow, { client: client.id, expires: saved.expires, result })
+      return reply(result)
+    }
+    if (!answer.grant) {
+      if (same) this.put(flow, null)
+      if (answer.status === "unavailable") throw unavailable()
+      return reply({ status: answer.status })
+    }
+    // GitHub gives the token once. Keep it even when the name of the account cannot be read.
+    const login = await githubApi("user", answer.grant.access_token).then(user => user.login, () => "")
+    const label = typeof login === "string" && allows("connectionLabel", { label: login }) ? login : ""
+    const vault = this.connections("", current)
+    const old = label && vault.accounts.find(a => a.provider === "github" && a.auth_mode === "oauth" && a.account_label === label)
+    const chosen = { ...saved.options, account_label: saved.options.account_label || label }
+    const env = { GITHUB_TOKEN: answer.grant.access_token }
+    const account = vault.save(old ? { env, oauth: answer.grant, is_default: saved.options.is_default || old.is_default }
+      : { ...chosen, provider: "github", env, oauth: answer.grant }, old ? old.id : undefined, true)
+    await this.saveConnections(vault)
+    return finish({ status: "connected", account })
+  }
+
   async connectionRequest(url: URL, request: Request, d: Data, admin: boolean, lang: Language = "en", current = "owner",
       hub: Data[] = []) {
     const fail = reject(lang)
@@ -773,6 +861,11 @@ export class Fleet {
         undefined, true)
       await this.saveConnections(vault)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
+    }
+    const device = path.match(/^\/api\/connections\/device\/github(\/poll)?$/)
+    if (device) {
+      if (method !== "POST") return fail(405)
+      return this.deviceSignIn(!!device[1], d, lang, current)
     }
     if (method === "GET" && path === "/api/connections/catalog")
       return json({ catalog: publicCatalog(this.env, origin, this.githubApp()) })
@@ -958,7 +1051,7 @@ export class Fleet {
       }
     }
     if (!account) {
-      if (method === "POST" && action === "repos") throw new Refused(t("github_not_connected", lang), 403)
+      if (method === "POST" && action === "repos") throw new Refused(t("github_not_connected", lang), 403, { code: "github_not_connected" })
       return fail(403)
     }
     const token = account.env.GITHUB_TOKEN
@@ -967,7 +1060,10 @@ export class Fleet {
       if (!holds("githubQuery", q)) throw new Refused(t("github_invalid_query", lang), 400)
       const repos = []
       for (let page = 1; page <= 100; page++) {
-        const batch = await githubApi("user/repos?per_page=100&page=" + page, token)
+        const batch = await githubApi("user/repos?per_page=100&page=" + page, token).catch(e => {
+          const code = e instanceof GithubError ? githubRefusal("list", e.status) : {}
+          throw "code" in code ? new Refused(t("github_sign_in_ended", lang), 400, code) : e
+        })
         for (const r of batch as any[]) {
           if (!allows("githubMatch", { full_name: r.full_name ?? "", q })) continue
           repos.push({

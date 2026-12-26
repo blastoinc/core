@@ -10,11 +10,14 @@ import secrets
 import time
 import urllib.request
 from http.cookies import CookieError, SimpleCookie
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode
 
-from . import environment
+from . import connector_rules, environment
 from .connections import CATALOG, broker_url, OAUTH_REASON, account_options, oauth_client, oauth_tokens
+from .i18n import t
 from .models import _check_name
+from .rbac import Refused
 
 
 SESSION_COOKIE = "blasto_core"
@@ -412,6 +415,95 @@ def browser(s, method, path, query, base, cookies, privileged, signed, data, lan
         raise ValueError()
     s["openrouter"] = key
     return 302, "/#settings", cookie(flow, "", 0)
+
+
+def device_client():
+    """The public client ID for signing in to GitHub with a code. It has no secret, so an installation can use the shipped one."""
+    names = ("BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID", "", "BLASTO_OAUTH_GITHUB_CLIENT_ID",
+             "FOREMAN_OAUTH_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID")
+    shipped = CATALOG["github"]["oauth"]["device_client_id"]
+    found = [os.getenv(name, "") if name else shipped for name in names]
+    return next((value.strip() for value in found if value.strip()), None)
+
+
+def device_request(url, data):
+    """Return the HTTP status and the reply. Status 0 means that the service did not answer."""
+    try:
+        status, reply = 200, exchange(url, data)
+    except HTTPError as exc:
+        status = exc.code
+        try:
+            reply = json.loads(exc.read())
+        except (OSError, ValueError):
+            reply = {}
+    except (OSError, ValueError):
+        return 0, {}
+    return status, reply if isinstance(reply, dict) else {}
+
+
+def connection_device(s, store, poll, data, owner_user_id="owner", lang=None):
+    """Sign in to GitHub with a code. No callback address or secret is needed, so it works on every installation."""
+    from .fleet import request_json
+
+    if owner_user_id != "owner":
+        s = s.setdefault("connection_flows", {}).setdefault(owner_user_id, {})
+    flow, client, oauth = "device_github", device_client(), CATALOG["github"]["oauth"]
+
+    unavailable = 409, {"error": t("github_device_unavailable", lang), "code": "device_unavailable"}, ""
+    if not client:
+        return unavailable
+    saved, stamp = s.get(flow), time.time()
+    if saved and (saved["expires"] <= stamp or saved["client"] != client):
+        saved = None
+    if not poll:
+        options = account_options(data, "GitHub")
+        options["named"] = bool(str(data.get("account_label", data.get("label", ""))).strip())
+        # A second window or a reload continues with the code that the user may already be typing.
+        if not saved or "code" not in saved or saved["expires"] - stamp <= 120:
+            status, reply = device_request(oauth["device"], dict(client_id=client, scope=oauth["scope"]))
+            code = reply.get("device_code")
+            start = connector_rules.device_start(reply | dict(
+                status=status, device_code=isinstance(code, str) and bool(code.strip()), page=oauth["device_page"]))
+            if start["reason"] == "busy":
+                raise Refused(t("github_device_busy", lang), 503, code="device_busy")
+            if not start["ok"]:
+                return unavailable
+            saved = s[flow] = dict(
+                code=store.seal(code), client=client, options=options, user_code=reply["user_code"],
+                verification_uri=reply["verification_uri"], interval=start["interval"],
+                expires=stamp + start["expires_in"], next=stamp + start["interval"])
+        return dict(user_code=saved["user_code"], verification_uri=saved["verification_uri"],
+                    expires_in=int(saved["expires"] - stamp), interval=saved["interval"])
+    if not saved:
+        return {"status": "expired"}
+    if "result" in saved:
+        return saved["result"]
+    if saved["next"] > stamp:
+        return dict(status="pending", interval=saved["interval"])
+    status, reply = device_request(oauth["token"], dict(
+        client_id=client, device_code=store.unseal(saved["code"]), grant_type="urn:ietf:params:oauth:grant-type:device_code"))
+    token = reply.get("access_token")
+    answer = connector_rules.device_poll(status, reply.get("error"), isinstance(token, str) and bool(token.strip()),
+                                         saved["interval"])
+    if answer["status"] == "pending":
+        saved.update(interval=answer["interval"], next=time.time() + answer["interval"])
+        return answer
+    if answer["status"] != "connected":
+        del s[flow]
+        return unavailable if answer["status"] == "unavailable" else {"status": answer["status"]}
+    # GitHub gives the token once. Keep it even when the name of the account cannot be read.
+    try:
+        login = request_json("https://api.github.com/user", token)["login"]
+    except (OSError, ValueError, KeyError, TypeError):
+        login = ""
+    label = login if isinstance(login, str) and len(login) <= 100 and login.isprintable() else ""
+    options = dict(saved["options"])
+    if not options.pop("named") and label:
+        options["account_label"] = label
+    account = store.sign_in("github", label, options, {oauth["env_var"]: token}, oauth_tokens(reply), owner_user_id)
+    result = {"status": "connected", "account": account}
+    s[flow] = dict(client=client, expires=saved["expires"], result=result)
+    return result
 
 
 def connection_oauth(s, store, provider, action, method, data, query, cookies, privileged, owner_user_id="owner"):

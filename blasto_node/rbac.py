@@ -37,7 +37,7 @@ _READ_ONLY = {"id", "mfa_methods", "has_token", "has_password", "created_at", "u
 class Refused(Exception):
     """A request that is understood but not allowed. The control plane answers with code and body."""
 
-    def __init__(self, error, code=403, **body):
+    def __init__(self, error, code=403, /, **body):
         super().__init__(error)
         self.code, self.body = code, {"error": error, **body}
 

@@ -1208,7 +1208,7 @@
               "description": "Optional case-insensitive substring filter on full_name."
             }
           },
-          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings."
+          "notes": "Implemented. Lists repositories visible to the selected GitHub account, from Connections or, when none matches there, from the user's Connectors. Every /api/github/ request, including GET, first renews a GitHub sign-in that expires within a minute. Optional q filters full_name. Each item keeps full_name, private and html_url, and adds name, owner and default_branch when GitHub returns them. Used by Blasto Vibe and Core Settings. HTTP 400 with code github_sign_in_ended means that GitHub no longer accepts the saved sign-in."
         },
         {
           "method": "POST",
@@ -1251,7 +1251,7 @@
               "description": "Connection to use; defaults to the project's account."
             }
           },
-          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
+          "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422. A refusal adds a code when Core knows the reason: github_not_connected, github_sign_in_ended (401), name_taken (422) or github_org_blocked (403, or 400 when GitHub hides the organization)."
         },
         {
           "method": "GET",
@@ -2041,6 +2041,35 @@
           "path": "/api/connections/context",
           "auth": "bearer_or_session",
           "notes": "Implemented in both runtimes. Returns connection context for the current project."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connections/device/github",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "account_label": {
+              "type": "string",
+              "required": false,
+              "description": "Name of the saved account. Defaults to the GitHub login."
+            },
+            "projects": {
+              "type": "array",
+              "required": false,
+              "description": "Projects that can use the account. Defaults to every project."
+            },
+            "is_default": {
+              "type": "boolean",
+              "required": false,
+              "description": "Use this account when a request names none."
+            }
+          },
+          "notes": "Implemented in both runtimes. Starts a sign-in to GitHub with a code (RFC 8628), which needs no callback address and no client secret, so one registered app serves every installation. Returns user_code, verification_uri, expires_in and interval in seconds. The user types the code on GitHub and approves access there. A second call within the life of the code returns the same code. The device code is encrypted at rest and never returned. HTTP 409 with code device_unavailable means that no app is registered or that the app does not allow codes. HTTP 503 with code device_busy means that GitHub did not answer. Used by Blasto Vibe."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connections/device/github/poll",
+          "auth": "bearer_or_session",
+          "notes": "Implemented in both runtimes. Returns status pending with interval, connected with the account as in GET /api/connections, declined or expired. Core asks GitHub no more often than the interval allows, whatever the app does. When GitHub does not answer, the status stays pending. A connected status is repeated until the code ends, so a lost response does no harm. The account is saved in Connections, and signing in again with the same GitHub account replaces its credential. HTTP 409 with code device_unavailable as above."
         },
         {
           "method": "POST",

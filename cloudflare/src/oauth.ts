@@ -1,5 +1,7 @@
+import catalog from "../../blasto_node/catalog.json"
 import { allows, verdict } from "./blasto-policy"
 import type { oauthClient } from "./connections"
+import type { Env } from "./index"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
 
@@ -122,4 +124,43 @@ export const grantDue = (grant: Partial<Grant>) => allows("grantDue",
 export async function refreshGrant(client: Client, previous: Grant): Promise<Grant> {
   const result = await tokenRequest(client, { grant_type: "refresh_token", refresh_token: previous.refresh_token! })
   return grant(result, previous)
+}
+
+/** The app for signing in with a code. Its ID is public and it has no secret, so an installation can use the shipped one. */
+export function deviceClient(env: Env) {
+  const oauth = catalog.find(item => item.provider === "github")!.oauth!
+  const id = [env.BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID, oauth.device_client_id, env.BLASTO_OAUTH_GITHUB_CLIENT_ID,
+    env.FOREMAN_OAUTH_GITHUB_CLIENT_ID, env.GITHUB_CLIENT_ID].find(v => typeof v === "string" && v.trim())
+  return id ? { id: id.trim(), oauth } : undefined
+}
+
+type DeviceClient = NonNullable<ReturnType<typeof deviceClient>>
+
+/** Status 0 means that the service did not answer. */
+async function deviceRequest(url: string, data: Record<string, string>) {
+  const res = await fetch(url, {
+    method: "POST", redirect: "manual", body: JSON.stringify(data), signal: AbortSignal.timeout(15000),
+    headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Blasto Core" },
+  }).catch(() => undefined)
+  const reply = await res?.json<Record<string, unknown> | null>().catch(() => null)
+  return { status: res?.status ?? 0, reply: reply && typeof reply === "object" ? reply : {} }
+}
+
+export async function deviceStart(client: DeviceClient) {
+  const { status, reply } = await deviceRequest(client.oauth.device!, { client_id: client.id, scope: client.oauth.scope })
+  const { device_code, user_code, verification_uri } = reply
+  const start = verdict<{ ok: boolean; expires_in: number; interval: number; reason: string }>("connectorDeviceStart", {
+    status, device_code: typeof device_code === "string" && !!device_code.trim(), user_code, verification_uri,
+    page: client.oauth.device_page, expires_in: reply.expires_in, interval: reply.interval })
+  return { ...start, device_code: device_code as string, user_code: user_code as string,
+    verification_uri: verification_uri as string }
+}
+
+export async function devicePoll(client: DeviceClient, device_code: string, interval: number) {
+  const { status, reply } = await deviceRequest(client.oauth.token, { client_id: client.id, device_code,
+    grant_type: "urn:ietf:params:oauth:grant-type:device_code" })
+  const token = typeof reply.access_token === "string" && !!reply.access_token.trim()
+  const state = verdict<{ status: string; interval: number }>("connectorDevicePoll", { status,
+    error: typeof reply.error === "string" ? reply.error.slice(0, 100) : "", token, interval })
+  return { ...state, grant: state.status === "connected" ? grant(reply as TokenResponse) : undefined }
 }
