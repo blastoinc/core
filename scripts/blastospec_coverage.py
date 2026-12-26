@@ -166,7 +166,11 @@ def blasto_routes(text):
     for m in re.finditer(r"@(" + METHODS + r")\(\s*" + QUOTE + path + QUOTE, code, re.I):
         found.append((m.group(1).upper(), m.group(2)))
     # An API path counts wherever it appears, so a new way to compare or match paths is not skipped.
+    # A path glued onto a host, as in base + "/api/v1/validate", is an upstream call.
     for m in re.finditer(QUOTE + r"(/(?:api|v1)/[^\"'\x60\s]*)" + QUOTE, code):
+        before = code[:m.start()].rstrip()
+        if before.endswith(("+", "?", ":")):
+            continue
         found.append(("", m.group(1)))
     # Other paths need a path comparison or a match arm. A lone "/" there checks for an empty path.
     for pattern in [name + r"\s*===?\s*" + QUOTE + path + QUOTE, QUOTE + path + QUOTE + r"\s*===?\s*" + name,
@@ -178,7 +182,8 @@ def blasto_routes(text):
     for m in re.finditer(r"\brecord\([^,;]*,\s*\"([a-z -]+)\"\s*,\s*\"([a-z -]+)\"\s*\)", code):
         found += [("", group) for group in m.group(1).split()]
         found += [("", "{}/" + action) for action in m.group(2).split() if action != "none"]
-    return found
+    # Connector probes name upstream URLs, such as "GET https://api.pagerduty.com/abilities".
+    return [(method, p) for method, p in found if "://" not in p and not p.startswith(("http:", "https:"))]
 
 
 def mounted(p, mount):
