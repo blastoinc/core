@@ -12,7 +12,7 @@ import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
+import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextRoute, contextEntry, contextMerge, learnsFromJob } from "./context.blasto";
@@ -868,6 +868,13 @@ test(qrMode("approve") === true);
 test(qrMode("other") === false);
 test(qrTtl("v1") === 180);
 test(qrTtl("v2") === 0);
+test(qrClients("") === "bots-mobile vibe-mobile pulse-mobile command-center-mobile bots-desktop vibe-desktop pulse-desktop command-center-desktop");
+test(qrClients("pulse-desktop") === "pulse-desktop");
+test(qrClients("other-app") === "");
+test(qrClients("vibe-mobile pulse-mobile") === "");
+test(qrSurface("{\"\":\"o2\",\"/surface\":\"s3:web\",\"/client\":\"s11:vibe-mobile\"}") === "web");
+test(qrSurface("{\"\":\"o2\",\"/surface\":\"s5:watch\",\"/client\":\"s12:vibe-desktop\"}") === "desktop");
+test(qrSurface("{\"\":\"o2\",\"/surface\":\"s0:\",\"/client\":\"s11:bots-mobile\"}") === "mobile");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s4:link\",\"/signed\":\"t\"}") === "ok");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s4:link\",\"/signed\":\"f\"}") === "401");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s7:approve\",\"/signed\":\"f\"}") === "ok");
@@ -1854,6 +1861,8 @@ function main(op: string, value: string): void {
     if (op === "qrRoute") { console.log(qrRoute(value)); }
     if (op === "qrMode") { console.log(qrMode(value)); }
     if (op === "qrTtl") { console.log(qrTtl(value)); }
+    if (op === "qrClients") { console.log(qrClients(value)); }
+    if (op === "qrSurface") { console.log(qrSurface(value)); }
     if (op === "qrCreate") { console.log(qrCreate(value)); }
     if (op === "qrRedeem") { console.log(qrRedeem(value)); }
     if (op === "qrApprove") { console.log(qrApprove(value)); }
