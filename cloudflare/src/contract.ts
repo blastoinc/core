@@ -10,6 +10,7 @@ export const databaseOptions = {
 export const metadata = {
   api_version: "2026-12-22", service: "core", ok: true,
   capabilities: {
+    context_global: true, memory_clear: true, memory_export: true, memory_import: true, clear_epoch: true,
     unified_intake: true, dual_scored_queues: true,
     schedules: true, schedules_api_version: "v1",
     trust_guardrails: trust.capabilities,

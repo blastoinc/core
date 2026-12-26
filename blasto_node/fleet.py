@@ -61,7 +61,7 @@ from .pulls import PublishError, check_pr_url, github_repo, open_pr, sync_clone
 from .rbac import Refused, has_permission
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
-from .system_context import BASE, failure, record_job
+from .system_context import BASE, CAPABILITIES as CONTEXT, failure, record_job
 
 def _read_uuid(command, pattern):
     try:
@@ -1445,7 +1445,7 @@ class Fleet:
         if method != "GET" and (signed or (local and not auth.startswith("Bearer ")) or path.startswith("/auth/")) and origin != base.rstrip("/"):
             if path.startswith(("/api/trust/", schedules.BASE, intake.BASE, intake.ALIAS)):
                 raise trust.Reject("forbidden")
-            return 403, failure("forbidden", "Invalid origin") if context else {}, ""
+            return 403, failure("forbidden", t("hub_origin", lang)) if context else {}, ""
         if method == "GET" and path == "/api/capabilities":
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
@@ -1560,9 +1560,25 @@ class Fleet:
         if context:
             from .control_plane import system_context_route
 
-            if not privileged:
-                return 401, failure("unauthorized", "Authentication required"), ""
-            return system_context_route(tenants.user_root(self.root, current), method, path, query, data)
+            def audit(actor, verb, ids, state=s):
+                trust.Trust(state, actor, now).audit("context.global." + verb, "completed", {}, inputs={"ids": ids})
+
+            def received(actor, ids):
+                # Peers answer after this request saved its state and released the lock.
+                with self._lock():
+                    path = self.root / "fleet.json"
+                    state = json.loads(path.read_text())
+                    audit(actor, "sync", ids, state)
+                    self._write_state(path, json.dumps(state, allow_nan=False))
+
+            users = access.users_of(s) if caller else {}
+            role = (users.get(current) or {}).get("core_role", "member")
+            multi_user = current != "owner" or any(k != "owner" and u.get("active", True) for k, u in users.items())
+            route = functools.partial(system_context_route, self.root, method, path, query, data, caller=caller,
+                                      current=current, auth=auth, role=role, audit=audit, received=received, lang=lang,
+                                      multi_user=multi_user)
+            # Parsing an archive doesn't mutate fleet state and can run after releasing the fleet lock.
+            return route if method == "POST" and path == BASE + "/import/preview" else route()
         if (not caller and method == "GET" and path == "/api/tenants/me" and not owner
                 and not admin and not browser_auth.legacy_github()):
             return tenants.route({}, method, path, data, "owner")
@@ -2014,7 +2030,7 @@ class Fleet:
             config = queue_config(s, current)
             return {
                 **remote_desktop.INFO,
-                "capabilities": ["system_context", *remote_desktop.INFO["capabilities"]],
+                "capabilities": [*CONTEXT, *remote_desktop.INFO["capabilities"]],
                 "project": pid,
                 "preferred_language": lang or "en",
                 "nodes": listing,
@@ -2557,7 +2573,7 @@ class Fleet:
         ran = data.get("resolved")
         j["resolved"] = {k: str(ran[k])[:200] for k in RESOLVED if k in ran} if isinstance(ran, dict) else None
         policy.finish_run(j, data)
-        record_job(tenants.user_root(self.root, uid), j)
+        record_job(self.root, j, uid)
         release(j)
         from .email_service import task_update
         task_update(s, j["task_id"], j["status"], uid)

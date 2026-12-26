@@ -15,7 +15,7 @@ import { browserRoute, browserAction, browserOpen, browserControl, browserTurn }
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
-import { contextRoute, contextEntry, contextMerge, learnsFromJob } from "./context.blasto";
+import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
@@ -770,6 +770,91 @@ test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/bot_id\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/metadata\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/bot_id\":\"s129:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}") === true);
+test(contextRoute("GET export") === "export");
+test(contextRoute("POST clear") === "clear");
+test(contextRoute("POST global/approve") === "approve");
+test(contextRoute("POST e1/pin") === "pin");
+test(contextRoute("PATCH learn") === "missing");
+test(contextRoute("DELETE import") === "missing");
+test(contextRoute("POST global/pin") === "missing");
+test(contextRoute("POST import/commit") === "commit");
+test(contextRoute("POST import/preview") === "preview");
+test(contextPlan("{\"/route\":\"s7:preview\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextPlan("{\"/route\":\"s6:commit\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextScrub("{\"/contact\":\"t\"}") === "secret_removed");
+test(contextScrub("{}") === "dropped_secret");
+test(importLimits("{\"/bytes\":\"i1048577\"}") === "{\"error\":\"import_too_large\"}");
+test(importLimits("{\"/files\":\"i2001\"}") === "{\"error\":\"import_too_large\"}");
+test(importFile("{\"/member\":\"t\",\"/path\":\"s15:../.cursorrules\"}") === "ignore");
+test(importFile("{\"/member\":\"t\",\"/path\":\"s6:in.zip\"}") === "reject");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "accept");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i1\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i1\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i1\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i1\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i49\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i2\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s3:end\",\"/signature\":\"i101010256\",\"/disk\":\"i0\",\"/start_disk\":\"i0\",\"/disk_files\":\"i2\",\"/start\":\"i100\",\"/size\":\"i50\",\"/at\":\"i150\",\"/comment\":\"i3\",\"/length\":\"i175\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s5:entry\",\"/signature\":\"i33639248\",\"/next\":\"i150\",\"/end\":\"i150\"}") === "accept");
+test(importZip("{\"/record\":\"s5:entry\",\"/signature\":\"i1\",\"/next\":\"i150\",\"/end\":\"i150\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s5:entry\",\"/signature\":\"i33639248\",\"/next\":\"i151\",\"/end\":\"i150\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "accept");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i0\",\"/local_method\":\"i0\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "accept");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i1\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i1\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i12\",\"/local_method\":\"i12\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i0\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"f\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i61\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/packed\":\"i60\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s6:member\",\"/signature\":\"i67324752\",\"/flags\":\"i2048\",\"/method\":\"i8\",\"/local_method\":\"i8\",\"/same_name\":\"t\",\"/at\":\"i40\",\"/start\":\"i100\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s9:directory\",\"/at\":\"i150\",\"/end\":\"i150\"}") === "accept");
+test(importZip("{\"/record\":\"s9:directory\",\"/at\":\"i149\",\"/end\":\"i150\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i9\",\"/size\":\"i9\"}") === "accept");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i10\",\"/size\":\"i9\"}") === "import_too_large");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i8\",\"/size\":\"i9\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s4:data\",\"/total\":\"i9\",\"/size\":\"i9\",\"/archive\":\"t\"}") === "invalid_request");
+test(importZip("{\"/record\":\"s5:other\"}") === "invalid_request");
+test(importFormat("{\"/format\":\"s4:auto\",\"/json\":\"t\",\"/claude\":\"t\"}") === "{\"detected\":\"claude\",\"source\":\"claude\",\"mode\":\"messages\"}");
+test(importAuthor("{\"/role\":\"s9:assistant\"}") === false);
+test(importAuthor("{\"/role\":\"s4:user\"}") === true);
+test(importCandidate("{\"/message\":\"t\",\"/length\":\"i12\",\"/prefix\":\"s12:what is this\"}") === "null");
+test(importCandidate("{\"/length\":\"i12\",\"/prefix\":\"s12:i prefer tea\",\"/matches/preference\":\"f\"}") === "{\"category\":\"preference\",\"confidence\":0.7,\"status\":\"forgotten_before\",\"selected\":false,\"pinned\":false}");
+test(importCommit("{\"/match\":\"t\",\"/expires\":\"i20\",\"/now\":\"i20\",\"/list\":\"t\"}") === "not_found");
+test(importChoice("{\"/known\":\"t\",\"/length\":\"i15\",\"/dropped\":\"t\"}") === "skip");
+test(importChoice("{\"/known\":\"t\",\"/content\":\"t\",\"/category\":\"s4:goal\",\"/length\":\"i15\"}") === "save");
+test(globalContextAdmin("{\"/core_role\":\"s5:admin\"}") === true);
+test(globalContextAdmin("{\"/core_role\":\"s5:owner\"}") === true);
+test(globalContextAdmin("{\"/core_role\":\"s6:member\"}") === false);
+test(contextPlan("{\"/route\":\"s5:clear\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextPlan("{\"/route\":\"s5:clear\"}") === "{\"error\":\"confirmation_required\"}");
+test(contextPlan("{\"/route\":\"s4:sync\",\"/peer\":\"t\"}") === "{\"error\":\"user_required\"}");
+test(contextEpoch("{\"/incoming\":\"i2\",\"/utc\":\"t\",\"/epoch\":\"i1\"}") === "advance");
+test(contextWrite("{\"/route\":\"s5:learn\",\"/company\":\"t\",\"/secret\":\"t\"}") === "{\"error\":\"secret_detected\"}");
+test(contextWrite("{\"/route\":\"s5:learn\",\"/company\":\"t\",\"/automatic\":\"t\",\"/enabled\":\"t\"}") === "{\"active\":true,\"pinned\":false,\"version\":1,\"status\":\"suggested\"}");
+test(contextVisible("{\"/status\":\"s9:suggested\",\"/matches\":\"t\",\"/active\":\"t\",\"/suggested\":\"t\"}") === false);
+test(contextPeer("{\"/route\":\"s4:sync\",\"/match\":\"t\"}") === "peer");
+test(contextPeer("{\"/company\":\"t\",\"/success\":\"t\"}") === "personal");
+test(contextPeer("{\"/company\":\"t\",\"/success\":\"t\",\"/supported\":\"t\"}") === "ok");
+test(contextPeer("{\"/company\":\"t\",\"/success\":\"t\",\"/supported\":\"t\",\"/pull\":\"t\"}") === "failed");
+test(contextPeer("{\"/company\":\"t\",\"/success\":\"t\",\"/supported\":\"t\",\"/pull\":\"t\",\"/sameOrg\":\"t\"}") === "ok");
+test(contextPeer("{\"/company\":\"t\",\"/success\":\"t\",\"/supported\":\"t\",\"/pull\":\"t\",\"/sameOrg\":\"t\",\"/unsupported\":\"t\"}") === "personal");
+test(contextPeer("{\"/success\":\"t\",\"/personal\":\"t\",\"/sameUser\":\"f\"}") === "ok");
+test(contextPeer("{\"/success\":\"t\",\"/personal\":\"t\",\"/pull\":\"t\",\"/owner\":\"t\"}") === "failed");
+test(contextPeer("{\"/success\":\"t\",\"/personal\":\"t\",\"/pull\":\"t\",\"/rows\":\"t\",\"/owner\":\"t\"}") === "ok");
+test(contextPeer("{\"/success\":\"t\",\"/personal\":\"t\",\"/pull\":\"t\",\"/rows\":\"t\"}") === "failed");
+test(contextPeer("{\"/success\":\"t\",\"/personal\":\"t\",\"/pull\":\"t\",\"/rows\":\"t\",\"/owner\":\"t\",\"/sameUser\":\"f\"}") === "failed");
+test(contextMerge("{\"/new/version\":\"i2\",\"/new/time\":\"i2\",\"/new/active\":\"t\",\"/old/version\":\"i2\",\"/old/time\":\"i1\",\"/old/active\":\"f\"}") === "{\"save\":false,\"pinned\":false}");
+test(contextMerge("{\"/new/version\":\"i3\",\"/new/time\":\"i2\",\"/new/active\":\"t\",\"/old/version\":\"i2\",\"/old/time\":\"i1\",\"/old/active\":\"f\"}") === "{\"save\":true,\"pinned\":false}");
+test(contextMerge("{\"/new/version\":\"i2\",\"/new/time\":\"i1\",\"/new/active\":\"t\",\"/new/pinned\":\"t\",\"/epoch\":\"i2\",\"/cleared\":\"i1\"}") === "{\"save\":true,\"pinned\":false,\"active\":false,\"clear_epoch\":2}");
+test(contextCard("{\"/size\":\"i16\",\"/sum\":\"i30\"}") === true);
+test(contextCard("{\"/size\":\"i16\",\"/sum\":\"i31\"}") === false);
+test(contextMemory("{\"/active\":\"t\",\"/status\":\"s9:suggested\"}") === "null");
+test(contextMemory("{\"/active\":\"t\",\"/scope\":\"s6:global\",\"/category\":\"s10:convention\",\"/required\":\"t\",\"/words\":\"s24:always use tabs for code\"}") === "{\"company\":true,\"required\":true,\"key\":\"\",\"exclude\":\"user:tabs\",\"rank\":\"0000040000000000000000000000000\"}");
+test(contextMemory("{\"/active\":\"t\",\"/category\":\"s10:preference\",\"/words\":\"s13:i prefer tabs\"}") === "{\"company\":false,\"required\":false,\"key\":\"user:tabs\",\"exclude\":\"global:tabs\",\"rank\":\"0000000000000000000000000000000\"}");
+test(contextMemory("{\"/active\":\"t\",\"/category\":\"s4:goal\",\"/pinned\":\"t\",\"/confidence\":\"n0.7\",\"/time\":\"i1767225600000\",\"/words\":\"s4:ship\"}") === "{\"company\":false,\"required\":false,\"key\":\"\",\"exclude\":\"\",\"rank\":\"0001007000000000001767225600000\"}");
+test(contextBudget("{\"/budget\":\"i100\",\"/costs\":\"a2\",\"/costs/0\":\"i5\",\"/costs/1\":\"i5\",\"/excluded\":\"a2\",\"/excluded/0\":\"t\",\"/excluded/1\":\"f\"}") === "{\"used\":5,\"flags\":\"01\"}");
+test(contextBudget("{\"/budget\":\"i100\",\"/header\":\"i5\",\"/company\":\"t\",\"/costs\":\"a2\",\"/costs/0\":\"i35\",\"/costs/1\":\"i1\"}") === "{\"used\":40,\"flags\":\"10\"}");
 test(contextRoute("GET ") === "list");
 test(contextRoute("PUT ") === "missing");
 test(contextRoute("PATCH e1") === "edit");
@@ -780,6 +865,11 @@ test(contextRoute("PUT settings") === "settings");
 test(contextEntry("{\"\":\"o11\",\"/id\":\"s1:a\",\"/category\":\"s4:goal\",\"/content\":\"s1:c\",\"/source_service\":\"s4:core\",\"/source_ref\":\"s0:\",\"/confidence\":\"i1\",\"/pinned\":\"f\",\"/active\":\"t\",\"/updated_at\":\"s20:2026-01-01T00:00:00Z\",\"/version\":\"i2\",\"/parses\":\"t\"}") === true);
 test(contextEntry("{\"\":\"o11\",\"/id\":\"z\",\"/category\":\"s4:goal\",\"/content\":\"s1:c\",\"/source_service\":\"s4:core\",\"/source_ref\":\"s0:\",\"/confidence\":\"i1\",\"/pinned\":\"f\",\"/active\":\"t\",\"/updated_at\":\"s20:2026-01-01T00:00:00Z\",\"/version\":\"i2\",\"/parses\":\"t\"}") === false);
 test(contextEntry("{\"\":\"o11\",\"/id\":\"s2:e1\",\"/category\":\"s4:goal\",\"/content\":\"s1:c\",\"/source_service\":\"s4:core\",\"/source_ref\":\"s129:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"/confidence\":\"i1\",\"/pinned\":\"f\",\"/active\":\"t\",\"/updated_at\":\"s24:2026-06-21T00:00:00.123Z\",\"/version\":\"i3\",\"/parses\":\"t\"}") === true);
+test(peerUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s1:a\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s9:https://a\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === true);
+test(peerUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s1:a\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s9:https://a\",\"/credentials\":\"t\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === false);
+test(peerUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s1:a\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s9:https://a\",\"/credentials\":\"f\",\"/search\":\"t\",\"/hash\":\"f\",\"/bare\":\"f\"}") === false);
+test(peerUrl("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s1:a\",\"/port\":\"s0:\",\"/pathname\":\"s1:/\",\"/origin\":\"s9:https://a\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"t\",\"/bare\":\"f\"}") === false);
+test(peerUrl("{\"\":\"o9\",\"/protocol\":\"s5:http:\",\"/hostname\":\"s3:a.b\",\"/port\":\"s0:\",\"/pathname\":\"s4:/x//\",\"/origin\":\"s10:http://a.b\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === true);
 test(contextMerge("{\"\":\"o2\",\"/new\":\"o4\",\"/new/version\":\"i2\",\"/new/time\":\"i1767225600000\",\"/new/active\":\"t\",\"/new/pinned\":\"f\",\"/old\":\"o4\",\"/old/version\":\"i2\",\"/old/time\":\"i1767225600000\",\"/old/active\":\"t\",\"/old/pinned\":\"f\"}") === "{\"save\":false,\"pinned\":false}");
 test(contextMerge("{\"\":\"o2\",\"/new\":\"o4\",\"/new/version\":\"i2\",\"/new/time\":\"i1767225600000\",\"/new/active\":\"t\",\"/new/pinned\":\"t\",\"/old\":\"o4\",\"/old/version\":\"i2\",\"/old/time\":\"i1767225600000\",\"/old/active\":\"t\",\"/old/pinned\":\"f\"}") === "{\"save\":true,\"pinned\":true}");
 test(contextMerge("{\"\":\"o2\",\"/new\":\"o4\",\"/new/version\":\"i2\",\"/new/time\":\"i1767225600000\",\"/new/active\":\"f\",\"/new/pinned\":\"f\",\"/old\":\"o4\",\"/old/version\":\"i2\",\"/old/time\":\"i1767225600000\",\"/old/active\":\"t\",\"/old/pinned\":\"f\"}") === "{\"save\":true,\"pinned\":false}");
@@ -1930,9 +2020,28 @@ function main(op: string, value: string): void {
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
     if (op === "scheduleVisible") { console.log(scheduleVisible(value)); }
+    if (op === "globalContextAdmin") { console.log(globalContextAdmin(value)); }
+    if (op === "contextScrub") { console.log(contextScrub(value)); }
+    if (op === "importLimits") { console.log(importLimits(value)); }
+    if (op === "importFile") { console.log(importFile(value)); }
+    if (op === "importZip") { console.log(importZip(value)); }
+    if (op === "importFormat") { console.log(importFormat(value)); }
+    if (op === "importAuthor") { console.log(importAuthor(value)); }
+    if (op === "importCandidate") { console.log(importCandidate(value)); }
+    if (op === "importCommit") { console.log(importCommit(value)); }
+    if (op === "importChoice") { console.log(importChoice(value)); }
+    if (op === "contextPlan") { console.log(contextPlan(value)); }
+    if (op === "contextEpoch") { console.log(contextEpoch(value)); }
+    if (op === "contextWrite") { console.log(contextWrite(value)); }
+    if (op === "contextVisible") { console.log(contextVisible(value)); }
+    if (op === "contextPeer") { console.log(contextPeer(value)); }
+    if (op === "contextCard") { console.log(contextCard(value)); }
+    if (op === "contextMemory") { console.log(contextMemory(value)); }
+    if (op === "contextBudget") { console.log(contextBudget(value)); }
     if (op === "contextRoute") { console.log(contextRoute(value)); }
     if (op === "contextEntry") { console.log(contextEntry(value)); }
     if (op === "contextMerge") { console.log(contextMerge(value)); }
+    if (op === "peerUrl") { console.log(peerUrl(value)); }
     if (op === "learnsFromJob") { console.log(learnsFromJob(value)); }
     if (op === "helpRequest") { console.log(helpRequest(value)); }
     if (op === "helpSources") { console.log(helpSources(value)); }

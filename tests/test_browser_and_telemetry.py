@@ -230,6 +230,7 @@ class ContractTests(ServerTests):
         self.assertEqual(self.api("capabilities"), {
             "ok": True, "service": "core", "api_version": "2026-12-22", "capabilities": {
                 "schedules": True, "schedules_api_version": "v1",
+                "context_global": True, "memory_clear": True, "memory_export": True, "memory_import": True, "clear_epoch": True,
                 "trust_guardrails": {
                     "api_version": "v1", "base": "/api/trust", "risk_tiers": True, "approvals": True,
                     "hard_caps": True, "audit": True, "undo": True, "scoped_leases": True, "secret_redaction": True,

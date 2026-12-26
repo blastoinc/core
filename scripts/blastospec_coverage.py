@@ -20,6 +20,7 @@ QUOTE = "[\"'\x60]"
 # The Worker bridge strips these prefixes before it asks a .blasto policy for a relative route such as "GET policy".
 MOUNTS = {
     "cloudflare/blasto/connectors.blasto": "/api/connectors/",
+    "cloudflare/blasto/context.blasto": "/api/context/system/",
     "cloudflare/blasto/rollouts.blasto": "/api/updates/",
     "cloudflare/blasto/vault.blasto": "/api/connectors/1password/",
 }
@@ -135,6 +136,8 @@ def blasto_routes(text):
     table that is mounted elsewhere, such as "GET policy" under /api/updates/. See MOUNTS.
     """
     code = blasto_code(text)
+    # Connector profile probes target upstream URLs, including paths joined to a provider base.
+    code = re.sub(r'\bprofile\s*=\s*"GET (?:https?://|"\s*\+\s*(?:base|site)\b)[^;\n]*;', "", code)
     found = []
     path = r"(/[^\"'\x60\s]*)"
     name = r"(?:\w+\.)*(?:pathname|path)\b"
@@ -181,6 +184,9 @@ def blasto_routes(text):
     # rest is what remains of a path after its prefix. record(rest, groups, actions) splits group/id/action.
     for m in re.finditer(r"\brest\s*===?\s*" + QUOTE + r"([a-z][\w:/{}.-]*)" + QUOTE, code):
         found.append(("", m.group(1)))
+    if re.search(r"\baction\s*=\s*pathOf\(", code):
+        found += [("", p) for p in re.findall(r"\baction\s*===?\s*" + QUOTE + r"([a-z][\w/.-]*)" + QUOTE, code)]
+        found += [("", "{}" + p) for p in re.findall(r"\baction\.stripSuffix\(" + QUOTE + path + QUOTE, code)]
     for m in re.finditer(r"\brecord\([^,;]*,\s*\"([a-z -]+)\"\s*,\s*\"([a-z -]+)\"\s*\)", code):
         found += [("", group) for group in m.group(1).split()]
         found += [("", "{}/" + action) for action in m.group(2).split() if action != "none"]

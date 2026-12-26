@@ -78,6 +78,15 @@ if (path === "/api/after") {}
         self.assertEqual(found('profile = "GET https://api.example.test/abilities";'), set())
         self.assertEqual(found('profile = "GET " + base + (both ? "/api/v2/validate_keys" : "/api/v1/validate");'), set())
 
+    def test_outbound_connector_profiles_are_not_inbound_routes(self):
+        source = '''
+            profile = "GET https://api.example.test/abilities";
+            profile = "GET " + base + (both ? "/api/v2/validate_keys" : "/api/v1/validate");
+            if (request === "GET profile") { return profile; }
+            if (path === "/api/v1/real") { return "ok"; }
+        '''
+        self.assertEqual(found(source), {"GET profile", "/api/v1/real"})
+
     def test_prefix_lists_and_relative_prefixes(self):
         self.assertEqual(found('const hit = ["/auth", "/api/tasks"].some(r => path.startsWith(r));'), {"/api/tasks*"})
         self.assertEqual(found('if (method === "POST" && path.startsWith("workers/")) {}'), {"POST workers/*"})
@@ -97,6 +106,7 @@ if (path === "/api/after") {}
     def test_repository_route_tables_are_scanned(self):
         routes = coverage.code_routes(REPO)
         for route in ["GET /api/capabilities", "/api/users/*", "GET /callback/*", "POST /poll", "GET /api/connectors/mail/messages",
+                      "/api/context/system/clear", "/api/context/system/global/approve", "/api/context/system/{}/pin",
                       "PUT /api/updates/policy", "POST /api/updates/workers/*", "DELETE /api/connectors/1password",
                       "GET /api/connectors/1password/items"]:
             with self.subTest(route):
