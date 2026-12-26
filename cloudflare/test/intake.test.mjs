@@ -112,7 +112,9 @@ test("OTLP logs, exception spans, thresholds, redaction and byte/line caps", asy
   assert.equal(batch.items[0].logs, "x\ny")
   await api("bugs", { ...bug, description: "api_key=private9 password=hide123 a@sample.org 123-45-6789 4111 1111 1111 1111",
     stack_trace: "-----BEGIN PRIVATE KEY-----\nsecrettext\n-----END PRIVATE KEY-----" })
-  assert.doesNotMatch(JSON.stringify(parts), /abcDEF123|dontkeep|private9|hide123|sample.org|6789|4111|secrettext/)
+  assert.doesNotMatch(JSON.stringify(parts), /abcDEF123|dontkeep|private9|hide123|sample.org|secrettext/)
+  // Random IDs and timestamps can contain these digits, so only a separate number counts as a leak.
+  assert.doesNotMatch(JSON.stringify(parts), /(?<![0-9a-f])(?:6789|4111)(?![0-9a-f-])/)
 })
 
 test("feature demand, alignment, missing information, PATCH, R2 and attachment validation", async () => {

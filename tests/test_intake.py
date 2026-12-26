@@ -102,8 +102,10 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(batch[0]["logs"], "x\ny")
         private = "api_key=private9 password=hide123 a@sample.org 123-45-6789 4111 1111 1111 1111"
         self.api("bugs", dict(BUG, description=private, stack_trace="-----BEGIN PRIVATE KEY-----\nsecrettext"))
-        self.assertNotRegex((self.root / "fleet.json").read_text(),
-                            "abcDEF123|dontkeep|private9|hide123|sample.org|6789|4111|secrettext")
+        saved = (self.root / "fleet.json").read_text()
+        self.assertNotRegex(saved, "abcDEF123|dontkeep|private9|hide123|sample.org|secrettext")
+        # Random IDs and timestamps can contain these digits, so only a separate number counts as a leak.
+        self.assertNotRegex(saved, r"(?<![0-9a-f])(?:6789|4111)(?![0-9a-f-])")
 
     def test_attachments_features_and_state(self):
         png = b"\x89PNG\r\n\x1a\n"
