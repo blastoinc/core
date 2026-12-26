@@ -2,6 +2,7 @@ import json
 import os
 import secrets
 import tempfile
+import time
 import unittest
 from html.parser import HTMLParser
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from test_idp import BASE
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from blasto_node.fleet import Fleet
+from blasto_node.fleet import Denied, Fleet
 from blasto_node.qr_svg import svg
 from blasto_node.ui import LOGIN, server
 from blasto_node import well_known
@@ -75,6 +76,54 @@ class QrLoginTests(unittest.TestCase):
         self.assertTrue(done[2])
         again = self.call("/api/auth/qr/status?challengeId=" + challenge, method="GET", poll=poll)
         self.assertEqual(again[0], 401)
+
+    def bearer(self, path, data, token):
+        return self.fleet.handle("POST", path, data, "Bearer " + token, BASE, "", origin=BASE, ip="203.0.113.8")
+
+    def link(self, **who):
+        created = self.bearer("/api/auth/qr/create", {"mode": "link"}, who["token"]) if "token" in who else self.call(
+            "/api/auth/qr/create", {"mode": "link"}, who["cookie"])
+        code = created[1]["qrUri"].split("code=")[1]
+        return self.call("/api/auth/qr/redeem", {"code": code, "clientId": "vibe-mobile"})[1]["tokens"]
+
+    def approve(self, token):
+        """Return the answer to an approval and what the waiting browser then sees."""
+        created = self.call("/api/auth/qr/create", {"mode": "approve"})[1]
+        answer = self.bearer("/api/auth/qr/approve", {"challengeId": created["challengeId"]}, token)
+        seen = self.call("/api/auth/qr/status?challengeId=" + created["challengeId"], method="GET", poll=created["pollToken"])
+        return answer[0], seen[1]["status"]
+
+    def test_app_token_creates_and_approves(self):
+        app = self.link(token=self.link(cookie=self.cookie)["accessToken"])
+        self.assertEqual(self.approve(app["accessToken"]), (200, "approved"))
+        with self.assertRaises(Denied):
+            self.bearer("/api/auth/token", {}, app["accessToken"])
+        web = self.bearer("/api/admin/sso/clients", {"client_id": "web-vibe", "app": "vibe", "redirect_uris": [
+            "https://vibe.example.org/callback"]}, "offline-test")
+        web = self.call("/token", {"client_id": "web-vibe", "client_secret": web["client_secret"],
+                                   "grant_type": "password", **self.owner})
+        renewed = self.call("/token", {"client_id": "vibe-mobile", "grant_type": "refresh_token",
+                                       "refresh_token": app["refreshToken"]})
+        self.assertEqual(self.approve(renewed["access_token"]), (200, "approved"))
+        for token in (web["access_token"], renewed["id_token"], renewed["refresh_token"], renewed["access_token"] + "x", "a.b.c"):
+            self.assertEqual(self.approve(token), (401, "pending"))
+            self.assertEqual(self.bearer("/api/auth/qr/create", {"mode": "link"}, token)[0], 401)
+        self.call("/revoke", {"token": renewed["access_token"]})
+        self.assertEqual(self.approve(renewed["access_token"]), (401, "pending"))
+
+    def test_app_token_follows_user_access(self):
+        sam = {"username": "sam", "password": secrets.token_hex()}
+        self.bearer("/api/users", {"id": "sam", "email": "sam@example.org", "vibe_role": "developer", **sam}, "offline-test")
+        token = self.link(cookie=self.call("/auth/login", sam)[2].split(";")[0])["accessToken"]
+        self.assertEqual(self.approve(token), (200, "approved"))
+        self.fleet.handle("PUT", "/api/mfa/policy", {"mode": "required"}, "Bearer offline-test", BASE, "", origin=BASE)
+        self.assertEqual(self.approve(token), (401, "pending"))
+        self.fleet.handle("PUT", "/api/mfa/policy", {"mode": "optional"}, "Bearer offline-test", BASE, "", origin=BASE)
+        self.assertEqual(self.approve(token), (200, "approved"))
+        with patch("blasto_node.idp.time.time", return_value=time.time() + 301):
+            self.assertEqual(self.approve(token), (401, "pending"))
+        self.fleet.handle("PATCH", "/api/users/sam", {"active": False}, "Bearer offline-test", BASE, "", origin=BASE)
+        self.assertEqual(self.approve(token), (401, "pending"))
 
     def test_link_requires_session(self):
         denied = self.call("/api/auth/qr/create", {"mode": "link"})
