@@ -103,6 +103,28 @@ export function theme(value: string): boolean {
     return value === "system" || value === "light" || value === "dark";
 }
 
+/// How long a browser may keep a public file: the shared UI kit or an app icon. Nothing for any other request.
+/// current says that the address names the content it gets, so that answer can never change.
+export function assetCache(value: string): string {
+    const m = parsed(value);
+    const path = text(m, "/path");
+    const files = ["/blasto-ui.css", "/blasto-ui.js", "/repo-icons/admin.svg", "/repo-icons/bots.svg",
+        "/repo-icons/command-center.svg", "/repo-icons/core.svg", "/repo-icons/pulse.svg", "/repo-icons/vibe.svg"];
+    if (text(m, "/method") !== "GET" || !files.includes(path)) { return ""; }
+    return yes(m, "/current") ? "public, max-age=31536000, immutable" : "public, max-age=300, stale-while-revalidate=86400";
+}
+
+/// True when the browser already holds the current content. Compression on the way may have marked the tag as weak.
+export function assetSeen(value: string): boolean {
+    const m = parsed(value);
+    const etag = text(m, "/etag");
+    if (const tags: string[] = text(m, "/seen").split(",")) {
+        return tags.some(tag => ["*", etag, "W/" + etag].includes(tag.trim()));
+    } else {
+        return false;
+    }
+}
+
 /// The attributes of the theme cookie that every Blasto app on this domain shares.
 export function themeCookie(value: string): string {
     const m = parsed(value);

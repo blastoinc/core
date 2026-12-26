@@ -119,7 +119,10 @@ def clean_state(state, store=None):
         changed = clean_worker_policy(updates.get("policy")) or changed
         for override in (updates.get("overrides") or {}).values():
             changed = clean_worker_policy(override) or changed
-    changed = clean_config(state.get("config")) or changed
+    if clean_config(state.get("config")):
+        # Workers read their configuration again only when this number changes.
+        state["config_version"] = state.get("config_version", 1) + 1
+        changed = True
     for config in (state.get("user_configs") or {}).values():
         changed = clean_config(config) or changed
     for db in (state.get("intake") or {}).values():

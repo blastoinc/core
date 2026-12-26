@@ -54,7 +54,13 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(state["intake"]["intake.alice"]["settings"], {"mode": "pr_only", "min_occurrences": 2})
         self.assertEqual(list(state["schedules"]), ["keep"])
         self.assertEqual(state["schedule_runs"], {})
+        self.assertEqual(state["config_version"], 2)
         self.assertFalse(clean_state(state))
+        self.assertEqual(state["config_version"], 2)
+        # Workers keep their configuration when only other records change.
+        other = {"config": {}, "config_version": 5, "schedules": {"old": {"trigger": {"kind": "event"}}}}
+        self.assertTrue(clean_state(other))
+        self.assertEqual(other["config_version"], 5)
 
     def test_startup_rewrites_fleet_and_context_records(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -73,6 +79,7 @@ class CleanupTests(unittest.TestCase):
         self.assertNotIn("sso_only", saved["sso"])
         self.assertNotIn("default_providers", saved["config"])
         self.assertEqual(saved["schedules"], {})
+        self.assertEqual(saved["config_version"], 2)
         self.assertNotIn("intake:openai", SecretStore(root).user_ai_keys.get("alice", {}))
         context = SystemContextStore(root)
         context.path.write_text(json.dumps({

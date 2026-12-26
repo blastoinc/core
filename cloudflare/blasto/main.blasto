@@ -1,8 +1,8 @@
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
-import { authorize, accessHandles, theme, themeCookie } from "./access.blasto";
+import { assetCache, assetSeen, authorize, accessHandles, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
@@ -472,6 +472,19 @@ test(accessHandles("/api/users/ann/mfa/challenge") === true);
 test(theme("dark") === true);
 test(theme("") === false);
 test(theme("system") === true);
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s14:/blasto-ui.css\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s13:/blasto-ui.js\",\"/current\":\"f\"}") === "public, max-age=300, stale-while-revalidate=86400");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s30:/repo-icons/command-center.svg\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s20:/repo-icons/core.svg\",\"/current\":\"f\"}") === "public, max-age=300, stale-while-revalidate=86400");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/blasto-ui.js\",\"/current\":\"t\"}") === "");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/repo-icons/other.svg\",\"/current\":\"t\"}") === "");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/current\":\"t\"}") === "");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/current\":\"t\"}") === "");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/app-switcher\",\"/current\":\"t\"}") === "");
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s10:\\\"x\\\", W/\\\"a\\\"\"}") === true);
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s1:*\"}") === true);
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s4:\\\"ab\\\"\"}") === false);
+test(assetSeen("{\"\":\"o2\",\"/etag\":\"s3:\\\"a\\\"\",\"/seen\":\"s0:\"}") === false);
 test(themeCookie("{\"\":\"o3\",\"/theme\":\"s4:dark\",\"/hostname\":\"s9:localhost\",\"/protocol\":\"s5:http:\"}") === "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax");
 test(themeCookie("{\"\":\"o3\",\"/theme\":\"s4:dark\",\"/hostname\":\"s10:blasto.dev\",\"/protocol\":\"s5:http:\"}") === "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.blasto.dev");
 test(themeCookie("{\"\":\"o3\",\"/theme\":\"s6:system\",\"/hostname\":\"s9:localhost\",\"/protocol\":\"s5:http:\"}") === "blasto_theme_preference=system; Path=/; Max-Age=31536000; SameSite=Lax");
@@ -675,6 +688,18 @@ test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/toke
 test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/token\":\"f\",\"/password\":\"f\",\"/app_password\":\"f\",\"/username\":\"f\",\"/from\":\"f\",\"/smtp_host\":\"t\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"t\",\"/default_from\":\"f\"}") === true);
 test(waitlistIds("{\"\":\"o1\",\"/ids\":\"a5\",\"/ids/0\":\"s2:r0\",\"/ids/1\":\"s2:r1\",\"/ids/2\":\"s2:r2\",\"/ids/3\":\"s2:zz\",\"/ids/4\":\"s2:r0\"}") === true);
 test(waitlistIds("{\"\":\"o1\"}") === false);
+test(cleanupRule("schedules") === "{\"remove\":[\"interval\",\"event\"]}");
+test(cleanupRule("config") === "{\"drop\":[\"policy\",\"default_providers\"],\"reload\":true}");
+test(cleanupRule("coordinator") === "{\"set\":{\"auto_pr\":true}}");
+test(cleanupRule("intake") === "{\"drop\":[\"scoring_mode\",\"pr_builder\"],\"set\":{\"mode\":\"pr_only\"}}");
+test(cleanupRule("conversation") === "{\"drop\":[\"realtime\",\"barge_in\",\"default_voice\"]}");
+test(cleanupRule("voiceModel") === "{\"drop\":[\"realtime\"]}");
+test(cleanupRule("job") === "{\"drop\":[\"intake_provider\"]}");
+test(cleanupRule("context") === "{\"drop\":[\"peers\"]}");
+test((cleanupRule("sso").includes("require_mfa") && cleanupRule("sso").includes("verified_email")) === true);
+test(cleanupRule("workerPolicy").includes("rollout_waves") === true);
+test(cleanupRule("workerPolicy").includes("max_concurrent_updates") === false);
+test(cleanupRule("other") === "{}");
 test(scheduleRoute("GET /api/v1/schedules") === "{\"action\":\"list\",\"id\":\"\"}");
 test(scheduleRoute("GET /api/v1/schedules/s1") === "{\"action\":\"read\",\"id\":\"s1\"}");
 test(scheduleRoute("PUT /api/v1/schedules/s1") === "{\"action\":\"\",\"id\":\"s1\"}");
@@ -1704,6 +1729,8 @@ function main(op: string, value: string): void {
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }
     if (op === "theme") { console.log(theme(value)); }
+    if (op === "assetCache") { console.log(assetCache(value)); }
+    if (op === "assetSeen") { console.log(assetSeen(value)); }
     if (op === "themeCookie") { console.log(themeCookie(value)); }
     if (op === "roleCatalog") { console.log(roleCatalog()); }
     if (op === "appAccess") { console.log(appAccess(value)); }
@@ -1927,4 +1954,5 @@ function main(op: string, value: string): void {
     if (op === "signalCount") { console.log(signalCount(value)); }
     if (op === "leaseTerm") { console.log(leaseTerm(value)); }
     if (op === "auditLimit") { console.log(auditLimit(value)); }
+    if (op === "cleanupRule") { console.log(cleanupRule(value)); }
 }

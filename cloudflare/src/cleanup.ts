@@ -1,115 +1,64 @@
+import { ask } from "./blasto-policy"
+
 // Strip leftover JSON from the Dec 25 dashboard simplification. Safe to rerun.
+// Blasto decides what goes, stays or changes (cleanupRule). This file only applies its answer to the stored records.
 type Data = Record<string, any>
+type Rule = { drop?: string[], set?: Data, remove?: string[], reload?: boolean }
 
-const ssoDrop = [
-  "provisioning", "default_role", "require_mfa", "sso_only", "group_role_mapping",
-  "native_redirects", "provider_domains", "members", "connections", "recovery",
-]
-const workerDrop = [
-  "mode", "channel", "staged_rollout", "rollout_waves", "wave_interval_seconds",
-  "start_jitter_seconds", "rollback_on_failure", "circuit_breaker",
-  "breaker_min_samples", "breaker_failure_percent", "breaker_health_percent",
-  "breaker_rollback_percent", "breaker_server_error_percent", "breaker_server_load_percent",
-]
-const intakeDrop = ["scoring_mode", "pr_builder"]
-const voiceDrop = ["realtime", "barge_in", "default_voice"]
-const routingDrop = ["policy", "default_providers"]
-const legacySchedules = new Set(["interval", "event"])
+const rules = new Map<string, Rule>() // The answers never change while the program runs.
+function rule(section: string): Rule {
+  let found = rules.get(section)
+  if (!found) rules.set(section, found = JSON.parse(ask("cleanupRule", section)) as Rule)
+  return found
+}
+const list = (records: Data | null | undefined): Data[] => Object.values(records ?? {})
 
-function drop(record: Data | undefined, keys: string[]) {
+function apply(section: string, record: unknown) {
   if (!record || typeof record !== "object") return false
+  const data = record as Data, { drop = [], set = {} } = rule(section)
   let changed = false
-  for (const key of keys) if (key in record) {
-    delete record[key]
+  for (const key of drop) if (key in data) {
+    delete data[key]
+    changed = true
+  }
+  for (const [key, value] of Object.entries(set)) if (data[key] !== value) {
+    data[key] = value
     changed = true
   }
   return changed
 }
+/** Applies every step, even after one of them changed something. */
+const any = (...changes: boolean[]) => changes.includes(true)
 
-export function cleanContext(state: Data | null | undefined) {
-  if (state && "peers" in state) {
-    delete state.peers
-    return true
-  }
-  return false
-}
+export const cleanContext = (state: Data | null | undefined) => apply("context", state)
 
-function cleanSso(sso: Data | undefined) {
-  if (!sso || typeof sso !== "object") return false
-  let changed = drop(sso, ssoDrop)
-  if (sso.matching !== "verified_email") {
-    sso.matching = "verified_email"
-    changed = true
-  }
-  return changed
-}
-
-function cleanWorkerPolicy(policy: Data | undefined) {
-  return drop(policy, workerDrop)
-}
-
-function cleanIntakeSettings(settings: Data | undefined) {
-  if (!settings || typeof settings !== "object") return false
-  let changed = drop(settings, intakeDrop)
-  if (settings.mode !== "pr_only") {
-    settings.mode = "pr_only"
-    changed = true
-  }
-  return changed
-}
-
-function cleanVoice(voice: Data | undefined) {
-  if (!voice || typeof voice !== "object") return false
-  let changed = drop(voice.conversation_mode, voiceDrop)
-  for (const entry of voice.models ?? [])
-    if (entry && typeof entry === "object" && "realtime" in entry) {
-      delete entry.realtime
-      changed = true
-    }
-  return changed
-}
-
-function cleanConfig(config: Data | undefined) {
-  if (!config || typeof config !== "object") return false
-  let changed = drop(config, routingDrop)
-  if (config.coordinator && config.coordinator.auto_pr !== true) {
-    config.coordinator.auto_pr = true
-    changed = true
-  }
-  return cleanVoice(config.voice_models) || changed
-}
+const cleanConfig = (config: Data | undefined) => any(
+  apply("config", config),
+  apply("coordinator", config?.coordinator),
+  apply("conversation", config?.voice_models?.conversation_mode),
+  ...list(config?.voice_models?.models).map(model => apply("voiceModel", model)))
 
 function cleanSchedules(state: Data) {
-  const records = state.schedules
-  if (!records || typeof records !== "object") return false
-  const dropIds = Object.keys(records).filter(id => legacySchedules.has(records[id]?.trigger?.kind))
-  if (!dropIds.length) return false
-  for (const id of dropIds) {
-    delete records[id]
+  const { remove = [] } = rule("schedules")
+  const ids = Object.keys(state.schedules ?? {}).filter(id => remove.includes(state.schedules[id]?.trigger?.kind))
+  for (const id of ids) {
+    delete state.schedules[id]
     delete state.schedule_runs?.[id]
   }
-  return true
+  return ids.length > 0
 }
 
 export function cleanState(state: Data) {
   if (!state || typeof state !== "object") return false
-  let changed = cleanSso(state.sso)
-  if (state.worker_updates) {
-    changed = cleanWorkerPolicy(state.worker_updates.policy) || changed
-    for (const override of Object.values<Data>(state.worker_updates.overrides ?? {}))
-      changed = cleanWorkerPolicy(override) || changed
-  }
-  changed = cleanConfig(state.config) || changed
-  for (const config of Object.values<Data>(state.user_configs ?? {}))
-    changed = cleanConfig(config) || changed
-  for (const db of Object.values<Data>(state.intake ?? {}))
-    changed = cleanIntakeSettings(db?.settings) || changed
-  changed = cleanSchedules(state) || changed
-  for (const queue of Object.values<Data>(state.queues ?? {}))
-    for (const job of Object.values<Data>(queue ?? {}))
-      if (job && typeof job === "object" && "intake_provider" in job) {
-        delete job.intake_provider
-        changed = true
-      }
-  return changed
+  const owner = cleanConfig(state.config)
+  // Workers read their configuration again only when this number changes.
+  if (owner && rule("config").reload) state.config_version = (state.config_version ?? 1) + 1
+  return any(owner,
+    apply("sso", state.sso),
+    apply("workerPolicy", state.worker_updates?.policy),
+    ...list(state.worker_updates?.overrides).map(override => apply("workerPolicy", override)),
+    ...list(state.user_configs).map(cleanConfig),
+    ...list(state.intake).map(db => apply("intake", db?.settings)),
+    cleanSchedules(state),
+    ...list(state.queues).flatMap(queue => list(queue).map(job => apply("job", job))))
 }
