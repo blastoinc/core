@@ -1365,6 +1365,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <input id="presetSearch" type="search" aria-label="[[search_presets]]" placeholder="[[search_presets]]"></div><div id="presets"></div></details>
 </details>
 <p><button class="btn btn-primary" id="save">[[save_settings]]</button> <span class="form-status" role="status"></span> <small id="saved"></small></p></article>
+<details class="advanced"><summary>[[server_ai]] · [[voice_ai_models]]</summary>
 <article><h2>[[server_ai]]</h2>
 <form class="row" id="workersAi">
 <label>[[server_account]]<input required id="accountId" pattern="[A-Za-z0-9_\-]{1,128}"></label>
@@ -1376,6 +1377,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="voiceModels" class="rows"></div>
 <div class="row"><label><input type="checkbox" id="voiceEnabled"> [[start_in_conversation_mode]]</label></div>
 <small id="voiceStatus" role="status"></small></article>
+</details>
 <article><h2>[[email_delivery]]</h2>
 <button class="btn btn-secondary" id="guideOpen">[[reopen_setup_walkthrough]]</button>
 <p>[[email_provider_help]]</p>
@@ -1405,6 +1407,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" id="mailTest">[[send_test_email]]</button></div><p role="status" id="mailResult"></p>
 <h3>[[email_notification_preferences]]</h3><div id="mailPrefs"></div>
 <p>[[security_alerts_and_account_recovery_emails]]</p></article>
+<details class="advanced"><summary>[[system_context]] · [[source_control]]</summary>
 <article id="systemContext">
 <div class="row"><h2>[[system_context]]</h2><label><input type="checkbox" id="ctxAuto"> [[learn_from_successful_jobs]]</label></div>
 <p>[[shared_across_all_projects_pinned_entries]]</p>
@@ -1428,6 +1431,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div class="row"><button class="btn btn-secondary" id="vPrs">[[pull_requests]]</button>
 <button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button></div>
 <div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
+</details>
 <article id="license">
 <h2>[[license_trial]]</h2>
 <p id="licenseStatus" aria-live="polite"></p>
