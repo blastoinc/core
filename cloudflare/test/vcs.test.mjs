@@ -129,7 +129,7 @@ test("bindings persist per project, enforce repository scope and select the matc
   assert.equal((await (await api("bindings")).json()).core, undefined)
 })
 
-test("dashboard filters by provider and requires confirmation before merging", async () => {
+test("dashboard binds one GitHub repository and offers no pull request or pipeline controls", async () => {
   const { readFileSync } = await import("node:fs")
   const { runInNewContext } = await import("node:vm")
   const controls = path => readFileSync(new URL(path, import.meta.url), "utf8")
@@ -144,7 +144,6 @@ test("dashboard filters by provider and requires confirmation before merging", a
     })
     return elements.get(id)
   }
-  let confirmed = false
   const listed = [
     { full_name: "blastoinc/core" }, { full_name: "blastoinc/vibe" },
   ]
@@ -154,14 +153,12 @@ test("dashboard filters by provider and requires confirmation before merging", a
       parent.children?.push(item)
       return item
     }, URLSearchParams, setTimeout,
-    confirm: () => confirmed,
     onAction: (button, work) => { button.onclick = work },
     t: ((messages) => (key, vars = {}) =>
       (messages[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name]))(
       JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url), "utf8"))),
     api: async (path, body) => {
       calls.push({ path, body })
-      if (path.startsWith("vcs/prs?")) return [{ number: 7, title: "Change", head: { sha: "abc" } }]
       if (path === "github/repos" && !body) return listed
       if (path === "github/repos") return { full_name: "blastoinc/" + body.name, repo: { full_name: "blastoinc/" + body.name } }
       return {}
@@ -169,16 +166,10 @@ test("dashboard filters by provider and requires confirmation before merging", a
   })
   element("vRepo").value = repo
   element("vProvider").value = "github"
-  await element("vPrs").onclick()
-  assert.equal(calls.at(-1).path, "vcs/prs?repo=blastoinc%2Fcore&provider=github")
-  await element("Merge…").onclick()
-  assert.equal(calls.length, 2)
-  confirmed = true
-  element("select").value = "squash"
-  await element("Merge…").onclick()
-  assert.equal(calls.at(-1).path, "vcs/prs/7/merge")
-  assert.equal(calls.at(-1).body.method, "squash")
-  assert.equal(calls.at(-1).body.sha, "abc")
+  await element("vBind").onclick()
+  assert.equal(calls.at(-1).path, "vcs/bindings")
+  assert.deepEqual({ ...calls.at(-1).body }, { repo, provider: "github", product: "core" })
+  assert.doesNotMatch(readFileSync(new URL("../src/ui.ts", import.meta.url), "utf8"), /vPrs|vRuns|vResults/)
   element("vRepo").value = "vib"
   await element("vRepo").onfocus()
   assert.equal(calls.some(call => call.path === "github/repos"), true)
