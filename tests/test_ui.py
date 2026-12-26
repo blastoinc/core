@@ -131,7 +131,7 @@ class PlainLanguageTests(unittest.TestCase):
         Page().feed(HTML)
         self.assertEqual(opened, [])
         for control in ("cap", "presets", "mailSmtpHost", "identityApps", "coreVault", "opSetup",
-                        "remoteStart"):
+                        "remoteStart", "workersAi", "voiceModels", "systemContext", "vRepo"):
             self.assertTrue(inside[control], control)
         for control in ("providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
                         "hubProviders", "accounts", "updateStart", "scheduleForm"):
