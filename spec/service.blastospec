@@ -1991,7 +1991,7 @@
           "method": "POST",
           "path": "/api/nodes/secrets",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A node fetches its secrets using the live lease. Optional ai_providers lists provider names available via /api/nodes/ai-chat. Never include managed AI keys. Bot jobs receive an empty env. Optional language is the job owner's saved language. The worker uses it for AI provider errors and falls back to English."
+          "notes": "Implemented in both runtimes. A node fetches its secrets using the live lease. Optional ai_providers lists provider names available via /api/nodes/ai-chat. Never include managed AI keys. Bot jobs receive an empty env. Optional language is the job owner's saved language. In the Worker, the jobLanguage operation in Blasto selects it. The worker uses it for AI provider errors and falls back to English."
         },
         {
           "method": "POST",

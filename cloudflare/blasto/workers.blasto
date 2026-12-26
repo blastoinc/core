@@ -1,7 +1,7 @@
 // What a job needs from a worker, what a worker reports and when routing picks the model.
 import {
     parsed, text, yes, given, unset, isText, isNull, isNumber, isFlag, isRecord, isWhole, whole, isList, units, item, truthy, listHas,
-    onlyTexts, safeId, numeric, quoted, onlyFields, plainId, hasSpace, hasControl, trimmedSize, choice
+    onlyTexts, safeId, numeric, quoted, onlyFields, plainId, hasSpace, hasControl, trimmed, trimmedSize, choice
 } from "./facts.blasto";
 
 export function versionText(value: string): boolean {
@@ -156,4 +156,13 @@ export function voiceModel(value: string): boolean {
 export function voiceChoice(value: string): boolean {
     const m = parsed(value);
     return whole(m, "/models", 0) > 0 && whole(m, "/ids", 0) === whole(m, "/models", 0) && yes(m, "/found");
+}
+
+/// The language a worker uses for its messages about a job: the choice its owner saved, or nothing.
+/// Only the "owner" account falls back to the older setting that covered the whole server.
+export function jobLanguage(value: string): string {
+    const m = parsed(value);
+    const key = unset(m, "/saved") && yes(m, "/owner") ? "/legacy" : "/saved";
+    const language = trimmed(text(m, key)).toLowerCase().split("-")[0];
+    return language === "en" || language === "es" ? language : "";
 }
