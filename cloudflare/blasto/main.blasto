@@ -805,8 +805,10 @@ test(contextMerge("{\"/new/version\":\"i2\",\"/new/time\":\"i1\",\"/new/active\"
 test(contextCard("{\"/size\":\"i16\",\"/sum\":\"i30\"}") === true);
 test(contextCard("{\"/size\":\"i16\",\"/sum\":\"i31\"}") === false);
 test(contextMemory("{\"/active\":\"t\",\"/status\":\"s9:suggested\"}") === "null");
-test(contextMemory("{\"/active\":\"t\",\"/scope\":\"s6:global\",\"/category\":\"s10:convention\",\"/required\":\"t\",\"/words\":\"s24:always use tabs for code\"}") === "{\"company\":true,\"required\":true,\"key\":\"\",\"exclude\":\"user:tabs\",\"score\":4}");
-test(contextMemory("{\"/active\":\"t\",\"/category\":\"s10:preference\",\"/words\":\"s13:i prefer tabs\"}") === "{\"company\":false,\"required\":false,\"key\":\"user:tabs\",\"exclude\":\"global:tabs\",\"score\":0}");
+test(contextMemory("{\"/active\":\"t\",\"/scope\":\"s6:global\",\"/category\":\"s10:convention\",\"/required\":\"t\",\"/words\":\"s24:always use tabs for code\"}") === "{\"company\":true,\"required\":true,\"key\":\"\",\"exclude\":\"user:tabs\",\"rank\":\"0000040000000000000000000000000\"}");
+test(contextMemory("{\"/active\":\"t\",\"/category\":\"s10:preference\",\"/words\":\"s13:i prefer tabs\"}") === "{\"company\":false,\"required\":false,\"key\":\"user:tabs\",\"exclude\":\"global:tabs\",\"rank\":\"0000000000000000000000000000000\"}");
+test(contextMemory("{\"/active\":\"t\",\"/category\":\"s4:goal\",\"/pinned\":\"t\",\"/confidence\":\"n0.7\",\"/time\":\"i1767225600000\",\"/words\":\"s4:ship\"}") === "{\"company\":false,\"required\":false,\"key\":\"\",\"exclude\":\"\",\"rank\":\"0001007000000000001767225600000\"}");
+test(contextBudget("{\"/budget\":\"i100\",\"/costs\":\"a2\",\"/costs/0\":\"i5\",\"/costs/1\":\"i5\",\"/excluded\":\"a2\",\"/excluded/0\":\"t\",\"/excluded/1\":\"f\"}") === "{\"used\":5,\"flags\":\"01\"}");
 test(contextBudget("{\"/budget\":\"i100\",\"/header\":\"i5\",\"/company\":\"t\",\"/costs\":\"a2\",\"/costs/0\":\"i35\",\"/costs/1\":\"i1\"}") === "{\"used\":40,\"flags\":\"10\"}");
 test(contextRoute("GET ") === "list");
 test(contextRoute("PUT ") === "missing");

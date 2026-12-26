@@ -45,16 +45,15 @@ interface Rank {
   required: boolean
   key: string
   exclude: string
-  score: number
+  rank: string
 }
 interface Line extends Rank {
   line: string
-  time: number
   cost: number
   selected: boolean
 }
 
-/** Render complete entries in policy order. The helper never changes a submitted prompt. */
+/** Render the entries that Blasto selects, in the order of its ranks. The helper never changes a submitted prompt. */
 export function buildContextPrompt(entries: Entry[], query = "", budget = 6000) {
   const wanted = new Set(words(query.slice(0, 20000)).slice(0, 200))
   const exclusions = new Set<string>()
@@ -63,14 +62,15 @@ export function buildContextPrompt(entries: Entry[], query = "", budget = 6000) 
     const terms = words(content.slice(0, 1000))
     const matches = [...new Set(terms)].filter(word => wanted.has(word))
     const rank = verdict<Rank | null>("contextMemory",
-      { active, status, category, scope, required, pinned, confidence, words: terms.join(" "), matches })
+      { active, status, category, scope, required, pinned, confidence, matches,
+        words: terms.join(" "), time: Date.parse(updated_at) || 0 })
     if (!rank) continue
     if (rank.exclude) exclusions.add(rank.exclude)
     const line = "- [" + category + (rank.required ? ", required" : "") + "] " + content.trim().replace(/\s+/g, " ")
-    ranked.push({ ...rank, time: Date.parse(updated_at) || 0, line, cost: cost(line), selected: false })
+    ranked.push({ ...rank, line, cost: cost(line), selected: false })
   }
-  const ordered = ranked.filter(row => !exclusions.has(row.key)).sort((a, b) => b.score - a.score || b.time - a.time)
-  const tiers = [ordered.filter(row => row.company), ordered.filter(row => !row.company)]
+  ranked.sort((a, b) => a.rank < b.rank ? 1 : a.rank > b.rank ? -1 : 0)
+  const tiers = [ranked.filter(row => row.company), ranked.filter(row => !row.company)]
   const used = [0, 0]
   for (const spill of [false, true]) {
     for (const [i, tier] of tiers.entries()) {
@@ -80,6 +80,7 @@ export function buildContextPrompt(entries: Entry[], query = "", budget = 6000) 
         const group = pending.slice(j, j + 256)
         const { flags, used: total } = verdict<{ flags: string, used: number }>("contextBudget", {
           budget, company: i === 0, spill, used: used[i], other: used[1 - i], header, costs: group.map(row => row.cost),
+          excluded: group.map(row => exclusions.has(row.key)),
         })
         group.forEach((row, index) => { row.selected = flags[index] === "1" })
         used[i] = total
