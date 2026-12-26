@@ -292,6 +292,7 @@ class SystemContextStore:
         self.company_path = Path(root) / "org_context" / f"{ORG_ID}.json" if root is not None else None
         self.lock = threading.Lock()
         self.state = dict(revision=0, entries=[], changes={}, auto_learn=True, clear_epoch=0, cleared_at=None)
+        self.previews = {"pending": {}}
         self.company = dict(revision=0, entries=[], changes={}, global_auto_learn=False,
                             global_clear_epoch=0, global_cleared_at=None, peers={})
         self.local_key = secrets.token_hex(32) if root is None else None
@@ -347,8 +348,10 @@ class SystemContextStore:
         counter(body.get("global_revision", 0))
         if method == "GET" and action not in ("", "export"):
             raise LookupError()
-        read_company = method == "GET" or scope == "user" and not shared
-        read_user = method == "GET" or ("auto_learn" not in body if settings else scope == "global")
+        preview = (method, action) == ("POST", "import/preview")
+        commit = (method, action) == ("POST", "import/commit")
+        read_company = method == "GET" or preview or scope == "user" and not shared
+        read_user = method == "GET" or preview or ("auto_learn" not in body if settings else scope == "global")
         # An organization-only peer has no personal identity, even for epoch metadata.
         user_path = None if peer and scope == "global" else self.path
         with (self.lock, snapshot(self.company_path, self.company, read_company) as company,
@@ -373,7 +376,8 @@ class SystemContextStore:
                             clear_epoch=user["clear_epoch"], cleared_at=user["cleared_at"],
                             global_clear_epoch=company["global_clear_epoch"],
                             global_cleared_at=company["global_cleared_at"], **data)
-            push = not peer and (action == "clear" or sync and not (GLOBAL_FIELDS | PERSONAL_FIELDS) & body.keys())
+            push = not peer and (action == "clear" or sync and not (GLOBAL_FIELDS | PERSONAL_FIELDS) & body.keys()
+                                 or commit and tier.changed and body.get("sync", True))
             if push:
                 payload = dict(scope=scope, source_service="core", revision=response["revision"])
                 if scope != "global":
@@ -389,7 +393,10 @@ class SystemContextStore:
         if push:
             # Fleet resolves this callback only after releasing its process lock.
             def dispatch():
-                return deepcopy(response) | push_peers(peers, tokens, payload, self._key)
+                result = deepcopy(response) | push_peers(peers, tokens, payload, self._key)
+                if commit:
+                    result["peers"] = result["peer_status"]
+                return result
             return dispatch if defer else dispatch()
         return deepcopy(response)
 
@@ -439,7 +446,7 @@ class SystemContextStore:
                 raise ValueError()
             q = normalized(query.get("q", ""))
             forgotten = any(query.get(k) == "true" for k in ("include_inactive", "include_forgotten"))
-            suggested = self.admin and query.get("include_suggested") == "true"
+            suggested = not action and self.admin and query.get("include_suggested") == "true"
             entries = []
             for e in org.entries + personal.entries if scope == "all" else tier.entries:
                 if (not e["active"] and not forgotten or e["status"] != "approved" and not suggested
@@ -459,6 +466,9 @@ class SystemContextStore:
         if method == "PUT" and action == "settings":
             return {}
         if method == "POST":
+            if action in ("import/preview", "import/commit"):
+                from . import memory_import
+                return memory_import.handle(self.path, self.previews, action, body, tier)
             if action == "clear":
                 return tier.clear(body)
             if action == "global/approve":

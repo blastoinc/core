@@ -15,7 +15,7 @@ import { browserRoute, browserAction, browserOpen, browserControl, browserTurn }
 import { accountGate, passwordOk, signInProviders, accessClaims } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
-import { contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
+import { contextScrub, importLimits, importFile, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
     parsed, text, given, isList, isText, units, item, whole, filled, trimmedSize, choice, alnum, within
 } from "./facts.blasto";
@@ -713,7 +713,24 @@ test(contextRoute("POST e1/pin") === "pin");
 test(contextRoute("PATCH learn") === "missing");
 test(contextRoute("DELETE import") === "missing");
 test(contextRoute("POST global/pin") === "missing");
-test(contextRoute("POST import/commit") === "reserved");
+test(contextRoute("POST import/commit") === "commit");
+test(contextRoute("POST import/preview") === "preview");
+test(contextPlan("{\"/route\":\"s7:preview\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextPlan("{\"/route\":\"s6:commit\",\"/scope\":\"s6:global\"}") === "{\"error\":\"forbidden\"}");
+test(contextScrub("{\"/contact\":\"t\"}") === "secret_removed");
+test(contextScrub("{}") === "dropped_secret");
+test(importLimits("{\"/bytes\":\"i1048577\"}") === "{\"error\":\"import_too_large\"}");
+test(importLimits("{\"/files\":\"i2001\"}") === "{\"error\":\"import_too_large\"}");
+test(importFile("{\"/member\":\"t\",\"/path\":\"s15:../.cursorrules\"}") === "ignore");
+test(importFile("{\"/member\":\"t\",\"/path\":\"s6:in.zip\"}") === "reject");
+test(importFormat("{\"/format\":\"s4:auto\",\"/json\":\"t\",\"/claude\":\"t\"}") === "{\"detected\":\"claude\",\"source\":\"claude\",\"mode\":\"messages\"}");
+test(importAuthor("{\"/role\":\"s9:assistant\"}") === false);
+test(importAuthor("{\"/role\":\"s4:user\"}") === true);
+test(importCandidate("{\"/message\":\"t\",\"/length\":\"i12\",\"/prefix\":\"s12:what is this\"}") === "null");
+test(importCandidate("{\"/length\":\"i12\",\"/prefix\":\"s12:i prefer tea\",\"/matches/preference\":\"f\"}") === "{\"category\":\"preference\",\"confidence\":0.7,\"status\":\"forgotten_before\",\"selected\":false,\"pinned\":false}");
+test(importCommit("{\"/match\":\"t\",\"/expires\":\"i20\",\"/now\":\"i20\",\"/list\":\"t\"}") === "not_found");
+test(importChoice("{\"/known\":\"t\",\"/length\":\"i15\",\"/dropped\":\"t\"}") === "skip");
+test(importChoice("{\"/known\":\"t\",\"/content\":\"t\",\"/category\":\"s4:goal\",\"/length\":\"i15\"}") === "save");
 test(globalContextAdmin("{\"/core_role\":\"s5:admin\"}") === true);
 test(globalContextAdmin("{\"/core_role\":\"s5:owner\"}") === true);
 test(globalContextAdmin("{\"/core_role\":\"s6:member\"}") === false);
@@ -1809,6 +1826,14 @@ function main(op: string, value: string): void {
     if (op === "scheduleTask") { console.log(scheduleTask(value)); }
     if (op === "scheduleVisible") { console.log(scheduleVisible(value)); }
     if (op === "globalContextAdmin") { console.log(globalContextAdmin(value)); }
+    if (op === "contextScrub") { console.log(contextScrub(value)); }
+    if (op === "importLimits") { console.log(importLimits(value)); }
+    if (op === "importFile") { console.log(importFile(value)); }
+    if (op === "importFormat") { console.log(importFormat(value)); }
+    if (op === "importAuthor") { console.log(importAuthor(value)); }
+    if (op === "importCandidate") { console.log(importCandidate(value)); }
+    if (op === "importCommit") { console.log(importCommit(value)); }
+    if (op === "importChoice") { console.log(importChoice(value)); }
     if (op === "contextPlan") { console.log(contextPlan(value)); }
     if (op === "contextEpoch") { console.log(contextEpoch(value)); }
     if (op === "contextWrite") { console.log(contextWrite(value)); }

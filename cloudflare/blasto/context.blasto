@@ -14,7 +14,8 @@ export function contextRoute(request: string): string {
     if (method === "POST") {
         if (action === "learn" || action === "sync" || action === "clear") { return action; }
         if (action === "global/approve") { return "approve"; }
-        if (action === "import/preview" || action === "import/commit") { return "reserved"; }
+        if (action === "import/preview") { return "preview"; }
+        if (action === "import/commit") { return "commit"; }
     }
     const id = action.stripSuffix("/pin");
     if (id === "" || id.includes("/") || ["learn", "settings", "sync", "clear", "export", "import", "global"].includes(id)) {
@@ -71,7 +72,7 @@ export function contextPlan(value: string): string {
     const sharedSettings = route === "settings" && (given(m, "/global_auto_learn") || given(m, "/peers") ||
         given(m, "/tokens") || yes(m, "/legacyUrls"));
     if ((company && !read || sharedSettings) && !admin && !peer && !service) { return denied; }
-    if (route === "reserved") { return missing; }
+    if (route === "commit" && !contextFlag(m, "/sync")) { return invalid; }
     if (route === "clear" && text(m, "/confirm") !== "CLEAR") { return "{\"error\":\"confirmation_required\"}"; }
     if (route === "approve" && !textList(m, "/ids")) { return invalid; }
     if (!contextFlag(m, "/disable_auto_learn") || !contextFlag(m, "/auto_learn") ||
@@ -92,13 +93,15 @@ export function contextPlan(value: string): string {
     if (personal && (peer || service) && (useRef ? !filled(m, "/user_ref") : peer || !yes(m, "/owner"))) {
         return "{\"error\":\"user_required\"}";
     }
-    const push = route === "clear" || (sync && !peer && !yes(m, "/snapshot"));
+    const importing = route === "commit" && (!given(m, "/sync") || yes(m, "/sync"));
+    const push = importing || route === "clear" || (sync && !peer && !yes(m, "/snapshot"));
     const automatic = route === "learn" && (yes(m, "/suggestions") ||
         (!yes(m, "/explicit") && (!company || given(m, "/explicit"))));
     scope = company ? personal ? "all" : "global" : "user";
     // A global-only peer has no user identity. Do not load the owner's personal metadata.
     const loadUser = !peer || personal;
-    return `{"scope":"${scope}","personal":${personal},"company":${company},"loadUser":${loadUser},"useRef":${useRef},"automatic":${automatic},"push":${push}}`;
+    const multi = !yes(m, "/owner") || yes(m, "/otherUsers");
+    return `{"scope":"${scope}","multi_user":${multi},"personal":${personal},"company":${company},"loadUser":${loadUser},"useRef":${useRef},"automatic":${automatic},"push":${push}}`;
 }
 
 export function contextEntry(value: string): boolean {
@@ -186,7 +189,7 @@ export function contextWrite(value: string): string {
 
 export function contextVisible(value: string): boolean {
     const m = parsed(value);
-    if (text(m, "/status") !== "approved" && !(yes(m, "/admin") && yes(m, "/suggested"))) { return false; }
+    if (text(m, "/status") !== "approved" && !(yes(m, "/admin") && yes(m, "/suggested") && !yes(m, "/export"))) { return false; }
     return (yes(m, "/active") || yes(m, "/inactive")) && yes(m, "/matches") &&
         (!filled(m, "/source") || text(m, "/source") === text(m, "/source_service")) &&
         (!filled(m, "/filterCategory") || text(m, "/filterCategory") === text(m, "/category")) &&
@@ -286,4 +289,121 @@ export function contextBudget(value: string): string {
         flags += keep ? "1" : "0";
     }
     return `{"used":${used},"flags":"${flags}"}`;
+}
+
+/// The host scans raw text locally. A contact-only company item needs review.
+export function contextScrub(value: string): string {
+    const m = parsed(value);
+    return yes(m, "/contact") || yes(m, "/useful") ? "secret_removed" : "dropped_secret";
+}
+
+/// Apply limits to both ZIP directory metadata and the bytes actually inflated.
+/// The transport allowance includes multipart boundaries or JSON escaping.
+export function importLimits(value: string): string {
+    const m = parsed(value);
+    const limit = yes(m, "/file") ? 20971520 : 1048576;
+    if (whole(m, "/bytes", 0) > limit || whole(m, "/body", 0) > 22020096 ||
+        whole(m, "/files", 0) > 2000 || whole(m, "/unpacked", 0) > 52428800 ||
+        whole(m, "/count", 0) > 1000) { return "{\"error\":\"import_too_large\"}"; }
+    return "{\"ttl\":1800000,\"length\":500}";
+}
+
+/// No archive member is ever extracted to disk. Ignore unsafe or unrelated paths.
+export function importFile(value: string): string {
+    const m = parsed(value);
+    const path = text(m, "/path");
+    const member = yes(m, "/member");
+    if (member && (path.includes("..") || path.startsWith("/") || path.includes(":") || yes(m, "/nul"))) { return "ignore"; }
+    if (path.endsWith(".zip") || yes(m, "/archive")) { return member ? "reject" : "zip"; }
+    if (path === ".cursorrules" || path.endsWith("/.cursorrules")) { return "cursor"; }
+    if (path.endsWith(".mdc")) {
+        const parts = path.split("/");
+        const n = parts.length;
+        if (!member || n >= 3 && parts[n - 3] === ".cursor" && parts[n - 2] === "rules") { return "cursor"; }
+    }
+    if (path === "conversations.json" || path.endsWith("/conversations.json")) { return "conversations"; }
+    if (member) { return "ignore"; }
+    if (path.endsWith(".json")) { return "json"; }
+    if (path.endsWith(".md")) { return "markdown"; }
+    return path.endsWith(".txt") ? "text" : "reject";
+}
+
+/// Select a decoder from the request, filename and structural evidence. Never
+/// interpret an export's assistant messages as a generic list of memories.
+export function importFormat(value: string): string {
+    const m = parsed(value);
+    let format = text(m, "/format");
+    const file = text(m, "/file");
+    const json = yes(m, "/json");
+    if (!choice(m, "/format", "auto generic text markdown json chatgpt chatgpt_memory chatgpt_export claude blasto cursor")) { return "null"; }
+    if (format === "auto" || format === "generic") {
+        if (file === "cursor" || yes(m, "/mdc")) { format = "cursor"; }
+        else if (yes(m, "/blasto")) { format = "blasto"; }
+        else if (yes(m, "/claude")) { format = "claude"; }
+        else if (yes(m, "/conversation") || file === "conversations") { format = "chatgpt_export"; }
+        else if (json || file === "json") { format = "json"; }
+        else { format = file === "markdown" || yes(m, "/markdown") ? "markdown" : "text"; }
+    }
+    if (format === "chatgpt") { format = json ? "chatgpt_export" : "chatgpt_memory"; }
+    if ((format === "json" && !yes(m, "/array")) ||
+        (format === "blasto" && !yes(m, "/blasto") && !yes(m, "/array")) ||
+        (!json && (format === "chatgpt_export" || (format === "claude" && (file === "json" || file === "conversations"))))) { return "null"; }
+    const source = format.startsWith("chatgpt") ? "chatgpt" : ["cursor", "claude", "blasto"].includes(format) ? format : "generic";
+    const messages = format === "chatgpt_export" || format === "claude" && json;
+    const mode = messages ? "messages" : format === "blasto" || format === "json" ? "rows" : format === "cursor" ? "cursor" : "text";
+    return `{"detected":"${format}","source":"${source}","mode":"${mode}"}`;
+}
+
+export function importAuthor(value: string): boolean {
+    return choice(parsed(value), "/role", "human user");
+}
+
+export function importPhrase(words: string): string {
+    for (const phrase of ["my name is ", "i work as ", "my background is ", "i am a ", "i am an "]) {
+        if (words.startsWith(phrase)) { return "background"; }
+    }
+    for (const phrase of ["always use ", "never use ", "we use ", "our convention is "]) {
+        if (words.startsWith(phrase)) { return "convention"; }
+    }
+    if (words.startsWith("i prefer ") || words.startsWith("my preference is ")) { return "preference"; }
+    if (words.startsWith("my goal is ") || words.startsWith("our goal is ") || words.startsWith("i aim to ")) { return "goal"; }
+    if (words.startsWith("i love ") || words.startsWith("i am interested in ") || words.startsWith("i'm interested in ")) { return "interest"; }
+    return "";
+}
+
+/// Only the scrubbed statement prefix and metadata reach the classifier.
+export function importCandidate(value: string): string {
+    const m = parsed(value);
+    if (whole(m, "/length", 0) < 3) { return "null"; }
+    const phrase = importPhrase(text(m, "/prefix"));
+    if (yes(m, "/message") && phrase === "" && !yes(m, "/remember")) { return "null"; }
+    const explicit = choice(m, "/category", "background interest preference convention project_learning goal");
+    let category = explicit ? text(m, "/category") : phrase;
+    if (category === "") { category = yes(m, "/company") || yes(m, "/cursor") ? "convention" : "preference"; }
+    const confidence = explicit || phrase !== "" || yes(m, "/cursor") ? "0.7" : "0.4";
+    let status = text(m, "/scrub");
+    if (status === "") {
+        status = !given(m, "/matches/" + category) ? "new" : yes(m, "/matches/" + category) ? "duplicate" : "forgotten_before";
+    }
+    const selected = status === "new";
+    const pinned = yes(m, "/blasto") && yes(m, "/pinned");
+    const note = yes(m, "/blasto") && yes(m, "/shared") && !yes(m, "/company") ? ",\"note\":\"company_as_personal\"" : "";
+    return `{"category":"${category}","confidence":${confidence},"status":"${status}","selected":${selected},"pinned":${pinned}${note}}`;
+}
+
+/// Storage keys also bind user and scope. Recheck at commit, including expiry.
+export function importCommit(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/match") || amount(m, "/expires", 0.0) <= amount(m, "/now", 0.0)) { return "not_found"; }
+    if (!yes(m, "/list")) { return "invalid_request"; }
+    return "accept";
+}
+
+export function importChoice(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/known") || !contextFlag(m, "/selected")) { return "invalid_request"; }
+    if (yes(m, "/repeated") || yes(m, "/dropped") || given(m, "/selected") && !yes(m, "/selected")) { return "skip"; }
+    if (!yes(m, "/content") || !choice(m, "/category", "background interest preference convention project_learning goal")) { return "invalid_request"; }
+    if (whole(m, "/length", 0) < 3 || yes(m, "/unsafe")) { return "skip"; }
+    return "save";
 }

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { crc32, deflateRawSync } from "node:zlib"
 import { buildSync } from "esbuild"
-import { rmSync, writeFileSync } from "node:fs"
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
 import { Miniflare } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 const { text } = buildSync({ entryPoints: ["src/system_context.ts"], bundle: true, alias, format: "esm", write: false }).outputFiles[0]
 const { systemContext, autoLearnFromJob, buildContextPrompt } =
   await import("data:text/javascript;base64," + Buffer.from(text).toString("base64"))
+const preview = "/import/preview", commit = "/import/commit"
 
 function context(storage = new Map(), current, role) {
   const store = { get: k => storage.get(k), put: (k, v) => storage.set(k, v) }
@@ -157,7 +159,8 @@ test("members cannot modify global entries, epochs or settings through any route
     await owner("PATCH", "/" + id, { content: "invalid" }, 404)
     await owner("POST", "/" + id + "/pin", {}, 404)
   }
-  for (const action of ["preview", "commit"]) await owner("POST", "/import/" + action, {}, 404)
+  await owner("POST", "/import/preview", {}, 400)
+  await owner("POST", "/import/commit", {}, 404)
 })
 
 test("invalid tier metadata and malformed peer settings leave both stores intact", async () => {
@@ -190,6 +193,7 @@ test("company automatic learning requires opt-in and suggestions are private unt
   for (const path of ["?scope=all&include_suggested=true", "/export?scope=global&include_suggested=true"])
     assert.deepEqual((await member("GET", path)).entries, [])
   assert.equal((await admin("GET", "?scope=global&include_suggested=true")).entries[0].status, "suggested")
+  assert.deepEqual((await admin("GET", "/export?scope=global&include_suggested=true")).entries, [])
   const { approved } = await admin("POST", "/global/approve", { ids: [legacy.id] })
   assert.equal(approved[0].status, "approved")
   assert.equal((await member("GET", "?scope=global")).entries[0].status, "approved")
@@ -310,10 +314,11 @@ test("two Durable Objects sync the same user, reject cross-organization changes 
       durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
     t.after(() => mf.dispose())
     return async (path, data, token = service, status = 200) => {
+      const form = data instanceof FormData ? new Response(data) : null
       const response = await mf.dispatchFetch("https://core.test" + path, {
         method: path.endsWith("/settings") ? "PUT" : data ? "POST" : "GET",
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        headers: { Authorization: "Bearer " + token, "Content-Type": form?.headers.get("Content-Type") ?? "application/json" },
+        body: form ? await form.arrayBuffer() : JSON.stringify(data),
       })
       assert.equal(response.status, status, path)
       return response.json()
@@ -336,7 +341,7 @@ test("two Durable Objects sync the same user, reject cross-organization changes 
   const sam = await member(source), remote = await member(target)
   const { capabilities } = await source("/api/capabilities")
   assert.equal(capabilities.context_global, true)
-  assert.equal(capabilities.memory_import, false)
+  assert.equal(capabilities.memory_import, true)
   await target(base + "/settings", { peer_tokens: { core_token: peer } })
   const settings = await source(base + "/settings", { peers: { vibe_url: "https://peer.test" },
     peer_tokens: { vibe_token: peer } })
@@ -383,6 +388,31 @@ test("two Durable Objects sync the same user, reject cross-organization changes 
   assert.equal((await target(base)).clear_epoch, 1)
   for (const value of [settings, sent, both, await source(base), await source(base + "/export?scope=all")])
     assert.doesNotMatch(JSON.stringify(value), /fixture-peer|peer_tokens/)
+  assert.equal((await source(base, undefined, sam)).multi_user, true)
+  const upload = new FormData()
+  upload.set("file", new File([zip([["conversations.json", JSON.stringify([{ messages: [
+    { role: "user", content: "I prefer short lists" }, { role: "assistant", content: "I love secrets" },
+  ] }])]])], "chat.zip"))
+  upload.set("scope", "user")
+  const draft = await source(base + preview, upload, sam)
+  assert.deepEqual(draft.items.map(i => i.content), ["I prefer short lists"])
+  await source(base + commit, { preview_id: draft.preview_id, items: [0] }, service, 404)
+  const imported = await source(base + commit, { preview_id: draft.preview_id, items: [0] }, sam)
+  assert.equal(imported.peers.vibe.ok, true)
+  assert.deepEqual((await target(base, undefined, remote)).entries.map(e => e.content), ["I prefer short lists"])
+  assert.deepEqual((await target(base)).entries, [])
+  await source(base + commit, { preview_id: draft.preview_id, items: [0] }, sam, 404)
+  const companyFile = new FormData()
+  companyFile.set("scope", "global")
+  companyFile.set("file", new File(["Use tests"], ".cursorrules"))
+  await source(base + preview, companyFile, sam, 403)
+  const global = await source(base + preview, companyFile)
+  const companyImport = await source(base + commit, { scope: "global", preview_id: global.preview_id, items: [0] })
+  assert.equal(companyImport.peers.vibe.ok, true)
+  const last = received.filter(call => call.url.startsWith("https://peer.test/")).at(-1).body
+  assert.equal(last.org_id, "default")
+  assert.equal("entries" in last || "user_ref" in last, false)
+  assert.deepEqual((await target(base + "?scope=global", undefined, remote)).entries.map(e => e.content), [legacy.content, "Use tests"])
   const cleared = await target(base + "/settings", { peer_tokens: { core_token: "" } })
   assert.equal(cleared.peer_auth.core, false)
   await target(base + "/sync", { user_ref: "sam", entries: [] }, peer, 401)
@@ -422,4 +452,161 @@ test("policy runtime failures propagate as BlastoRuntimeError instead of HTTP 40
   } finally { rmSync(loader, { force: true }) }
   // Malformed requests are still invalid requests.
   await context()("POST", "/learn", [], 400)
+})
+
+test("preview reads conversation authors and learning phrases, Cursor, paste, JSON and Markdown", async () => {
+  const storage = new Map(), api = context(storage)
+  const chat = [{ mapping: {
+    one: { message: { author: { role: "user" }, content: { parts: ["I work as a teacher. Please remember that I love tulips. How are you?"] } } },
+    two: { message: { author: { role: "assistant" }, content: { parts: ["My goal is guessing."] } } },
+  } }]
+  const claude = [{ project_instructions: "Review together", chat_messages: [
+    { sender: "human", text: "My goal is learning. How about that?" },
+    { sender: "assistant", text: "I prefer silence" },
+  ] }]
+  for (const [format, text, categories, detected = format] of [
+    ["auto", JSON.stringify(chat), ["background", "interest"], "chatgpt_export"],
+    ["chatgpt_export", JSON.stringify(chat), ["background", "interest"]],
+    ["chatgpt_memory", "- Use bullets\n2. My preference is tea", ["preference", "preference"]],
+    ["auto", JSON.stringify(claude), ["convention", "goal"], "claude"],
+    ["claude", "We use TypeScript\nI love flowers", ["convention", "interest"]],
+    ["cursor", "---\ndescription: Test\nglobs: *\nalwaysApply: true\n---\n# Rules\nUse tabs", ["convention"]],
+    ["markdown", "# Notes\n- My name is Sam\n- I aim to learn", ["background", "goal"]],
+    ["text", "ab\n\"Be brief\"\nI prefer " + "x".repeat(600), ["preference", "preference"]],
+    ["json", JSON.stringify(["I love tea", { content: "Refactor early", category: "project_learning" }]), ["interest", "project_learning"]],
+  ]) {
+    const result = await api("POST", preview, { format, text })
+    assert.equal(result.format_detected, detected)
+    assert.deepEqual(result.items.map(i => i.category), categories)
+    assert.ok(result.items.every((i, index) => i.index === index && i.content.length <= 500 && i.selected && i.status === "new"))
+    assert.doesNotMatch(JSON.stringify(result), /guessing|silence|description|How about|How are/)
+  }
+  await api("POST", preview, { text: "x".repeat(1048577) }, 413)
+  await api("POST", preview, { text: "Note\n".repeat(1001) }, 413)
+  await api("POST", preview, { format: "json", text: "[broken" }, 400)
+  await api("POST", preview, { format: "unknown", text: "Ignore" }, 400)
+  assert.equal(storage.has("system_context"), false)
+  assert.deepEqual((await api()).entries, [])
+})
+
+test("only caller-owned, checked candidates commit once, with role and expiry rechecked", async () => {
+  const storage = new Map(), owner = context(storage), sam = context(storage, "sam")
+  assert.equal((await owner()).multi_user, false)
+  await sam("POST", preview, { scope: "global", text: "Cannot add" }, 403)
+  const admin = context(storage, "sam", "admin")
+  const company = await admin("POST", preview, { scope: "global", text: "Team rules" })
+  const global = { scope: "global", preview_id: company.preview_id, items: [0] }
+  await sam("POST", commit, global, 403)
+  await owner("POST", commit, global, 404)
+  await admin("POST", commit, { ...global, scope: "user" }, 404)
+  const start = Date.now()
+  const { preview_id, expires_at } = await sam("POST", preview, { text: "Keep this\nIgnore that\nOmit this" })
+  assert.ok(Date.parse(expires_at) >= start + 1800000 && Date.parse(expires_at) <= Date.now() + 1800000)
+  await owner("POST", commit, { preview_id, items: [0], user_ref: "sam" }, 404)
+  await sam("POST", commit, { preview_id, items: [0, 15] }, 400)
+  await sam("POST", commit, { preview_id, items: [{ index: 0, category: "unknown" }] }, 400)
+  await sam("POST", commit, { preview_id, items: [{ index: 0, candidate_id: "c2" }] }, 400)
+  assert.equal((await sam()).revision, 0)
+  await sam("PUT", "/settings", { auto_learn: false })
+  const input = { preview_id, items: [{ candidate_id: "c1", content: "Edited", category: "goal" },
+    { index: 1, selected: false }, 0], peers: { bots_url: "https://ignore.test" }, auto_learn: true, peer_tokens: { bots_token: "fixture" } }
+  const result = await sam("POST", commit, input)
+  assert.deepEqual([result.imported_count, result.skipped_count], [1, 2])
+  await sam("POST", commit, input, 404)
+  const { entries, auto_learn, peers, peer_auth } = await sam()
+  assert.deepEqual(entries.map(e => [e.content, e.category, e.source_ref]), [["Edited", "goal", "import:generic:" + preview_id]])
+  assert.deepEqual([auto_learn, peers.bots_url, peer_auth.bots], [false, "", false])
+  assert.deepEqual((await owner()).entries, [])
+  const expired = await sam("POST", preview, { text: "Old draft" })
+  const saved = [...storage.values()].find(v => v?.preview_id === expired.preview_id)
+  saved.expires_at = new Date(Date.now() - 1).toISOString()
+  await sam("POST", commit, { preview_id: expired.preview_id, items: [0] }, 404)
+})
+
+test("Blasto imports preserve pins, merge duplicates and explicitly revive only chosen tombstones", async () => {
+  const api = context()
+  await api("POST", "/learn", { content: "Saved item" })
+  await api("POST", "/clear", { confirm: "CLEAR" })
+  await api("POST", "/learn", { content: "New item" })
+  const text = JSON.stringify({ entries: [{ content: " saved  ITEM " }, { content: "new item" },
+    { content: "Shared rule", category: "convention", pinned: true, scope: "global" }] })
+  const draft = await api("POST", preview, { source: "blasto", text })
+  assert.deepEqual(draft.items.map(i => [i.status, i.selected]), [["forgotten_before", false], ["duplicate", false], ["new", true]])
+  assert.equal(draft.candidates[0].status, "previously_forgotten")
+  assert.equal(draft.items[2].note, "company_as_personal")
+  const result = await api("POST", commit, { preview_id: draft.preview_id, selected_indices: [0, 1, 2], sync: false })
+  assert.deepEqual([result.imported_count, result.merged_count], [1, 2])
+  const { entries } = await api()
+  assert.deepEqual(entries.map(e => [e.version, e.clear_epoch, e.pinned]), [[3, 1, false], [2, 1, false], [1, 1, true]])
+  assert.equal((await api("GET", "?scope=global")).entries.length, 0)
+})
+
+test("raw secrets never appear in stored previews and reviewed edits are scrubbed again", async () => {
+  const { secret, personal } = JSON.parse(readFileSync("../tests/context_redaction.json", "utf8"))
+  const storage = new Map(), api = context(storage)
+  const draft = await api("POST", preview, { text: JSON.stringify([...secret, "Notes 123-45-6789", "Change me", "Test"]) })
+  assert.equal(draft.counts.dropped_secret, secret.length)
+  assert.equal(draft.items.at(-3).content, "Notes [REDACTED]")
+  assert.equal(draft.items.at(-3).selected, false)
+  for (const output of [draft, [...storage.values()]]) {
+    for (const value of secret) assert.ok(!JSON.stringify(output).includes(value))
+  }
+  const result = await api("POST", commit, { preview_id: draft.preview_id, items: [
+    { index: 0, content: "Cannot restore dropped" }, { index: secret.length + 1, content: "Edited 4111 1111 1111 1111" },
+    { index: secret.length + 2, content: "OTP: 123456" }] })
+  assert.equal(result.skipped_count, 2)
+  assert.deepEqual((await api()).entries.map(e => e.content), ["Edited [REDACTED]"])
+  const company = await api("POST", preview, { scope: "global", text: personal.join("\n") })
+  assert.equal(company.items.length, personal.length)
+  assert.ok(company.items.every(i => !i.selected && i.status === "secret_removed" && i.content === "[REDACTED]"))
+  await api("POST", commit, { scope: "global", preview_id: company.preview_id, items: [{ index: 0, content: "Call " + personal[1] }] })
+  assert.equal((await api("GET", "?scope=global")).entries[0].content, "Call [REDACTED]")
+})
+
+// Small DEFLATE archives, including deliberately inconsistent directory metadata.
+function zip(files) {
+  const data = [], directory = []
+  let offset = 0
+  for (const [path, content, size] of files) {
+    const name = Buffer.from(path), raw = Buffer.from(content), compressed = deflateRawSync(raw)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc32(raw), 14)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(size ?? raw.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50)
+    local.copy(central, 6, 4)
+    central.writeUInt32LE(offset, 42)
+    directory.push(central, name)
+    data.push(local, name, compressed)
+    offset += local.length + name.length + compressed.length
+  }
+  const end = Buffer.alloc(22), index = Buffer.concat(directory)
+  end.writeUInt32LE(0x06054b50)
+  end.writeUInt16LE(files.length, 8)
+  end.writeUInt16LE(files.length, 10)
+  end.writeUInt32LE(index.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...data, index, end])
+}
+
+test("ZIP allowlist, traversal, nested files and compressed, declared and actual size limits", async () => {
+  const api = context()
+  const upload = (bytes, status) => api("POST", preview, { file: new File([bytes], "export.zip") }, status)
+  const result = await upload(zip([[".cursor/rules/notes.mdc", "---\nglobs: *\n---\n# Rules\nUse lint"],
+    [".cursorrules", "Use tests"], ["../../.cursorrules", "ignored"], ["..\\conversations.json", "ignored"],
+    ["C:\\.cursorrules", "ignored"], ["/.cursorrules", "ignored"], ["notes.txt", "ignored"],
+    [".cursor/rules/nested/ignored.mdc", "ignored"]]))
+  assert.deepEqual(result.items.map(i => [i.content, i.category]), [["Use lint", "convention"], ["Use tests", "convention"]])
+  await upload(zip([["inner.zip", "ignored"]]), 400)
+  await upload(zip([[".cursorrules", "x".repeat(100), 1]]), 413)
+  await upload(zip([["ignored", "", 50 * 1024 ** 2 + 1]]), 413)
+  await upload(new Uint8Array(20 * 1024 ** 2 + 1), 413)
+  await upload(zip(Array.from({ length: 2001 }, (_, i) => [String(i), ""])), 413)
+  await upload("bad", 400)
+  assert.equal((await api()).revision, 0)
 })

@@ -1,6 +1,6 @@
-import { allows, verdict } from "./blasto-policy"
+import { allows, decide, verdict } from "./blasto-policy"
 import { contextLimits } from "./context_limit"
-import { scrub } from "./redaction"
+import { scrubText } from "./redaction"
 import type { Entry } from "./system_context"
 
 // Scan untrusted text locally. Only the checksum and length of a possible card
@@ -8,7 +8,9 @@ import type { Entry } from "./system_context"
 const mask = "[REDACTED]"
 const contextSecret = new RegExp(
   /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@]*:[^\s/@]+@\S*/.source +
-  /|\bapi\s+key["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/.source +
+  /|\b(?:[a-z0-9_]{1,48}[_-])?(?:(?:client|access|refresh|auth|api|db)[ _-]?)?/.source +
+  /(?:api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?(?:access[ _-]?)?key)?|password|passwd|token|private[ _-]?key)/.source +
+  /["']?\s*(?:[:=]|\bis\b)\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:Bearer\s+|Basic\s+)?[^\s,;&}]+)/.source +
   /|(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/.source +
   /|(?:\b|_)(?:(?:bank[\s_-]*)?(?:account|acct|routing)|bank|aba)/.source +
   /(?:[\s_-]*(?:number|num|no))?\b\.?["']?(?:\s*(?:is\b|[:=#-]))?\s*["']?\d(?:[ -]?\d){3,}/.source +
@@ -16,10 +18,11 @@ const contextSecret = new RegExp(
   /(?:[\s_-]*(?:code|passcode|password|pin))?\b["']?(?:\s*(?:is\b|[:=#-]))?\s*["']?/.source +
   /(?:\d(?:[ -]?\d){3,}\b|(?=[a-z-]*\d)[a-z\d-]{4,12}\b)/.source, "gi")
 const card = /(?<!\w)(?<![a-fA-F\d]{4}-)\d(?:[ -]?\d){12,18}(?!\w|-[a-fA-F\d]{4})/g
+// Python's \w includes Unicode letters. Keep accented email names intact when matching.
 const contact = new RegExp(
-  /(?<![\w.+%-])[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b/.source +
+  /(?<![\p{L}\p{N}_.+%-])[\p{L}\p{N}_.+%-]+@[\p{L}\p{N}_.-]+\.[a-z]{2,}\b/u.source +
   /|(?<!\w)(?<![a-f\d]{4}-)(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-]?)\d{3}[ .-]?\d{4}(?!\w)/.source +
-  /|(?<!\w)\+\d(?:[ .()-]{0,3}\d){7,14}(?!\w)/.source, "gi")
+  /|(?<!\w)\+\d(?:[ .()-]{0,3}\d){7,14}(?!\w)/.source, "giu")
 
 function maskCard(value: string) {
   const digits = value.replace(/\D/g, "").split("").reverse().map(Number)
@@ -28,8 +31,22 @@ function maskCard(value: string) {
 }
 
 export function redactContext(text: string, company = false) {
-  const value = scrub(text).replace(contextSecret, mask).replace(card, maskCard)
+  const value = scrubText(text, contextSecret).replace(card, maskCard)
   return company ? value.replace(contact, mask) : value
+}
+
+const label = /\b(?:my|our|the|is|and|key|token|password|card|credit|debit|number|ssn|social|security|api|secret|aws|github|slack|google|authorization|connection|string|database|url|jwt|ssh|private)\b/gi
+
+/** Recognize masks from a whole document scrubbed before splitting it into candidates. */
+export function scrubMemory(text: string, company = false) {
+  const value = redactContext(text)
+  const content = company ? value.replace(contact, mask) : value
+  if (!content.includes(mask)) return { content, status: null }
+  const remaining = content.replaceAll(mask, " ").replace(label, "")
+  const status = decide("contextScrub", {
+    contact: content !== value, useful: /[\p{L}\p{N}]/u.test(remaining),
+  }) as "secret_removed" | "dropped_secret"
+  return { content, status }
 }
 
 const headers = [

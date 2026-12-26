@@ -9,7 +9,8 @@ import { Hub, meta } from "./connectors"
 import { render, t } from "./i18n"
 import { normalizeLanguage, resolveLanguage, type Language } from "./languages"
 import { info, Remote } from "./remote_desktop"
-import { contextError, contextPath, contextPeerName, systemContext } from "./system_context"
+import { importBody, ImportError } from "./memory_import"
+import { contextFailure, contextError, contextPath, contextPeerName, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
 import icons from "./icons.json"
@@ -403,6 +404,8 @@ export class ForemanState extends DurableObject<Env> {
       this.initialize()
       // Recover jobs first. A slow or failing component update must not delay them.
       this.fleet.expireStaleLeases()
+      const preview = this.fleet.expireContextPreviews()
+      if (Number.isFinite(preview)) await this.scheduleAlarm(preview)
       await this.componentUpdates().expire()
       for (const record of this.fleet.schedules()) {
         if (record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > Date.now()) continue
@@ -547,6 +550,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
+        context && invoke("contextRoute", request.method + " " + path.slice(contextPath.length + 1)) === "preview" ? await importBody(request) :
         intake ? await intakeBody(request) :
         form ? Object.fromEntries(new URLSearchParams(await request.text())) : JSON.parse((await request.text()) || "{}")
       if (post) {
@@ -667,7 +671,8 @@ export class ForemanState extends DurableObject<Env> {
         }
         if (context) {
           const role = current === caller.user.id ? caller.user.core_role : this.access.users()[current]?.core_role ?? "member"
-          return await systemContext(this.fleet, request.method, url, body, current, role, caller.kind === "service" && "service", lang)
+          return await systemContext(this.fleet, request.method, url, body, current, role, caller.kind === "service" && "service", lang,
+            current, at => this.ctx.waitUntil(this.scheduleAlarm(at)))
         }
         if (get && path === "/api/app-switcher") {
           const state = await this.licensing.periodicStatus()
@@ -920,6 +925,7 @@ export class ForemanState extends DurableObject<Env> {
         return new Reject().response(lang)
       }
       if (e instanceof Refused) return Response.json(e.body, { status: e.status, headers: { "Cache-Control": "no-store" } })
+      if (context && e instanceof ImportError) return contextFailure(e, lang)
       if (context) return contextError(400, "invalid_request", t("invalid_context", lang))
       if (path.startsWith("/api/updates/"))
         return Response.json({ ok: false, api_version: "1", error: {

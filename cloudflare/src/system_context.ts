@@ -3,6 +3,7 @@ import { allows, ask, decide, urlFacts, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { redactContext } from "./context_helpers"
 import { t } from "./i18n"
+import { commitImport, ImportError, previewImport, previewKey } from "./memory_import"
 import type { Language } from "./languages"
 import { userKey } from "./tenants"
 import { seal, unseal } from "./vault"
@@ -40,7 +41,7 @@ interface Storage {
   get(key: string): any
   put(key: string, state: unknown): void
   contextSecret?: string
-  commitContext?(writes: Map<string, Data>, actor: string, action: string, ids: string[]): void
+  commitContext?(writes: Map<string, Data>, actor: string, action: string, ids: string[], consume?: string): void
 }
 type PeerToken = { digest: string, iv: string, data: string, local: boolean }
 type Code = "invalid_request" | "forbidden" | "not_found" | "confirmation_required" | "secret_detected" | "user_required"
@@ -51,9 +52,10 @@ export function contextError(status: number, code: string, message: string) {
 class Invalid extends Error {
   constructor(readonly code: Code = "invalid_request") { super(code) }
 }
-function failure(e: unknown, lang: Language) {
+export function contextFailure(e: unknown, lang: Language) {
   if (isBlastoRuntimeError(e)) throw e
-  const code = e instanceof Invalid ? e.code : "invalid_request"
+  const code = e instanceof Invalid || e instanceof ImportError ? e.code : "invalid_request"
+  if (code === "import_too_large") return contextError(413, code, t("context_import_too_large", lang))
   return contextError(code === "forbidden" ? 403 : code === "not_found" ? 404 : 400, code, t(`context_${code}`, lang))
 }
 function plan(op: string, facts: Data) {
@@ -257,7 +259,7 @@ function visibleEntries(source: Entry[], q: Data, admin: boolean, redact: boolea
   for (const e of source) {
     if (!allows("contextVisible", { admin, active: e.active, pinned: e.pinned, status: e.status,
       inactive: q.include_forgotten === "true" || q.include_inactive === "true",
-      suggested: q.include_suggested === "true", pin: q.pinned || undefined,
+      export: redact, suggested: q.include_suggested === "true", pin: q.pinned || undefined,
       source: q.source_service, source_service: e.source_service, category: e.category, filterCategory: q.category,
       matches: normalize(e.content).includes(query) })) continue
     const entry = { ...e }
@@ -307,7 +309,7 @@ function updateSettings(personal: Tier, org: Tier, body: Data, peers: Data, cred
 
 export function systemContext(store: Storage, method: string, url: URL, body: Data = {}, current = "owner",
   role = current === "owner" ? "owner" : "member", peer: boolean | "service" = false,
-  lang: Language = "en", actor = current): Response | Promise<Response> {
+  lang: Language = "en", actor = current, expires?: (at: number) => void): Response | Promise<Response> {
   try {
     if (!record(body)) throw new Invalid()
     const action = decodeURIComponent(url.pathname.slice(contextPath.length + 1))
@@ -327,6 +329,8 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
     const updates = settings ? body.peer_tokens : undefined
     const tokens = settingsEvidence(updates, token => typeof token === "string" && !/[^!-~]/.test(token))
     const request = plan("contextPlan", {
+      otherUsers: route === "list" && Object.values<Data>(store.get("users") ?? {}).some(u => u.id !== "owner" && u.active !== false),
+      sync: route === "commit" ? body.sync : undefined,
       route, admin, owner: current === "owner", peer: peer === true, service: peer === "service",
       scope: sync ? body.scope : q.scope ?? body.scope, source_service: q.source_service || body.source_service,
       personalPayload, globalPayload, globalItems: items.some(e => e.scope === "global"),
@@ -342,6 +346,17 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
       if (!allows("tenantUser", body.user_ref)) throw new Invalid("user_required")
       current = body.user_ref
     }
+    if (route === "preview") {
+      const { scope } = request
+      const tier = new Tier(store, scope, current, actor)
+      return previewImport(body, scope, tier.entries).then(({ preview, counts }) => {
+        store.put(previewKey(preview.preview_id, scope, current), preview)
+        expires?.(Date.parse(preview.expires_at))
+        const candidates = preview.items.map(i => i.status === "forgotten_before" ? { ...i, status: "previously_forgotten" } : i)
+        return Response.json({ ok: true, api_version, capabilities: contextCapabilities, ...preview, counts, candidates },
+          { headers: { "Cache-Control": "no-store" } })
+      }).catch(e => contextFailure(e, lang))
+    }
     const execute = (sealed: Data = {}) => {
       const personal = new Tier(request.loadUser ? store : null, "user", current, actor)
       const org = new Tier(store, "global", current, actor)
@@ -354,11 +369,19 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
       }))
       const credentials = global.peer_tokens ?? {}
       const data: Data = {}
-      if (route === "list" || route === "export") {
+      let consume: string | undefined
+      if (route === "commit") {
+        consume = previewKey(typeof body.preview_id === "string" ? body.preview_id : "", scope, current)
+        Object.assign(data, commitImport(body, scope, store.get(consume), entry => {
+          const size = tier.entries.length
+          tier.write("learn", entry)
+          return tier.entries.length === size
+        }))
+      } else if (route === "list" || route === "export") {
         const source = scope === "all" ? [...org.entries, ...personal.entries] : tier.entries
         const entries = visibleEntries(source, q, admin, route === "export")
         if (route === "export" && q.format === "markdown") return markdown(entries, lang)
-        Object.assign(data, { entries, service: "core" })
+        Object.assign(data, { entries, service: "core", multi_user: request.multi_user })
       } else if (settings) {
         updateSettings(personal, org, body, peers, credentials, sealed)
       } else if (route === "clear") {
@@ -399,25 +422,28 @@ export function systemContext(store: Storage, method: string, url: URL, body: Da
         peer_auth: Object.fromEntries(services.map(name => [name, !!credentials[name + "_token"]])) })
       const writes = new Map<string, Data>()
       for (const state of [personal, org]) if (state.dirty) writes.set(state.key, state.state)
-      if (writes.size && store.commitContext)
-        store.commitContext(writes, actor, org.dirty ? route : "", org.changed.map(e => e.id))
-      else for (const [key, value] of writes) store.put(key, value)
+      if ((writes.size || consume) && store.commitContext)
+        store.commitContext(writes, actor, org.dirty ? route : "", org.changed.map(e => e.id), consume)
+      else {
+        for (const [key, value] of writes) store.put(key, value)
+        if (consume) store.put(consume, null)
+      }
       const response = { ok: true, api_version, scope, revision: tier.state.revision, global_revision: global.revision,
         capabilities: contextCapabilities, can_edit_global: admin, global_auto_learn: global.global_auto_learn,
         clear_epoch: user.clear_epoch, cleared_at: user.cleared_at, global_clear_epoch: global.global_clear_epoch,
         global_cleared_at: global.global_cleared_at, ...data }
       const reply = (extra = {}) => Response.json({ ...response, ...extra }, { headers: { "Cache-Control": "no-store" } })
-      if (!request.push) return reply()
+      if (!request.push || (consume && !tier.changed.length)) return reply()
       const snapshot = { source_service: "core", scope, revision: response.revision,
         ...(request.personal && { user_ref: current, entries: personal.entries, clear_epoch: user.clear_epoch, cleared_at: user.cleared_at }),
         ...(company && { org_id, global_entries: peerEntries(org.entries), global_clear_epoch: global.global_clear_epoch,
           global_cleared_at: global.global_cleared_at }) }
-      return pushPeers(store, peers, credentials, snapshot).then(reply)
+      return pushPeers(store, peers, credentials, snapshot).then(result => reply(consume ? { ...result, peers: result.peer_status } : result))
     }
     // Seal before loading either snapshot so other requests cannot interleave with its commit.
-    return updates ? sealTokens(store, updates).then(execute).catch(e => failure(e, lang)) : execute()
+    return updates ? sealTokens(store, updates).then(execute).catch(e => contextFailure(e, lang)) : execute()
   } catch (e) {
-    return failure(e, lang)
+    return contextFailure(e, lang)
   }
 }
 
