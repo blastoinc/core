@@ -14,7 +14,7 @@ TOKEN = "installation-test"
 SOURCE = dict(kind="bots", bot_id="bot", conversation_id="chat", vibe_project_id="vibe",
               workspace_id="space", repo="org/repo", metadata={"topic": "test"})
 BODY = dict(name="Check", task={"prompt": "Review changes"}, source=SOURCE, owner_user_id="bob",
-            trigger={"kind": "interval", "every_minutes": 2})
+            trigger={"kind": "daily", "time": "09:00"})
 
 
 class ScheduleTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class ScheduleTests(unittest.TestCase):
         item = self.api(data=BODY, status=201)["schedule"]
         path = "/" + item["id"]
         self.assertEqual(item["owner_user_id"], "alice")
-        self.assertEqual(item["trigger"], dict(kind="interval", every_seconds=120))
+        self.assertEqual(item["trigger"], dict(kind="daily", time="09:00", timezone="UTC"))
         self.assertEqual(self.api(path)["schedule"], item)
         query = "?project=default&bot_id=bot&source_kind=bots&conversation_id=chat&vibe_project_id=vibe&status=active"
         self.assertEqual(self.api(query)["schedules"], [item])
@@ -61,12 +61,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.api(path, method="DELETE"), dict(ok=True, api_version="v1", deleted=True, id=item["id"]))
         self.api(path, status=404)
 
-    def test_manual_event_history_and_guardrails(self):
-        trigger = dict(kind="event", event_type="opened", filter={"label": "ready"})
-        item = self.api(data=BODY | dict(trigger=trigger), status=201)["schedule"]
-        self.assertEqual(item["trigger"], trigger)
-        self.assertIsNone(item["next_run_at"])
+    def test_manual_run_history_and_guardrails(self):
+        item = self.api(data=BODY, status=201)["schedule"]
         path = "/" + item["id"]
+        self.api(path + "/pause", {})
         first = self.api(path + "/run", {})["run"]
         self.assertEqual((first["status"], first["triggered_by"]), ("submitted", "manual"))
         self.api("/api/trust/kill-switch/pause", dict(scope="tenant"))
@@ -89,7 +87,8 @@ class ScheduleTests(unittest.TestCase):
         self.api("/api/projects", dict(id="demo", name="Demo", repos=["org/repo"]))
         with patch("time.time", return_value=1800000000):
             item = self.api(data=BODY | dict(project="demo"), status=201)["schedule"]
-        with patch("time.time", return_value=1800000120), ThreadPoolExecutor(2) as pool:
+        due = datetime.fromisoformat(item["next_run_at"].replace("Z", "+00:00")).timestamp()
+        with patch("time.time", return_value=due), ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda _: self.fleet.tick_schedules(lambda: True), range(2)))
         self.assertEqual(sum(map(len, results)), 1)
         path = "/" + item["id"]
@@ -99,7 +98,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((job["schedule_id"], job["schedule_run_id"]), (item["id"], run["run_id"]))
         self.assertEqual((job["source_context"], job["owner_user_id"]), (SOURCE, "alice"))
         self.assertIn("submission_id", job)
-        with patch("time.time", return_value=1800000240):
+        with patch("time.time", return_value=due + 86400):
             failed, = self.fleet.tick_schedules(lambda: False)
             self.assertEqual(failed["error"], "license_suspended")
             self.assertEqual(self.fleet.tick_schedules(lambda: True), [])

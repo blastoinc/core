@@ -112,7 +112,9 @@ test("OTLP logs, exception spans, thresholds, redaction and byte/line caps", asy
   assert.equal(batch.items[0].logs, "x\ny")
   await api("bugs", { ...bug, description: "api_key=private9 password=hide123 a@sample.org 123-45-6789 4111 1111 1111 1111",
     stack_trace: "-----BEGIN PRIVATE KEY-----\nsecrettext\n-----END PRIVATE KEY-----" })
-  assert.doesNotMatch(JSON.stringify(parts), /abcDEF123|dontkeep|private9|hide123|sample.org|6789|4111|secrettext/)
+  assert.doesNotMatch(JSON.stringify(parts), /abcDEF123|dontkeep|private9|hide123|sample.org|secrettext/)
+  // Random IDs and timestamps can contain these digits, so only a separate number counts as a leak.
+  assert.doesNotMatch(JSON.stringify(parts), /(?<![0-9a-f])(?:6789|4111)(?![0-9a-f-])/)
 })
 
 test("feature demand, alignment, missing information, PATCH, R2 and attachment validation", async () => {
@@ -145,15 +147,14 @@ test("feature demand, alignment, missing information, PATCH, R2 and attachment v
   assert.equal(blobs.size, 2)
 })
 
-test("settings and encrypted scoped BYOK, dev and role gates", async () => {
-  const { api, parts, rows } = server()
+test("settings reject removed builder fields, plus dev and role gates", async () => {
+  const { api } = server()
   await api("simulate-error", {}, { status: 403 })
-  const pr_builder = { mode: "byok", provider: "openai", model: "test-model", api_key: "sensitive-value" }
-  await api("settings", { pr_builder }, put)
+  await api("settings", { pr_builder: { mode: "byok", provider: "openai", model: "test-model", api_key: "sensitive-value" } }, { ...put, status: 400 })
+  await api("settings", { scoring_mode: "shortlist_ai" }, { ...put, status: 400 })
   const settings = await api("settings")
-  assert.equal(settings.settings.pr_builder.configured, true)
-  assert.doesNotMatch(JSON.stringify([settings, ...rows.values(), parts]), /sensitive-value/)
-  assert.equal((await api("settings", undefined, { user: "bob" })).settings.pr_builder.configured, false)
+  assert.equal(settings.settings.pr_builder, undefined)
+  assert.equal(settings.settings.scoring_mode, undefined)
   await api("settings", { min_occurrences: -1 }, { ...put, status: 400 })
   const dev = server({ BLASTO_INTAKE_DEV: "true" }).api
   await dev("/api/users", { id: "member", username: "member", core_role: "member", projects: { default: "contributor" } }, { user: "owner" })
@@ -185,7 +186,7 @@ test("PR-only admission, queue filters, manual and automatic tasks", async () =>
   assert.equal((await api("bugs")).items[0].state, "pr_opened")
   const feature = (await api("feature-requests", report)).item
   assert.equal((await api("feature-requests/" + feature.id + "/build-pr", {})).item.state, "building")
-  await api("settings", { max_tasks_per_hour: 5, mode: "alert_only" }, put)
+  await api("settings", { max_tasks_per_hour: 5, mode: "pr_only" }, put)
   assert.equal((await api("settings")).settings.mode, "pr_only")
   const manual = (await api("feature-requests", { ...report, description: "Manual pull request" })).item
   await api("feature-requests/" + manual.id, { state: "approved_for_pr" }, patch)
@@ -215,7 +216,7 @@ test("rolling window, caps, storm and cooldown", async t => {
 
 test("shortlist triage requires explicit selection and a daily budget", async () => {
   const { api } = server()
-  await api("settings", { mode: "pr_only", scoring_mode: "shortlist_ai", ai_triage: "shortlist_only", ai_triage_daily_cap: 1 }, put)
+  await api("settings", { mode: "pr_only", ai_triage: "shortlist_only", ai_triage_daily_cap: 1 }, put)
   const { item } = await api("bugs", bug)
   assert.equal(item.triage_task_id, "")
   const path = "bugs/" + item.id

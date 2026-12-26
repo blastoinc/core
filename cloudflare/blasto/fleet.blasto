@@ -179,3 +179,24 @@ export function lateCompletion(value: string): boolean {
     if (!isNumber(d, "/lost/at") || !isNumber(d, "/now")) { return false; }
     return amount(d, "/now", 0.0) - amount(d, "/lost/at", 0.0) < 86400.0;
 }
+
+/// How stored records lose settings that Core no longer has. `drop` lists the fields to delete, `set` the values
+/// every record must have, `remove` the schedule triggers whose record and run history go, and `reload` whether
+/// connected workers must read their configuration again. An unknown section changes nothing.
+export function cleanupRule(section: string): string {
+    if (section === "sso") {
+        return `{"drop":["provisioning","default_role","require_mfa","sso_only","group_role_mapping","native_redirects","provider_domains","members","connections","recovery"],"set":{"matching":"verified_email"}}`;
+    }
+    if (section === "workerPolicy") {
+        return `{"drop":["mode","channel","staged_rollout","rollout_waves","wave_interval_seconds","start_jitter_seconds","rollback_on_failure","circuit_breaker","breaker_min_samples","breaker_failure_percent","breaker_health_percent","breaker_rollback_percent","breaker_server_error_percent","breaker_server_load_percent"]}`;
+    }
+    if (section === "intake") { return `{"drop":["scoring_mode","pr_builder"],"set":{"mode":"pr_only"}}`; }
+    if (section === "conversation") { return `{"drop":["realtime","barge_in","default_voice"]}`; }
+    if (section === "voiceModel") { return `{"drop":["realtime"]}`; }
+    if (section === "config") { return `{"drop":["policy","default_providers"],"reload":true}`; }
+    if (section === "coordinator") { return `{"set":{"auto_pr":true}}`; }
+    if (section === "schedules") { return `{"remove":["interval","event"]}`; }
+    if (section === "job") { return `{"drop":["intake_provider"]}`; }
+    if (section === "context") { return `{"drop":["peers"]}`; }
+    return "{}";
+}

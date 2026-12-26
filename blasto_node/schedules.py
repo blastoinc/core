@@ -20,10 +20,6 @@ def stamp(now):
 
 
 def next_run(trigger, now):
-    if trigger["kind"] == "event":
-        return None
-    if trigger["kind"] == "interval":
-        return stamp(now + trigger["every_seconds"])
     zone = ZoneInfo(trigger["timezone"])
     hour, minute = map(int, trigger["time"].split(":"))
     local = datetime.fromtimestamp(now, zone)
@@ -48,14 +44,6 @@ def text(value):
 def normalize(value):
     require(isinstance(value, dict))
     kind = value.get("kind")
-    if kind == "interval":
-        seconds = value.get("every_seconds")
-        if "every_seconds" not in value:
-            minutes = value.get("every_minutes")
-            require(type(minutes) in (float, int))
-            seconds = minutes * 60
-        require(type(seconds) in (float, int) and 60 <= seconds <= 2**53 - 1)
-        return dict(kind=kind, every_seconds=seconds)
     if kind == "daily":
         clock, zone = text(value.get("time")), text(value.get("timezone", "UTC"))
         require(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
@@ -70,11 +58,7 @@ def normalize(value):
         require(type(weekday) is int and 0 <= weekday <= 6)
         ZoneInfo(zone)
         return dict(kind=kind, time=clock, timezone=zone, weekday=weekday)
-    require(kind == "event" and isinstance(value.get("filter", {}), dict))
-    trigger = dict(kind=kind, event_type=text(value.get("event_type")))
-    if "filter" in value:
-        trigger["filter"] = value["filter"]
-    return trigger
+    require(False)
 
 
 def source(value):
