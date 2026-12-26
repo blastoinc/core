@@ -21,7 +21,7 @@ import {
 } from "./facts.blasto";
 import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordEndpoint } from "./vault.blasto";
 import { releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
-import { workerNeeds, workerReport, smartRouting } from "./workers.blasto";
+import { workerNeeds, workerReport, smartRouting, routeCandidates } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
@@ -786,6 +786,9 @@ test(smartRouting("{\"\":\"o4\",\"/bots\":\"f\",\"/rated\":\"f\",\"/picked\":\"f
 test(smartRouting("{\"\":\"o4\",\"/bots\":\"t\",\"/rated\":\"f\",\"/picked\":\"f\"}") === "true");
 test(smartRouting("{\"\":\"o4\",\"/own\":\"f\",\"/bots\":\"f\",\"/rated\":\"f\",\"/picked\":\"f\"}") === "false");
 test(smartRouting("{\"\":\"o4\",\"/own\":\"s7:invalid\",\"/bots\":\"f\",\"/rated\":\"f\",\"/picked\":\"f\"}") === "invalid");
+test(routeCandidates("{\"\":\"o9\",\"/pinned\":\"s0:\",\"/providers\":\"a2\",\"/providers/0\":\"s6:claude\",\"/providers/1\":\"s5:codex\",\"/matched\":\"f\",\"/rule_providers\":\"a0\",\"/rule_fallback\":\"a0\",\"/default_fallback\":\"a1\",\"/default_fallback/0\":\"s4:grok\",\"/orders\":\"a0\",\"/rule_policy\":\"s0:\",\"/policy\":\"s0:\"}") === "{\"primary\":[\"claude\",\"codex\"],\"pool\":[\"claude\",\"codex\",\"grok\"],\"policy\":\"round_robin\"}");
+test(routeCandidates("{\"\":\"o9\",\"/pinned\":\"s5:codex\",\"/providers\":\"a2\",\"/providers/0\":\"s6:claude\",\"/providers/1\":\"s5:codex\",\"/matched\":\"f\",\"/rule_providers\":\"a0\",\"/rule_fallback\":\"a0\",\"/default_fallback\":\"a1\",\"/default_fallback/0\":\"s4:grok\",\"/orders\":\"a1\",\"/orders/0\":\"o2\",\"/orders/0/name\":\"s5:codex\",\"/orders/0/order\":\"a1\",\"/orders/0/order/0\":\"s6:claude\",\"/rule_policy\":\"s0:\",\"/policy\":\"s8:weighted\"}") === "{\"primary\":[\"codex\"],\"pool\":[\"codex\",\"claude\"],\"policy\":\"weighted\"}");
+test(routeCandidates("{\"\":\"o9\",\"/pinned\":\"s0:\",\"/providers\":\"a2\",\"/providers/0\":\"s6:claude\",\"/providers/1\":\"s5:codex\",\"/matched\":\"t\",\"/rule_providers\":\"a1\",\"/rule_providers/0\":\"s6:claude\",\"/rule_fallback\":\"a1\",\"/rule_fallback/0\":\"s5:codex\",\"/default_fallback\":\"a1\",\"/default_fallback/0\":\"s4:grok\",\"/orders\":\"a0\",\"/rule_policy\":\"s10:least_busy\",\"/policy\":\"s11:round_robin\"}") === "{\"primary\":[\"claude\"],\"pool\":[\"claude\",\"codex\"],\"policy\":\"least_busy\"}");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s3:GET\",\"/path\":\"s2:/x\",\"/signed\":\"t\",\"/owner\":\"f\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "401");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s2:/x\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "403");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/signed\":\"t\",\"/owner\":\"f\",\"/setup_token\":\"f\",\"/legacy\":\"f\",\"/token_matches\":\"f\"}") === "setup");
@@ -1802,6 +1805,7 @@ function main(op: string, value: string): void {
     if (op === "workerNeeds") { console.log(workerNeeds(value)); }
     if (op === "workerReport") { console.log(workerReport(value)); }
     if (op === "smartRouting") { console.log(smartRouting(value)); }
+    if (op === "routeCandidates") { console.log(routeCandidates(value)); }
     if (op === "rolloutRoute") { console.log(rolloutRoute(value)); }
     if (op === "rolloutPolicy") { console.log(rolloutPolicy(value)); }
     if (op === "rolloutLock") { console.log(rolloutLock(value)); }

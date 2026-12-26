@@ -1,7 +1,7 @@
 // What a job needs from a worker, what a worker reports and when routing picks the model.
 import {
     parsed, text, yes, given, unset, isText, isNull, isNumber, isFlag, isRecord, isWhole, whole, isList, units, item, truthy, listHas,
-    onlyTexts, safeId, numeric
+    onlyTexts, safeId, numeric, quoted
 } from "./facts.blasto";
 
 export function versionText(value: string): boolean {
@@ -64,4 +64,62 @@ export function smartRouting(value: string): string {
     const m = parsed(value);
     if (!unset(m, "/own")) { return isFlag(m, "/own") ? yes(m, "/own").toString() : "invalid"; }
     return (yes(m, "/bots") || yes(m, "/rated")) && !yes(m, "/picked") ? "true" : "null";
+}
+
+/// Primary providers, then fallbacks. A pinned job keeps its own provider.
+export function routeCandidates(value: string): string {
+    const m = parsed(value);
+    let primary: string[] = [];
+    const pinned = text(m, "/pinned");
+    if (pinned !== "") { primary.push(pinned); }
+    else {
+        const path = yes(m, "/matched") ? "/rule_providers" : "/providers";
+        let i: i64 = 0;
+        while (i < units(m, path)) {
+            primary.push(text(m, item(path, i)));
+            i = i + 1;
+        }
+    }
+    let pool: string[] = [];
+    for (const name of primary) { pool.push(name); }
+    if (pinned === "") {
+        const extra = yes(m, "/matched") ? "/rule_fallback" : "/default_fallback";
+        let i: i64 = 0;
+        while (i < units(m, extra)) {
+            pool.push(text(m, item(extra, i)));
+            i = i + 1;
+        }
+    }
+    for (const name of primary) {
+        let i: i64 = 0;
+        while (i < units(m, "/orders")) {
+            if (text(m, item("/orders", i) + "/name") === name) {
+                let j: i64 = 0;
+                const order = item("/orders", i) + "/order";
+                while (j < units(m, order)) {
+                    pool.push(text(m, item(order, j)));
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    let policy = text(m, "/rule_policy");
+    if (policy === "") { policy = text(m, "/policy"); }
+    if (policy === "") { policy = "round_robin"; }
+    let primaryJson = "[";
+    let poolJson = "[";
+    let first = true;
+    for (const name of primary) {
+        if (!first) { primaryJson = primaryJson + ","; }
+        primaryJson = primaryJson + quoted(name);
+        first = false;
+    }
+    first = true;
+    for (const name of pool) {
+        if (!first) { poolJson = poolJson + ","; }
+        poolJson = poolJson + quoted(name);
+        first = false;
+    }
+    return "{\"primary\":" + primaryJson + "],\"pool\":" + poolJson + "],\"policy\":" + quoted(policy) + "}";
 }

@@ -460,7 +460,12 @@ export class Fleet {
     if (this.ready) {
       this.aiKeys.saved.clear()
       for (const row of this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()) {
-        this.aiKeys.saved.set(String(row.id), await this.decrypt(JSON.parse(String(row.data))))
+        const id = String(row.id)
+        if (id.startsWith("ai_key:intake:")) {
+          this.clearKey(id)
+          continue
+        }
+        this.aiKeys.saved.set(id, await this.decrypt(JSON.parse(String(row.data))))
       }
       const rows = this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'workers_ai:*' OR id='workers_ai'")
       for (const row of rows.toArray()) {
@@ -479,10 +484,11 @@ export class Fleet {
 
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
-    if (this.ready) return
-    this.sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
-    this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
-    this.ready = true
+    if (!this.ready) {
+      this.sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
+      this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+      this.ready = true
+    }
     const { s } = this.read()
     if (cleanState(s)) this.write(JSON.stringify(s))
     for (const row of this.sql.exec("SELECT id FROM credentials WHERE id GLOB 'ai_key:intake:*'").toArray())

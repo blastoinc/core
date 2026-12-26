@@ -70,8 +70,13 @@ class SystemContextStore:
                 # Atomic replacement lets GET take a snapshot without creating a lock file.
                 state = json.loads(self.path.read_text()) if self.path.exists() else self.state
                 if "peers" in state:
-                    del state["peers"]
-                    self._write(state)
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    with self.path.with_suffix(".lock").open("a") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        state = json.loads(self.path.read_text()) if self.path.exists() else deepcopy(self.state)
+                        if "peers" in state:
+                            del state["peers"]
+                            self._write(state)
                 yield state
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
