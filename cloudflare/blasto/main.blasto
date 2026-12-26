@@ -12,7 +12,7 @@ import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
-import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
+import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrAppToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
 import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextRoute, contextEntry, contextMerge, learnsFromJob } from "./context.blasto";
@@ -868,6 +868,15 @@ test(qrMode("approve") === true);
 test(qrMode("other") === false);
 test(qrTtl("v1") === 180);
 test(qrTtl("v2") === 0);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s24:POST /api/auth/qr/create\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === true);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === true);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s24:POST /api/auth/qr/redeem\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s23:GET /api/auth/qr/status\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s20:POST /api/auth/token\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"f\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"f\",\"/active\":\"t\",\"/match\":\"t\"}") === false);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"f\",\"/match\":\"t\"}") === false);
+test(qrAppToken("{\"\":\"o5\",\"/route\":\"s25:POST /api/auth/qr/approve\",\"/valid\":\"t\",\"/builtin\":\"t\",\"/active\":\"t\",\"/match\":\"f\"}") === false);
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s4:link\",\"/signed\":\"t\"}") === "ok");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s4:link\",\"/signed\":\"f\"}") === "401");
 test(qrCreate("{\"\":\"o2\",\"/mode\":\"s7:approve\",\"/signed\":\"f\"}") === "ok");
@@ -1854,6 +1863,7 @@ function main(op: string, value: string): void {
     if (op === "qrRoute") { console.log(qrRoute(value)); }
     if (op === "qrMode") { console.log(qrMode(value)); }
     if (op === "qrTtl") { console.log(qrTtl(value)); }
+    if (op === "qrAppToken") { console.log(qrAppToken(value)); }
     if (op === "qrCreate") { console.log(qrCreate(value)); }
     if (op === "qrRedeem") { console.log(qrRedeem(value)); }
     if (op === "qrApprove") { console.log(qrApprove(value)); }

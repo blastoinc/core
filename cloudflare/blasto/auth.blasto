@@ -43,6 +43,15 @@ export function qrTtl(value: string): i64 {
     return value === "" || value === "v1" ? 180 : 0;
 }
 
+/// Whether an app's own access token may act as its user here: only to create a QR challenge or approve one,
+/// only for a built-in Blasto app, and only while the session, the user and their access to the app are current.
+export function qrAppToken(value: string): boolean {
+    const m = parsed(value);
+    const action = qrRoute(text(m, "/route"));
+    return (action === "create" || action === "approve") && yes(m, "/valid") && yes(m, "/builtin") &&
+        yes(m, "/active") && yes(m, "/match");
+}
+
 /// Whether a QR create request may proceed. The host sends the mode and whether a session is present.
 export function qrCreate(value: string): string {
     const m = parsed(value);

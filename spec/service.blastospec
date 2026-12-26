@@ -331,6 +331,11 @@
       "rule": "Every user has one role per app plus optional allow and deny lists and scopes, enforced by Core. core_role and vibe_role stay in sync with apps.core and apps.vibe. Fresh setup stores the sign-in owner with core owner, vibe admin, pulse admin, bots admin, command_center owner and admin admin. An existing Core owner missing any of those app entries is backfilled on access, without replacing an explicit grant. Secondary Core owners receive the same defaults as derived grants. Demoting a Core owner withdraws those derived grants immediately, including admin, command_center and bots, unless that app was granted explicitly. The Cloudflare Worker decides owner-role fill and withdrawal in Blasto. The admin app is for operators: only Core owners have it without an explicit grant, and only owners may grant it, manage its clients or change the credentials of someone who has it."
     },
     {
+      "id": "qr-app-token",
+      "severity": "must",
+      "rule": "In both runtimes a built-in Blasto app may use the access token Core gave it to create a QR challenge or approve one. The token must be unexpired, its session must be live, and its user must be active, still allowed in that app and past any required MFA. Core refuses ID tokens, refresh tokens and tokens of other registered clients there, and accepts an app access token on no other Core API route that needs a signed-in user. The QR session keeps the authentication methods of the app session."
+    },
+    {
       "id": "app-sign-out",
       "severity": "must",
       "rule": "Every app session belongs to one Core session. Signing out, revoking a session, deactivating or deleting a user, or changing a password ends that session with its codes and refresh tokens, and Core sends a signed back-channel logout to registered apps. Passwords, salts, signing keys, client secrets and raw grants are never returned or logged. A new client secret is shown once."
@@ -1426,7 +1431,7 @@
           "method": "POST",
           "path": "/api/auth/qr/create",
           "auth": "none",
-          "notes": "Implemented in both runtimes. Blasto QR Login Protocol v=1. mode link requires a signed-in session and returns challengeId, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=link&code=<code>, qrSvg and expiresAt. mode approve is unauthenticated and returns challengeId, pollToken, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=approve&challenge=<challengeId>, qrSvg and expiresAt. Codes last 180 seconds, are cryptographically random and single use. The signed-in Core security page shows Link a device (QR code). The signed-out login page shows Sign in with QR code."
+          "notes": "Implemented in both runtimes. Blasto QR Login Protocol v=1. mode link requires a signed-in session or a built-in app's access token and returns challengeId, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=link&code=<code>, qrSvg and expiresAt. mode approve is unauthenticated and returns challengeId, pollToken, qrUri blasto://qr-login?v=1&core=<encodedCoreUrl>&mode=approve&challenge=<challengeId>, qrSvg and expiresAt. Codes last 180 seconds, are cryptographically random and single use. The signed-in Core security page shows Link a device (QR code). The signed-out login page shows Sign in with QR code."
         },
         {
           "method": "POST",
@@ -1438,7 +1443,7 @@
           "method": "POST",
           "path": "/api/auth/qr/approve",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. A signed-in user approves a pending mode approve challengeId."
+          "notes": "Implemented in both runtimes. A signed-in user, or a built-in app with its own access token, approves a pending mode approve challengeId."
         },
         {
           "method": "GET",

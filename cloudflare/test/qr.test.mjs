@@ -66,6 +66,46 @@ test("login form, association files and QR login", async t => {
   assert.match(approved.headers.get("Set-Cookie") || "", /blasto_core=/)
 })
 
+test("an app's own token creates and approves QR sign-ins", async t => {
+  const request = server(t), bearer = token => ({ Authorization: "Bearer " + token })
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  const link = async headers => {
+    const { qrUri } = await (await request("/api/auth/qr/create", { mode: "link" }, headers)).json()
+    const code = new URL(qrUri.replace("blasto://", "https://")).searchParams.get("code")
+    return (await (await request("/api/auth/qr/redeem", { code, clientId: "vibe-mobile" })).json()).tokens
+  }
+  const first = await link({ Cookie: cookie(await request("/auth/login", credentials)) })
+  const app = await link(bearer(first.accessToken))
+  assert.ok(app.accessToken)
+
+  const approve = async (token, status) => {
+    const { challengeId, pollToken } = await (await request("/api/auth/qr/create", { mode: "approve" })).json()
+    await request("/api/auth/qr/approve", { challengeId }, bearer(token), status)
+    const poll = await request("/api/auth/qr/status?challengeId=" + challengeId, undefined, { "X-QR-Poll-Token": pollToken })
+    assert.equal((await poll.json()).status, status === 200 ? "approved" : "pending")
+  }
+  await approve(app.accessToken, 200)
+
+  // Nothing else takes the token, and nothing but an app's access token works.
+  await request("/api/auth/me", undefined, bearer(app.accessToken), 401)
+  await request("/api/auth/token", {}, bearer(app.accessToken), 401)
+  const { client_secret } = await (await request("/api/admin/sso/clients", { client_id: "web-vibe", app: "vibe",
+    redirect_uris: ["https://vibe.example.org/callback"] }, bearer("setup-token"))).json()
+  const web = await (await request("/token", { client_id: "web-vibe", client_secret, grant_type: "password", ...credentials })).json()
+  const renewed = await (await request("/token", { client_id: "vibe-mobile", grant_type: "refresh_token",
+    refresh_token: app.refreshToken })).json()
+  await approve(renewed.access_token, 200)
+  for (const token of [web.access_token, renewed.id_token, renewed.refresh_token, renewed.access_token + "x", "a.b.c"]) {
+    assert.ok(token)
+    await approve(token, 401)
+    await request("/api/auth/qr/create", { mode: "link" }, bearer(token), 401)
+  }
+
+  // Ending the app's session also ends what its token may do.
+  await request("/revoke", { token: renewed.access_token })
+  await approve(renewed.access_token, 401)
+})
+
 test("a code used while another one is created stays used", async () => {
   const code = buildSync({ stdin: { contents: 'export { create } from "./src/qr_login"', resolveDir: import.meta.dirname + "/.." },
     bundle: true, alias, external: ["cloudflare:workers"], format: "esm", write: false }).outputFiles[0].text

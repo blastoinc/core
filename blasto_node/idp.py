@@ -562,6 +562,20 @@ def _userinfo(c, authorization):
     return _claims(c, resolved, token.get("surface") or "web")
 
 
+def app_session(s, base, authorization):
+    """Return the user and session behind a Blasto app's own access token, or None. Only QR sign-in accepts one.
+
+    Keep in sync with qrAppToken in cloudflare/blasto/auth.blasto.
+    """
+    if not authorization.startswith("Bearer "):
+        return None
+    token = _verify(s, authorization[7:], "access")
+    if not token or token["azp"] not in BUILTIN:
+        return None
+    found = _resolve(Context(s, base.rstrip("/"), "en", False, None, None, "", ""), token["sid"], token["app"])
+    return (found[1], found[0]) if found and found[1]["id"] == token["sub"] else None
+
+
 def _introspect(c, authorization, data):
     client, proven = _calling_client(c, authorization, data) or (None, False)
     if not proven:
