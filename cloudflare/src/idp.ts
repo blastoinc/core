@@ -244,12 +244,14 @@ const QR_CLIENTS = ["bots-mobile", "vibe-mobile", "pulse-mobile", "command-cente
 const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
 
 /** Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app. */
-export async function qrTokens(c: Context, user: User, session: Session, surface = "mobile") {
+export async function qrTokens(c: Context, user: User, session: Session, surface = "mobile", client_id = "") {
   const all = await clients(c.fleet, c.env)
-  for (const client_id of QR_CLIENTS) {
-    const client = all[client_id]
+  const wanted = QR_CLIENTS.includes(client_id) ? [client_id] : client_id ? [] : QR_CLIENTS
+  for (const candidate of wanted) {
+    const client = all[candidate]
     if (!client || !appAccess(user, client.app).allowed) continue
-    const issued = await issue(c, client, { sid: session.sid, client_id, surface: holds("appSurface", surface) ? surface : "mobile" })
+    const use = holds("appSurface", surface) ? surface : candidate.endsWith("-desktop") ? "desktop" : "mobile"
+    const issued = await issue(c, client, { sid: session.sid, client_id: candidate, surface: use })
     if (!issued) continue
     const tokens = await issued.json<Data>()
     return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, expiresAt: isoExpires(seconds() + TOKEN_S) }

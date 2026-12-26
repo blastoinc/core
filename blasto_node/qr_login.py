@@ -56,15 +56,31 @@ def qr_uri(base, mode, **query):
     return "blasto://qr-login?" + "&".join(f"{key}={quote(str(value), safe='')}" for key, value in params.items())
 
 
-def payload(state, base, user, session, surface):
+def payload(state, base, user, session, surface, client_id=""):
     who = access.profile(state, user)
-    tokens = idp.qr_tokens(state, base, user, session, surface)
+    tokens = idp.qr_tokens(state, base, user, session, surface, client_id)
     url = core_url(base)
     return {
         "baseUrl": url, "coreUrl": url, "email": who["email"] or "",
         "displayName": who["display_name"] or who["username"] or who["email"] or "",
         "avatarUrl": "", "tokens": tokens,
     }
+
+
+def client_of(data):
+    if not isinstance(data, dict):
+        return ""
+    value = data.get("clientId") or data.get("client_id") or ""
+    return value if isinstance(value, str) else ""
+
+
+def proven_amr(state, user, session, mfa_token, now):
+    amr = list((session or {}).get("amr") or ["qr"])
+    if user:
+        status = access.mfa_status(state, user, mfa_token or "", now)
+        if status.get("verified") and "mfa" not in amr:
+            amr.append("mfa")
+    return amr
 
 
 def user_of(state, user_id):
@@ -116,7 +132,7 @@ def redeem(state, data, base, now):
     item["consumed"] = True
     state[STORE].pop(key, None)
     session, cookie = auth.start_session(state, user["id"], item.get("amr") or ["qr"])
-    return 200, payload(state, item.get("core") or base, user, session, "mobile"), cookie
+    return 200, payload(state, item.get("core") or base, user, session, "mobile", client_of(data)), cookie
 
 
 def approve(state, data, user, now, amr=None):
@@ -132,7 +148,7 @@ def approve(state, data, user, now, amr=None):
     return 200, {"ok": True}, ""
 
 
-def status(state, query, poll, base, now):
+def status(state, query, poll, base, now, client_id=""):
     challenge_id = (parse_qs(query).get("challengeId") or [""])[0]
     if not challenge_id or not isinstance(poll, str) or not poll:
         return 401, {"error": "unauthorized"}, ""
@@ -151,20 +167,23 @@ def status(state, query, poll, base, now):
     item["consumed"] = True
     state[STORE].pop(challenge_id, None)
     session, cookie = auth.start_session(state, user["id"], item.get("amr") or ["qr"])
-    return 200, {"status": "approved", **payload(state, item.get("core") or base, user, session, "web")}, cookie
+    return 200, {"status": "approved", **payload(state, item.get("core") or base, user, session, "web", client_id)}, cookie
 
 
-def route(state, method, path, query, data, base, user, poll, now=None, amr=None):
+def route(state, method, path, query, data, base, user, poll, now=None, amr=None, mfa_token="", session=None):
     now = time.time() if now is None else now
+    proved = proven_amr(state, user, session, mfa_token, now) if user else amr
     if method == "POST" and path == "/api/auth/qr/create":
         mode = data.get("mode") if isinstance(data, dict) else None
         if mode == "link" and not user:
             return 401, {}, ""
-        return create(state, data, base, user, now, amr)
+        return create(state, data, base, user, now, proved)
     if method == "POST" and path == "/api/auth/qr/redeem":
         return redeem(state, data, base, now)
     if method == "POST" and path == "/api/auth/qr/approve":
-        return approve(state, data, user, now, amr)
+        return approve(state, data, user, now, proved)
     if method == "GET" and path == "/api/auth/qr/status":
-        return status(state, query, poll, base, now)
+        parsed = parse_qs(query)
+        client_id = (parsed.get("clientId") or parsed.get("client_id") or [""])[0]
+        return status(state, query, poll, base, now, client_id)
     return 405, {}, ""

@@ -1613,7 +1613,8 @@ class Fleet:
         if qr_login.handles(method, path):
             user = caller.user if caller else None
             amr = (login or {}).get("amr") if login else None
-            return qr_login.route(s, method, path, query, data, base, user, poll_token, now, amr)
+            return qr_login.route(s, method, path, query, data, base, user, poll_token, now, amr,
+                                  access.session_token(mfa, cookies), login)
         if path.startswith(("/auth/", "/api/openrouter/", "/api/auth/")):
             if path.startswith("/api/openrouter/") and current != "owner":
                 s = s.setdefault("user_openrouter", {}).setdefault(current, {})

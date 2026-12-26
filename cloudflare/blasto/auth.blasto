@@ -43,6 +43,45 @@ export function qrTtl(value: string): i64 {
     return value === "" || value === "v1" ? 180 : 0;
 }
 
+/// Whether a QR create request may proceed. The host sends the mode and whether a session is present.
+export function qrCreate(value: string): string {
+    const m = parsed(value);
+    const mode = text(m, "/mode");
+    if (mode !== "link" && mode !== "approve") { return "400"; }
+    if (mode === "link" && !yes(m, "/signed")) { return "401"; }
+    return "ok";
+}
+
+/// Whether a link code may be consumed. The host compares the code hash and never sends the code.
+export function qrRedeem(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/present")) { return "400"; }
+    if (!yes(m, "/match") || text(m, "/mode") !== "link" || yes(m, "/expired") || yes(m, "/consumed") || !yes(m, "/active")) {
+        return "invalid";
+    }
+    return "ok";
+}
+
+/// Whether a signed-in user may approve a pending challenge.
+export function qrApprove(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/signed")) { return "401"; }
+    if (!yes(m, "/present")) { return "400"; }
+    if (!yes(m, "/found") || text(m, "/mode") !== "approve" || yes(m, "/expired") || yes(m, "/consumed") || yes(m, "/approved")) {
+        return "invalid";
+    }
+    return "ok";
+}
+
+/// Poll result for an approve challenge. The host compares the poll token hash.
+export function qrStatus(value: string): string {
+    const m = parsed(value);
+    if (!yes(m, "/challenge") || !yes(m, "/poll")) { return "401"; }
+    if (!yes(m, "/found") || text(m, "/mode") !== "approve" || !yes(m, "/match")) { return "401"; }
+    if (yes(m, "/consumed") || yes(m, "/expired") || (yes(m, "/approved") && !yes(m, "/active"))) { return "expired"; }
+    return yes(m, "/approved") ? "approved" : "pending";
+}
+
 /// The host sends the length of a password, never the password.
 export function passwordOk(value: string): boolean {
     const m = parsed(value);

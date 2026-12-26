@@ -543,7 +543,8 @@ export class ForemanState extends DurableObject<Env> {
       }
       if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
           !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-            "/api/auth/sso/backchannel-logout"].includes(path)) {
+            "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
+            "/api/auth/qr/approve"].includes(path)) {
         const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
         if (blocked) return blocked
         this.fleet.license = await this.licensing.periodicStatus(lang)
@@ -720,7 +721,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (path === "/auth/login" && !await sso.passwordAllowed(this.fleet.get("sso"),body)) return refuse(401)
       if (qrHandles(request.method, path))
-        return await qrRoute(provider, request, body, caller?.user ?? null, session)
+        return await qrRoute(provider, request, body, caller?.user ?? null, session, verified)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
         // Do not consume two invites while concurrent requests await Admin.
         const claiming = post && path === "/auth/setup"

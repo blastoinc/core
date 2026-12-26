@@ -283,7 +283,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             license_snapshot = None
             if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
                     "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke"):
+                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke",
+                    "/api/auth/qr/create", "/api/auth/qr/redeem", "/api/auth/qr/approve"):
                 license_snapshot = license_request("CHECK", path, {})
                 state = license_snapshot
                 if not state["valid"]:

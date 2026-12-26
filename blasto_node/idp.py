@@ -282,15 +282,17 @@ QR_CLIENTS = ("bots-mobile", "vibe-mobile", "pulse-mobile", "command-center-mobi
               "bots-desktop", "vibe-desktop", "pulse-desktop", "command-center-desktop")
 
 
-def qr_tokens(s, base, user, session, surface="mobile"):
-    """Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app."""
+def qr_tokens(s, base, user, session, surface="mobile", client_id=""):
+    """Issue app tokens for a QR sign-in. Empty when the user cannot open the requested app."""
     c = Context(s, base.rstrip("/"), "en", False, session, None, "", "")
     known = clients(s)
-    for client_id in QR_CLIENTS:
-        client = known.get(client_id)
+    wanted = [client_id] if client_id in QR_CLIENTS else ([] if client_id else list(QR_CLIENTS))
+    for candidate in wanted:
+        client = known.get(candidate)
         if not client or not app_access(user, client["app"])["allowed"]:
             continue
-        issued = _issue(c, client, session["sid"], surface if surface in SURFACES else "mobile")
+        use = surface if surface in SURFACES else ("desktop" if candidate.endswith("-desktop") else "mobile")
+        issued = _issue(c, client, session["sid"], use)
         if not issued:
             continue
         tokens = issued[1] if isinstance(issued, tuple) else issued
