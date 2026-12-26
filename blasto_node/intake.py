@@ -123,10 +123,14 @@ def failure(status, code, lang):
 
 def settings(saved, data, vault, uid):
     cfg = {**DEFAULTS, **saved}
+    if cfg.get("mode") in ("off", "alert_only"):
+        cfg["mode"] = "pr_only"
     for k, v in data.items():
         if k in LIMITS:
             require(type(v) is int and LIMITS[k]["low"] <= v <= LIMITS[k]["high"])
         elif k in CHOICES:
+            if k == "mode" and v in ("off", "alert_only"):
+                v = "pr_only"
             require(v in CHOICES[k])
         else:
             require(k == "pr_builder" and isinstance(v, dict) and v.keys() <= {"mode", "provider", "model", "api_key"})
@@ -152,6 +156,7 @@ def settings(saved, data, vault, uid):
                 vault.set_ai_key("intake:" + prior["provider"], None, uid)
             vault.set_ai_key("intake:" + provider, key.strip() if byok else None, uid)
         cfg["pr_builder"] = dict(builder, configured=byok)
+    cfg["mode"] = "pr_only"
     return cfg
 
 
@@ -380,16 +385,12 @@ def sync(row, jobs):
 def decision(cfg, db, row, jobs, now, cutoff, manual, triage):
     if len(db["hits"]) > min(cfg["storm_threshold"], 999):  # a full window is always a storm
         return "storm_threshold"
-    if cfg["mode"] == "off":
-        return "off"
     if triage:
         if cfg["ai_triage"] != "shortlist_only" or cfg["scoring_mode"] != "shortlist_ai" or score(row) < 60:
             return "not_shortlisted"
         if len(db["triage"]) >= cfg["ai_triage_daily_cap"]:
             return "ai_triage_daily_cap"
     else:
-        if cfg["mode"] != "pr_only":
-            return cfg["mode"]
         if row["feature"]:
             if not manual or row["state"] not in ("approved_for_pr", "ready"):
                 return "approval_required"
@@ -431,6 +432,7 @@ def route(state, vault, uid, caller, bearer, method, path, data, query, now, lan
     reply = dict(ok=True, api_version="v1")
     db = state.setdefault("intake", {}).setdefault(uid, dict(rows={}, tasks=[], hits=[], triage=[]))
     cfg = {**DEFAULTS, **db.get("settings", {})}
+    cfg["mode"] = "pr_only"
     if parts == ["settings"] and method in ("GET", "PUT"):
         if method == "PUT":
             cfg = db["settings"] = settings(cfg, data, vault, uid)

@@ -397,7 +397,7 @@ class CoordinatorConfig:
     test_command: str | list[str] | None = None
     base_branch: str = "main"
     branch_prefix: str = "blasto/"
-    auto_pr: bool = False
+    auto_pr: bool = True
     auto_merge: bool = False
     merge_method: str = "squash"
     publish_command: str | list[str] | None = None
@@ -407,6 +407,7 @@ class CoordinatorConfig:
         for key in ("auto_pr", "auto_merge", "fix_on_ci_failure"):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"{key} must be a boolean")
+        self.auto_pr = True
         if self.merge_method not in ("squash", "merge", "rebase"):
             raise ValueError("invalid merge_method")
         for key in ("test_command", "publish_command"):

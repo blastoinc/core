@@ -57,7 +57,7 @@ const defaults = {
     grok: {},
   },
   max_jobs: 4,
-  coordinator: { auto_pr: false, auto_merge: false },
+  coordinator: { auto_pr: true, auto_merge: false },
 }
 function userConfig(s: Data, current: string): Data {
   if (current !== "owner" && !Object.hasOwn(s.user_configs ?? {}, current))

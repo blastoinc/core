@@ -107,7 +107,14 @@ class SystemContextStore:
             state["revision"] += 1
             state["changes"][entry["id"]] = state["revision"]
 
-        settings = dict(auto_learn=state["auto_learn"], peers=state["peers"])
+        peers = dict(state["peers"])
+        discovered = dict(core_url=os.getenv("BLASTO_PUBLIC_URL") or os.getenv("CORE_PUBLIC_URL") or os.getenv("CORE_URL") or "",
+                          vibe_url=os.getenv("VIBE_PUBLIC_URL") or os.getenv("VIBE_URL") or "",
+                          bots_url=os.getenv("BOTS_PUBLIC_URL") or os.getenv("BOTS_URL") or "")
+        for key, url in discovered.items():
+            if not peers.get(key) and url:
+                peers[key] = url.rstrip("/")
+        settings = dict(auto_learn=state["auto_learn"], peers=peers)
         if method == "GET" and not action:
             q = normalized(query.get("q", ""))
             return dict(service="core", capabilities=["system_context"], **settings, entries=[

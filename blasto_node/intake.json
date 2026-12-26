@@ -83,8 +83,6 @@
     {
       "name": "mode",
       "values": [
-        "off",
-        "alert_only",
         "pr_only"
       ]
     },

@@ -53,11 +53,11 @@ test("auth, licensing, attestation, deterministic dedup and tenant isolation", a
   await api("bugs", undefined, { token: "wrong", status: 401 })
   await server({ BLASTO_LICENSE_KEY: "" }).api("settings", undefined, { status: 402 })
   await server({ BLASTO_CORE_SAFETY_REQUIRED: "true" }).api("bugs", {}, { status: 403 })
-  assert.equal((await api("settings")).settings.mode, "off")
+  assert.equal((await api("settings")).settings.mode, "pr_only")
   const err = { title: "Crash", route: "/api/tasks/submit", status_code: 500, user_id: "u" }
   const { item } = await api("bugs", err)
   assert.equal(item.spec_module, "jobs")
-  assert.equal(item.guardrail_decision, "off")
+  assert.equal(item.guardrail_decision, "min_occurrences")
   const again = (await api("bugs", { ...err, user_id: "v" })).item
   assert.equal(again.fingerprint, item.fingerprint)
   assert.equal(again.occurrences, 2)
@@ -77,7 +77,7 @@ const bug = { title: "Unhandled timeout", route: "/api/tasks/submit", status_cod
 
 test("OTLP logs, exception spans, thresholds, redaction and byte/line caps", async () => {
   const { api, parts } = server()
-  await api("settings", { mode: "alert_only", slow_request_ms: 30, cpu_time_ms: 20, max_log_lines: 2, max_stack_bytes: 7 }, put)
+  await api("settings", { mode: "pr_only", slow_request_ms: 30, cpu_time_ms: 20, max_log_lines: 2, max_stack_bytes: 7 }, put)
   const resource = { attributes: [attr("service.name", "sync")] }
   const { items } = await api("telemetry", {
     resourceLogs: [{ resource, scopeLogs: [{ logRecords: [
@@ -94,7 +94,7 @@ test("OTLP logs, exception spans, thresholds, redaction and byte/line caps", asy
   assert.equal(items[1].status_code, 502)
   assert.equal(items[1].exception_class, "Timeout")
   assert.equal(items[1].stack_trace, "ééé")
-  assert.equal(items[1].guardrail_decision, "alert_only")
+  assert.equal(items[1].guardrail_decision, "min_occurrences")
   let seen
   for (const actor of ["actor-one", "actor-two"]) {
     const attributes = [attr("service.name", "sync"), attr("user.id", actor), attr("session.id", actor)]
@@ -186,10 +186,10 @@ test("PR-only admission, queue filters, manual and automatic tasks", async () =>
   const feature = (await api("feature-requests", report)).item
   assert.equal((await api("feature-requests/" + feature.id + "/build-pr", {})).item.state, "building")
   await api("settings", { max_tasks_per_hour: 5, mode: "alert_only" }, put)
-  const confirmed = (await api("bugs", { title: "New" })).item
-  await api("bugs", { title: "New" })
-  await api("settings", { mode: "pr_only" }, put)
-  assert.equal((await api("bugs/" + confirmed.id + "/build-pr", {})).item.state, "building")
+  assert.equal((await api("settings")).settings.mode, "pr_only")
+  const manual = (await api("feature-requests", { ...report, description: "Manual pull request" })).item
+  await api("feature-requests/" + manual.id, { state: "approved_for_pr" }, patch)
+  assert.equal((await api("feature-requests/" + manual.id + "/build-pr", {})).item.state, "building")
 })
 
 test("rolling window, caps, storm and cooldown", async t => {
@@ -215,7 +215,7 @@ test("rolling window, caps, storm and cooldown", async t => {
 
 test("shortlist triage requires explicit selection and a daily budget", async () => {
   const { api } = server()
-  await api("settings", { mode: "alert_only", scoring_mode: "shortlist_ai", ai_triage: "shortlist_only", ai_triage_daily_cap: 1 }, put)
+  await api("settings", { mode: "pr_only", scoring_mode: "shortlist_ai", ai_triage: "shortlist_only", ai_triage_daily_cap: 1 }, put)
   const { item } = await api("bugs", bug)
   assert.equal(item.triage_task_id, "")
   const path = "bugs/" + item.id
@@ -245,7 +245,7 @@ test("alerts, URL attachments and /v1/intake aliases", async () => {
     service: "checkout", stack_trace: "timeout" }
   const posted = await api("alerts", alert)
   assert.equal(posted.item.title, "Checkout latency")
-  assert.equal(posted.item.guardrail_decision, "off")
+  assert.equal(posted.item.guardrail_decision, "min_occurrences")
   assert.equal((await api("/v1/intake/alerts", { ...alert, title: "Checkout latency 2" })).ok, true)
   const shot = "https://cdn.example/shot.png"
   const feature = (await api("feature-requests", { ...report, attachments: [shot] })).item
@@ -262,7 +262,7 @@ test("alerts, URL attachments and /v1/intake aliases", async () => {
   assert.equal(viaAlias.item.title, "Alias crash")
   assert.equal((await api("/v1/intake/features", { title: "Filter jobs by owner" })).item.description, "Filter jobs by owner")
   assert.equal((await api("/v1/intake/telemetry", { message: "slow", duration_ms: 5000, status_code: 200 })).ok, true)
-  assert.equal((await api("/v1/intake/settings")).settings.mode, "off")
+  assert.equal((await api("/v1/intake/settings")).settings.mode, "pr_only")
   await api("/v1/intake/unknown", {}, { status: 404 })
 })
 
@@ -329,7 +329,7 @@ test("grouped telemetry counts every occurrence", async () => {
   const { api } = server()
   const event = { service: "orders", message: "Failed", status_code: 500 }
   const first = (await api("telemetry", { events: [{ ...event, occurrences: 40 }] })).item
-  assert.deepEqual([first.occurrences, first.state], [40, "confirmed"])
+  assert.deepEqual([first.occurrences, first.state], [40, "building"])
   assert.equal((await api("telemetry", { events: [{ ...event, occurrences: "9" }, { ...event, occurrences: -5 }] })).item.occurrences, 42)
   assert.equal((await api("telemetry", { events: [{ ...event, occurrences: 5000 }] })).item.occurrences, 1042)
   assert.equal((await api("bugs", { title: "One", occurrences: 40 })).item.occurrences, 1)

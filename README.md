@@ -169,7 +169,7 @@ For chat requests that go through Core, including Help, Core shortens the copy i
 
 ### Global settings and local overrides
 
-**Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use Advanced JSON for provider models, Codex `options.reasoning_effort`, Claude `options.effort`, routes, fallback, stream limits and coordinator settings. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:
+**Settings** saves a versioned configuration through `GET /api/config` and `PUT /api/config`. Use the settings controls for provider models, fallback, parallel jobs and coordinator settings. The API still accepts Codex `options.reasoning_effort`, Claude `options.effort`, routes and stream limits. Workers detect new versions on heartbeat, finish current leases, then rebuild their providers and router. Concurrency limits apply on each machine. Objects merge recursively and local lists and scalars replace global values. For example, pass `--local-config machine.json` with:
 
 ```json
 {
@@ -360,7 +360,7 @@ Connect each GitHub account in **Connections & Secrets** with a personal access 
 
 ### Automatic pull requests for fleet workers
 
-In **Settings**, select **Auto-open GitHub PRs (auto_pr)** and save, or set `"coordinator": {"auto_pr": true}` in the global configuration or a worker's `--local-config` file. The local value overrides the global setting. Pass `worker --auto-pr` to force it on. Both `auto_pr` and `auto_merge` default to false. Fleet workers never merge.
+Finished code changes always open a GitHub pull request. Merging stays a human approval. `auto_merge` defaults to false. Fleet workers never merge.
 
 For a coding job in `review` with a nonempty patch, the worker applies the patch in a temporary clone at the task's base commit. It pushes a `blasto/<task-id>` branch to the task repository or the checkout's GitHub origin and opens a ready-for-review PR against `coordinator.base_branch` (default `main`). It reuses a matching branch and open PR on retry. Open the PR from **Ready for Review** in Blasto Vibe. If publication fails, the job stays in review with its patch and a `pr_error`. Research and plan jobs never publish.
 
@@ -579,7 +579,7 @@ Add this section to a config with a configured `claude` provider.
   "test_command": ["python", "-m", "unittest", "discover", "-s", "tests"],
   "base_branch": "main",
   "branch_prefix": "blasto/",
-  "auto_pr": false,
+  "auto_pr": true,
   "auto_merge": false,
   "merge_method": "squash",
   "fix_on_ci_failure": true
@@ -589,8 +589,8 @@ Add this section to a config with a configured `claude` provider.
 - Review and test commands are optional. The reviewer inspects the staged patch in
   isolation and must return `APPROVE`. Its response goes to `review.txt`. The coordinator
   applies compatible patches by stream to a clean checkout of `ref` and runs tests there.
-  Conflicts, rejections and failing tests block affected jobs. Passing jobs stay
-  `validated` when PR creation is off.
+  Conflicts, rejections and failing tests block affected jobs. Passing jobs open
+  a pull request for review.
 - `auto_pr` allows commits, pushes to `origin` and PR creation with the authenticated
   `gh` CLI. Set up Git author identity and push access using SSH or HTTPS with a
   credential helper. For a private target, clone it first and point `repo` at the
@@ -1249,8 +1249,8 @@ and a valid `Retry-After` overrides the delay.
   route to them: jobs are leased by the providers in the global config, so a provider that is
   only in a machine's `--local-config` cannot be picked and never brings that machine a job.
   Presets add missing providers to the fleet configuration. With an explicit
-  default pool they join its fallback list. **Advanced JSON** exposes the model,
-  routes and options. **AI Usage & Load** in Blasto Vibe shows each provider's cost. Local CLI
+  default pool they join its fallback list. Settings controls cover the model
+  and options. **AI Usage & Load** in Blasto Vibe shows each provider's cost. Local CLI
   queues read their own config files. Local fleet settings require the admin token.
 
 | Type | Setup |

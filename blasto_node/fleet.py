@@ -135,7 +135,7 @@ DEFAULT = {
         "grok": {},
     },
     "max_jobs": 4,
-    "coordinator": {"auto_pr": False, "auto_merge": False},
+    "coordinator": {"auto_pr": True, "auto_merge": False},
 }
 
 HTTP_TYPES = ("openrouter", "openai_compatible", "ollama")  # need a model, unlike a CLI

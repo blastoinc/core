@@ -162,8 +162,10 @@ export function settings(d: Input, update: boolean): string {
         let selected = saved.get(k) ?? choice.values[0];
         if (update && body.has(k)) {
             selected = val(body,k);
+            if (choice.name === "mode" && (selected === "off" || selected === "alert_only")) { selected = "pr_only"; }
             if (!choice.values.includes(selected)) { return ""; }
         }
+        if (choice.name === "mode" && (selected === "off" || selected === "alert_only" || selected === "")) { selected = "pr_only"; }
         values.set(choice.name,JSON.stringify(selected));
     }
     let mode = saved.get("/pr_builder/mode") ?? "core_managed";
@@ -582,14 +584,11 @@ export function initial(e: Event, feature: boolean, now: i64): Row {
 
 export function decision(cfg: Map<string,string>, row: Row, now: i64, requested: boolean, triage: boolean,
     count: i64, storm: boolean, hour: i64, day: i64, open: i64, pending: i64, used: i64): string {
-    const mode = val(cfg,"/mode");
     if (storm) { return "storm_threshold"; }
-    if (mode === "off") { return mode; }
     if (triage) {
         if (val(cfg,"/ai_triage") !== "shortlist_only" || val(cfg,"/scoring_mode") !== "shortlist_ai" || row.score < 60) { return "not_shortlisted"; }
         if (used >= num(cfg,"ai_triage_daily_cap")) { return "ai_triage_daily_cap"; }
     } else {
-        if (mode !== "pr_only") { return mode; }
         if (row.feature && (!requested || (row.state !== "approved_for_pr" && row.state !== "ready"))) { return "approval_required"; }
         if (!row.feature && count < num(cfg,"min_occurrences")) { return "min_occurrences"; }
         if (!row.feature && !["confirmed","triaged","approved_for_pr"].includes(row.state)) { return "state"; }

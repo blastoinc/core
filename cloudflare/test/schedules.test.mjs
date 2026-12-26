@@ -153,6 +153,9 @@ test("DST gaps, repeated times and invalid triggers", async t => {
     ["2026-11-01T04:00Z", "01:30", "2026-11-01T05:30:00.000Z"],
     ["2026-11-01T05:31Z", "01:30", "2026-11-02T06:30:00.000Z"],
   ]) assert.equal(await api("/clock", { now, trigger: { kind: "daily", time, timezone: "America/New_York" } }), expected)
+  const weekly = { kind: "weekly", time: "09:00", timezone: "UTC", weekday: 1 }
+  assert.equal(await api("/clock", { now: "2026-03-09T08:00Z", trigger: weekly }), "2026-03-09T09:00:00.000Z")
+  assert.equal(await api("/clock", { now: "2026-03-09T10:00Z", trigger: weekly }), "2026-03-16T09:00:00.000Z")
   for (const trigger of [{ kind: "interval", every_seconds: 59 }, { kind: "interval", every_minutes: true },
     { kind: "daily", time: "25:00" }, { kind: "daily", time: "09:00", timezone: "Bad/Zone" },
     { kind: "event", event_type: "test", filter: [] }])

@@ -48,11 +48,14 @@ test("only asymmetrically signed IDs for this organization, client, instance and
 test("explicit linking, collision refusal and opt-in matching",()=>{
   const {fleet,access,state}=fixture()
   const match=(c,p=claims,uid)=>api.match(fleet,access,c,p,uid)
-  assert.throws(()=>match(config))
-  assert.throws(()=>match(config,claims,"jane"))
+  assert.equal(config.matching, "verified_email")
+  const linked={...config,matching:"strict_link_only"}
+  assert.throws(()=>match(linked))
+  assert.throws(()=>match(linked,claims,"jane"))
   const auto={...config,matching:"verified_email"}
+  assert.equal(match(config),"sam")
   for (const change of [{email_verified:false},{email_authoritative:false},{idp:"github"}])
-    assert.throws(()=>match(auto,{...claims,...change}))
+    assert.throws(()=>match(auto,{...claims,...change,sub:"fresh"}))
   assert.throws(()=>match({...auto,domains:["other.com"]}))
   assert.equal(match(auto),"sam")
   assert.equal(match(config),"sam")

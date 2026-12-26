@@ -64,7 +64,7 @@ The following policy illustrates the supported fields. Supply credentials separa
   "members": [],
   "sso_only": false,
   "require_mfa": false,
-  "matching": "strict_link_only",
+  "matching": "verified_email",
   "provisioning": "invited_only",
   "default_role": "viewer",
   "group_role_mapping": {"Engineering": "member"},

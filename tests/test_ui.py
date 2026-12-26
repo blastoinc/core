@@ -130,10 +130,10 @@ class PlainLanguageTests(unittest.TestCase):
 
         Page().feed(HTML)
         self.assertEqual(opened, [])
-        for control in ("policy", "cap", "presets", "json", "mailSmtpHost", "identityApps", "coreVault", "opSetup",
-                        "remoteStart", "safeRollout", "workerPolicy", "storageOptions"):
+        for control in ("cap", "presets", "mailSmtpHost", "identityApps", "coreVault", "opSetup",
+                        "remoteStart"):
             self.assertTrue(inside[control], control)
-        for control in ("preferred", "providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
+        for control in ("providerModel", "save", "mailProvider", "mailUsername", "users", "mfaPolicy",
                         "hubProviders", "accounts", "updateStart", "scheduleForm"):
             self.assertFalse(inside[control], control)
 

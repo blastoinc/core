@@ -78,14 +78,18 @@ class SSOTests(unittest.TestCase):
         def match(p, uid=None):
             return sso.match(self.state, self.config, p, uid)
         p = self.claims
+        self.assertEqual(self.config["matching"], "verified_email")
+        self.config["matching"] = "strict_link_only"
         with self.assertRaises(ValueError):
             match(p)
+        self.config["matching"] = "verified_email"
+        self.assertEqual(match(p), "sam")
         with self.assertRaises(ValueError):
             match(p, "ivy")
         self.config["matching"] = "verified_email"
         for change in (dict(email_authoritative=False), dict(email_verified=False), dict(idp="github")):
             with self.assertRaises(ValueError):
-                match(p | change)
+                match(p | change | {"sub": "fresh"})
         self.assertEqual(match(p), "sam")
         with self.assertRaises(ValueError):
             match(p | {"sub": "second"})

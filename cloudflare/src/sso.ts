@@ -12,7 +12,7 @@ import { validatePolicy } from "../sso-broker/src/validate"
 export const prefix = "/api/auth/sso/", adminPath = "/api/admin/sso/config"
 export const defaults: Data = {
   sso_broker_enabled:false, client_id:"", instance_id:"", org_id:"", providers:[], domains:[], members:[],
-  provider_domains:{}, require_mfa:false, sso_only:false, matching:"strict_link_only", provisioning:"invited_only",
+  provider_domains:{}, require_mfa:false, sso_only:false, matching:"verified_email", provisioning:"invited_only",
   default_role:"viewer", group_role_mapping:{}, native_redirects:[],
 }
 const headers = { "Cache-Control":"no-store", "Referrer-Policy":"no-referrer" }

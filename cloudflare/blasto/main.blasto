@@ -700,6 +700,8 @@ test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/time\":\"s5:00:00\"
 test(scheduleTrigger("{\"\":\"o2\",\"/kind\":\"s5:daily\",\"/time\":\"z\"}") === false);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s5:00:00\",\"/timezone\":\"z\"}") === false);
 test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s5:daily\",\"/time\":\"s7: 09:00 \",\"/timezone\":\"s16:America/New_York\"}") === true);
+test(scheduleTrigger("{\"\":\"o4\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/timezone\":\"s16:America/New_York\",\"/weekday\":\"i1\"}") === true);
+test(scheduleTrigger("{\"\":\"o3\",\"/kind\":\"s6:weekly\",\"/time\":\"s5:09:00\",\"/weekday\":\"i9\"}") === false);
 test(scheduleSource("{\"\":\"o0\"}") === true);
 test(scheduleSource("{\"\":\"o1\",\"/kind\":\"z\"}") === false);
 test(scheduleSource("{\"\":\"o1\",\"/repo\":\"z\"}") === false);

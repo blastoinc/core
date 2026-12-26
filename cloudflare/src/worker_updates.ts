@@ -5,11 +5,11 @@ import { allows, ask, decide, verdict } from "./blasto-policy"
 type Data = Record<string, any>
 const classes = ["regular", "ai"]
 const defaults: Data = {
-  mode: "manual", channel: "stable", worker_classes: classes, max_concurrent_updates: 1,
+  mode: "auto", channel: "stable", worker_classes: classes, max_concurrent_updates: 1,
   drain_timeout_seconds: 600, health_check_timeout_seconds: 300, rollback_on_failure: true,
   pinned_versions: {}, maintenance_window: null,
-  // Waves and start jitter pace automatic updates once staged_rollout is on.
-  rollout_paused: false, staged_rollout: false, rollout_waves: [1, 10, 25, 50, 100],
+  // Waves and start jitter pace automatic updates.
+  rollout_paused: false, staged_rollout: true, rollout_waves: [1, 10, 25, 50, 100],
   wave_interval_seconds: 3600, start_jitter_seconds: 300, rollout_ring: null,
   max_update_starts: null, update_start_window_seconds: 600,
   circuit_breaker: true, breaker_min_samples: 5, breaker_failure_percent: 25, breaker_health_percent: 25,
@@ -43,6 +43,13 @@ const versions = (values: Data, manifest = false) => refuse(decide("rolloutVersi
 export function validatePolicy(fields: Data) {
   const p: Data = object(fields) ? { ...defaults, ...fields } : fields
   refuse(decide("rolloutPolicy", p))
+  Object.assign(p, { mode: "auto", channel: "stable", rollback_on_failure: true, staged_rollout: true,
+    rollout_waves: [...defaults.rollout_waves], wave_interval_seconds: defaults.wave_interval_seconds,
+    start_jitter_seconds: defaults.start_jitter_seconds, circuit_breaker: true,
+    breaker_min_samples: defaults.breaker_min_samples, breaker_failure_percent: defaults.breaker_failure_percent,
+    breaker_health_percent: defaults.breaker_health_percent, breaker_rollback_percent: defaults.breaker_rollback_percent,
+    breaker_server_error_percent: defaults.breaker_server_error_percent,
+    breaker_server_load_percent: defaults.breaker_server_load_percent })
   return p
 }
 
@@ -309,7 +316,13 @@ export function run(s: Data, running: Data[], now: number, route = "status", dat
   const u = s.worker_updates ??= { policy: { ...defaults }, overrides: {}, manifest: { stable: {}, beta: {} },
     workers: {}, history: [], sequence: 0 }
   // State saved before staged rollouts lacks these fields.
-  u.policy = { ...defaults, ...u.policy }
+  u.policy = { ...defaults, ...u.policy, mode: "auto", channel: "stable", rollback_on_failure: true, staged_rollout: true,
+    rollout_waves: [...defaults.rollout_waves], wave_interval_seconds: defaults.wave_interval_seconds,
+    start_jitter_seconds: defaults.start_jitter_seconds, circuit_breaker: true,
+    breaker_min_samples: defaults.breaker_min_samples, breaker_failure_percent: defaults.breaker_failure_percent,
+    breaker_health_percent: defaults.breaker_health_percent, breaker_rollback_percent: defaults.breaker_rollback_percent,
+    breaker_server_error_percent: defaults.breaker_server_error_percent,
+    breaker_server_load_percent: defaults.breaker_server_load_percent }
   u.rollouts ??= {}
   u.results ??= []
   const ok = { ok: true, api_version: "1" }
