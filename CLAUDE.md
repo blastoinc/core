@@ -40,9 +40,9 @@ Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/
 
 Follow [the help rules](AGENTS.md#help--docs). Update the frozen English and Spanish guides with product changes. Cover both the authenticated provider path and the offline excerpt path in Python and Worker tests.
 
-Follow [Self-hosting](docs/self-hosting.md) for commercial deployments. Keep
-the installer, Compose profiles, Cloudflare settings and license tests aligned.
-Every deployment enforces signed entitlements and payment status.
+Follow [Self-hosting](docs/self-hosting.md) for customer deployments. Keep
+the installer, Compose profiles and Cloudflare settings aligned.
+Follow the [no outside control rule](AGENTS.md#no-outside-control).
 
 ## Compiled-only distribution
 
@@ -72,9 +72,7 @@ Read [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and follow
 
 ## Signup and waitlist
 
-Follow the [invite-only signup rules](AGENTS.md#invite-only-signup) and the BlastoSpec v5 onboarding contract. Keep both invite field names, Admin error codes, both waitlist aliases and bilingual setup screens synchronized. Never retry a redemption automatically, since each success consumes one use. Keep owner waitlist review, approval email, bulk approve and pagination synchronized across both runtimes.
-
-Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.
+Follow the [owner setup rules](AGENTS.md#owner-setup-and-waitlist). Keep both invite field names, the error codes, both waitlist aliases and the bilingual setup screens synchronized. Keep owner waitlist review, approval email, bulk approve and pagination synchronized across both runtimes.
 
 ## Language Requirement (Blasto Only)
 All Cloudflare Worker business logic MUST stay in the **Blasto programming language**: `.blasto` source compiled to `program.wasm`, with its SHA-256 recorded in `SHA256SUMS`. This covers the main Worker (`cloudflare/`) and all three sub-workers (`cloudflare/oauth-broker`, `cloudflare/sso-broker` and `cloudflare/telemetry-tail`). It MUST NOT regress to TypeScript or JavaScript.

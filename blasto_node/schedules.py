@@ -104,9 +104,7 @@ def fire(state, record, now, manual, submit):
     except Reject as error:
         run["error"] = error.code
     except Exception as error:
-        if error.__class__.__name__ == "FreeLimit":
-            run["error"] = "FREE_PREMIUM_LIMIT"
-        elif isinstance(error, (ValueError, KeyError, TypeError, AttributeError, OverflowError)):
+        if isinstance(error, (ValueError, KeyError, TypeError, AttributeError, OverflowError)):
             run["error"] = "invalid_request"
         else:
             raise

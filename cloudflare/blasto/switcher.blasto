@@ -1,5 +1,5 @@
 // App-switcher catalog, destination and menu policy. The TypeScript host
-// authenticates the caller, reads license and grant state, and returns the
+// authenticates the caller, reads grant state, and returns the
 // JSON this module builds. Client data never selects a different catalog.
 
 export interface SwitchLimit { ok: boolean; values: string[]; }
@@ -7,11 +7,10 @@ export interface Dest {
     id: string; public_url: string; public_set: boolean;
     blasto_url: string; blasto_set: boolean; foreman_url: string; foreman_set: boolean;
     app_url: string; app_set: boolean; sso_url: string; sso_set: boolean;
-    instance_url: string; overridden: boolean;
 }
 export interface SwitchIn {
-    valid: boolean; status: string; active: boolean; operator: boolean; local: boolean; host: string;
-    products: SwitchLimit; core_limit: SwitchLimit; command_limit: SwitchLimit; dests: Dest[];
+    active: boolean; operator: boolean; local: boolean; host: string;
+    core_limit: SwitchLimit; command_limit: SwitchLimit; dests: Dest[];
 }
 export interface OriginIn { value: string; given: boolean; local: boolean; }
 export interface SiblingIn { host: string; id: string; }
@@ -173,13 +172,9 @@ export function destination(app: App, dest: Dest, local: boolean, host: string):
         value = pick(value, present(value, set), dest.sso_url, dest.sso_set);
         set = present(value, set) || dest.sso_set;
     }
-    if (dest.overridden) {
-        value = dest.instance_url;
-        set = true;
-    }
     const web = originOf(value, local);
     if (web !== "") { return web; }
-    if (!dest.overridden && (!set || value === "")) { return siblingOf(host, app.id); }
+    if (!set || value === "") { return siblingOf(host, app.id); }
     return "";
 }
 
@@ -220,19 +215,18 @@ export function destFor(dests: Dest[], id: string): Dest {
     return {
         id: id, public_url: "", public_set: false, blasto_url: "", blasto_set: false,
         foreman_url: "", foreman_set: false, app_url: "", app_set: false, sso_url: "", sso_set: false,
-        instance_url: "", overridden: false,
     };
 }
 
 export function switcherBuild(value: string): string {
     const d: SwitchIn = JSON.parse(value);
     let rows: string[] = [];
-    if (d.valid && (d.status === "active" || d.status === "grace") && d.active) {
+    if (d.active) {
         const apps: App[] = JSON.parse(catalog());
         for (const app of apps) {
             if (app.id === "admin") {
                 if (!d.operator) { continue; }
-            } else if (!allowed(d.products, app.id) || !allowed(d.core_limit, app.id) || !allowed(d.command_limit, app.id)) {
+            } else if (!allowed(d.core_limit, app.id) || !allowed(d.command_limit, app.id)) {
                 continue;
             }
             const web = destination(app, destFor(d.dests, app.id), d.local, d.host);

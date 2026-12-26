@@ -15,7 +15,8 @@ export function limitFor(path: string): i64 {
         path === "/api/auth/qr/redeem") { return 20; }
     if (path === "/api/auth/forgot-password") { return 8; }
     if (path === "/api/auth/reset-password" || path === "/api/auth/verify-email/request" ||
-        path === "/api/auth/verify-email/confirm") { return 10; }
+        path === "/api/auth/verify-email/confirm" || path === "/api/v1/waitlist" ||
+        path === "/api/waitlist") { return 10; }
     return 0;
 }
 

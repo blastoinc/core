@@ -76,12 +76,14 @@ Encrypt credentials, redact errors and responses, validate destinations at confi
 
 Keep the six article IDs and both translations in the shared catalogs in sync with the shipped features. Match the Worker help version to the Python package on release. Keep retrieval, validation and dashboard behavior aligned. Use only the authenticated help scope for provider lookup and session history. Never mix product corpora or fall back to fleet credentials.
 
-## Commercial deployments
+## No outside control
 
-Read [Self-hosting](docs/self-hosting.md) before changing packaging, worker
-pairing, or licensing. Keep Ed25519 verification, Admin check-ins, suspension
-and recovery consistent across runtimes. Never grant access based on deployment
-mode. Keep signing keys outside Core and worker credentials out of task processes.
+Customers run Core themselves and control it. Read [Self-hosting](docs/self-hosting.md) before changing packaging or worker pairing.
+
+- Never add a license check, plan limit, usage report or remote switch. Blasto Inc must not be able to check, limit, suspend or enter an install, including one with paid support.
+- Never contact a Blasto service for setup, sign-in, queueing or worker leases unless the operator configured it.
+- Keep `/api/license/*` answering with the same active state in both runtimes, because older apps read it.
+- Keep worker credentials out of task processes.
 
 ## Compiled-only distribution
 
@@ -129,11 +131,11 @@ Follow [the v5 trust contract](spec/trust-guardrails.blasto.blastospec) and keep
 - Apply emergency stops at admission and claim time. Revoke grants and live claims, including on automatic stops.
 - Keep previews free of side effects. Process Pulse and Blasto Vibe signals in rolling windows. Require breaker reset and explicit resume before admitting new work.
 
-## Invite-only signup
+## Owner setup and waitlist
 
-Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. Require successful Admin redemption before saving an owner. Use BLASTO_INVITE_CODES only for reusable offline fixtures. Keep login and existing password changes invite-free. Both public waitlist paths must forward only signup fields and support credential-free CORS. After a successful public join, keep a local owner-only waitlist copy. Owner list, single approve and bulk approve stay authenticated. Approval email uses the existing mail helper and stays non-fatal when delivery is not configured.
+Keep first-owner setup and the no-owner password route synchronized across runtimes. Preserve origin and setup token checks. On an address that other people can reach, refuse setup with 403 SETUP_TOKEN_REQUIRED unless CORE_API_TOKEN or BLASTO_INVITE_CODES is set, so that a stranger cannot claim the deployment. BLASTO_INVITE_CODES is optional and checked locally. Missing codes return 400 INVITE_REQUIRED and unknown codes 404 INVITE_INVALID. Keep login and existing password changes invite-free.
 
-Send BLASTO_INVITE_SERVICE_SECRET only to Admin invite redemption as X-Blasto-Service-Secret. Omit browser Origin and Sec-Fetch-Mode. Missing credentials or Admin 401/503 must return 503 INVITE_SERVICE_UNAVAILABLE. Preserve 429 RATE_LIMITED. Warn once per process or isolate when using BLASTO_INVITE_CODES for offline tests or CI.
+Both public waitlist paths support credential-free CORS and are rate limited. They save the request on this deployment and forward only signup fields to Admin when ADMIN_API_URL or BLASTO_ADMIN_URL is set. Never report success for a request that nothing saved. Owner list, single approve and bulk approve stay authenticated. Approval email uses the existing mail helper and stays non-fatal when delivery is not configured.
 
 ## Language Requirement (Blasto Only)
 All Cloudflare Worker business logic MUST stay in the **Blasto programming language**: `.blasto` source compiled to `program.wasm`, with its SHA-256 recorded in `SHA256SUMS`. This covers the main Worker (`cloudflare/`) and all three sub-workers (`cloudflare/oauth-broker`, `cloudflare/sso-broker` and `cloudflare/telemetry-tail`). It MUST NOT regress to TypeScript or JavaScript.

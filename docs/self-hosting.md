@@ -47,14 +47,11 @@ do not clone a repository or build anything.
 
 To set up Docker by hand, run the `install.sh` that comes with the compiled
 Blasto packages. You need Bash, OpenSSL, Docker with Compose v2, and credentials
-for the private Blasto Inc images. Obtain a license key and the manifest
-public verification key from Blasto Admin. Keep the signing key in Admin.
+for the private Blasto Inc images. No license key is needed.
 
 Run `./install.sh` for interactive setup. For unattended setup, authenticate
-with Docker Hub beforehand and supply `LICENSE_ED25519_PUBLIC_KEY` and
-`BLASTO_LICENSE_KEY` in the environment or a private `.env` file. Use
-`.env.example` for the available settings. The installer preserves generated
-secrets on subsequent runs. An empty key leaves Core suspended.
+with Docker Hub beforehand. Use `.env.example` for the available settings.
+The installer preserves generated secrets on subsequent runs.
 
 ```sh
 docker login
@@ -206,7 +203,6 @@ Core runs Python in Docker. Companion images under `blastoinc/` must support
 port 8080, `CORE_URL`, `CORE_PUBLIC_URL` and persistent storage under `/data`.
 Use matching release tags with `BLASTO_TAG`. Configure Node services with the
 same public URL and send all Core mutations through its authenticated API.
-The bundled Admin service is separate from the trusted license issuer.
 Configure the companion services' own authentication settings according to
 their release documentation. Blasto desktop and mobile apps need no client
 registration, because Core has [built-in clients](SSO_BROKER.md#built-in-desktop-and-mobile-clients) for them.
@@ -246,50 +242,25 @@ for trigger formats and history.
 
 ## Cloudflare Workers
 
-Deploy the Worker with its Durable Object binding and migrations. Configure
-the license key as a Worker secret, the verification key and issuer URL as
-trusted bindings, and leave local mode disabled. Bundles are minified and
+Deploy the Worker with its Durable Object binding and migrations. Set
+`CORE_API_TOKEN` as a Worker secret before the first deploy, because Core
+refuses owner setup on a public address without it. Leave local mode disabled. Bundles are minified and
 source map uploads are disabled. Publish the `core` and `worker` targets as `blastoinc/core` and `blastoinc/core-worker` with the same tag. The Docker release uses `docker/core.Dockerfile`. All Python images ship
 bytecode without source files. Bytecode and bundled JavaScript can still be inspected.
 
-## License and renewal protocol
+## No license checks
 
-Core sends the Admin-issued HMAC license key as `license_key` in a JSON
-POST to `/api/v1/licenses/checkin` at `ADMIN_PUBLIC_URL` (default
-https://admin.blasto.dev). Set `LICENSE_TENANT_ID` to send `tenant_id`
-and require the signed tenant to match. When a worker has registered a
-`machine_hash`, Core also sends that 64-character digest. The standalone
-runtime hashes the local machine identity before check-in. The raw
-hardware UUID never leaves the machine.
+Core runs without a license key, a plan or a job limit. It does not check in
+with Blasto Inc, and Blasto Inc cannot suspend or switch off an install.
+Delete old `BLASTO_LICENSE_KEY` and `LICENSE_*` settings when convenient. Core
+ignores them.
 
-A Blasto Free license may include `entitlements.free_premium_caps`.
-Missing fields default to 50 jobs per UTC day, 10 jobs in 10 minutes and
-2 jobs at once. Passing a cap returns HTTP 402 with code
-`FREE_PREMIUM_LIMIT`. If Admin reports that this computer already used
-Blasto Free with another account, Core returns HTTP 402 with code
-`MACHINE_ALREADY_CLAIMED`.
+`GET /api/license/status`, `POST /api/license/activate` and
+`POST /api/license/redeem` stay for older apps. They always report an active
+license and ignore any key or code in the request.
 
-Set `LICENSE_ED25519_PUBLIC_KEY` to the base64url-encoded SPKI DER public
-key. Core verifies Admin's `signed` manifest using the UTF-8 bytes of the
-base64url payload segment. The manifest must grant `core` or `*` and
-permit active access. A null `expires_at` means no fixed expiry.
-Keep time synchronized.
-
-Active writes and worker heartbeats refresh payment at least once per
-minute during use.
-Owner status requests force a refresh. A network outage or 5xx permits
-only a previously confirmed license until the earliest of signed expiry,
-`nextCheckInAt` plus `offlineGraceHours` or `LICENSE_OFFLINE_GRACE_HOURS` since confirmation
-(default 72). Explicit denial cancels grace.
-
-Suspension returns HTTP 402 with `status: suspended_unpaid`,
-`code: LICENSE_SUSPENDED` and `renewUrl`. New work stops and connected
-workers cancel active jobs when they receive the denial. Disconnected
-workers stop at lease expiry. Customer volumes remain intact. Renew through
-Admin and refresh `GET /api/license/status`. Owners can also use
-`POST /api/license/activate` with a replacement `license_key` or
-`POST /api/license/redeem` with a `code`. Admin redemption must return a
-license key for check-in. No data restore is required.
+A worker still stops its jobs when it loses contact with your own Core, because
+Core may already have given the job to another worker.
 
 ## Dashboard app switcher
 
@@ -297,23 +268,21 @@ Set the public origins for installed apps in the Core environment or Worker vari
 Use `BLASTO_PUBLIC_URL` or `CORE_PUBLIC_URL` for Core, plus `COMMAND_CENTER_PUBLIC_URL`,
 `VIBE_PUBLIC_URL`, `PULSE_PUBLIC_URL`, `BOTS_PUBLIC_URL` and `ADMIN_PUBLIC_URL`.
 Use HTTPS without credentials, paths, queries or fragments. With `BLASTO_LOCAL_MODE=true`,
-HTTP also works on localhost and 127.0.0.1. Signed `entitlements.instance_urls`
-entries keyed by app ID take precedence. An invalid entry hides that destination.
+HTTP also works on localhost and 127.0.0.1. An invalid address hides that destination.
 When Core is served on `*.blasto.dev` or `*.dev.blasto.dev` and an explicit URL is
 unset, the switcher falls back to the sibling origin on the same environment,
 including `https://command.blasto.dev` for Command Center. Admin requires operator
-access. Its public URL also configures license check-ins.
+access.
 
 Password managers match this Core address when the sign-in form uses username and current-password fields. Core also serves `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`. Override the Apple app IDs with `BLASTO_APPLE_APP_IDS`, and the Android package names and certificate fingerprints with `BLASTO_ANDROID_PACKAGES` and `BLASTO_ANDROID_SHA256`.
 
 The dashboard reads `GET /api/app-switcher` on sign-in, after MFA, on foreground
-resume and on the `blasto:entitlements` window event. The signed license and any
-Core or Command Center `product_scopes` determine the product list. The 9-dot
+resume and on the `blasto:entitlements` window event. Any
+Core or Command Center `product_scopes` narrow the product list. The 9-dot
 switcher at the top left lists those apps in canonical order with a short
 description of each. On phones, the menu button at the top left opens the same
 list. The sign-in page, an expired session and an empty list show all six apps for
-the environment of the page. A user who can only open Core, and an installation with
-a suspended license, see no switcher. With two or more destinations, use
+the environment of the page. A user who can only open Core sees no switcher. With two or more destinations, use
 Cmd/Ctrl + K. Press Cmd/Ctrl + Enter to open the selection in a new tab. The
 destination handles sign-in through SSO. Sign out stays at the far right of the
 56px top bar.

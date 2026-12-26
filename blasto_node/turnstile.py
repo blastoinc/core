@@ -22,6 +22,8 @@ LIMITS = {
     "/api/auth/reset-password": 10,
     "/api/auth/verify-email/request": 10,
     "/api/auth/verify-email/confirm": 10,
+    "/api/v1/waitlist": 10,
+    "/api/waitlist": 10,
 }
 ACTIONS = {
     "/auth/login": "login",

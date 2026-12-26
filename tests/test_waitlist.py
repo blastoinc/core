@@ -134,7 +134,8 @@ class WaitlistHttpTests(RepoTestCase):
 
     def join(self, request_id, email, name="Ana"):
         payload = dict(ok=True, api_version="1", data=dict(request=dict(id=request_id, status="pending")))
-        with patch("blasto_node.signup.exchange", return_value=payload):
+        with patch.dict(os.environ, BLASTO_ADMIN_URL="https://admin.test"), \
+                patch("blasto_node.signup.exchange", return_value=payload):
             self.request("/api/waitlist", dict(name=name, email=email, language="en", source="core"), token="")
 
     def test_owner_review_email_bulk_and_pages(self):
@@ -186,9 +187,16 @@ class WaitlistHttpTests(RepoTestCase):
                             for row in entries))
         self.assertNotIn("ana@example.org", json.dumps(entries))
 
+    def test_a_join_fails_when_the_only_copy_cannot_be_saved(self):
+        with patch.dict(os.environ, ADMIN_API_URL="", BLASTO_ADMIN_URL=""), \
+                patch("blasto_node.fleet.Fleet.record_waitlist", side_effect=OSError("disk")):
+            body = self.request("/api/v1/waitlist", dict(name="Ana", email="ana@example.org"), token="", status=503)
+        self.assertEqual(body["error"], "WAITLIST_UNAVAILABLE")
+
     def test_public_join_still_works_if_local_record_fails(self):
         payload = dict(ok=True, api_version="1", data=dict(request=dict(id="z", status="pending")))
-        with patch("blasto_node.signup.exchange", return_value=payload), \
+        with patch.dict(os.environ, BLASTO_ADMIN_URL="https://admin.test"), \
+                patch("blasto_node.signup.exchange", return_value=payload), \
                 patch("blasto_node.fleet.Fleet.record_waitlist", side_effect=OSError("disk")):
             body = self.request("/api/v1/waitlist", dict(name="Ana", email="ana@example.org"), token="")
         self.assertEqual(body, payload)

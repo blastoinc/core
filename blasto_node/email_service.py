@@ -32,7 +32,7 @@ subjects = dict(welcome_signup="Welcome to Blasto Core", email_verification="Ver
 categories = ("invite", "human_needed", "activity", "worker_health")
 PROVIDERS = ("cloudflare", "gmail", "microsoft", "apple", "smtp")
 features = dict(api_version=1, capabilities=dict(guided_setup=True, cloudflare_email=True, multi_provider_email=True,
-                                                 invite_only_signup=True, invite_codes=True, waitlist=True, waitlist_enabled=True,
+                                                 invite_only_signup=False, invite_codes=True, waitlist=True, waitlist_enabled=True,
                                                  password_reset=True, email_verification=True))
 steps = dict(owner="Owner account & auth", storage="Storage & database", email="Email delivery",
              worker="Worker connection", services="Blasto Bots & Blasto Vibe", mobile="Mobile app pairing")

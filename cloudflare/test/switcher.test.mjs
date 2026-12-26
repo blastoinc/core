@@ -11,12 +11,11 @@ const source = buildSync({
 const { switcher, origin, siblingOrigin, switcherMenu } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
 const ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]
 const env = Object.fromEntries(ids.map(id => [id.toUpperCase().replace("-", "_") + "_PUBLIC_URL", "https://" + id + ".test"]))
-const state = { valid: true, status: "active", entitlements: { products: [...ids].reverse().concat("bots") } }
 const user = { active: true, core_role: "admin", vibe_role: "none" }
 
 test("closed schema, canonical order and stable revision", () => {
   const owner = { ...user, core_role: "owner" }
-  const result = switcher(state, owner, env).switcher
+  const result = switcher(owner, env).switcher
   assert.deepEqual(Object.keys(result).sort(), ["current_app", "entitled_apps", "revision"])
   assert.equal(result.current_app, "core")
   assert.ok(Number.isSafeInteger(result.revision) && result.revision >= 0)
@@ -25,28 +24,24 @@ test("closed schema, canonical order and stable revision", () => {
     web_url: "https://" + id + ".test", icon_key: id, sso_handoff: true,
     uri_scheme: ["admin", "core"].includes(id) ? null : "blasto-" + id + "://",
   })))
-  assert.deepEqual(switcher({ ...state, entitlements: { products: ["*"] } }, owner, env).switcher, result)
-  assert.notEqual(switcher(state, owner, { ...env, CORE_PUBLIC_URL: "" }).switcher.revision, result.revision)
+  assert.notEqual(switcher(owner, { ...env, CORE_PUBLIC_URL: "" }).switcher.revision, result.revision)
 })
 
-test("scopes narrow products, admin requires independent authorization, suspension wins", () => {
-  const list = (apps, license = state, config = env) =>
-    switcher(license, { ...user, apps }, config).switcher.entitled_apps.map(app => app.id)
+test("scopes narrow products, admin requires independent authorization", () => {
+  const list = (apps, config = env, active = true) =>
+    switcher({ ...user, active, apps }, config).switcher.entitled_apps.map(app => app.id)
   assert.deepEqual(list({}), ids.slice(0, -1))
   const grants = { command_center: { scopes: { product_scopes: ["core", "bots"] } },
     core: { scopes: { product_scopes: ["bots"] } }, admin: { allow: ["admin:operate"] } }
   assert.deepEqual(list(grants), ["bots", "admin"])
-  assert.deepEqual(list(grants, { ...state, entitlements: { products: ["core"] } }), ["admin"])
-  assert.deepEqual(list(grants, state, { ...env, ADMIN_PUBLIC_URL: "" }), ["bots"])
-  assert.deepEqual(list(grants, { ...state, status: "suspended_unpaid" }), [])
-  assert.deepEqual(list(grants, { ...state, valid: false }), [])
+  assert.deepEqual(list(grants, { ...env, ADMIN_PUBLIC_URL: "" }), ["bots"])
+  assert.deepEqual(list(grants, env, false), [])
   assert.deepEqual(list({ core: { scopes: { product_scopes: [] } } }), [])
 })
 
 test("blasto.dev hosts fall back to sibling origins when explicit URLs are unset", () => {
   const owner = { ...user, core_role: "owner" }
-  const entitled = { ...state, entitlements: { products: ["*"] } }
-  const prod = switcher(entitled, owner, {}, "core.blasto.dev").switcher.entitled_apps
+  const prod = switcher(owner, {}, "core.blasto.dev").switcher.entitled_apps
   assert.deepEqual(prod.map(app => [app.id, app.web_url]), [
     ["command-center", "https://command.blasto.dev"],
     ["core", "https://core.blasto.dev"],
@@ -55,16 +50,14 @@ test("blasto.dev hosts fall back to sibling origins when explicit URLs are unset
     ["bots", "https://bots.blasto.dev"],
     ["admin", "https://admin.blasto.dev"],
   ])
-  const dev = switcher(entitled, owner, {}, "core.dev.blasto.dev").switcher.entitled_apps
+  const dev = switcher(owner, {}, "core.dev.blasto.dev").switcher.entitled_apps
   assert.deepEqual(dev.map(app => app.web_url), [
     "https://command.dev.blasto.dev", "https://core.dev.blasto.dev", "https://vibe.dev.blasto.dev",
     "https://pulse.dev.blasto.dev", "https://bots.dev.blasto.dev", "https://admin.dev.blasto.dev",
   ])
-  assert.equal(switcher(entitled, owner, { CORE_PUBLIC_URL: "https://core.tenant.test" }, "core.blasto.dev")
+  assert.equal(switcher(owner, { CORE_PUBLIC_URL: "https://core.tenant.test" }, "core.blasto.dev")
     .switcher.entitled_apps.find(app => app.id === "core").web_url, "https://core.tenant.test")
-  assert.equal(switcher({ ...entitled, entitlements: { products: ["*"], instance_urls: { vibe: "https://vibe.tenant.test" } } },
-    owner, {}, "core.blasto.dev").switcher.entitled_apps.find(app => app.id === "vibe").web_url, "https://vibe.tenant.test")
-  assert.deepEqual(switcher(entitled, owner, {}, "core.customer.test").switcher.entitled_apps, [])
+  assert.deepEqual(switcher(owner, {}, "core.customer.test").switcher.entitled_apps, [])
   assert.equal(siblingOrigin("core.blasto.dev", "command-center"), "https://command.blasto.dev")
   assert.equal(siblingOrigin("localhost", "core"), null)
 })
@@ -158,9 +151,6 @@ test("signed out, refused, failed and empty answers never collapse to Core", asy
       reply.next = status(401) // the session ended
       await ui.refresh(true)
       assert.deepEqual(shown(), ids)
-      reply.next = status(402) // a suspended license lists nothing else
-      await ui.refresh(true)
-      assert.deepEqual(shown(), ["core"])
       ui.logout()
       assert.deepEqual(shown(), ids)
     }

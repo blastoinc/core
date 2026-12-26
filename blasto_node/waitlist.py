@@ -1,4 +1,4 @@
-"""Owner waitlist review. Public joins still forward to Admin."""
+"""Owner waitlist review. Public joins stay here unless the operator configured an Admin."""
 
 import re
 from datetime import datetime, timezone

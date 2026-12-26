@@ -1,29 +1,35 @@
-// Invite-only signup and the owner's waitlist review. Each successful redemption consumes one use,
-// so the host never retries one.
+// Optional invite codes for the first owner, and the owner's waitlist review.
 import {
     parsed, text, yes, isFlag, isText, isNumber, amount, whole, truthy, trimmed, isList, textList, units, alnum, methodOf, pathOf
 } from "./facts.blasto";
 
-/// How to pass on a reply from Admin: "unavailable", "limited", "refused" and "accepted" keep its meaning.
+/// How to pass on a waitlist reply from the Admin the operator configured.
 export function signupReply(value: string): string {
     const m = parsed(value);
     const status = whole(m, "/status", 0);
-    const redeem = yes(m, "/redeem");
-    if (redeem && (status === 401 || status === 503)) { return "unavailable"; }
-    if (redeem && status === 429) { return "limited"; }
     if (status >= 400 && isFlag(m, "/body/ok") && !yes(m, "/body/ok") && isText(m, "/body/error")) { return "refused"; }
     if (status !== 200 || !yes(m, "/body/ok")) { return "failed"; }
-    if (redeem) { return yes(m, "/body/data/redeemed") ? "accepted" : "failed"; }
     return truthy(m, "/body/data/request/id") && text(m, "/body/data/request/status") === "pending" ? "accepted" : "failed";
 }
 
-/// Whether an offline fixture lists the code. The host puts both in upper case.
-export function offlineInvite(value: string): boolean {
-    const m = parsed(value);
-    for (const code of text(m, "/codes").split(",")) {
-        if (trimmed(code) === text(m, "/code")) { return true; }
+/// Whether the operator set any invite codes. Setup asks for one only then.
+export function invitesSet(codes: string): boolean {
+    for (const code of codes.split(",")) {
+        if (trimmed(code) !== "") { return true; }
     }
     return false;
+}
+
+/// Why the first owner cannot be saved: "required", "invalid" or nothing. The host puts both in upper case.
+export function setupInvite(value: string): string {
+    const m = parsed(value);
+    if (!invitesSet(text(m, "/codes"))) { return ""; }
+    const given = trimmed(text(m, "/code"));
+    if (given === "") { return "required"; }
+    for (const code of text(m, "/codes").split(",")) {
+        if (trimmed(code) === given) { return ""; }
+    }
+    return "invalid";
 }
 
 /// "list", "bulk", "approve <id>", "delete <id>" or nothing.

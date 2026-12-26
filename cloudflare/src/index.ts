@@ -2,7 +2,7 @@ import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-ru
 import { publicAsset } from "./assets"
 import { TelemetryEdge } from "./intake-bridge"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
-import { waitlist, type SignupEnv } from "./signup"
+import { adminUrl, failure as signupFailure, waitlist, type SignupEnv } from "./signup"
 import { clientIp, guard, type TurnstileEnv } from "./turnstile"
 import { resolveLanguage } from "./languages"
 import type { MailEnv } from "./email"
@@ -13,16 +13,10 @@ export { ForemanState }
 
 export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   BLASTO_INTAKE_DEV?: string
-  BLASTO_LICENSE_KEY?: string
-  LICENSE_ED25519_PUBLIC_KEY?: string
-  LICENSE_TENANT_ID?: string
-  ADMIN?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> }
   ADMIN_PUBLIC_URL?: string
   [name: `${string}_URL`]: string | undefined
-  LICENSE_OFFLINE_GRACE_HOURS?: string
   BLASTO_LOCAL_MODE?: string
   BLASTO_DATABASE?: string
-  BLASTO_LICENSE_GRACE_HOURS?: string
   DB?: D1Database
   HYPERDRIVE?: Hyperdrive
   STORAGE_BUCKET?: R2Bucket
@@ -115,7 +109,12 @@ const worker = {
           const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
           try {
             await namespace.get(namespace.idFromName("default")).recordWaitlist(data, requestId)
-          } catch { /* Keep the public Admin response even if local review storage fails. */ }
+          } catch {
+            // Admin already holds a forwarded request. Otherwise nothing does, so do not report success.
+            if (!adminUrl(env)) return signupFailure(503, "WAITLIST_UNAVAILABLE",
+              resolveLanguage(typeof data.language === "string" ? data.language : null, request.headers.get("Accept-Language")),
+              "signup_unavailable", { "Access-Control-Allow-Origin": "*" })
+          }
         }
       }
       return response

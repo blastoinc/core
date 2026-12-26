@@ -3,7 +3,7 @@ import { generateKeyPairSync, pbkdf2Sync, randomUUID, sign } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { Miniflare, Response, signed } from "./licensed.mjs"
+import { Miniflare, Response } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
@@ -15,8 +15,8 @@ const credentials = { username: "owner", password: randomUUID() }
 const cookie = res => res.headers.get("Set-Cookie").split(";")[0]
 const bearer = token => ({ Authorization: "Bearer " + token })
 
-function server(t, bindings = {}, outboundService, license) {
-  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService, license,
+function server(t, bindings = {}, outboundService) {
+  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01", bindings: { BLASTO_INVITE_CODES: "TEST", ...bindings }, outboundService,
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200) => {
@@ -162,89 +162,55 @@ test("Access verifies signed claims against cached team JWKS", async t => {
   assert.equal(calls, 1)
 })
 
-test("local suspension, owner activation and revoked grace", async t => {
-  const { key, signed } = await import("./licensed.mjs")
-  let status = 200
-  let token = signed()
-  const request = server(t, { LICENSE_TENANT_ID: "t1", CORE_API_TOKEN: "admin", BLASTO_LICENSE_KEY: "", BLASTO_LOCAL_MODE: "true",
-    ADMIN_PUBLIC_URL: "https://admin.test" }, async req => {
-    if (req.url.endsWith("/redeem")) return Response.json({ license_key: key })
-    assert.equal(req.url, "https://admin.test/api/v1/licenses/checkin")
-    assert.deepEqual(await req.json(), { license_key: key, tenant_id: "t1" })
-    return Response.json({ ok: status === 200, signed: status === 403 ? undefined : token }, { status })
-  })
-  const headers = bearer("admin")
-  const api = async (path, body) => (await request("/api/license/" + path, body, headers)).json()
-  await request("/api/license/status", undefined, bearer("worker"), 401)
-  const blocked = await request("/api/nodes/register", {}, headers, 402)
-  assert.equal((await blocked.json()).code, "LICENSE_SUSPENDED")
-  const bad = signed().split(".")[0] + "." + signed({ plan: "other" }).split(".")[1]
-  for (token of [bad, signed({ expires_at: "2000-01-01T00:00:00Z" }),
-    signed({ tenant_id: "other" }), signed({ entitlements: { products: ["bots"] } }), signed({ state: "revoked" })]) {
-    assert.equal((await api("activate", { key })).valid, false)
-  }
-  token = signed()
-  assert.equal((await api("redeem", { code: "invite" })).plan, "team")
-  status = 503
-  assert.equal((await api("status")).mode, "grace")
-  status = 402
-  token = signed({ access: "suspended_unpaid", state: "suspended_unpaid" })
-  assert.equal((await api("status")).renewUrl, "https://admin.test/pay")
-  const denied = await request("/api/nodes/register", {}, headers, 402)
-  assert.equal((await denied.json()).code, "LICENSE_SUSPENDED")
-  status = 503
-  assert.equal((await api("status")).valid, false)
-  status = 200
-  token = signed({ entitlements: { products: ["*"] } })
-  assert.equal((await api("status")).valid, true)
-  status = 403
-  assert.equal((await api("status")).status, "suspended_unpaid")
-  status = 503
-  assert.equal((await api("status")).valid, false)
-})
-
-test("missing service secret blocks setup before contacting Admin", async t => {
-  let calls = 0
-  const request = server(t, { BLASTO_INVITE_CODES: "" }, async () => {
-    calls++
-    return new Response(null, { status: 503 })
-  })
-  const result = await request("/auth/setup", { ...credentials, invite_code: "TEST" }, {}, 503)
-  assert.equal((await result.json()).error, "INVITE_SERVICE_UNAVAILABLE")
-  assert.equal(calls, 0)
-})
-
-test("owner creation requires Admin redemption and login does not", async t => {
+test("old license settings limit nothing and Core contacts no one", async t => {
   const calls = []
-  const request = server(t, { BLASTO_INVITE_CODES: "", BLASTO_INVITE_SERVICE_SECRET: "fixture",
-    ADMIN_API_URL: "https://admin.test/" }, async req => {
-    assert.equal(req.headers.get("X-Blasto-Service-Secret"), "fixture")
-    assert.equal(req.headers.has("Origin"), false)
-    assert.equal(req.headers.has("Sec-Fetch-Mode"), false)
-    const data = await req.json()
-    calls.push([req.url, data])
-    if (["401", "503", "429"].includes(data.code)) return new Response(null, { status: Number(data.code) })
-    if (data.code === "TEST") return Response.json({ ok: true, api_version: "1", data: { redeemed: true } })
-    return Response.json({ ok: false, api_version: "1", error: "INVITE_" + data.code, message: "Rejected", locale: "en" },
-      { status: data.code === "INVALID" ? 404 : 410 })
-  })
-  for (const path of ["/auth/setup", "/api/auth/password"])
-    assert.equal((await (await request(path, credentials, {}, 400)).json()).error, "INVITE_REQUIRED")
-  assert.equal(calls.length, 0)
-  for (const invite_code of ["401", "503", "429"]) {
-    const limited = invite_code === "429"
-    const result = await request("/auth/setup", { ...credentials, invite_code }, {}, limited ? 429 : 503)
-    assert.equal((await result.json()).error, limited ? "RATE_LIMITED" : "INVITE_SERVICE_UNAVAILABLE")
+  const request = server(t, { CORE_API_TOKEN: "admin", BLASTO_INVITE_CODES: "", BLASTO_LICENSE_KEY: "expired-key",
+    LICENSE_ED25519_PUBLIC_KEY: "other", LICENSE_TENANT_ID: "other", ADMIN_PUBLIC_URL: "https://admin.test",
+    BLASTO_INVITE_SERVICE_SECRET: "old" }, req => { calls.push(req.url); return Response.error() })
+  const admin = bearer("admin")
+  const read = async (path, body, headers = admin) => (await request(path, body, headers)).json()
+  await request("/api/license/status", undefined, bearer("worker"), 401)
+  const status = await read("/api/license/status")
+  assert.deepEqual([status.valid, status.status, status.plan, status.entitlements],
+    [true, "active", "community", { products: ["*"] }])
+  assert.deepEqual(await read("/api/license/activate", { license_key: "issued-key" }), status)
+  assert.deepEqual(await read("/api/license/redeem", { code: "invite" }), status)
+  await request("/auth/setup", { ...credentials, setup_token: "admin" })
+  const joined = (await read("/api/waitlist", { name: "Ana", email: "ana@example.org" }, {})).data.request
+  assert.equal(joined.status, "pending")
+  assert.deepEqual((await read("/api/waitlist")).requests.map(row => row.id), [joined.id])
+
+  const node = bearer((await read("/api/nodes/tokens", {})).token)
+  // Older workers still send a machine hash. Core does not check or keep it.
+  await request("/api/nodes/register", { node_id: "n1", providers: ["codex"], machine_hash: "old" }, node)
+  assert.equal("machine_hash" in (await read("/api/workers")).workers[0], false)
+  // The old free plan stopped at 50 tasks a day.
+  await request("/api/tasks/submit", { tasks: Array.from({ length: 60 }, (_, i) => ({ id: "job-" + i, prompt: "work" })) }, admin)
+  assert.deepEqual(calls, [])
+})
+
+test("a public deployment needs a setup token or an invite code before anyone can claim it", async t => {
+  const open = server(t, { BLASTO_INVITE_CODES: "" })
+  assert.match(await (await open("/")).text(), /data-invites="false"/)
+  const refused = await (await open("/auth/setup", credentials, {}, 403)).json()
+  assert.equal(refused.error, "SETUP_TOKEN_REQUIRED")
+  assert.match(refused.message, /CORE_API_TOKEN/)
+
+  const coded = server(t, { BLASTO_INVITE_CODES: "First, TEST" })
+  assert.match(await (await coded("/")).text(), /data-invites="true"/)
+  for (const path of ["/auth/setup", "/api/auth/password"]) {
+    assert.equal((await (await coded(path, credentials, {}, 400)).json()).error, "INVITE_REQUIRED")
+    assert.equal((await (await coded(path, { ...credentials, invite_code: "OTHER" }, {}, 404)).json()).error, "INVITE_INVALID")
   }
-  for (const invite_code of ["INVALID", "REVOKED", "EXPIRED", "EXHAUSTED"]) {
-    const result = await request("/auth/setup", { ...credentials, invite_code }, {}, invite_code === "INVALID" ? 404 : 410)
-    assert.equal((await result.json()).error, "INVITE_" + invite_code)
-  }
-  await request("/api/auth/password", { ...credentials, inviteCode: " test " })
-  await request("/auth/login", credentials)
-  assert.equal(calls.length, 8)
-  assert.deepEqual(calls.at(-1), ["https://admin.test/api/v1/invites/redeem",
-    { code: "TEST", username: "owner", product: "core", email: "" }])
+  await coded("/api/auth/password", { ...credentials, inviteCode: " first " })
+  await coded("/auth/login", credentials)
+
+  const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
+    durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
+  t.after(() => mf.dispose())
+  const local = await mf.dispatchFetch("http://localhost:8787/auth/setup", { method: "POST",
+    headers: { Origin: "http://localhost:8787", "Content-Type": "application/json" }, body: JSON.stringify(credentials) })
+  assert.equal(local.status, 200)
 })
 
 test("public waitlist validates fields and proxies only signup data", async t => {
@@ -284,30 +250,18 @@ test("public waitlist preflight and URL-encoded setup", async t => {
   assert.equal(response.status, 200)
 })
 
-test("switcher authenticates before checking the license and serves verified apps only", async t => {
-  const request = server(t, { CORE_API_TOKEN: "fixture", CORE_PUBLIC_URL: origin, VIBE_URL: "https://vibe.test" })
-  await request("/api/app-switcher", undefined, {}, 401)
-  const response = await request("/api/app-switcher", undefined, bearer("fixture"))
-  assert.equal(response.headers.get("cache-control"), "no-store")
-  const body = await response.json()
-  assert.equal(body.api_version, "1")
-  assert.deepEqual(body.switcher.entitled_apps.map(app => app.id), ["core", "admin"])
-  const suspended = server(t, { CORE_API_TOKEN: "fixture", BLASTO_LICENSE_KEY: "" })
-  const blocked = await suspended("/api/app-switcher", undefined, bearer("fixture"), 402)
-  assert.equal((await blocked.json()).code, "LICENSE_SUSPENDED")
-})
-
-test("a browser-session owner sees every licensed switcher app", async t => {
+test("switcher needs a session and lists every app to an owner", async t => {
   const ids = ["command-center", "core", "vibe", "pulse", "bots", "admin"]
-  // ADMIN_PUBLIC_URL is the license check-in origin in this harness, so leave it unset.
-  const urls = Object.fromEntries(ids.filter(id => id !== "admin")
-    .map(id => [id.toUpperCase().replace("-", "_") + "_PUBLIC_URL", "https://" + id + ".test"]))
-  const request = server(t, { CORE_API_TOKEN: "fixture", CORE_PUBLIC_URL: origin, ...urls }, undefined,
-    { ok: true, signed: signed({ entitlements: { products: ["*"] } }) })
+  const urls = Object.fromEntries(ids.map(id => [id.toUpperCase().replace("-", "_") + "_PUBLIC_URL", "https://" + id + ".test"]))
+  const request = server(t, { CORE_API_TOKEN: "fixture", ...urls, CORE_PUBLIC_URL: origin })
+  await request("/api/app-switcher", undefined, {}, 401)
   await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "fixture" })
   const session = { Cookie: cookie(await request("/auth/login", credentials)) }
-  const body = await (await request("/api/app-switcher", undefined, session)).json()
-  assert.deepEqual(body.switcher.entitled_apps.map(app => app.id), ids)
-  const bearerBody = await (await request("/api/app-switcher", undefined, bearer("fixture"))).json()
-  assert.deepEqual(bearerBody.switcher.entitled_apps.map(app => app.id), ids)
+  for (const headers of [session, bearer("fixture")]) {
+    const response = await request("/api/app-switcher", undefined, headers)
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    const body = await response.json()
+    assert.equal(body.api_version, "1")
+    assert.deepEqual(body.switcher.entitled_apps.map(app => app.id), ids)
+  }
 })

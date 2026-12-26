@@ -233,10 +233,8 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button></div>
 <div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
 <article id="license">
-<h2>[[license_trial]]</h2>
-<p id="licenseStatus" aria-live="polite"></p>
-<small id="licenseNote" role="status"></small>
-<p><small>[[license_admin_help]]</small></p>
+<h2>[[license_title]]</h2>
+<p>[[license_free]]</p>
 </article></section>
 <section data-page="access" hidden>
 <article class="row"><a href="/security">[[auth_security]]</a><button class="btn btn-secondary" id="logout">[[sign_out]]</button></article>
@@ -547,7 +545,6 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
-  if(r.status===402){const denied=r.clone?await r.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')switcherUI.suspend()}
   if(r.status===401){
     switcherUI.clear()
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
@@ -936,12 +933,6 @@ function appSwitcher(){
     switcher.update({apps:described(apps)})
   }
   const clear=()=>show([])
-  function suspend(){
-    show([current])
-    $('licenseStatus').textContent=t('license_suspended')
-    if($('license').closest('[hidden]'))openPage('general')
-    $('license').scrollIntoView({block:'center'})
-  }
   function display({entitled_apps:apps,revision:next}){
     if(next!==undefined&&revision===next)return
     show(!apps.length||apps.some(app=>app.id==='core')?apps:[current,...apps],next)
@@ -953,7 +944,6 @@ function appSwitcher(){
     try{
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
-      if(response.status===402){const denied=response.clone?await response.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')return suspend()}
       if(response.status===401)clear()
       // Another failure keeps the last list, or every app before the first answer.
       if(!response.ok){last=0;return}
@@ -967,7 +957,7 @@ function appSwitcher(){
   window.addEventListener('pageshow',e=>{if(e.persisted)refresh(true)})
   window.addEventListener('blasto:entitlements',()=>refresh(true))
   refresh()
-  return {refresh,clear,suspend,logout(){stopped=true;clear()}}
+  return {refresh,clear,logout(){stopped=true;clear()}}
 }
 const switcherUI=appSwitcher()
 
@@ -1967,34 +1957,6 @@ for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]
   },{pendingLabel:t('sending')})
 }
 showGuide().catch(notify)
-async function licensePanel(action='status',data){
-  const note=$('licenseNote')
-  const buttons=$('license').querySelectorAll('button')
-  if(action==='status')buttons.forEach(b=>b.disabled=true)
-  note.textContent=t('checking_license')
-  try{
-    const s=await api('license/'+action,data)
-    if(s.code==='LICENSE_SUSPENDED'){
-      switcherUI.suspend()
-      note.textContent=''
-      if(action==='status')return
-      throw Error(t('license_suspended'))
-    }
-    if(s.code==='MACHINE_ALREADY_CLAIMED'||s.code==='MACHINE_TRANSFER_COOLDOWN'){
-      note.textContent=s.error||t(s.code==='MACHINE_ALREADY_CLAIMED'?'machine_already_claimed':'machine_transfer_cooldown')
-      if(action==='status')return
-      throw Error(note.textContent)
-    }
-    if(action!=='status'&&!s.valid)throw Error('Blasto Admin · '+s.status.replaceAll('_',' '))
-    $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+
-      t('trial_days_remaining')+(s.trial_days_remaining??'-')
-    if(action!=='status')switcherUI.refresh(true)
-    note.textContent=action==='status'?'':t('license_activated')
-  }catch(e){
-    note.textContent=action==='status'?e.message:''
-    if(action!=='status')throw e
-  }finally{if(action==='status')buttons.forEach(b=>b.disabled=false)}
-}
 let voice, voiceId=null
 function mSpeed(id){
   return voice?.models.find(m=>m.id===id)?.speed||null
@@ -2344,7 +2306,6 @@ async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
-  licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction()
   updatePanel()
@@ -2612,7 +2573,7 @@ document.addEventListener('visibilitychange',()=>poll())
 </script></body></html>
 `
 
-export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-turnstile="__TURNSTILE__" data-module="core" data-blasto-module="core"><head>
+export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-invites="__INVITES__" data-turnstile="__TURNSTILE__" data-module="core" data-blasto-module="core"><head>
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
@@ -2686,8 +2647,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[signup_use]]<input name="use_case"></label>
 <div class="cf-turnstile" data-action="waitlist"></div>
 <button class="btn btn-secondary">[[signup_send]]</button></form>
-<p role="status" id="waitStatus"></p>
-<a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
+<p role="status" id="waitStatus"></p></details>
 <p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
 <button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
 <section id="resetRequest" hidden>
@@ -2945,8 +2905,9 @@ if(settings){
   action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
 }
 $('signupAddress').hidden=!setup
-$('inviteField').hidden=$('waitlist').hidden=!setup
-$('inviteCode').required=setup
+const invites=setup&&document.documentElement.dataset.invites==='true'
+$('inviteField').hidden=$('waitlist').hidden=!invites
+$('inviteCode').required=invites
 action($('waitForm'),async()=>{
   const form=$('waitForm'), status=$('waitStatus')
   status.textContent=''

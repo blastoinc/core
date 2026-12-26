@@ -89,7 +89,7 @@ class ScheduleTests(unittest.TestCase):
             item = self.api(data=BODY | dict(project="demo"), status=201)["schedule"]
         due = datetime.fromisoformat(item["next_run_at"].replace("Z", "+00:00")).timestamp()
         with patch("time.time", return_value=due), ThreadPoolExecutor(2) as pool:
-            results = list(pool.map(lambda _: self.fleet.tick_schedules(lambda: True), range(2)))
+            results = list(pool.map(lambda _: self.fleet.tick_schedules(), range(2)))
         self.assertEqual(sum(map(len, results)), 1)
         path = "/" + item["id"]
         run, = self.api(path + "/runs")["runs"]
@@ -99,10 +99,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((job["source_context"], job["owner_user_id"]), (SOURCE, "alice"))
         self.assertIn("submission_id", job)
         with patch("time.time", return_value=due + 86400):
-            failed, = self.fleet.tick_schedules(lambda: False)
-            self.assertEqual(failed["error"], "license_suspended")
-            self.assertEqual(self.fleet.tick_schedules(lambda: True), [])
-        self.assertEqual(len(self.fleet.peek()["queues"]["demo"]), 1)
+            again, = self.fleet.tick_schedules()
+            self.assertEqual(again["status"], "submitted")
+            self.assertEqual(self.fleet.tick_schedules(), [])
+        self.assertEqual(len(self.fleet.peek()["queues"]["demo"]), 2)
 
     def test_personal_token_and_explicit_grant(self):
         self.api("/api/users", dict(id="sam", username="Sam", projects={"default": "contributor"}), user="owner")

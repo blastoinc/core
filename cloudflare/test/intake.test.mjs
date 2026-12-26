@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
-import { licenseEnv, licenseStorage } from "./licensed.mjs"
+import { memoryStorage } from "./licensed.mjs"
 import { alias } from "./fixtures/sql.mjs"
 
 globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blasto/program.wasm"))
@@ -11,7 +11,7 @@ const worker = buildSync({ entryPoints: ["src/index.ts"], bundle: true, write: f
 const { default: gateway, ForemanState } = await import("data:text/javascript;base64," +
   Buffer.from(worker.outputFiles[0].contents).toString("base64"))
 
-// Exercise the real edge handler, DO, license verifier and Wasm with in-memory SQL and R2 bindings.
+// Exercise the real edge handler, DO and Wasm with in-memory SQL and R2 bindings.
 function server(overrides = {}) {
   const rows = new Map(), parts = [], blobs = new Map()
   const sql = { exec(query, id, data) {
@@ -22,12 +22,12 @@ function server(overrides = {}) {
     if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
-  const env = { ...licenseEnv, CORE_API_TOKEN: "installation-test", BLASTO_CORE_SAFETY_REQUIRED: "false",
+  const env = { CORE_API_TOKEN: "installation-test", BLASTO_CORE_SAFETY_REQUIRED: "false",
     BLASTO_CONNECTOR_KEY: "test-connector", STORAGE_BUCKET: {
       put: async (k, v) => blobs.set(k, v), delete: async ks => ks.forEach(k => blobs.delete(k)),
     }, ...overrides }
   let gate = Promise.resolve()
-  const state = new ForemanState({ storage: licenseStorage({ sql, transactionSync: fn => fn() }),
+  const state = new ForemanState({ storage: memoryStorage({ sql, transactionSync: fn => fn() }),
     blockConcurrencyWhile(fn) { gate = gate.then(fn); return gate }, waitUntil() {} }, env)
   env.CORE_STATE = { idFromName() {}, get: () => state }
   async function api(route, body, { method = body ? "POST" : "GET", user = "alice", token = "installation-test",
@@ -48,10 +48,9 @@ function server(overrides = {}) {
   return { api, blobs, rows, parts, state, send }
 }
 
-test("auth, licensing, attestation, deterministic dedup and tenant isolation", async () => {
+test("auth, attestation, deterministic dedup and tenant isolation", async () => {
   const { api } = server()
   await api("bugs", undefined, { token: "wrong", status: 401 })
-  await server({ BLASTO_LICENSE_KEY: "" }).api("settings", undefined, { status: 402 })
   await server({ BLASTO_CORE_SAFETY_REQUIRED: "true" }).api("bugs", {}, { status: 403 })
   assert.equal((await api("settings")).settings.mode, "pr_only")
   const err = { title: "Crash", route: "/api/tasks/submit", status_code: 500, user_id: "u" }

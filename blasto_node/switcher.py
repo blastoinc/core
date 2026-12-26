@@ -1,4 +1,4 @@
-"""Project verified license state and live app grants into public destinations."""
+"""Project live app grants into public destinations."""
 import ipaddress
 import json
 import re
@@ -55,13 +55,11 @@ def sibling_origin(host, key):
     return None
 
 
-def switcher(state, user, env, host=None):
+def switcher(user, env, host=None):
     apps = []
-    if state.get("valid") and state.get("status") in ("active", "grace") and user and user["active"]:
-        ent = state["entitlements"]
-        urls = ent.get("instance_urls")
+    if user and user["active"]:
         scopes = [app_access(user, key)["scopes"] for key in ("core", "command_center")]
-        limits = [ent.get("products"), *(s["product_scopes"] for s in scopes if "product_scopes" in s)]
+        limits = [s["product_scopes"] for s in scopes if "product_scopes" in s]
         admin = app_access(user, "admin")
         operator = admin["role"] in ("admin", "operator") or any(
             p in admin["permissions"] for p in ("admin:read", "admin:operate", "admin:admin"))
@@ -80,11 +78,8 @@ def switcher(state, user, env, host=None):
                 value = value or env.get(prefix + "_URL")
             if key == "core":
                 value = value or env.get("CORE_SSO_URL")
-            overridden = isinstance(urls, dict) and key in urls
-            if overridden:
-                value = urls.get(key)
             url = origin(value, env.get("BLASTO_LOCAL_MODE") == "true")
-            if not url and not overridden and value in (None, ""):
+            if not url and value in (None, ""):
                 url = sibling_origin(host, key)
             if url:
                 apps.append(dict(app, web_url=url))

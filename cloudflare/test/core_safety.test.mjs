@@ -35,7 +35,7 @@ function worker(t, bindings, outboundService) {
 
 test("Core verifies gateway attestations before public routes and consumes each nonce once", async t => {
   const submissions = []
-  const request = worker(t, { BLASTO_CORE_SAFETY_PUBLIC_KEY: jwk.x }, async req => {
+  const request = worker(t, { BLASTO_CORE_SAFETY_PUBLIC_KEY: jwk.x, BLASTO_ADMIN_URL: "https://admin.test" }, async req => {
     submissions.push(await req.json())
     return Response.json({ ok: true, data: { request: { id: "1", status: "pending" } } })
   })

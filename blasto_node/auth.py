@@ -10,7 +10,7 @@ import secrets
 import time
 import urllib.request
 from http.cookies import CookieError, SimpleCookie
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import environment
 from .connections import CATALOG, broker_url, OAUTH_REASON, account_options, oauth_client, oauth_tokens
@@ -220,10 +220,19 @@ def providers(data, owner):
     return dict(github=github, access=access)
 
 
-def account(s, method, path, data, signed, privileged, lang="en", current=None):
+def is_exposed(base, ip):
+    """Whether other computers may reach this deployment. A Host header alone proves nothing."""
+    host = urlsplit(base).hostname or ""
+    if host not in ("127.0.0.1", "::1", "localhost") and not host.endswith(".localhost"):
+        return True
+    configured = os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL")
+    return not configured and ip not in ("", "127.0.0.1", "::1")
+
+
+def account(s, method, path, data, signed, privileged, lang="en", current=None, exposed=False):
     from .fleet import Denied, digest
     from .email_service import address, issue, queue
-    from .signup import failure as signup_failure, redeem
+    from .signup import failure as signup_failure, invited, invites
 
     owner = s.get("owner")
     if method == "GET" and path == "/api/auth/settings" and signed:
@@ -244,10 +253,11 @@ def account(s, method, path, data, signed, privileged, lang="en", current=None):
             raise Denied()  # previously GitHub-protected deployment: set CORE_API_TOKEN to claim it
         if admin and not hmac.compare_digest(admin.encode(), str(data.get("setup_token", "")).encode()):
             raise Denied()
-        raw = data.get("invite_code") or data.get("inviteCode")
-        code = raw.strip().upper() if isinstance(raw, str) else ""
-        if not code:
-            return (*signup_failure(400, "INVITE_REQUIRED", lang, "signup_required"), "")
+        if not admin and not invites() and exposed:
+            # Without either one, the first stranger to find the address could claim it.
+            return (*signup_failure(403, "SETUP_TOKEN_REQUIRED", lang, "setup_token_required"), "")
+        if error := invited(data.get("invite_code") or data.get("inviteCode"), lang):
+            return (*error, "")
         owner = providers(data, {})
     elif path == "/auth/login":
         user = authenticate(s, data.get("username") or data.get("email"), data.get("password"))
@@ -276,8 +286,6 @@ def account(s, method, path, data, signed, privileged, lang="en", current=None):
     owner.update(username=username, salt=salt, password=password_hash(data["password"], salt), key=secrets.token_hex(32))
     if path == "/auth/setup":
         email = address(data.get("email")) or address(username) or address((owner["access"] or {}).get("email"))
-        if error := redeem(code, username, email, lang):
-            return (*error, "")
         s["owner"] = owner
         from .access import backfill_owner_apps
         backfill_owner_apps(s)
@@ -347,13 +355,13 @@ def finish(s, flow, query, cookies):
     return pending, None if params.get("error") or not code else code
 
 
-def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en", current=None):
+def browser(s, method, path, query, base, cookies, privileged, signed, data, lang="en", current=None, exposed=False):
     from .fleet import Denied, request_json
 
     get = method == "GET"
     base = base.rstrip("/")
     if path.startswith("/api/auth/") or path in ("/auth/setup", "/auth/login", "/auth/logout"):
-        return account(s, method, path, data, signed, privileged, lang, current)
+        return account(s, method, path, data, signed, privileged, lang, current, exposed)
     client = s.get("owner", {}).get("github")
     github = path.startswith("/auth/github/")
     prefix = "/auth/github/" if github else "/api/openrouter/oauth/"

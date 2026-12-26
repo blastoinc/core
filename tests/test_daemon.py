@@ -510,9 +510,7 @@ class StopTests(DaemonTestCase):
             with self.subTest(signum):
                 proc = subprocess.Popen(
                     [sys.executable, "-c",
-                     "from unittest.mock import patch; from blasto_node.cli import main\n"
-                     "with patch('blasto_node.licensing.LicenseManager.status', return_value={'valid': True}):\n"
-                     "    raise SystemExit(main())",
+                     "from blasto_node.cli import main; raise SystemExit(main())",
                      *command, "--execute", "-c", str(config),
                      "-t", str(self.source), "--pid-file", str(pid_file)],
                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

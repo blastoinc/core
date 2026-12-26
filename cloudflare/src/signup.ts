@@ -1,5 +1,5 @@
 import { address } from "./email"
-import { allows, decide } from "./blasto-policy"
+import { ask, decide } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { t } from "./i18n"
 import { resolveLanguage, type Language } from "./languages"
@@ -7,7 +7,6 @@ import { resolveLanguage, type Language } from "./languages"
 export interface SignupEnv {
   ADMIN_API_URL?: string
   BLASTO_ADMIN_URL?: string
-  BLASTO_INVITE_SERVICE_SECRET?: string
   BLASTO_INVITE_CODES?: string
 }
 
@@ -21,48 +20,40 @@ export function failure(status: number, error: string, locale: Language, key: Pa
   return Response.json({ ok: false, api_version: "1", error, message: t(key, locale), locale }, { status, headers })
 }
 
-async function admin(env: SignupEnv, path: string, payload: object, lang: Language, headers = {}) {
-  const outbound: Record<string, string> = { "Content-Type": "application/json", "Accept-Language": lang }
-  if (path === "invites/redeem") {
-    const secret = env.BLASTO_INVITE_SERVICE_SECRET?.trim()
-    if (!secret) return failure(503, "INVITE_SERVICE_UNAVAILABLE", lang, "signup_unavailable")
-    outbound["X-Blasto-Service-Secret"] = secret
-  }
-  const origin = env.ADMIN_API_URL || env.BLASTO_ADMIN_URL || "https://admin.blasto.dev"
+/** The Admin that receives waitlist requests, when the operator configured one. */
+export const adminUrl = (env: SignupEnv) => env.ADMIN_API_URL || env.BLASTO_ADMIN_URL
+
+/** Send a request to the Admin that the operator configured. */
+async function forward(origin: string, payload: object, lang: Language) {
   try {
     // Some Workers reject redirect mode "error". Never follow redirects with signup data.
-    const response = await fetch(origin.replace(/\/+$/, "") + "/api/v1/" + path, {
-      method: "POST", redirect: "manual", headers: outbound,
+    const response = await fetch(origin.replace(/\/+$/, "") + "/api/v1/waitlist", {
+      method: "POST", redirect: "manual", headers: { "Content-Type": "application/json", "Accept-Language": lang },
       body: JSON.stringify(payload), signal: AbortSignal.timeout(15000),
     })
-    const body = await response.json<Record<string, any>>().catch(() => null), data = body?.data
-    const reply = decide("signupReply", { redeem: path === "invites/redeem", status: response.status,
-      body: { ok: body?.ok, error: body?.error, data: { redeemed: data?.redeemed,
-        request: { id: data?.request?.id, status: data?.request?.status } } } })
-    if (reply === "unavailable") return failure(503, "INVITE_SERVICE_UNAVAILABLE", lang, "signup_unavailable")
-    if (reply === "limited") return failure(429, "RATE_LIMITED", lang, "signup_unavailable")
-    if (reply === "refused") return Response.json(body, { status: response.status, headers })
-    if (reply === "accepted") return Response.json(body, { headers })
+    const body = await response.json<Record<string, any>>().catch(() => null), request = body?.data?.request
+    const reply = decide("signupReply", { status: response.status,
+      body: { ok: body?.ok, error: body?.error, data: { request: { id: request?.id, status: request?.status } } } })
+    if (reply === "refused") return Response.json(body, { status: response.status, headers: cors })
+    if (reply === "accepted") return Response.json(body, { headers: cors })
   } catch (e) {
     // A local policy runtime failure is not an Admin outage.
     if (isBlastoRuntimeError(e)) throw e
     /* Never expose transport details. */
   }
-  return failure(502, "ADMIN_UNAVAILABLE", lang, "signup_unavailable", headers)
+  return failure(502, "ADMIN_UNAVAILABLE", lang, "signup_unavailable", cors)
 }
 
-let overrideWarned = false
+/** Codes the operator chose for the first owner. Setup asks for one only when some are set. */
+export const invites = (env: SignupEnv) => ask("invitesSet", env.BLASTO_INVITE_CODES ?? "") === "true"
 
-export async function redeem(env: SignupEnv, code: string, username: string, email: string, lang: Language) {
-  const codes = env.BLASTO_INVITE_CODES?.trim()
-  if (codes && !overrideWarned) {
-    overrideWarned = true
-    console.warn("BLASTO_INVITE_CODES offline/CI override bypasses Admin redemption")
-  }
-  if (codes) return allows("offlineInvite", { codes: codes.toUpperCase(), code })
-    ? null : failure(404, "INVITE_INVALID", lang, "signup_invalid")
-  const result = await admin(env, "invites/redeem", { code, username, email, product: "core" }, lang)
-  return result.ok ? null : result
+/** Why the first owner cannot be saved, or null. */
+export function invited(env: SignupEnv, raw: unknown, lang: Language) {
+  const verdict = decide("setupInvite", { codes: (env.BLASTO_INVITE_CODES ?? "").toUpperCase(),
+    code: typeof raw === "string" ? raw.toUpperCase() : "" })
+  if (verdict === "required") return failure(400, "INVITE_REQUIRED", lang, "signup_required")
+  if (verdict === "invalid") return failure(404, "INVITE_INVALID", lang, "signup_invalid")
+  return null
 }
 
 export async function waitlist(request: Request, env: SignupEnv) {
@@ -77,5 +68,8 @@ export async function waitlist(request: Request, env: SignupEnv) {
     const value = data[key]
     if (typeof value === "string") fields[key] = value
   }
-  return admin(env, "waitlist", fields, lang, cors)
+  const origin = adminUrl(env)
+  if (origin) return forward(origin, fields, lang)
+  return Response.json({ ok: true, api_version: "1", data: { request: { id: crypto.randomUUID(), status: "pending" } } },
+    { headers: cors })
 }

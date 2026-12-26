@@ -196,22 +196,19 @@ class LifecycleTests(unittest.TestCase):
 
 
 class TelemetryLimitTests(Base):
-    """A burst is refused before the license check and the fleet lock."""
+    """A burst is refused before the fleet lock."""
 
     def test_a_burst_is_refused_with_retry_after_and_job_reads_continue(self):
-        self.local.license = Mock(status=Mock(return_value=dict(valid=True)))
         event = dict(message="Failed", status_code=500)
         with patch("blasto_node.intake.time", SimpleNamespace(time=lambda: 1_800_000_000)), \
                 patch.object(intake.TelemetryWindow, "USER", 3):
             for path in ("intake/telemetry", "intake/telemetry", "intake/telemetry"):
                 self.api(path, event)
-            checks = self.local.license.status.call_count
             with patch("blasto_node.fleet.Fleet.handle", side_effect=AssertionError("reached the state")), \
                     self.assertRaises(HTTPError) as caught:
                 self.api("intake/telemetry", event)
             self.assertEqual((caught.exception.code, caught.exception.headers["Retry-After"]), (429, "10"))
             self.assertIn(b'"rate_limited"', caught.exception.read())
-            self.assertEqual(self.local.license.status.call_count, checks)
             self.api("tasks/submit", dict(id="work", prompt="work"))
             self.assertEqual(self.api("jobs/work")["status"], "waiting")
             self.rejected(401, "intake/telemetry", event, token="wrong")

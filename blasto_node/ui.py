@@ -19,17 +19,7 @@ from .i18n import UI_KIT, format_date, format_time, normalize_language, render, 
 from .auto import model_catalog
 from .browser import BrowserSessions
 from .connections import OAUTH_REASON, SecretStore, redact
-from .daemon import license_routes
-
-CLAIM_COPY = {
-    "MACHINE_ALREADY_CLAIMED": "machine_already_claimed",
-    "MACHINE_TRANSFER_COOLDOWN": "machine_transfer_cooldown",
-}
-
-
-def license_denied(state, lang):
-    key = CLAIM_COPY.get(state.get("code"))
-    return dict(state, error=t(key, lang)) if key else state
+from .licensing import route as license_route
 from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
@@ -148,7 +138,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     from .control_plane import browser_api, component_request, workspace_request  # imports this module
 
     telemetry = intake.TelemetryWindow()
-    license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
     bundles = safety_bundles.Bundles(runner.state.root)
     sessions = BrowserSessions(runner.state.root, browser_driver)
@@ -211,9 +200,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 return origin
 
         def send(self, body, mime="application/json", code=200, cookie="", headers=None):
-            if (code >= 400 and code != 402
+            if (code >= 400
                     and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/"))
-                    and body.get("code") not in ("safety_attestation_required", "LICENSE_UNAVAILABLE")):
+                    and body.get("code") != "safety_attestation_required"):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -293,21 +282,9 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
 
         def route(self, data=None):
             path = self.path.split("?")[0]
-            # Check for room before the license check-in and the fleet lock, which cost time under load.
+            # Check for room before the fleet lock, which costs time under load.
             if self.command == "POST" and intake.canonical(path) == intake.BASE + "telemetry" and self.telemetry_busy():
                 return True
-            worker_action = re.fullmatch(r"/api/nodes/(?:register|[\w.-]+/(?:claim|heartbeat|complete))", path)
-            license_snapshot = None
-            if (self.command != "GET" or worker_action or intake.handles(path)) and path not in (
-                    "/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-                    "/api/auth/sso/backchannel-logout", "/authorize", "/logout", "/revoke",
-                    "/api/auth/qr/create", "/api/auth/qr/redeem", "/api/auth/qr/approve"):
-                license_snapshot = license_request("CHECK", path, {})
-                state = license_snapshot
-                if not state["valid"]:
-                    self.send(license_denied(state, self.language(unauthenticated=True)),
-                              code=503 if state.get("status") == "unavailable" else 402)
-                    return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
                 if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
@@ -376,24 +353,14 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if self.command == "GET" and path == "/api/app-switcher":
                     current = fleet.authorize(authorization, cookies, assertion, self.command, path,
                                               auth.mfa_header(self.headers), uid)
-                    state = license_request("CHECK", path, {})
-                    if not state["valid"]:
-                        denied = license_denied(state, self.language())
-                        self.send(dict(code=denied.get("code"), error=denied.get("error"), renewUrl=denied.get("renewUrl")),
-                                  code=503 if state["status"] == "unavailable" else 402)
-                    else:
-                        self.send(switcher(state, users_of(fleet.peek()).get(current), os.environ,
-                                          self.headers.get("Host", "")))
+                    self.send(switcher(users_of(fleet.peek()).get(current), os.environ, self.headers.get("Host", "")))
                     return True
                 if path.startswith("/api/license/"):
                     fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers))
                     if self.command != "GET" and not authorization.startswith("Bearer ") and origin != base:
                         self.send({}, code=403)
                         return True
-                    state = license_request(self.command, path, data)
-                    if state and not state.get("valid") and state.get("code") in (
-                            "MACHINE_ALREADY_CLAIMED", "MACHINE_TRANSFER_COOLDOWN"):
-                        state = license_denied(state, self.language())
+                    state = license_route(self.command, path)
                     self.send(state or {}, code=200 if state else 404)
                     return True
                 if path == "/api/update" or path.startswith("/api/update/"):
@@ -464,11 +431,12 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     auth.mfa_header(self.headers),
                     uid,
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
-                    ip=self.client_address[0], license=license_snapshot,
+                    ip=self.client_address[0],
                     poll_token=self.headers.get("X-QR-Poll-Token", ""),
                 )
                 if path in ("/", "/security"):
-                    page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)
+                    page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result).replace(
+                        "__INVITES__", "true" if signup.invites() else "false")
                     lang = self.language(public=result not in ("dashboard", "settings"))
                     html = versioned_page(render(page, lang)).replace("__TURNSTILE__", turnstile.site_key())
                     extra = {"Content-Security-Policy": "img-src 'self' data: blob: https:"} if result == "dashboard" else {"Content-Security-Policy": turnstile.login_csp()}
@@ -636,7 +604,8 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                         try:
                             fleet.record_waitlist(data, request_id)
                         except (OSError, TypeError, ValueError):
-                            pass
+                            if not signup.admin_url():  # nothing else holds this request
+                                status, body = signup.failure(503, "WAITLIST_UNAVAILABLE", lang, "signup_unavailable")
                     return self.send(body, code=status)
                 if self.route(data):
                     return
@@ -686,7 +655,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def scheduler():
             while not stopped.is_set():
                 try:
-                    fleet.tick_schedules(lambda: license_request("CHECK", "/api/tasks/submit", {})["valid"])
+                    fleet.tick_schedules()
                 except Exception:
                     logging.exception("Core scheduler tick failed")
                 stopped.wait(5)
@@ -717,7 +686,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     return httpd
 
 
-LOGIN_TEMPLATE = r"""<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-turnstile="__TURNSTILE__" data-module="core" data-blasto-module="core"><head>
+LOGIN_TEMPLATE = r"""<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-invites="__INVITES__" data-turnstile="__TURNSTILE__" data-module="core" data-blasto-module="core"><head>
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
@@ -791,8 +760,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[signup_use]]<input name="use_case"></label>
 <div class="cf-turnstile" data-action="waitlist"></div>
 <button class="btn btn-secondary">[[signup_send]]</button></form>
-<p role="status" id="waitStatus"></p>
-<a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
+<p role="status" id="waitStatus"></p></details>
 <p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
 <button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
 <section id="resetRequest" hidden>
@@ -1050,8 +1018,9 @@ if(settings){
   action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
 }
 $('signupAddress').hidden=!setup
-$('inviteField').hidden=$('waitlist').hidden=!setup
-$('inviteCode').required=setup
+const invites=setup&&document.documentElement.dataset.invites==='true'
+$('inviteField').hidden=$('waitlist').hidden=!invites
+$('inviteCode').required=invites
 action($('waitForm'),async()=>{
   const form=$('waitForm'), status=$('waitStatus')
   status.textContent=''
@@ -1429,10 +1398,8 @@ dialog form>.row:last-child{justify-content:flex-end}
 <button class="btn btn-secondary" id="vRuns">[[actions_pipelines]]</button></div>
 <div id="vResults"></div><pre id="vDetail" role="status"></pre></article>
 <article id="license">
-<h2>[[license_trial]]</h2>
-<p id="licenseStatus" aria-live="polite"></p>
-<small id="licenseNote" role="status"></small>
-<p><small>[[license_admin_help]]</small></p>
+<h2>[[license_title]]</h2>
+<p>[[license_free]]</p>
 </article></section>
 <section data-page="access" hidden>
 <article class="row"><a href="/security">[[auth_security]]</a><button class="btn btn-secondary" id="logout">[[sign_out]]</button></article>
@@ -1743,7 +1710,6 @@ async function api(path,data,method=data?'POST':'GET'){
   if(!path.startsWith('v1/schedules'))url.searchParams.set('project',project)
   const headers={'Content-Type':'application/json'}
   const r=await fetch(url,{headers,method,body:JSON.stringify(data)})
-  if(r.status===402){const denied=r.clone?await r.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')switcherUI.suspend()}
   if(r.status===401){
     switcherUI.clear()
     location.replace(project==='default'?'/':'/?project='+encodeURIComponent(project))
@@ -2132,12 +2098,6 @@ function appSwitcher(){
     switcher.update({apps:described(apps)})
   }
   const clear=()=>show([])
-  function suspend(){
-    show([current])
-    $('licenseStatus').textContent=t('license_suspended')
-    if($('license').closest('[hidden]'))openPage('general')
-    $('license').scrollIntoView({block:'center'})
-  }
   function display({entitled_apps:apps,revision:next}){
     if(next!==undefined&&revision===next)return
     show(!apps.length||apps.some(app=>app.id==='core')?apps:[current,...apps],next)
@@ -2149,7 +2109,6 @@ function appSwitcher(){
     try{
       const response=await fetch('/api/app-switcher',{cache:'no-store'})
       if(ticket!==sequence)return
-      if(response.status===402){const denied=response.clone?await response.clone().json().catch(()=>({})):{};if(!denied.code||denied.code==='LICENSE_SUSPENDED')return suspend()}
       if(response.status===401)clear()
       // Another failure keeps the last list, or every app before the first answer.
       if(!response.ok){last=0;return}
@@ -2163,7 +2122,7 @@ function appSwitcher(){
   window.addEventListener('pageshow',e=>{if(e.persisted)refresh(true)})
   window.addEventListener('blasto:entitlements',()=>refresh(true))
   refresh()
-  return {refresh,clear,suspend,logout(){stopped=true;clear()}}
+  return {refresh,clear,logout(){stopped=true;clear()}}
 }
 const switcherUI=appSwitcher()
 
@@ -3138,34 +3097,6 @@ for(const [id,result] of [['mailTest','mailResult'],['guideTest','guideResult']]
   },{pendingLabel:t('sending')})
 }
 showGuide().catch(notify)
-async function licensePanel(action='status',data){
-  const note=$('licenseNote')
-  const buttons=$('license').querySelectorAll('button')
-  if(action==='status')buttons.forEach(b=>b.disabled=true)
-  note.textContent=t('checking_license')
-  try{
-    const s=await api('license/'+action,data)
-    if(s.code==='LICENSE_SUSPENDED'){
-      switcherUI.suspend()
-      note.textContent=''
-      if(action==='status')return
-      throw Error(t('license_suspended'))
-    }
-    if(s.code==='MACHINE_ALREADY_CLAIMED'||s.code==='MACHINE_TRANSFER_COOLDOWN'){
-      note.textContent=s.error||t(s.code==='MACHINE_ALREADY_CLAIMED'?'machine_already_claimed':'machine_transfer_cooldown')
-      if(action==='status')return
-      throw Error(note.textContent)
-    }
-    if(action!=='status'&&!s.valid)throw Error('Blasto Admin · '+s.status.replaceAll('_',' '))
-    $('licenseStatus').textContent=t('blasto_core_mode')+s.mode+t('plan_label')+(s.plan||'-')+t('status')+s.status+
-      t('trial_days_remaining')+(s.trial_days_remaining??'-')
-    if(action!=='status')switcherUI.refresh(true)
-    note.textContent=action==='status'?'':t('license_activated')
-  }catch(e){
-    note.textContent=action==='status'?e.message:''
-    if(action!=='status')throw e
-  }finally{if(action==='status')buttons.forEach(b=>b.disabled=false)}
-}
 let voice, voiceId=null
 function mSpeed(id){
   return voice?.models.find(m=>m.id===id)?.speed||null
@@ -3515,7 +3446,6 @@ async function settings(){
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
-  licensePanel()
   mailSettings().catch(e=>{$('mailResult').textContent=e.message})
   contextAction()
   updatePanel()

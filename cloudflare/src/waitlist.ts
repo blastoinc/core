@@ -1,4 +1,4 @@
-/** Owner waitlist review. Public joins still forward to Admin. */
+/** Owner waitlist review. Public joins stay here unless the operator configured an Admin. */
 
 import { address, configured, send, type MailEnv } from "./email"
 import { allows, ask, decide } from "./blasto-policy"

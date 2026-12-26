@@ -14,7 +14,6 @@ import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify
 import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
 import { versioned } from "./assets"
 import { switcher } from "./switcher"
-import { Licensing } from "./licensing"
 import { databaseConfig, metadata, failure } from "./contract"
 import { WORKER_STORAGE_RULES } from "./storage_policy"
 import { Storage, checkKey, fileScope } from "./storage"
@@ -29,6 +28,7 @@ import { Refused, hasPermission } from "./rbac"
 import { html, loginPage } from "./ui"
 import { association } from "./well_known"
 import { handles as qrHandles, isPublic as qrPublic, route as qrRoute } from "./qr_login"
+import { invites } from "./signup"
 import { clientIp, guard, loginCsp, siteKey } from "./turnstile"
 import { DurableObject } from "cloudflare:workers"
 
@@ -94,7 +94,6 @@ export class ForemanState extends DurableObject<Env> {
   private remote?: Remote
   private browser: BrowserSessions
   private updater: Updater
-  private licensing: Licensing
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   private synced = new Map<string, Record<string, unknown>>()
   private access: Access
@@ -110,7 +109,6 @@ export class ForemanState extends DurableObject<Env> {
     this.fleet = new Fleet(this.sql, env, ctx)
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
-    this.licensing = new Licensing(env, ctx.storage)
     this.browser = new BrowserSessions(this.fleet)
     this.updater = new Updater(env, this.fleet)
     this.access = new Access(this.fleet)
@@ -407,10 +405,8 @@ export class ForemanState extends DurableObject<Env> {
       await this.componentUpdates().expire()
       for (const record of this.fleet.schedules()) {
         if (record.status !== "active" || !record.next_run_at || Date.parse(record.next_run_at) > Date.now()) continue
-        const blocked = await this.licensing.gate()
-        this.fleet.license = await this.licensing.periodicStatus()
         const url = new URL(scheduleBase + "/" + record.id + "/run", "https://core.blasto.dev")
-        await this.fleet.schedule(url, "POST", {}, record.owner_user_id, undefined, !!blocked)
+        await this.fleet.schedule(url, "POST", {}, record.owner_user_id)
         this.broadcast(record.project)
       }
       await this.bundles.sync(true)
@@ -480,17 +476,13 @@ export class ForemanState extends DurableObject<Env> {
         service: bearer, session, caller, verified, notify }
       if (idp.handles(path)) {
         this.initialize()
-        if (post && ["/token", "/introspect"].includes(path)) {
-          const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
-          if (blocked) return blocked
-        }
         return await idp.route(provider, request)
       }
       if (path === "/" || path === "/security") {
         const mode = signed ? "settings" : owner ? (owner.github ? "github" : "login")
           : apiToken || legacyGithub(this.env) ? "protected" : "setup"
         const login = !((signed || local) && path === "/")
-        const page = (await versioned(render(login ? loginPage.replace("__MODE__", mode) : html, signed || local ? lang : browser ?? lang)))
+        const page = (await versioned(render(login ? loginPage.replace("__MODE__", mode).replace("__INVITES__", String(invites(this.env))) : html, signed || local ? lang : browser ?? lang)))
           .replace("__TURNSTILE__", siteKey(this.env))
         return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
           "Content-Security-Policy": login ? loginCsp(this.env) : "img-src 'self' data: blob: https:" } })
@@ -529,18 +521,10 @@ export class ForemanState extends DurableObject<Env> {
       const checkpoint = latest || (post && path === "/api/state/checkpoints")
       if (!admin && !scoped && !recovery && !checkpoint && !oauthCallback && !viewer && !qrPublic(request.method, path) && path.startsWith("/api/") && !(token && (path.startsWith("/api/nodes/") || path === "/api/config")))
         return context ? contextError(401, "unauthorized", "Authentication required") : refuse(401)
-      // Check for room before the license check-in, the body and the state, which all cost time under load.
+      // Check for room before the body and the state, which cost time under load.
       if (post && caller && path === "/api/intake/telemetry") {
         const wait = this.telemetry.admit(current)
         if (wait) return telemetryBusy(wait, lang)
-      }
-      if ((intake || !get || /^\/api\/nodes\/.*(claim|heartbeat|complete|register)$/.test(path)) &&
-          !["/auth/setup", "/auth/login", "/auth/logout", "/api/license/activate", "/api/license/redeem",
-            "/api/auth/sso/backchannel-logout", "/api/auth/qr/create", "/api/auth/qr/redeem",
-            "/api/auth/qr/approve"].includes(path)) {
-        const blocked = await (this.licensing ??= new Licensing(this.env, this.ctx.storage)).gate(lang)
-        if (blocked) return blocked
-        this.fleet.license = await this.licensing.periodicStatus(lang)
       }
       const form = path === "/auth/setup" && request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")
       const body = get || path === "/api/files" || path.startsWith("/api/files/") ? {} :
@@ -671,13 +655,14 @@ export class ForemanState extends DurableObject<Env> {
           return systemContext(this.fleet, request.method, url, body, current)
         }
         if (get && path === "/api/app-switcher") {
-          const state = await this.licensing.periodicStatus()
           const headers = { "Cache-Control": "no-store" }
-          if (!state.valid) return Response.json({ code: state.code, renewUrl: state.renewUrl },
-            { status: state.status === "unavailable" ? 503 : 402, headers })
-          return Response.json(switcher(state, this.access.users()[current], this.env, url.hostname), { headers })
+          return Response.json(switcher(this.access.users()[current], this.env, url.hostname), { headers })
         }
-        if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body, lang)
+        if (path.startsWith("/api/license/")) {
+          const status = invoke("licenseRoute", request.method + " " + path)
+          return new Response(status || null, { status: status ? 200 : 404,
+            headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
+        }
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)
         if (idp.manages(path)) return await idp.manage(provider, request.method, path, body)
@@ -715,13 +700,14 @@ export class ForemanState extends DurableObject<Env> {
       if (qrHandles(request.method, path))
         return await qrRoute(provider, request, body, caller?.user ?? null, session, verified)
       if (path.startsWith("/api/auth/") || (path.startsWith("/auth/") && !path.startsWith("/auth/github/"))) {
-        // Do not consume two invites while concurrent requests await Admin.
+        // Two setups at once must not both create an owner.
         const claiming = post && path === "/auth/setup"
         if (claiming && (this.claimingOwner || this.fleet.get("owner"))) return new Response(null, { status: 409 })
         if (claiming) this.claimingOwner = true
         try {
           return await account(this.fleet, owner, path, request.method, body, signed, admin, apiToken,
-            legacyGithub(this.env), notify, this.env, lang, session)
+            legacyGithub(this.env), notify, this.env, lang, session,
+            invoke("host", url.hostname) !== "true")
         } finally {
           if (claiming) this.claimingOwner = false
         }
@@ -864,8 +850,6 @@ export class ForemanState extends DurableObject<Env> {
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
-      if (res?.ok && post && path === "/api/nodes/register" && typeof body.machine_hash === "string")
-        await this.ctx.storage.put("machine-hash", body.machine_hash)
       const database = res?.ok && !readOnly && this.fleet.get("storage")?.database
       if (database && database !== "durable_object")
         await this.scheduleAlarm(Date.now() + 1000)

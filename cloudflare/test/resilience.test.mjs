@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { licenseEnv } from "./licensed.mjs"
+import "./licensed.mjs"
 import test from "node:test"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
@@ -134,7 +134,7 @@ function fleetApi() {
     if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
-  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token", ...licenseEnv })
+  const handler = new ForemanState({ storage: { ...local(), sql, transactionSync: fn => fn() } }, { CORE_API_TOKEN: "admin-token" })
   async function api(path, body, status = 200, method = body ? "POST" : "GET", token = "admin-token", user) {
     const res = await handler.fetch(new Request("https://example.test/api/" + path, { method,
       body: JSON.stringify(body), headers: { Authorization: "Bearer " + token, ...(user && { "X-Blasto-User-Id": user }) } }))

@@ -64,7 +64,7 @@ class WorkerWithoutGitTests(RepoTestCase):
 
     def execute(self, worker, env=(), **job):
         """Run a leased job without Core. Each one gets its own state, as in the worker loop."""
-        worker.licensed_until = float("inf")
+        worker.connected_until = float("inf")
         runner = copy.copy(worker.runner)
         runner.state = StateStore(self.tmp / "leases" / str(time.monotonic_ns()))
         with patch("blasto_node.control_plane.fetch_node_secrets", return_value={"env": dict(env)}):

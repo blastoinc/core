@@ -22,7 +22,7 @@ async function page(t, { bar = dashboardBar, reply = async () => answer(apps), l
   // jsdom reports each page load instead of doing it.
   const loads = [], virtualConsole = new VirtualConsole()
   virtualConsole.on("jsdomError", error => { assert.match(error.message, /navigation/); loads.push(error) })
-  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}<article id="license"><p id="licenseStatus"></p></article></body></html>`,
+  const { window } = new JSDOM(`<html lang="${lang}"><body>${render(bar(source))}</body></html>`,
     { url: "https://" + host, runScripts: "outside-only", virtualConsole })
   t.after(() => window.close())
   const { document } = window
@@ -171,15 +171,8 @@ test("quick jump traps focus, filters locally, wraps and restores focus", async 
   assert.equal(jump.open, true) // iPhone Safari drops a link that is hidden during the tap
 })
 
-test("a suspended license lists no other app, and signing out ignores a pending refresh", async t => {
-  const { window, get, key, listed, messages } = await page(t)
-  window.fetch = async () => ({ status: 402, ok: false })
-  window.dispatchEvent(new window.Event("blasto:entitlements"))
-  await tick()
-  assert.equal(get("#licenseStatus").textContent, messages.license_suspended)
-  assert.equal(get("#appSwitch").hidden, true)
-  assert.equal(get("[data-blasto-app-list]").hidden, true)
-  assert.equal(key("k", { ctrlKey: true }), true)
+test("signing out ignores a pending refresh", async t => {
+  const { window, get, listed } = await page(t)
   window.fetch = async () => answer(apps.slice(0, 3))
   const pending = window.ui.refresh(true)
   window.ui.logout()

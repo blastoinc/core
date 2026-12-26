@@ -328,45 +328,23 @@ class ProjectTests(RepoTestCase):
                          {"Origin": self.url, "Content-Type": "application/x-www-form-urlencoded"})
             self.assertEqual(conn.getresponse().status, 200)
 
-    def test_invite_gate(self):
-        from io import BytesIO
-        from urllib.error import HTTPError
-
+    def test_optional_invite_codes(self):
         login = dict(username="sam", password=secrets.token_hex())
         setup = dict(login, setup_token="offline-test")
-        with patch.dict(os.environ, BLASTO_INVITE_CODES="", BLASTO_INVITE_SERVICE_SECRET="",
-                        ADMIN_API_URL="https://admin.test/"), \
-                patch("blasto_node.signup.exchange") as exchange:
+        with patch.dict(os.environ, BLASTO_INVITE_CODES="FIRST, Test"), patch("blasto_node.signup.exchange") as exchange:
             for path in ("/auth/setup", "/api/auth/password"):
                 _, body = self.request(path, data=setup, status=400)
                 self.assertEqual(json.loads(body)["error"], "INVITE_REQUIRED")
-            _, body = self.request("/auth/setup", data=dict(setup, invite_code="TEST"), status=503)
-            self.assertEqual(json.loads(body)["error"], "INVITE_SERVICE_UNAVAILABLE")
-            exchange.assert_not_called()
-            os.environ["BLASTO_INVITE_SERVICE_SECRET"] = "fixture"
-            for status in (401, 503, 429):
-                exchange.side_effect = HTTPError("https://admin.test", status, "", {}, BytesIO())
-                _, body = self.request("/auth/setup", data=dict(setup, invite_code="TEST"),
-                                       status=429 if status == 429 else 503)
-                expected = "RATE_LIMITED" if status == 429 else "INVITE_SERVICE_UNAVAILABLE"
-                self.assertEqual(json.loads(body)["error"], expected)
-            for reason in ("INVALID", "EXPIRED", "REVOKED", "EXHAUSTED"):
-                status = 404 if reason == "INVALID" else 410
-                error = dict(ok=False, api_version="1", error="INVITE_" + reason, message="Rejected", locale="en")
-                exchange.side_effect = HTTPError("https://admin.test", status, "", {}, BytesIO(json.dumps(error).encode()))
-                _, body = self.request("/auth/setup", data=dict(setup, invite_code=reason), status=status)
-                self.assertEqual(json.loads(body), error)
-            exchange.reset_mock(side_effect=True)
-            exchange.return_value = dict(ok=True, api_version="1", data=dict(redeemed=True))
+                _, body = self.request(path, data=dict(setup, invite_code="OTHER"), status=404)
+                self.assertEqual(json.loads(body)["error"], "INVITE_INVALID")
             self.request("/api/auth/password", data=dict(setup, inviteCode=" test "))
             self.request("/auth/login", data=login)
-            exchange.assert_called_once_with("https://admin.test/api/v1/invites/redeem",
-                                             dict(code="TEST", email="", username="sam", product="core"),
-                                             headers={"X-Blasto-Service-Secret": "fixture"})
+            exchange.assert_not_called()
 
     def test_waitlist(self):
         data = dict(name=" Ana ", email="ANA@example.org", company="Example", use_case="Docs", language="es")
-        with patch("blasto_node.signup.exchange") as exchange:
+        with patch.dict(os.environ, ADMIN_API_URL="https://admin.test/"), \
+                patch("blasto_node.signup.exchange") as exchange:
             for path in ("/api/waitlist", "/api/v1/waitlist"):
                 headers, _ = self.request(path, method="OPTIONS", status=204)
                 self.assertEqual(headers["Access-Control-Allow-Origin"], "*")

@@ -1,4 +1,4 @@
-import { failure as signupFailure, redeem, type SignupEnv } from "./signup"
+import { failure as signupFailure, invited, invites, type SignupEnv } from "./signup"
 import type { Language } from "./languages"
 import { allows, decide, verdict } from "./blasto-policy"
 import { isBlastoRuntimeError } from "./blasto-runtime"
@@ -226,9 +226,11 @@ const success = (cookie: string) => Response.json({}, { headers: { "Set-Cookie":
 
 export async function account(fleet: Fleet, owner: Owner | null, path: string, method: string, data: Data,
                               signed: boolean, admin: boolean, setupToken?: string, legacy = false, notify?: Notify,
-                              env: SignupEnv = {}, lang: Language = "en", current?: Session | null) {
+                              env: SignupEnv = {}, lang: Language = "en", current?: Session | null, exposed = false) {
   const gate = decide("accountGate", { method, path, signed, owner: !!owner, setup_token: !!setupToken, legacy,
+    exposed, invites: path === "/auth/setup" && invites(env),
     token_matches: path === "/auth/setup" && !!setupToken && typeof data.setup_token === "string" && equal(data.setup_token, setupToken) })
+  if (gate === "token_required") return signupFailure(403, "SETUP_TOKEN_REQUIRED", lang, "setup_token_required")
   if (gate === "settings" && owner) {
     const { username, github, access, token } = owner
     return Response.json({ username, github: github && { id: github.id, user: github.user }, access, token: !!token },
@@ -243,11 +245,9 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   }
   if (gate === "logout" && current) endSessions(fleet, (s) => s.sid === current.sid)
   if (gate === "logout") return clearSession(Response.json({}, { headers: { "Cache-Control": "no-store" } }))
-  let inviteCode = ""
   if (gate === "setup") {
-    const raw = data.invite_code || data.inviteCode
-    inviteCode = typeof raw === "string" ? raw.trim().toUpperCase() : ""
-    if (!inviteCode) return signupFailure(400, "INVITE_REQUIRED", lang, "signup_required")
+    const error = invited(env, data.invite_code || data.inviteCode, lang)
+    if (error) return error
   } else if (gate === "login") {
     const user = await authenticate(fleet, data.username || data.email, data.password)
     if (!user || !owner) return fail(401)
@@ -270,8 +270,6 @@ export async function account(fleet: Fleet, owner: Owner | null, path: string, m
   let verification
   if (!owner) {
     next.email = address(data.email) || address(username) || address(next.access?.email)
-    const error = await redeem(env, inviteCode, username, next.email || "", lang)
-    if (error) return error
     if (next.email) verification = await issue(next, "email_verification")
   } else {
     delete next.password_reset

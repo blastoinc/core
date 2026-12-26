@@ -152,14 +152,6 @@ for key in CORE_SECRET_KEY BLASTO_NODE_TOKEN POSTGRES_PASSWORD MINIO_ROOT_PASSWO
   fi
   put_setting "$key" "$value"
 done
-for key in LICENSE_ED25519_PUBLIC_KEY BLASTO_LICENSE_KEY; do
-  value=$(get_setting "$key")
-  if [[ -z $value && -t 0 ]]; then
-    read -rsp "$key " value
-    echo
-  fi
-  put_setting "$key" "$value"
-done
 if [[ $worker == auto ]]; then
   worker=docker
   if [[ $(get_setting BLASTO_ENABLE_LOCAL_WORKER) == false ]]; then

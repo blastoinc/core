@@ -5,15 +5,14 @@ import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
-import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
-import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
+import { licenseRoute } from "./licensing.blasto";
 import { tenantUser, tenantRoute, shareRole } from "./tenants.blasto";
 import { contextLimits, safePaths, compressPrompt, expandReply } from "./limits.blasto";
 import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, replicaCount } from "./storage.blasto";
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
-import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
+import { signupReply, invitesSet, setupInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextRoute, contextEntry, contextMerge, learnsFromJob } from "./context.blasto";
 import {
@@ -179,6 +178,11 @@ test(nodeAction("{\"action\":\"pause\",\"exists\":false,\"revoked\":false}") ===
 test(heldFlags("{\"fleet_paused\":false,\"nodes\":[{\"id\":\"a\",\"paused\":true,\"health\":\"healthy\",\"reported\":\"healthy\"},{\"id\":\"b\",\"paused\":false,\"health\":\"healthy\",\"reported\":\"healthy\"}]}") === "{\"a\":true,\"b\":false}");
 test(claimableIds("{\"fleet_paused\":false,\"nodes\":[{\"id\":\"a\",\"paused\":true,\"health\":\"healthy\",\"reported\":\"healthy\"},{\"id\":\"b\",\"paused\":false,\"health\":\"healthy\",\"reported\":\"healthy\"}]}") === "[\"b\"]");
 
+test(licenseRoute("GET /api/license/redeem") === "");
+test(licenseRoute("POST /api/license/x") === "");
+test(licenseRoute("GET /api/license/status") === "{\"ok\":true,\"api_version\":\"1\",\"mode\":\"self_hosted\",\"valid\":true,\"status\":\"active\",\"plan\":\"community\",\"is_comped\":false,\"is_trial\":false,\"trial_days_remaining\":null,\"expires_at\":null,\"entitlements\":{\"products\":[\"*\"]},\"grace_until\":null}");
+test(licenseRoute("POST /api/license/redeem") === "{\"ok\":true,\"api_version\":\"1\",\"mode\":\"self_hosted\",\"valid\":true,\"status\":\"active\",\"plan\":\"community\",\"is_comped\":false,\"is_trial\":false,\"trial_days_remaining\":null,\"expires_at\":null,\"entitlements\":{\"products\":[\"*\"]},\"grace_until\":null}");
+test(licenseRoute("POST /api/license/activate") === "{\"ok\":true,\"api_version\":\"1\",\"mode\":\"self_hosted\",\"valid\":true,\"status\":\"active\",\"plan\":\"community\",\"is_comped\":false,\"is_trial\":false,\"trial_days_remaining\":null,\"expires_at\":null,\"entitlements\":{\"products\":[\"*\"]},\"grace_until\":null}");
 test(switcherOrigin("{\"value\":\"https://CORE.test:443/\",\"given\":true,\"local\":false}") === "https://core.test");
 test(switcherOrigin("{\"value\":\"http://localhost:8765\",\"given\":true,\"local\":true}") === "http://localhost:8765");
 test(switcherOrigin("{\"value\":\"http://localhost:8765\",\"given\":true,\"local\":false}") === "");
@@ -198,82 +202,6 @@ test(withdrawOwnerApps("viewer\ntrue\n\nadmin\tadmin\ttrue\ttrue\nbots\tviewer\t
 test(withdrawOwnerApps("viewer\ntrue\nadmin\nadmin\tadmin\ttrue\ttrue") === "[\"admin\"]");
 
 // Policy decisions. test/blasto_policy.test.mjs asks the shipped program the same questions.
-test(licenseUnavailable("read_error") === true);
-test(licenseUnavailable("malformed_json") === false);
-test(licenseUnavailable("0") === true);
-test(licenseUnavailable("399") === true);
-test(licenseUnavailable("400") === false);
-test(licenseUnavailable("402") === false);
-test(licenseUnavailable("500") === true);
-test(licenseUnavailable("300") === true);
-test(licenseUnavailable("408") === true);
-test(licenseUnavailable("429") === true);
-test(licenseTime("300000 0 1") === true);
-test(licenseTime("300001 0 1") === false);
-test(licenseTime("0 1 1") === false);
-test(licenseClear("{\"\":\"o4\",\"/status\":\"s11:unavailable\",\"/checked\":\"t\",\"/candidate\":\"f\",\"/matches\":\"f\"}") === false);
-test(licenseFailure("unavailable") === "{\"http\":503,\"status\":\"unavailable\",\"code\":\"LICENSE_UNAVAILABLE\",\"renew\":false}");
-test(licenseClear("{\"\":\"o4\",\"/status\":\"s7:invalid\",\"/checked\":\"t\",\"/candidate\":\"f\",\"/matches\":\"f\"}") === true);
-test(licenseFailure("invalid") === "{\"http\":402,\"status\":\"suspended_unpaid\",\"code\":\"LICENSE_SUSPENDED\",\"renew\":true}");
-test(licenseRoute("GET /api/license/status") === "status");
-test(licenseRoute("POST /api/license/activate") === "activate");
-test(licenseRoute("POST /api/license/redeem") === "redeem");
-test(licenseRoute("GET /api/license/redeem") === "missing");
-test(licenseRoute("POST /api/license/x") === "missing");
-test(licenseInput("{\"\":\"o3\",\"/kind\":\"s8:activate\",\"/url\":\"s0:\",\"/given\":\"t\"}") === "");
-test(licenseInput("{\"\":\"o3\",\"/kind\":\"s8:activate\",\"/url\":\"s0:\",\"/given\":\"f\"}") === "missing_key");
-test(licenseInput("{\"\":\"o3\",\"/kind\":\"s6:redeem\",\"/url\":\"s12:https://a.co\",\"/given\":\"t\"}") === "");
-test(licenseInput("{\"\":\"o3\",\"/kind\":\"s6:redeem\",\"/url\":\"s11:http://a.co\",\"/given\":\"t\"}") === "admin_not_configured");
-test(licenseInput("{\"\":\"o3\",\"/kind\":\"s6:redeem\",\"/url\":\"s12:https://a.co\",\"/given\":\"f\"}") === "missing_code");
-test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"t\",\"/url\":\"s12:https://a.co\",\"/hours\":\"s2:24\"}") === true);
-test(licenseReady("{\"\":\"o4\",\"/key\":\"f\",\"/public_key\":\"t\",\"/url\":\"s12:https://a.co\",\"/hours\":\"s2:24\"}") === false);
-test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"f\",\"/url\":\"s12:https://a.co\",\"/hours\":\"s2:24\"}") === false);
-test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"t\",\"/url\":\"s11:http://a.co\",\"/hours\":\"s2:24\"}") === false);
-test(licenseReady("{\"\":\"o4\",\"/key\":\"t\",\"/public_key\":\"t\",\"/url\":\"s12:https://a.co\",\"/hours\":\"s2:-1\"}") === false);
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":true}");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"f\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":true}");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i61000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":true}");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i3601000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":false}");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"f\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":false}");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"t\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i2000\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":false,\"failure\":\"unavailable\",\"mode\":\"grace\",\"usable\":false}");
-test(licenseCache("{\"\":\"o6\",\"/candidate\":\"f\",\"/signed\":\"t\",\"/checked\":\"i1000\",\"/now\":\"i999\",\"/hours\":\"s1:1\",\"/periodic\":\"t\"}") === "{\"recent\":true,\"failure\":\"invalid\",\"mode\":\"online\",\"usable\":true}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":true,\"status\":\"active\",\"limit\":5600000,\"trial_days\":null}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i3000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":true,\"status\":\"grace\",\"limit\":5600000,\"trial_days\":null}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i5600000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":false,\"status\":\"suspended_unpaid\",\"limit\":5600000,\"trial_days\":null}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"t\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":false,\"status\":\"suspended_unpaid\",\"limit\":5600000,\"trial_days\":null}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s9:suspended\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "{\"valid\":false,\"status\":\"suspended_unpaid\",\"limit\":5600000,\"trial_days\":null}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"i87400000\"}") === "{\"valid\":true,\"status\":\"active\",\"limit\":5600000,\"trial_days\":1}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"i900000\"}") === "{\"valid\":false,\"status\":\"suspended_unpaid\",\"limit\":900000,\"trial_days\":0}");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s5:other\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:vibe\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i-1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"i2000000\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "");
-test(licenseManifest("{\"\":\"o7\",\"/now\":\"i1000000\",\"/denied\":\"f\",\"/tenant\":\"s0:\",\"/claims\":\"o5\",\"/claims/tenant_id\":\"s1:t\",\"/claims/offlineGraceHours\":\"i1\",\"/claims/access\":\"s6:active\",\"/claims/state\":\"s6:active\",\"/claims/products\":\"a1\",\"/claims/products/0\":\"s4:core\",\"/due\":\"z\",\"/issued\":\"i500000\",\"/expiry\":\"z\"}") === "");
-test(machineHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === true);
-test(machineHash("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") === false);
-test(machineHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") === false);
-test(machineHash("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg") === false);
-test(licenseClaim("machine_already_claimed") === "{\"http\":402,\"status\":\"machine_already_claimed\",\"code\":\"MACHINE_ALREADY_CLAIMED\"}");
-test(licenseClaim("transfer_cooldown") === "{\"http\":402,\"status\":\"machine_transfer_cooldown\",\"code\":\"MACHINE_TRANSFER_COOLDOWN\"}");
-test(licenseClaim("machine_transfer_cooldown") === "{\"http\":402,\"status\":\"machine_transfer_cooldown\",\"code\":\"MACHINE_TRANSFER_COOLDOWN\"}");
-test(licenseClaim("suspended") === "");
-test(freePremium("{\"\":\"o1\",\"/plan\":\"s4:free\"}") === true);
-test(freePremium("{\"\":\"o1\",\"/plan\":\"s4:team\"}") === false);
-test(freePremium("{\"\":\"o2\",\"/plan\":\"s4:team\",\"/entitlements\":\"o1\",\"/entitlements/free_premium_caps\":\"o0\"}") === true);
-test(freePremiumLimit("{\"\":\"o4\",\"/plan\":\"s4:team\",\"/daily\":\"i50\",\"/burst\":\"i10\",\"/concurrent\":\"i2\"}") === "{\"allow\":true}");
-test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i49\",\"/burst\":\"i9\",\"/concurrent\":\"i1\",\"/adding\":\"i1\"}") === "{\"allow\":true}");
-test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i50\",\"/burst\":\"i0\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
-test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i0\",\"/burst\":\"i10\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
-test(freePremiumLimit("{\"\":\"o5\",\"/plan\":\"s4:free\",\"/daily\":\"i0\",\"/burst\":\"i0\",\"/concurrent\":\"i2\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
-test(freePremiumLimit("{\"\":\"o6\",\"/plan\":\"s4:team\",\"/entitlements\":\"o1\",\"/entitlements/free_premium_caps\":\"o3\",\"/entitlements/free_premium_caps/daily_jobs\":\"i2\",\"/entitlements/free_premium_caps/burst_jobs_10m\":\"i2\",\"/entitlements/free_premium_caps/max_concurrent_jobs\":\"i2\",\"/daily\":\"i2\",\"/burst\":\"i0\",\"/concurrent\":\"i0\",\"/adding\":\"i1\"}") === "{\"allow\":false,\"code\":\"FREE_PREMIUM_LIMIT\"}");
-test(freePremiumDaily("{\"\":\"o3\",\"/day\":\"s10:2026-12-26\",\"/saved_day\":\"s10:2026-12-26\",\"/daily\":\"i7\"}") === "7");
-test(freePremiumDaily("{\"\":\"o3\",\"/day\":\"s10:2026-12-26\",\"/saved_day\":\"s10:2026-12-25\",\"/daily\":\"i7\"}") === "0");
-test(freePremiumLive("1000000 400001") === true);
-test(freePremiumLive("1000000 400000") === false);
-test(freePremiumActive("waiting") === true);
-test(freePremiumActive("running") === true);
-test(freePremiumActive("paused") === false);
-test(freePremiumAdd("{\"\":\"o2\",\"/daily\":\"i4\",\"/adding\":\"i2\"}") === "6");
-test(freePremiumBurst("{\"\":\"o3\",\"/now\":\"i1000000\",\"/adding\":\"i1\",\"/burst\":\"a2\",\"/burst/0\":\"i400001\",\"/burst/1\":\"i400000\"}") === "[400001,1000000]");
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s5:RS256\",\"/kid\":\"t\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === true);
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s4:none\",\"/kid\":\"t\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === false);
 test(accessClaims("{\"\":\"o10\",\"/alg\":\"s5:RS256\",\"/kid\":\"f\",\"/iss\":\"s12:https://t.co\",\"/issuer\":\"s12:https://t.co\",\"/now\":\"i100\",\"/exp\":\"i200\",\"/aud\":\"a1\",\"/aud/0\":\"s3:app\",\"/expected_aud\":\"s3:app\",\"/email\":\"s6:a@b.co\",\"/expected_email\":\"s6:a@b.co\"}") === false);
@@ -605,7 +533,7 @@ test(turnstilePath("{\"\":\"o2\",\"/path\":\"s6:/token\",\"/password\":\"t\"}") 
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"t\"}") === "{\"limit\":20,\"counted\":true,\"action\":\"authorize\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"f\"}") === "{\"limit\":20,\"counted\":false,\"action\":\"\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s11:/auth/setup\",\"/password\":\"t\"}") === "{\"limit\":0,\"counted\":false,\"action\":\"setup\"}");
-test(turnstilePath("{\"\":\"o2\",\"/path\":\"s13:/api/waitlist\",\"/password\":\"t\"}") === "{\"limit\":0,\"counted\":false,\"action\":\"waitlist\"}");
+test(turnstilePath("{\"\":\"o2\",\"/path\":\"s13:/api/waitlist\",\"/password\":\"t\"}") === "{\"limit\":10,\"counted\":true,\"action\":\"waitlist\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s24:/api/auth/reset-password\",\"/password\":\"t\"}") === "{\"limit\":10,\"counted\":true,\"action\":\"\"}");
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s6:H.TEST\",\"/expected_action\":\"s5:login\"}") === true);
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s0:\",\"/expected_action\":\"s5:login\"}") === false);
@@ -636,17 +564,20 @@ test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"z\",\"/workspace_id\":\"z\",\"/work
 test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"i5\",\"/workspace_id\":\"z\",\"/worker_id\":\"z\",\"/address\":\"s11:about:blank\",\"/url\":\"o9\",\"/url/protocol\":\"s6:about:\",\"/url/hostname\":\"s0:\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s5:blank\",\"/url/origin\":\"s4:null\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"f\",\"/width\":\"i1280\",\"/height\":\"i720\"}") === false);
 test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"z\",\"/workspace_id\":\"s3:w/1\",\"/worker_id\":\"z\",\"/address\":\"s11:about:blank\",\"/url\":\"o9\",\"/url/protocol\":\"s6:about:\",\"/url/hostname\":\"s0:\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s5:blank\",\"/url/origin\":\"s4:null\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"f\",\"/width\":\"i1280\",\"/height\":\"i720\"}") === false);
 test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"s8:toString\",\"/workspace_id\":\"s3:w.1\",\"/worker_id\":\"s2:n2\",\"/address\":\"s16: https://a.test \",\"/url\":\"o9\",\"/url/protocol\":\"s6:https:\",\"/url/hostname\":\"s6:a.test\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s1:/\",\"/url/origin\":\"s14:https://a.test\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"t\",\"/width\":\"i1280\",\"/height\":\"i720\"}") === true);
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "failed");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i401\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "unavailable");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i429\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "limited");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i400\",\"/body\":\"o3\",\"/body/ok\":\"f\",\"/body/error\":\"s1:E\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "refused");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/ok\":\"t\",\"/body/data\":\"o2\",\"/body/data/redeemed\":\"t\",\"/body/data/request\":\"o2\"}") === "accepted");
-test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s3:ABC\"}") === true);
-test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s1:,\",\"/code\":\"s3:ABC\"}") === false);
-test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s7:X , ABC\",\"/code\":\"s3:ABC\"}") === true);
 test(mailAddress("a@b.c") === true);
 test(mailAddress("") === false);
 test(mailAddress("a@b.co.uk") === true);
+test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "failed");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i400\",\"/body\":\"o3\",\"/body/ok\":\"f\",\"/body/error\":\"s1:E\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "refused");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o2\",\"/body/ok\":\"t\",\"/body/data\":\"o1\",\"/body/data/request\":\"o2\",\"/body/data/request/id\":\"s1:a\",\"/body/data/request/status\":\"s7:pending\"}") === "accepted");
+test(invitesSet("") === false);
+test(invitesSet(" , ") === false);
+test(invitesSet("X , ABC") === true);
+test(setupInvite("{\"\":\"o2\",\"/codes\":\"s0:\",\"/code\":\"s0:\"}") === "");
+test(setupInvite("{\"\":\"o2\",\"/codes\":\"s1:,\",\"/code\":\"s3:ABC\"}") === "");
+test(setupInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s0:\"}") === "required");
+test(setupInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s2:AB\"}") === "invalid");
+test(setupInvite("{\"\":\"o2\",\"/codes\":\"s7:X , ABC\",\"/code\":\"s3:ABC\"}") === "");
 test(waitlistRoute("PUT /api/waitlist") === "");
 test(waitlistRoute("GET /api/waitlist") === "list");
 test(waitlistRoute("POST /api/waitlist/r0/approve") === "approve r0");
@@ -853,6 +784,8 @@ test(routeCandidates("{\"\":\"o9\",\"/pinned\":\"s5:codex\",\"/providers\":\"a2\
 test(routeCandidates("{\"\":\"o9\",\"/pinned\":\"s0:\",\"/providers\":\"a2\",\"/providers/0\":\"s6:claude\",\"/providers/1\":\"s5:codex\",\"/matched\":\"t\",\"/rule_providers\":\"a1\",\"/rule_providers/0\":\"s6:claude\",\"/rule_fallback\":\"a1\",\"/rule_fallback/0\":\"s5:codex\",\"/default_fallback\":\"a1\",\"/default_fallback/0\":\"s4:grok\",\"/orders\":\"a0\",\"/rule_policy\":\"s10:least_busy\",\"/policy\":\"s11:round_robin\"}") === "{\"primary\":[\"claude\"],\"pool\":[\"claude\",\"codex\"],\"policy\":\"least_busy\"}");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s3:GET\",\"/path\":\"s2:/x\",\"/signed\":\"t\",\"/owner\":\"f\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "401");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s2:/x\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "403");
+test(accountGate("{\"\":\"o9\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/signed\":\"t\",\"/owner\":\"f\",\"/setup_token\":\"f\",\"/legacy\":\"f\",\"/token_matches\":\"f\",\"/exposed\":\"t\",\"/invites\":\"f\"}") === "token_required");
+test(accountGate("{\"\":\"o9\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/signed\":\"t\",\"/owner\":\"f\",\"/setup_token\":\"f\",\"/legacy\":\"f\",\"/token_matches\":\"f\",\"/exposed\":\"t\",\"/invites\":\"t\"}") === "setup");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/signed\":\"t\",\"/owner\":\"f\",\"/setup_token\":\"f\",\"/legacy\":\"f\",\"/token_matches\":\"f\"}") === "setup");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s11:/auth/setup\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "409");
 test(accountGate("{\"\":\"o7\",\"/method\":\"s4:POST\",\"/path\":\"s15:/api/auth/token\",\"/signed\":\"t\",\"/owner\":\"t\",\"/setup_token\":\"f\",\"/legacy\":\"t\",\"/token_matches\":\"f\"}") === "token");
@@ -1811,24 +1744,7 @@ function main(op: string, value: string): void {
     if (op === "mfaFlags") { console.log(mfaFlags(value)); }
     if (op === "mfaCounter") { console.log(mfaCounter(value)); }
     if (op === "mfaAttempt") { console.log(mfaAttempt(value)); }
-    if (op === "licenseUnavailable") { console.log(licenseUnavailable(value)); }
-    if (op === "licenseClear") { console.log(licenseClear(value)); }
-    if (op === "licenseFailure") { console.log(licenseFailure(value)); }
     if (op === "licenseRoute") { console.log(licenseRoute(value)); }
-    if (op === "licenseInput") { console.log(licenseInput(value)); }
-    if (op === "licenseReady") { console.log(licenseReady(value)); }
-    if (op === "licenseTime") { console.log(licenseTime(value)); }
-    if (op === "licenseCache") { console.log(licenseCache(value)); }
-    if (op === "licenseManifest") { console.log(licenseManifest(value)); }
-    if (op === "machineHash") { console.log(machineHash(value)); }
-    if (op === "licenseClaim") { console.log(licenseClaim(value)); }
-    if (op === "freePremium") { console.log(freePremium(value)); }
-    if (op === "freePremiumLimit") { console.log(freePremiumLimit(value)); }
-    if (op === "freePremiumDaily") { console.log(freePremiumDaily(value)); }
-    if (op === "freePremiumLive") { console.log(freePremiumLive(value)); }
-    if (op === "freePremiumActive") { console.log(freePremiumActive(value)); }
-    if (op === "freePremiumAdd") { console.log(freePremiumAdd(value)); }
-    if (op === "freePremiumBurst") { console.log(freePremiumBurst(value)); }
     if (op === "tenantUser") { console.log(tenantUser(value)); }
     if (op === "tenantRoute") { console.log(tenantRoute(value)); }
     if (op === "shareRole") { console.log(shareRole(value)); }
@@ -1862,7 +1778,8 @@ function main(op: string, value: string): void {
     if (op === "signInProviders") { console.log(signInProviders(value)); }
     if (op === "accessClaims") { console.log(accessClaims(value)); }
     if (op === "signupReply") { console.log(signupReply(value)); }
-    if (op === "offlineInvite") { console.log(offlineInvite(value)); }
+    if (op === "invitesSet") { console.log(invitesSet(value)); }
+    if (op === "setupInvite") { console.log(setupInvite(value)); }
     if (op === "waitlistRoute") { console.log(waitlistRoute(value)); }
     if (op === "waitlistPage") { console.log(waitlistPage(value)); }
     if (op === "waitlistApproval") { console.log(waitlistApproval(value)); }

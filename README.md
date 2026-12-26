@@ -6,7 +6,7 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, updates, schedules and guardrails. Projects, coding work and coding machines are in the **Coding** area of Blasto Vibe. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -242,15 +242,11 @@ when moving from `FOREMAN_SECRET_KEY` to `CORE_SECRET_KEY`. For worker registrat
 and watch sync, `BLASTO_NODE_TOKEN` replaces `FOREMAN_NODE_TOKEN` and `AGENT_FOREMAN_TOKEN`.
 Use `CORE_PROVIDERS` to select the providers a worker advertises.
 
-Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without CORE_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the Secure session cookie. It lasts one day, or seven days after you open another Blasto app. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
+Open `/` on either dashboard and create the single owner with a username and password. **If other people can reach the address, set `CORE_API_TOKEN` first and enter it during setup.** Without it, Core refuses setup on a public address with `403 SETUP_TOKEN_REQUIRED`, so a stranger cannot claim the deployment. Core counts localhost as private. If a proxy on the same machine forwards public traffic, always set `CORE_API_TOKEN` and `BLASTO_PUBLIC_URL`. Setup locks permanently. Use HTTPS (or localhost for development) for the Secure session cookie. It lasts one day, or seven days after you open another Blasto app. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
 
-Need an invite? Use the setup form or [join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
+Setup needs no invite code. To ask for one anyway, set `BLASTO_INVITE_CODES` to a comma-separated list of codes you choose. The setup page then shows an invite field, and both runtimes accept `invite_code` or `inviteCode`. Core checks the codes itself. They have no use limit, so remove them after setup. Signing in and changing passwords never need a code.
 
-Set `BLASTO_INVITE_SERVICE_SECRET` to the same private value on Admin and Core. Use the Python environment or a Worker secret. Missing or rejected credentials block new signup with HTTP 503. Never expose this value to clients.
-
-Both runtimes accept `invite_code` or `inviteCode` on first setup. Core sends the trimmed uppercase code, username, email and product `core` to `POST /api/v1/invites/redeem` before saving the owner. Each successful redemption consumes one use. Set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to a trusted Admin origin (default `https://admin.blasto.dev`). For offline tests only, set `BLASTO_INVITE_CODES` to a comma-separated list of reusable codes. This replaces Admin validation and bypasses usage limits, expiration and revocation.
-
-Public `POST /api/v1/waitlist` and `POST /api/waitlist` forward a name and email to Admin. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access. After a successful join, Core keeps a local copy for owner review. Owners list requests with `GET /api/waitlist` (`page` and `limit` are optional), approve one request with `POST /api/waitlist/<id>/approve`, or approve several with `POST /api/waitlist/bulk-approve`. `DELETE /api/waitlist/<id>` permanently removes one request, in any status, from this local copy. The copy in Admin is unchanged. Approval emails the applicant when Core email delivery is configured. If delivery is not configured, approval still succeeds and the response reports the email as skipped.
+Public `POST /api/v1/waitlist` and `POST /api/waitlist` save a name and email for the owner of this deployment to review. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access. Nothing is sent anywhere else unless you set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to your own Admin, which then receives each request too. Owners list requests with `GET /api/waitlist` (`page` and `limit` are optional), approve one request with `POST /api/waitlist/<id>/approve`, or approve several with `POST /api/waitlist/bulk-approve`. `DELETE /api/waitlist/<id>` permanently removes one request, in any status, from Core. A copy forwarded to Admin is unchanged. Approval emails the applicant when Core email delivery is configured. If delivery is not configured, approval still succeeds and the response reports the email as skipped.
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 
@@ -790,11 +786,9 @@ that does not apply to the task's current status returns 400.
 Execution workers POST to `/api/sync/heartbeat` and acknowledge applied commands
 on their next sync.
 
-## Blasto Core licenses and trials
+## No license key
 
-All deployments require a signed license and online verification. See the
-[self-hosting guide](docs/self-hosting.md) for activation, grace periods,
-renewal, and migration from shared-secret licenses.
+Blasto Core needs no license key and has no plan limits. It never asks a license server for permission, so nobody can suspend or switch off your install. Old settings such as `BLASTO_LICENSE_KEY` are ignored and can be deleted. The `/api/license/*` routes still answer for older apps and always report an active license.
 
 ## Updates
 

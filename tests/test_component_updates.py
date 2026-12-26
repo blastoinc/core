@@ -146,7 +146,6 @@ class ComponentTests(unittest.TestCase):
         from blasto_node.ui import server
 
         runner = Mock()
-        runner.license.status.return_value = {"valid": True}
         runner.state.root = Path(self.root)
         self.enterContext(patch.dict("os.environ", CORE_API_TOKEN="test", BLASTO_UPDATE_ADAPTERS="{}"))
         with patch("blasto_node.ui.ThreadingHTTPServer") as http:

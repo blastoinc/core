@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { licenseEnv, licenseStorage } from "./licensed.mjs"
+import { memoryStorage } from "./licensed.mjs"
 import test from "node:test"
 import { readFileSync } from "node:fs"
 import { buildSync } from "esbuild"
@@ -100,7 +100,7 @@ test("Worker router protects administrative mail operations and permits public r
   const { fleet } = workspace()
   fleet.put("owner", { email: "owner@example.org" })
   const state = Object.assign(Object.create(ForemanState.prototype), {
-    env: { CORE_API_TOKEN: "test-admin", ...licenseEnv }, ctx: { storage: licenseStorage() }, fleet, initialize() {},
+    env: { CORE_API_TOKEN: "test-admin" }, ctx: { storage: memoryStorage() }, fleet, initialize() {},
     access: { identify: (digest, bearer) => bearer ? { user: { id: "owner" }, kind: "service" } : null, authorize() {} },
   })
   const call = (path, method, token) => state.fetch(new Request("https://core.example.org/api/" + path, {

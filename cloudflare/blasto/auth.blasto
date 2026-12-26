@@ -16,7 +16,11 @@ export function accountGate(value: string): string {
     if (path === "/auth/setup") {
         if (yes(m, "/owner")) { return "409"; }
         // An older deployment protected by GitHub sign-in needs a setup token before anyone may claim it.
-        if (!yes(m, "/setup_token")) { return yes(m, "/legacy") ? "401" : "setup"; }
+        if (!yes(m, "/setup_token")) {
+            if (yes(m, "/legacy")) { return "401"; }
+            // Without a token or an invite code, the first stranger to find the address could claim it.
+            return yes(m, "/exposed") && !yes(m, "/invites") ? "token_required" : "setup";
+        }
         return yes(m, "/token_matches") ? "setup" : "401";
     }
     if (path === "/auth/login") { return "login"; }
