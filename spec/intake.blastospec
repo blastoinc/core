@@ -9,7 +9,7 @@
     "Every request passes Core safety and active license checks, including reads. Use a Core API bearer or a same-origin session. Only an installation bearer can select a validated X-Blasto-User-Id.",
     "Use settings:read or settings:write for settings. Queue operations require tasks and default project read or write permission. CarPlay cannot mutate intake. Job ownership and isolation derive from the authenticated identity. A job share never shares the queue or its credentials.",
     "POST /api/intake/simulate-error requires BLASTO_INTAKE_DEV=true on the development deployment and an owner or admin bearer. Ignore client error details. The generated 500 event follows normal admission and can create a real PR-only job.",
-    "Every /api/intake route is also served at the same suffix under /v1/intake, including /v1/intake/bugs, /v1/intake/feature-requests, /v1/intake/alerts, /v1/intake/telemetry and /v1/intake/settings. POST /v1/intake/features and POST /api/intake/features alias POST /api/intake/feature-requests."
+    "Every /api/intake route is also served at the same suffix under /v1/intake, including /v1/intake/bugs, /v1/intake/feature-requests, /v1/intake/alerts, /v1/intake/telemetry and /v1/intake/settings. POST /v1/intake/features and POST /api/intake/features alias POST /api/intake/feature-requests. Every other feature-requests method and suffix has the same features alias."
   ],
   "storage": [
     "Serialize changes under the fleet lock or Durable Object input gate and commit task IDs, quotas and queue records with ordinary Core jobs. The tenant key is server-derived. Store PR builder credentials separately in the encrypted AI vault.",
@@ -25,6 +25,9 @@
     "POST /v1/intake/bugs": "Alias of POST /api/intake/bugs.",
     "POST /v1/intake/feature-requests": "Alias of POST /api/intake/feature-requests.",
     "POST /v1/intake/features": "Alias of POST /api/intake/feature-requests.",
+    "GET /api/intake/features": "Alias of GET /api/intake/feature-requests.",
+    "PATCH /api/intake/features/{id}": "Alias of PATCH /api/intake/feature-requests/{id}.",
+    "POST /api/intake/features/{id}/build-pr": "Alias of POST /api/intake/feature-requests/{id}/build-pr.",
     "POST /v1/intake/telemetry": "Alias of POST /api/intake/telemetry.",
     "GET /api/intake/settings": "Return settings and pr_builder with configured status only. Defaults and bounds are in blasto_node/intake.json, shared by both runtimes. Default mode off, deterministic_only, AI triage off and daily cap zero.",
     "PUT /api/intake/settings": "Partial policy update. Reject unsupported settings. pr_builder accepts mode core_managed or byok, provider, model and write-only api_key. BYOK requires a configured matching Core HTTP provider for dispatch and a worker with AI proxy support. Keys are used only for an approved destination under a live lease.",
