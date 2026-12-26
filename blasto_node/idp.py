@@ -278,22 +278,22 @@ def _claims(c, resolved, surface):
     }
 
 
-def _issue(c, client, sid, surface, nonce=None):
-    """Return fresh tokens for a session, or None if it may not use the client's app any more."""
+def _issue(c, client, sid, surface, nonce=None, extra=None):
+    """Return the answer with fresh tokens for a session, or None if it may not use the client's app any more."""
     resolved = _resolve(c, sid, client["app"])
     if not resolved:
         return None
     now, refresh = int(time.time()), sso.random()
     body = {**_claims(c, resolved, surface), "iss": issuer(c.base), "aud": client["client_id"], "azp": client["client_id"],
             "iat": now, "exp": now + TOKEN_S}
-    session = resolved[0]
-    c.s["idp_sessions"][sid] = {**session, "expires": max(session["expires"], now + REFRESH_S)}
+    renewed = auth.extend_session(c.s, sid, bool(c.session and c.session["sid"] == sid))
     c.s["idp_refresh"] = {**_live(c.s, "idp_refresh"), sso.digest(refresh): {
         "sid": sid, "client_id": client["client_id"], "surface": surface, "expires": now + REFRESH_S}}
-    return {"access_token": _sign(c.s, {**body, "token_use": "access"}),
-            "id_token": _sign(c.s, {**body, "token_use": "id", **({"nonce": nonce} if nonce else {})}),
-            "refresh_token": refresh, "token_type": "Bearer", "expires_in": TOKEN_S,
-            "scope": "openid profile email offline_access"}
+    tokens = {"access_token": _sign(c.s, {**body, "token_use": "access"}),
+              "id_token": _sign(c.s, {**body, "token_use": "id", **({"nonce": nonce} if nonce else {})}),
+              "refresh_token": refresh, "token_type": "Bearer", "expires_in": TOKEN_S,
+              "scope": "openid profile email offline_access", **(extra or {})}
+    return (200, tokens, renewed) if renewed else tokens
 
 
 def _second_factor(c, user, code):
@@ -457,6 +457,9 @@ required autofocus></label>""", "sign_in")
     s["idp_codes"] = {**_live(s, "idp_codes"), sso.digest(code): {
         "sid": session["sid"], "client_id": client["client_id"], "redirect_uri": uri, "surface": surface,
         "code_challenge": data["code_challenge"], "nonce": data.get("nonce"), "expires": time.time() + CODE_S}}
+    # The app keeps this session for seven days, so the browser does too. This replaces a cookie from signing in just now.
+    if renewed := auth.extend_session(s, session["sid"], True):
+        cookies[:] = [*(value for value in cookies if not value.startswith(auth.SESSION_COOKIE + "=")), renewed]
     return answer(code=code)
 
 
@@ -513,12 +516,13 @@ def _token(c, authorization, data):
     if not status["permitted"]:
         return _fail("mfa_required", 403)
     session, _ = auth.start_session(c.s, user["id"], ["pwd", "mfa"] if factor else ["pwd"])
-    issued = _issue(c, client, session["sid"], surface)
+    issued = _issue(c, client, session["sid"], surface, extra={
+        "sid": session["sid"], "user": access.profile(c.s, user), "app": client["app"], "role": found["role"],
+        "permissions": found["permissions"]})
     if not issued:
         return _fail("invalid_grant")
     _sign_in_alert(c, user)
-    return {**issued, "sid": session["sid"], "user": access.profile(c.s, user), "app": client["app"], "role": found["role"],
-            "permissions": found["permissions"]}
+    return issued
 
 
 def _userinfo(c, authorization):

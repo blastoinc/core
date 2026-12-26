@@ -5,6 +5,7 @@ import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
+import { compressMessages, expandMessage } from "./prompt_compression"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
 import { t } from "./i18n"
@@ -583,14 +584,18 @@ export class Fleet {
     try {
       const headers = new Headers({ "Content-Type": "application/json", Authorization: "Bearer " + token })
       if (mode === "fast" || mode === "speed") headers.set("X-Blasto-Speed-Mode", mode)
+      // Only the provider's copy is shorter. Usage, audit and limits see the original messages.
+      const { messages, aliases } = compressMessages(payload.messages as Data[])
       const response = await fetch(url, {
         method: "POST", redirect: "manual", headers,
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, messages }),
       })
       if (!response.ok) return fail(response.status < 400 ? 502 : response.status)
       const result = await response.json<Data>()
-      const message = result.choices?.[0]?.message
-      if (typeof message?.content !== "string" || JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return fail(502)
+      const reply = result.choices?.[0]?.message
+      if (typeof reply?.content !== "string") return fail(502)
+      const message = expandMessage<Data>(reply, aliases)
+      if (JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return fail(502)
       const output = scrub(this.connections("", current).redact(message))
       this.trust(current, "worker", policy => policy.modelResult(metering.job, metering.reserved, result.usage, output))
       return json({ choices: [{ message: output }] })

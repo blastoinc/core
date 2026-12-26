@@ -1,3 +1,4 @@
+import { verdict } from "./blasto-policy"
 import type { oauthClient } from "./connections"
 
 type Client = NonNullable<ReturnType<typeof oauthClient>>
@@ -76,11 +77,21 @@ function grant(result: TokenResponse, previous?: Grant): Grant {
   const refresh = typeof result.refresh_token === "string" && result.refresh_token.trim()
     ? result.refresh_token : previous?.refresh_token
   if (refresh) out.refresh_token = refresh
-  const seconds = Number(result.expires_in)
-  if (result.expires_in !== undefined && Number.isFinite(seconds)) out.expires_at = Date.now() / 1000 + seconds
-  else if (previous?.expires_at) out.expires_at = previous.expires_at
+  const { expires_at } = verdict<{ expires_at: number | null }>("connectorExpiry", { expires_in: result.expires_in, now: Date.now() / 1000 })
+  if (expires_at !== null) out.expires_at = expires_at
   return out
 }
+
+/** A refused token request. Status 0 means that the provider did not answer. */
+export class GrantError extends Error {
+  constructor(readonly status: number) {
+    super("OAuth exchange failed")
+  }
+}
+
+/** Whether a sign-in server granted a token. The policy learns only whether the reply has one. */
+export const granted = (status: number, token: unknown) =>
+  verdict<{ ok: boolean; status: number }>("connectorGrant", { status, token: typeof token === "string" && !!token.trim() })
 
 async function tokenRequest(client: Client, data: Record<string, string>) {
   const { id, secret, oauth } = client
@@ -91,9 +102,10 @@ async function tokenRequest(client: Client, data: Record<string, string>) {
   headers.set("Content-Type", json ? "application/json" : "application/x-www-form-urlencoded")
   const res = await fetch(oauth.token, {
     method: "POST", redirect: "manual", headers, body: json ? JSON.stringify(data) : new URLSearchParams(data),
-  })
-  const result = await res.json<TokenResponse>()
-  if (!res.ok || typeof result.access_token !== "string" || !result.access_token.trim()) throw Error("OAuth exchange failed")
+  }).catch(() => { throw new GrantError(0) })
+  const result = await res.json<TokenResponse>().catch((): TokenResponse => ({}))
+  const { ok, status } = granted(res.status, result.access_token)
+  if (!ok) throw new GrantError(status)
   return result
 }
 

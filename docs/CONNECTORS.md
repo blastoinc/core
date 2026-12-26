@@ -1,6 +1,6 @@
 # Blasto Core connectors
 
-Open **Connections & Secrets**. Search for a service, choose **Connect** to sign in or **Connect with Key** to paste a key, token or app password, give the account a distinct label, and select **Test Connection**. **Connect** appears only when OAuth is configured for that service. **Edit** changes the label, key or Account ID. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
+Open **Connections & Secrets**. Search for a service, choose **Connect** to sign in or **Connect with Key** to paste a key, token or app password, give the account a distinct label, and select **Test Connection**. **Connect** appears only when OAuth is configured for that service. The dialog asks for the details that service needs and says where to find them. **Edit** changes the label, the key or any other detail. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
 
 Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it.
 
@@ -47,7 +47,7 @@ curl -fsS https://oauth.blasto.dev/providers
 * **Microsoft 365** - In Entra ID → App registrations create a multitenant app, selecting personal accounts too if needed. Add a Web redirect, create a client secret, and copy its value to Core. Add delegated Microsoft Graph permissions for the operations in the registry and obtain tenant consent. Use separate slugs for Teams and Azure. Test with the intended tenant through the common endpoint. See [Microsoft authorization flows](https://learn.microsoft.com/entra/identity-platform/msal-authentication-flows).
 * **Apple iCloud** - Enable two-factor authentication and generate an app-specific password under Apple Account → Sign-In and Security. Enter the iCloud mailbox and this password. Python uses TLS IMAP at imap.mail.me.com on 993 and STARTTLS SMTP at smtp.mail.me.com on 587. Use the full account collection URLs under caldav.icloud.com and contacts.icloud.com in `caldav` and `carddav` for DAV. Calendar events use VEVENT and reminders use VTODO. Collection discovery and conflict resolution are the caller's responsibility.
 * **Generic mail** - Choose Fastmail, Yahoo, Zoho, Proton Bridge or custom. Review the returned preset hosts and ports. For custom connections provide `imap` and `smtp` as host and port strings. Use `tls: "starttls"` for explicit IMAP TLS. SMTP requires STARTTLS. Proton Bridge needs a trusted certificate and local access. Set `BLASTO_ALLOW_LOCAL_CONNECTORS=1` only on an isolated development instance.
-* **Worker mail** - Bind a private trusted service named `MAIL_ADAPTER` for socket mail and DAV. It receives a POST to `/mail` containing `account` with credentials, `route`, `method` and `input`. Implement it using the Python mail adapter or equivalent, validate resolved addresses, disable logging, enforce send consent and return JSON. Without this binding these operations fail closed. Google, Graph and the iOS snapshot use HTTP directly.
+* **Worker mail** - Bind a private trusted service named `MAIL_ADAPTER` for socket mail and DAV. It receives a POST to `/mail` containing `account` with credentials, `route`, `method` and `input`. Implement it using the Python mail adapter or equivalent, validate resolved addresses, disable logging, enforce send consent and return JSON. Without this binding these operations fail closed, and the error says that mail is not turned on for the server. Google, Graph and the iOS snapshot use HTTP directly.
 * **Blasto iOS** - Request device permission for EventKit calendars and reminders and for Contacts. Obtain the supported collections from `GET /api/connectors/apple/device-bridge`. POST a complete `{"snapshot":{"events":[],"reminders":[],"contacts":[],"notes":[]}}` with authorized records only. Include notes only when explicitly shared. The snapshot replaces the previous workspace snapshot. Add an Apple account with `auth_mode` set to `device_bridge` to read events, reminders and contacts. This server contract does not install a Flutter client.
 
 Use `account_id` in query parameters for reads and JSON for writes. Repeat requests per account. Use `q` for provider-specific searches. A draft takes `to`, `subject` and `body`. Sending requires a separate POST to `/api/connectors/mail/send` with the literal JSON boolean `confirm_send: true`. Always review recipients and content first.
@@ -55,17 +55,48 @@ Use `account_id` in query parameters for reads and JSON for writes. Repeat reque
 ## Work apps
 
 1. Create an app in the provider's developer console. Choose a server OAuth application where available and register the callback above using the exact provider slug. Read `required_scopes` in discovery and grant only the operations needed. Empty scopes can indicate app-level permissions.
-2. Configure client credentials in Core, install the app in the target workspace and connect the account. For Shopify and Zendesk set `BLASTO_OAUTH_SHOPIFY_TENANT` or `BLASTO_OAUTH_ZENDESK_TENANT` to the subdomain label on Core and the broker.
-3. Check the account and invoke an advertised action with `{"account_id":"…","action":"profile"}`. The profile probe varies by provider. Provider-specific token formats, plan restrictions and permissions can limit live operations. The registry lists configured adapters.
+2. Configure client credentials in Core, install the app in the target workspace and connect the account. For Shopify and Zendesk sign-in, set `BLASTO_OAUTH_SHOPIFY_TENANT` or `BLASTO_OAUTH_ZENDESK_TENANT` to the subdomain label on Core and the broker. A store or Zendesk address saved on a connection wins over this value for its requests. A connection saved without one can be edited without entering it, and keeps using this value.
+3. Check the account and invoke an advertised action with `{"account_id":"…","action":"profile"}`. The profile check varies by provider. Plan restrictions and permissions can limit live operations. See [Service details](#service-details) for accounts that need more than one value. The registry lists configured adapters.
 
 | Category | Setup and verification |
 |---|---|
 | Chat & Messaging | Install Slack, Discord, Teams or Zoom in the target organization. Try Slack channels or Teams teams with the necessary read permissions. |
-| Projects & Docs | Share Notion pages with the integration. For tasks supply the team, board or list as `list_id` for Linear, Monday.com, ClickUp and Trello. Use `project_id` for Asana, and `cloud_id` plus project key in `project_id` for Jira. Trello uses manual credentials. |
+| Projects & Docs | Share Notion pages with the integration. For tasks supply the team, board or list as `list_id` for Linear, Monday.com, ClickUp and Trello. Use `project_id` for Asana, and the project key in `project_id` for Jira. Jira sign-in also needs `cloud_id`, and an API token uses the saved site instead. Trello uses manual credentials. |
 | Code & Ops | Authorize GitHub, GitLab, Bitbucket, Sentry, Datadog or PagerDuty. Verify organization access. GitHub supports the repos action. |
-| Business & Billing | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. Supply `company` for the QuickBooks company lookup. |
+| Business & Billing | Start with a sandbox for HubSpot, Salesforce, Zendesk, Intercom, Stripe Connect, QuickBooks or Shopify. QuickBooks sign-in saves the company ID. A pasted token needs `realm_id`. |
 | Files & Design | Grant file metadata access to Dropbox and Box. Verify Figma using the profile action. Calendly and Airtable, listed under their own categories, use the same action. |
 | Hosting & Cloud | Register the matching Cloudflare, Vercel, Azure, Google Cloud, DigitalOcean, Netlify or Supabase app and verify resource visibility. |
+
+### Service details
+
+`GET /api/connectors/providers` lists the `fields` of each service that needs more than one value, with `secret`, `optional`, `alternative`, `multiline`, `options` and `placeholder` where they apply. Send secret fields inside `credentials` and the others inside `settings` when you create or edit the account. An empty value removes a saved one. Core returns `settings`, and the names of saved secrets as `credential_fields`, but never a secret value. Services without `fields` take one `token`.
+
+| Service | Settings | Credentials |
+|---|---|---|
+| AWS | `region` (optional) | `access_key_id`, `secret_access_key`, `session_token` (optional) |
+| Azure | `tenant_id`, `client_id` | `client_secret`, or an access `token` alone |
+| Google Cloud | | `service_account_json`, or an access `token` alone |
+| Jira | `site`, `email` for an API token | `token` |
+| Datadog | `site` | `api_key`, `application_key` (optional) |
+| New Relic | `region` (`us` or `eu`) | `api_key` |
+| Twilio | `account_sid`, `api_key_sid` (optional) | `auth_token`, or `api_key_secret` with `api_key_sid` |
+| Trello | | `api_key`, `token` |
+| PlanetScale | `service_token_id` (optional) | `token` |
+| Railway | `token_type` (`account`, `workspace` or `project`) | `token` |
+| Bitbucket | `username` for an API token or app password | `token` |
+| Shopify | `domain` | `token` |
+| Zendesk | `subdomain`, `email` for an API token | `token` |
+| QuickBooks | `realm_id` | `token` |
+
+Core saves a pasted key under the name in this table. It removes white space around a pasted key, but saves mail passwords exactly as given. Older apps and API clients can send it as `token`, `access_token` or `api_key`, and one saved that way is listed under the name in the table and moves to it on the next edit. The `api_key` of Trello is a separate value. A new key always replaces the saved one, whatever its name.
+
+Twilio has one box for its secret, so a saved `api_key_secret` is listed as `auth_token`. It keeps its own name until you replace it. A new `auth_token` sent without an `api_key_secret` also removes the saved `api_key_secret`, and with `api_key_sid` it is used as the secret of that API key. If you send both, Core keeps both: `api_key_secret` signs requests while `api_key_sid` is set, and `auth_token` signs them otherwise.
+
+Core checks each setting before it is saved and before it enters a URL. Full web addresses are shortened to the part Core needs.
+
+**Test Connection** asks each service for something small that a valid key can read. AWS uses `GetCallerIdentity`. Azure and Google Cloud first trade the saved details for an access token. If they sign in but may not read the resource, the test passes with a `note`. If the sign-in itself is refused, the test fails. A Resend key that can only send emails also passes with a `note`. A failure says what to fix, such as the key, the permission or the web address, and never repeats the reply of the service.
+
+Core renews a sign-in that has ended or ends within a minute before it sends a request, and once more if the service refuses the token. If the sign-in cannot be renewed, the error asks you to connect the service again.
 
 ### Cloudflare API tokens
 
@@ -82,10 +113,10 @@ A verify check passes only for an `active` token, and the `accounts` list must n
 
 ## Custom connections
 
-Use **Add Custom Connection** under **Saved Keys** for simple endpoints. For advanced settings POST JSON to `/api/connectors/custom`, then POST to `/custom/{id}/test` or `/custom/{id}/invoke` under the same API prefix. Store secret fields inside `credentials`. Labels are public metadata. Only use endpoints you trust with the configured credentials.
+Use **Add Custom Connection** under **Saved Keys** for simple addresses. For advanced settings POST JSON to `/api/connectors/custom`, then POST to `/custom/{id}/test` or `/custom/{id}/invoke` under the same API prefix. Store secret fields inside `credentials`. Labels are public metadata. Only use endpoints you trust with the configured credentials.
 
-* MCP accepts an HTTPS `url`, optional credential headers or bearer token, and optional `tools` metadata. Test requests tools/list. Invoke uses `action` and `input` for tools/call. Use a stateless JSON-RPC endpoint returning JSON or a finite event stream.
-* REST accepts `base_url`, an inline OpenAPI document under `openapi` or manual `actions` such as `{"list":{"method":"GET","path":"/items"}}`. Invoke by action name or operationId. Auth modes include none, api_key, bearer, basic, oauth2_pkce, oauth2_client_credentials and hmac. Use `credentials.authorize_url`, `token_url`, `client_id` and optional `client_secret` for PKCE. Register the direct custom callback and start `/oauth/custom/start` with the connector ID as `account_id`.
+* MCP accepts an HTTPS `url`, optional credential headers or bearer token, and optional `tools` metadata. Core sends `initialize` first and keeps the `Mcp-Session-Id` the server returns when all its characters are visible ASCII. If the server has no sessions, Core sends stateless requests instead. Test requests tools/list. Invoke uses `action` and `input` for tools/call. The server must return JSON or a finite event stream.
+* REST accepts `base_url`. Test sends HEAD, then GET if the server does not support HEAD. It also accepts an inline OpenAPI document under `openapi` or manual `actions` such as `{"list":{"method":"GET","path":"/items"}}`. Invoke by action name or operationId. Auth modes include none, api_key, bearer, basic, oauth2_pkce, oauth2_client_credentials and hmac. Use `credentials.authorize_url`, `token_url`, `client_id` and optional `client_secret` for PKCE. Register the direct custom callback and start `/oauth/custom/start` with the connector ID as `account_id`.
 * Mail DAV supports IMAP and SMTP host pairs and HTTPS collection URLs. Supply an email and app password. Use a read action such as contacts to check the collection.
 * Webhooks POST a JSON payload, including on test. Set `credentials.hmac_secret` to sign the exact body with HMAC-SHA256. Compare the `X-Blasto-Signature` value using the supplied verification helper before parsing inbound data. Provide a separate receiver and replay policy for inbound events.
 

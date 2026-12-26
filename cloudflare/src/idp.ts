@@ -2,8 +2,8 @@ import { isBlastoRuntimeError } from "./blasto-runtime"
 // Core as the OpenID Connect provider of the Blasto stack. Keep in sync with blasto_node/idp.py.
 import { MFA_COOKIE, profile, type Access, type Caller } from "./access"
 import {
-  authenticate, clearSession, endSessions, equal, hash, liveSession, seconds, sessionCookie, sessions, setCookie,
-  startSession, type Owner, type Session,
+  authenticate, clearSession, endSessions, equal, extendSession, hash, liveSession, seconds, SESSION_COOKIE, sessionCookie,
+  sessions, setCookie, startSession, type Owner, type Session,
 } from "./auth"
 import type { Notify } from "./email"
 import type { Fleet } from "./fleet"
@@ -239,8 +239,8 @@ function claims(c: Context, found: Resolved, surface: string) {
   }
 }
 
-/** Fresh tokens for a session, or null if it may not use the client's app any more. */
-async function issue(c: Context, client: Client, grant: Grant) {
+/** The response with fresh tokens for a session, or null if it may not use the client's app any more. */
+async function issue(c: Context, client: Client, grant: Grant, extra: Data = {}) {
   const found = resolve(c, grant.sid, client.app)
   if (!found) return null
   const iat = seconds(), refresh_token = random(), key = await digest(refresh_token)
@@ -250,11 +250,12 @@ async function issue(c: Context, client: Client, grant: Grant) {
   const access_token = await sign(c.fleet, { ...body, token_use: "access" })
   // The session may have ended while the tokens were signed.
   if (!resolve(c, grant.sid, client.app)) return null
-  const { sid, client_id, surface } = grant, all = sessions(c.fleet), expires = seconds() + REFRESH_S
-  c.fleet.put("idp_sessions", { ...all, [sid]: { ...all[sid], expires: Math.max(all[sid].expires, expires) } })
+  const { sid, client_id, surface } = grant, expires = seconds() + REFRESH_S
+  const renewed = extendSession(c.fleet, sid, c.session?.sid === sid)
   c.fleet.put("idp_refresh", { ...live(c.fleet, "idp_refresh"), [key]: { sid, client_id, surface, expires } })
-  return { access_token, id_token, refresh_token, token_type: "Bearer", expires_in: TOKEN_S,
-    scope: "openid profile email offline_access" }
+  const cookie = await renewed
+  return json({ access_token, id_token, refresh_token, token_type: "Bearer", expires_in: TOKEN_S,
+    scope: "openid profile email offline_access", ...extra }, 200, cookie ? { "Set-Cookie": cookie } : {})
 }
 
 /** Check a TOTP code. Attempts count toward the same limit as in the dashboard. */
@@ -311,7 +312,8 @@ const PARAMETERS = ["client_id", "redirect_uri", "response_type", "scope", "stat
   "code_challenge_method", "prompt", "surface"]
 
 async function authorize(c: Context, request: Request, data: Data) {
-  const { fleet, access, lang } = c, post = request.method === "POST", cookies: string[] = []
+  const { fleet, access, lang } = c, post = request.method === "POST"
+  let cookies: string[] = []
   const text = (key: Text, values?: Record<string, string>) => escape(t(key, lang, values))
   const all = await clients(fleet, c.env)
   const client = Object.hasOwn(all, data.client_id) ? all[data.client_id] : null, uri = data.redirect_uri
@@ -394,6 +396,9 @@ ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_ou
     sid: session.sid, client_id: client.client_id, redirect_uri: uri, code_challenge: data.code_challenge, nonce: data.nonce,
     surface: data.surface || "web", expires: seconds() + CODE_S,
   } })
+  // The app keeps this session for seven days, so the browser does too. This replaces a cookie from signing in just now.
+  const renewed = await extendSession(fleet, session.sid, true)
+  if (renewed) cookies = [...cookies.filter((value) => !value.startsWith(SESSION_COOKIE + "=")), renewed]
   return answer({ code })
 }
 
@@ -415,16 +420,14 @@ async function token(c: Context, request: Request, data: Data) {
     fleet.put("idp_codes", codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
         !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
-    const issued = await issue(c, client, grant as Grant & Data)
-    return issued ? json(issued) : fail("invalid_grant")
+    return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type === "refresh_token") {
     const key = await digest(String(data.refresh_token)), grants = live(fleet, "idp_refresh"), grant = grants[key]
     if (!grant || grant.client_id !== client.client_id) return fail("invalid_grant")
     delete grants[key]
     fleet.put("idp_refresh", grants)
-    const issued = await issue(c, client, grant as Grant & Data)
-    return issued ? json(issued) : fail("invalid_grant")
+    return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type !== "password") return fail("unsupported_grant_type")
   if (mode(c.env) !== "disabled") {
@@ -441,11 +444,11 @@ async function token(c: Context, request: Request, data: Data) {
   const factor = data.mfa_code ? await secondFactor(c, user, String(data.mfa_code)) : null
   if (!factor?.status.permitted && !c.access.status(user, "").permitted) return fail("mfa_required", 403)
   const { session } = await startSession(fleet, user.id, factor ? ["pwd", "mfa"] : ["pwd"])
-  const issued = await issue(c, client, { sid: session.sid, client_id: client.client_id, surface: data.surface || "web" })
+  const issued = await issue(c, client, { sid: session.sid, client_id: client.client_id, surface: data.surface || "web" },
+    { sid: session.sid, user: profile(fleet, user), app: client.app, role: access.role, permissions: access.permissions })
   if (!issued) return fail("invalid_grant")
   signInAlert(c, user)
-  return json({ ...issued, sid: session.sid, user: profile(fleet, user), app: client.app, role: access.role,
-    permissions: access.permissions })
+  return issued
 }
 
 async function userinfo(c: Context, request: Request) {

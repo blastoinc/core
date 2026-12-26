@@ -290,12 +290,20 @@ class FleetTests(RepoTestCase):
     def test_dashboard(self):
         for text in ["Light / Dark", "Setup Walkthrough", "Help &amp; Docs", "<dialog"]:
             self.assertIn(text, HTML)
-        header = re.search(r'<header class="appBar blasto-topbar">.*?</header>', HTML, re.S).group(0)
+        header = re.search(r'<header class="blasto-topbar">.*?</header>', HTML, re.S).group(0)
         self.assertIn('id="signOut"', header)
         self.assertIn("Sign out", header)
-        self.assertIn('class="blasto-topbar-nav"', header)
+        parts = ["blasto-topbar-menu", "data-blasto-app-switcher", "/repo-icons/core.svg", "Blasto Core", 'id="pageTitle"',
+                 "blasto-topbar-spacer", "blasto-topbar-actions", "blasto-topbar-account", 'id="signOut"']
+        found = [header.index(part) for part in parts]
+        self.assertEqual(found, sorted(found))
         self.assertIn('aria-haspopup="menu"', header)
-        self.assertTrue(header.rstrip().endswith('id="signOut">Sign out</button></header>'))
+        self.assertTrue(header.endswith('id="signOut">Sign out</button></div></header>'))
+        for page in (HTML, LOGIN):
+            self.assertIn('<header class="blasto-topbar">', page)
+            self.assertRegex(page, r'id="menu"[^>]*aria-controls="navSheet"')
+            self.assertRegex(page, r'(?s)<div id="navSheet".*?<div data-blasto-app-list></div>')
+            self.assertIn("BlastoUI.initAppSwitcher({currentApp:'core'})", page)
         self.assertNotIn('id="signOut"', LOGIN)
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)

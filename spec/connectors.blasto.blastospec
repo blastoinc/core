@@ -1,7 +1,7 @@
 {
   "spec_version": 5,
   "name": "Blasto Core connectors",
-  "oauth_broker_worker": "cloudflare/oauth-broker/blasto/main.blasto handles dispatch, health metadata, return URLs, start requests with S256 challenges and tenant syntax, state freshness and provider denials through WASI.",
+  "oauth_broker_worker": "cloudflare/oauth-broker/blasto/main.blasto handles dispatch, health metadata, return URLs, start requests with S256 challenges and tenant syntax, state freshness, the QuickBooks company ID and provider denials through WASI.",
   "api_version": "2026-12-22",
   "registry": "../blasto_node/catalog.json",
   "base": "/api/connectors",
@@ -19,12 +19,17 @@
     "Account": {
       "id": "string", "provider": "string", "account_label": "string", "email": "string",
       "scopes": "string[]", "status": "string", "auth_mode": "string",
-      "last_sync_at": "datetime|null", "health": "string", "category": "string", "provider_account_id": "string?"
+      "last_sync_at": "datetime|null", "health": "string", "category": "string", "provider_account_id": "string?",
+      "settings": "object?", "credential_fields": "string[]?"
     },
     "Provider": {
       "provider": "string", "category": "string", "auth_modes": "string[]",
       "oauth_available": "boolean", "oauth_mode": "broker|direct|unconfigured",
-      "broker_url": "url", "required_scopes": "string[]", "capabilities": "string[]"
+      "broker_url": "url", "required_scopes": "string[]", "capabilities": "string[]", "fields": "Field[]?"
+    },
+    "Field": {
+      "name": "string", "secret": "boolean?", "optional": "boolean?", "alternative": "boolean?, enough without the required fields",
+      "multiline": "boolean?", "options": "string[]?", "placeholder": "string?"
     },
     "Message": {"account_id":"string","to":"string|string[]","subject":"string","body":"string","confirm_send":"boolean?"},
     "Event": {"account_id":"string","id":"string?","title":"string","start":"datetime","end":"datetime","timezone":"string?"},
@@ -38,6 +43,32 @@
     "rule": "Every provider has one category in the registry, and the connector and connection catalogs return the same one. Accounts report the current category of their provider. Values are stable English names that clients localize, and clients show an unknown value as is."
   },
   "provider_replies": "A reply fails when ok is false or errors reports something. An empty or null errors field is a success. success false fails for Cloudflare and for any reply that lists errors. The Worker decides this in cloudflare/blasto/connectors.blasto.",
+  "service_details": {
+    "fields": "Providers that need more than one value list their fields in the registry. Clients build the connection dialog from them. Secret fields belong in credentials and the others in settings. Settings are also accepted inside credentials or at the top level.",
+    "settings": "Core normalizes and checks each setting before it is saved, and rejects one that could change the host or path of a request. An empty value removes it. A saved Shopify domain or Zendesk subdomain wins over BLASTO_OAUTH_SHOPIFY_TENANT or BLASTO_OAUTH_ZENDESK_TENANT. A connection saved without one keeps that fallback through an edit, and the dashboards do not ask for the address or show the fallback.",
+    "credential_fields": "Names of the saved secret fields. Values are never returned. A pasted key saved under another name is listed as the field that the dialog shows: access_token and api_key as token, access_token and token as api_key for datadog and newrelic, and the api_key_secret of twilio as auth_token. An empty value for a listed field removes its secret under any name, but a twilio api_key_secret saved next to an auth_token stays.",
+    "white_space": "White space around a pasted key is removed, and a key of only white space counts as empty. Mail passwords (password and app_password), the grant of a sign-in and other credentials are saved and used as given.",
+    "compatibility": "A pasted key sent as access_token, token or api_key is saved as token, or as api_key for datadog and newrelic. One saved under another name keeps working and moves on the next edit. The first of these names wins, as in requests. The api_key of trello is a field of its own, and OAuth grants keep their names. A twilio api_key_secret keeps its name and is used with api_key_sid. A new auth_token sent without an api_key_secret removes it, so the replacement is always the one in use. cloudflare keeps account_id and provider_account_id. A jira token saved without site and email is a bearer access token. An edit keeps it one and needs both only when either is given."
+  },
+  "dispatch": {
+    "rule": "cloudflare/blasto/connectors.blasto decides the headers, address, query, token exchange and region of every provider request, the refresh of a sign-in, the outcome of a failure and the steps of custom tests. blasto_node/connector_rules.py mirrors it, and tests replay the same cases in both runtimes. Policies receive the presence of a secret, never its value.",
+    "headers": "Each provider and auth mode has its own headers. Notion-Version goes only to notion. A pasted Bearer or Bot prefix is removed.",
+    "exchanges": {
+      "aws": "Signature Version 4 for STS GetCallerIdentity",
+      "azure": "client_credentials at login.microsoftonline.com for the saved tenant",
+      "gcp": "RS256 service account assertion at oauth2.googleapis.com. The key file must be JSON with a client_email and a PEM private_key, and its token_uri is ignored. The policy learns only whether it has them."
+    }
+  },
+  "sign_in_refresh": "Core renews an OAuth access token that has ended or ends within 60 seconds before a test or request, and once for each request when the service itself answers 401. The policy decides from the stage of the request, the HTTP status and whether that request was already retried. Other statuses and stages never renew. The new grant is saved first and replaces the old one with its end. When the sign-in server gives no expires_in, the new grant has no known end and is renewed only after a 401. A refresh that is refused, or impossible after expiry, returns an error that asks the user to connect again. A temporary refresh failure does not stop a request while the token is valid.",
+  "test_results": {
+    "note": "Optional localized text on a test that passed with a limit, such as a sending-only Resend key, or an Azure or Google Cloud account that signed in and then got 403 from the service. A sign-in server that refuses the saved details fails the test with any status.",
+    "error": "Localized advice about the key, permission, address, rate limit, server error with its HTTP status, connection or reply. It never includes the reply or a credential.",
+    "mail": "Without MAIL_ADAPTER the Worker returns an error that says mail is not turned on for the server."
+  },
+  "custom_tests": {
+    "rest": "HEAD, then GET when HEAD returns 405 or 501. If GET returns the same, the test passes with a note.",
+    "mcp": "initialize with 2025-11-25, notifications/initialized, then the request with the returned Mcp-Session-Id and protocol version. Core sends a session ID only when all its characters are visible ASCII. If initialize is not supported, Core sends stateless 2026-07-28 requests. An unreachable server and 401, 403 and 429 fail at once. A JSON-RPC error in the tools/list reply fails the test. A tool call returns the error to its caller. The policy learns only whether the reply has an error."
+  },
   "cloudflare_tokens": {
     "account_id": "Optional, exactly 32 hexadecimal characters, checked before it is saved and before it enters a URL. Returned as provider_account_id.",
     "test_with_account_id": ["GET /accounts/{account_id}/tokens/verify", "GET /accounts/{account_id}", "GET /user/tokens/verify, except for cfat_ account tokens"],
@@ -47,10 +78,10 @@
   "routes": {
     "GET /providers": "providers: Provider[], categories, custom_types",
     "GET /accounts": "accounts: Account[]",
-    "POST /accounts": "provider, credentials and, for cloudflare, optional account_id (alias CLOUDFLARE_ACCOUNT_ID) -> account: Account",
-    "PATCH /accounts/{id}": "partial metadata, credentials or cloudflare account_id (empty removes it) -> account: Account",
+    "POST /accounts": "provider, credentials and, for cloudflare, optional account_id (alias CLOUDFLARE_ACCOUNT_ID), settings? -> account: Account",
+    "PATCH /accounts/{id}": "partial metadata, credentials, settings or cloudflare account_id (empty removes it) -> account: Account",
     "DELETE /accounts/{id}": "ok",
-    "POST /accounts/{id}/test": "health, account",
+    "POST /accounts/{id}/test": "health, account, note?",
     "GET /mail/messages": "account_id, q? -> items: Item[]",
     "GET /mail/messages/{id}": "account_id -> item: Item",
     "POST /mail/drafts": "Message -> item",
@@ -71,10 +102,10 @@
     "POST /custom": "Custom -> connector",
     "PATCH /custom/{id}": "partial Custom -> connector",
     "DELETE /custom/{id}": "ok",
-    "POST /custom/{id}/test": "ok, health",
+    "POST /custom/{id}/test": "ok, health, note?",
     "POST /custom/{id}/invoke": "action, payload -> result",
     "GET|POST /oauth/{provider}/start": "302 or authorize_url, state, oauth_mode",
-    "GET|POST /oauth/{provider}/callback": "code, state -> account or connector. A browser GET cancel or provider error redirects to /?oauth=connect#settings.",
+    "GET|POST /oauth/{provider}/callback": "code, state, realmId? (quickbooks company, digits only) -> account or connector. A browser GET cancel or provider error redirects to /?oauth=connect#settings.",
     "POST /oauth/{provider}/refresh": "account_id -> account or connector",
     "POST /oauth/{provider}/revoke": "account_id -> local disconnect and optional remote revocation"
   },
@@ -85,6 +116,7 @@
     "signature":"HMAC-SHA256",
     "lifetime_seconds":600,
     "exchange":"Core only, S256 verifier",
+    "company":"A quickbooks callback forwards realmId to return_url when it contains digits only",
     "callback_error":"A provider error or missing code redirects to the signed return_url with error and the original client state"
   },
   "security":["Encrypt credentials and pending hub grants", "Never log or return credentials", "Reject local or non-HTTP URLs and redirects by default", "Check explicit boolean send consent before dispatch", "Consume OAuth state before exchange"]

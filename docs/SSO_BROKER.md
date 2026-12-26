@@ -144,6 +144,14 @@ Core owners have every Blasto app. Fresh setup stores the first owner with those
 
 For Command Center, set `tenant_id`, `store_ids`, `team_ids`, `product_scopes`, `surface` or `manifest` in the `scopes` of `apps.command_center` through the users API. Its `manager` role is sent as `store_manager`. Command Center currently refuses `*` as a store or team ID, so list the IDs for managers, operators and viewers. Owners and administrators need none.
 
+### Session length
+
+A Core session lasts one day. Opening an app through `/authorize`, silently or after
+sign-in, extends it to seven days and sends the `blasto_core` cookie again with
+`Max-Age=604800`, so the browser stays signed in for the same seven days. App
+servers that call `/token` also extend the session, but never receive the cookie.
+Sessions from the sign-in broker still end after 24 hours.
+
 ### Sign out everywhere
 
 `/logout` ends the Core session and every app session that came from it. `/revoke` does the same for a token or session ID. Core then posts a signed `logout+jwt` to each registered `backchannel_logout_uri`. Delivery is best effort, so apps must also check sessions with Core. Changing a password, deactivating or deleting a user, or revoking a session under **Active sessions** has the same effect.

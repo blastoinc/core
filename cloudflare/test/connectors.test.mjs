@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import test from "node:test"
 import { Miniflare } from "./licensed.mjs"
 import { buildSync } from "esbuild"
 import { alias } from "./fixtures/sql.mjs"
+import { connectorHub, messages } from "./fixtures/connector_hub.mjs"
 const script = buildSync({
   entryPoints: ["src/index.ts"],
   bundle: true,
@@ -111,25 +111,7 @@ for (const mode of ["broker", "direct"])
     await api("actions/invoke", { account_id: taskAccount.id, action: "profile" })
   })
 
-async function connectorHub() {
-  await import("./fixtures/program.mjs")
-  const { Hub } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
-    entryPoints: [import.meta.dirname + "/../src/connectors.ts"], bundle: true, format: "esm", write: false,
-    alias: { "#blasto-program": "./test/fixtures/blasto.mjs" },
-  }).outputFiles[0].text).toString("base64"))
-  const data = {}
-  const fleet = { get: k => data[k], put: (k, v) => { data[k] = v }, connections: () => ({ list: () => [] }),
-    initialize() {}, githubApp() {} }
-  const hub = new Hub(fleet, { BLASTO_CONNECTOR_KEY: Buffer.alloc(32, 7).toString("base64") })
-  async function api(path, body, method = body ? "POST" : "GET") {
-    const response = await hub.handle(new URL("https://core.test/api/connectors/" + path), method, body ?? {})
-    return { status: response.status, ...await response.json() }
-  }
-  return { hub, api }
-}
-
 const account = "023e105f4ecef8ad9ca31a8372d0c353", verify = "accounts/" + account + "/tokens/verify"
-const messages = JSON.parse(readFileSync(new URL("../../blasto_node/locales/en.json", import.meta.url)))
 const good = result => ({ success: true, errors: [], messages: [], result })
 const denied = { success: false, errors: [{ code: 1000, message: "Invalid API Token" }], messages: [], result: null }
 
@@ -161,7 +143,7 @@ test("Cloudflare user and account tokens save and pass Test", async t => {
       [verify, "accounts/" + account, "user/tokens/verify"]],
     [{ accounts: good([{ id: account }]) }, owned, {}, ["accounts"]],
   ]) {
-    const { api } = await connectorHub()
+    const { api } = connectorHub()
     const paths = cloudflare(t, replies)
     const saved = await api("accounts", { provider: "cloudflare", token, ...fields })
     assert.equal(saved.status, 200)
@@ -186,7 +168,7 @@ test("Cloudflare failures explain what to fix", async t => {
     [{ [verify]: good({ status: "disabled" }), ["accounts/" + account]: good({}) }, owned, { account_id: account },
       "hub_cloudflare_rejected"],
   ]) {
-    const { api } = await connectorHub()
+    const { api } = connectorHub()
     cloudflare(t, replies)
     const { account: { id } } = await api("accounts", { provider: "cloudflare", token, ...fields })
     const tested = await api("accounts/" + id + "/test", {})
@@ -197,7 +179,7 @@ test("Cloudflare failures explain what to fix", async t => {
 })
 
 test("Cloudflare account IDs are checked, stored and editable", async t => {
-  const { api } = await connectorHub(), token = "cfat_test_token_123"
+  const { api } = connectorHub(), token = "cfat_test_token_123"
   for (const account_id of ["../../user", account.slice(1), account + "0", "g" + account.slice(1), account + "/..", 42]) {
     const refused = await api("accounts", { provider: "cloudflare", token, account_id })
     assert.deepEqual([refused.status, refused.error], [400, messages.hub_account_id_invalid])
@@ -209,6 +191,10 @@ test("Cloudflare account IDs are checked, stored and editable", async t => {
   assert.equal((await edit({ account_id: account })).provider_account_id, account)
   assert.equal((await edit({ account_label: "Work" })).provider_account_id, account)
   assert.ok(!("provider_account_id" in await edit({ account_id: "" })))
+  for (const empty of ["", " ", null]) {
+    await edit({ account_id: account })
+    assert.ok(!("provider_account_id" in await edit({ credentials: { account_id: empty } })))
+  }
   // The request wins over credentials, and account_id over its alias. One bad value refuses them all.
   const other = "a".repeat(32)
   assert.equal((await edit({ credentials: { account_id: other }, account_id: account })).provider_account_id, account)
@@ -226,7 +212,7 @@ test("Cloudflare account IDs are checked, stored and editable", async t => {
 })
 
 test("Cloudflare OAuth grants keep the profile request", async t => {
-  const { api } = await connectorHub()
+  const { api } = connectorHub()
   const paths = cloudflare(t, { accounts: good([]) })
   const { account: { id } } = await api("accounts", { provider: "cloudflare", token: "test_token_123", auth_mode: "oauth" })
   assert.equal((await api("accounts/" + id + "/test", {})).status, 200)
@@ -234,7 +220,7 @@ test("Cloudflare OAuth grants keep the profile request", async t => {
 })
 
 test("other providers keep their own error fields", async t => {
-  const { api } = await connectorHub()
+  const { api } = connectorHub()
   const { account: { id } } = await api("accounts", { provider: "github", token: "test_token_123" })
   for (const [reply, status] of [[{}, 200], [{ errors: [] }, 200], [{ errors: {} }, 200], [{ errors: null }, 200],
     [{ errors: "" }, 200], [{ ok: true }, 200], [{ success: false }, 200], [[{ id: 1 }], 200], [{ ok: false }, 400],
@@ -246,7 +232,7 @@ test("other providers keep their own error fields", async t => {
 })
 
 test("providers share one set of categories", async () => {
-  const { api } = await connectorHub()
+  const { api } = connectorHub()
   const { providers, categories } = await api("providers")
   const of = name => providers.find(p => p.provider === name).category
   assert.deepEqual([...categories].sort(), ["AI & Voice", "Business & Billing", "Chat & Messaging", "Code & Ops", "Custom",
@@ -259,7 +245,7 @@ test("providers share one set of categories", async () => {
 })
 
 test("policy runtime failures in the connector hub propagate instead of HTTP 400", async t => {
-  const { hub, api } = await connectorHub()
+  const { hub, api } = connectorHub()
   const { faultBlastoOps } = await import("./fixtures/blasto_fault.mjs")
   const url = new URL("https://core.test/api/connectors/mail/messages")
   // An unknown connector is still refused with 400.
@@ -267,9 +253,9 @@ test("policy runtime failures in the connector hub propagate instead of HTTP 400
   const { account: { id } } = await api("accounts", { provider: "cloudflare", token: "cfut_test_token_123" })
   cloudflare(t, { "user/tokens/verify": good({ status: "active" }) })
   for (const [op, target, method, body = {}] of [["connectorRoute", url, "GET"],
-    ...["accountIdFields", "accountIdChoice"].map(op =>
+    ...["accountIdFields", "accountIdChoice", "connectorDetails", "connectorSecret"].map(op =>
       [op, new URL("https://core.test/api/connectors/accounts/" + id), "PATCH", { account_id: account }]),
-    ...["cloudflareVerifies", "cloudflareChecks", "connectorReply", "cloudflareCheck"].map(op =>
+    ...["connectorRefresh", "connectorPlan", "cloudflareVerifies", "cloudflareChecks", "connectorReply", "cloudflareCheck"].map(op =>
       [op, new URL("https://core.test/api/connectors/accounts/" + id + "/test"), "POST"])]) {
     const restore = faultBlastoOps([op])
     try {
