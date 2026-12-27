@@ -117,6 +117,8 @@ Every Core already has the public clients of the Blasto desktop and mobile apps.
 | `command-center-mobile` | `command_center` | `blasto-command-center://auth/callback` |
 | `quick-desktop` (Forge) | `core` | `http://127.0.0.1:*/auth/callback` |
 
+Forge can also use its access token to send work to Core as the person who signed in. It can list AI models, submit a task, read a job or add instructions to it, and list or create GitHub repositories. The person's Core role and permissions still apply. Core refuses that token everywhere else except when creating or approving a QR sign-in, and refuses the other apps' tokens on these requests.
+
 Mobile clients also return to their address after sign-out. These clients have no secret, need PKCE with S256 and cannot use the password grant. People still need a role in the app.
 
 A client with the same ID in `SSO_APP_CLIENTS` replaces a built-in one, and a client saved in Core replaces both. Send every field, including `"public": true`, because nothing is copied from the built-in client. `GET /api/admin/sso/clients` marks a built-in client with `"builtin": true` until it is replaced. Deleting one returns 409. Deleting a saved replacement restores the client it replaced.
