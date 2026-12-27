@@ -15,7 +15,7 @@ from test_ui import serve
 from blasto_node.fleet import Denied, Fleet
 from blasto_node.qr_svg import svg
 from blasto_node.ui import LOGIN, server
-from blasto_node import well_known
+from blasto_node import auth, well_known
 
 
 class FormParser(HTMLParser):
@@ -85,6 +85,15 @@ class QrLoginTests(unittest.TestCase):
             "/api/auth/qr/create", {"mode": "link"}, who["cookie"])
         code = created[1]["qrUri"].split("code=")[1]
         return self.call("/api/auth/qr/redeem", {"code": code, "clientId": "vibe-mobile"})[1]["tokens"]
+
+    def test_tokens_belong_to_the_named_app(self):
+        for client, audience in (("quick-desktop", "quick-desktop"), ("", "bots-mobile"), ("other-app", None)):
+            created = self.call("/api/auth/qr/create", {"mode": "link"}, self.cookie)
+            tokens = self.call("/api/auth/qr/redeem", {
+                "code": created[1]["qrUri"].split("code=")[1], "clientId": client})[1]["tokens"]
+            found = tokens["accessToken"] and json.loads(auth.decode(tokens["accessToken"].split(".")[1]))["aud"]
+            self.assertEqual(found or None, audience)
+            self.assertEqual(bool(tokens["refreshToken"]), bool(audience))
 
     def approve(self, token):
         """Return the answer to an approval and what the waiting browser then sees."""

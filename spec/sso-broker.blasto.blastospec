@@ -91,7 +91,8 @@
         {"client_id": "pulse-desktop", "app": "pulse", "name": "Blasto Pulse Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback", "blasto-pulse://auth/callback"], "post_logout_redirect_uris": []},
         {"client_id": "pulse-mobile", "app": "pulse", "name": "Blasto Pulse Mobile", "public": true, "redirect_uris": ["blasto-pulse://auth/callback"], "post_logout_redirect_uris": ["blasto-pulse://auth/callback"]},
         {"client_id": "command-center-desktop", "app": "command_center", "name": "Command Center Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback"], "post_logout_redirect_uris": []},
-        {"client_id": "command-center-mobile", "app": "command_center", "name": "Command Center Mobile", "public": true, "redirect_uris": ["blasto-command-center://auth/callback"], "post_logout_redirect_uris": ["blasto-command-center://auth/callback"]}
+        {"client_id": "command-center-mobile", "app": "command_center", "name": "Command Center Mobile", "public": true, "redirect_uris": ["blasto-command-center://auth/callback"], "post_logout_redirect_uris": ["blasto-command-center://auth/callback"]},
+        {"client_id": "quick-desktop", "app": "core", "name": "Blasto Forge Desktop", "public": true, "redirect_uris": ["http://127.0.0.1:*/auth/callback"], "post_logout_redirect_uris": []}
       ],
       "listing": "configured is true for an ID in SSO_APP_CLIENTS. builtin is true while the built-in definition is in effect.",
       "fields": ["client_id", "app", "name", "redirect_uris", "post_logout_redirect_uris", "backchannel_logout_uri", "public", "client_secret"],

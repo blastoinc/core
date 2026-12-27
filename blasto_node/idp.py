@@ -201,6 +201,7 @@ BUILTIN = {client["client_id"]: client for client in (
     _native("pulse-mobile", "pulse", "Blasto Pulse Mobile", "blasto-pulse"),
     _native("command-center-desktop", "command_center", "Command Center Desktop", loopback=True),
     _native("command-center-mobile", "command_center", "Command Center Mobile", "blasto-command-center"),
+    _native("quick-desktop", "core", "Blasto Forge Desktop", loopback=True),
 )}
 
 
@@ -280,13 +281,15 @@ def _claims(c, resolved, surface):
 
 QR_CLIENTS = ("bots-mobile", "vibe-mobile", "pulse-mobile", "command-center-mobile",
               "bots-desktop", "vibe-desktop", "pulse-desktop", "command-center-desktop")
+# Forge gets tokens only when it asks by name, so the choice made without a name stays the same.
+QR_NAMED_CLIENTS = (*QR_CLIENTS, "quick-desktop")
 
 
 def qr_tokens(s, base, user, session, surface="mobile", client_id=""):
     """Issue app tokens for a QR sign-in. Empty when the user cannot open the requested app."""
     c = Context(s, base.rstrip("/"), "en", False, session, None, "", "")
     known = clients(s)
-    wanted = [client_id] if client_id in QR_CLIENTS else ([] if client_id else list(QR_CLIENTS))
+    wanted = [client_id] if client_id in QR_NAMED_CLIENTS else ([] if client_id else list(QR_CLIENTS))
     for candidate in wanted:
         client = known.get(candidate)
         if not client or not app_access(user, client["app"])["allowed"]:

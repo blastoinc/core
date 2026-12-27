@@ -46,10 +46,11 @@ export function qrTtl(value: string): i64 {
 
 /// The built-in app clients a QR sign-in may get tokens for, in order. A named client gets only its own,
 /// an unknown one gets none, and without a name the first app the user may open is used.
+/// Forge gets tokens only when it asks by name.
 export function qrClients(client: string): string {
     const known = "bots-mobile vibe-mobile pulse-mobile command-center-mobile bots-desktop vibe-desktop pulse-desktop command-center-desktop";
     if (client === "") { return known; }
-    return known.split(" ").includes(client) ? client : "";
+    return client === "quick-desktop" || known.split(" ").includes(client) ? client : "";
 }
 
 /// The surface recorded in those tokens. An unknown one follows the kind of app.

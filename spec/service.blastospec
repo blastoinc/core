@@ -1462,7 +1462,7 @@
           "method": "POST",
           "path": "/api/auth/qr/redeem",
           "auth": "none",
-          "notes": "Implemented in both runtimes. Unauthenticated. Consumes a mode link code once and returns baseUrl, coreUrl, email, displayName, avatarUrl and tokens with accessToken, refreshToken and expiresAt. Optional clientId binds the tokens to that built-in app client."
+          "notes": "Implemented in both runtimes. Unauthenticated. Consumes a mode link code once and returns baseUrl, coreUrl, email, displayName, avatarUrl and tokens with accessToken, refreshToken and expiresAt. Optional clientId binds the tokens to that built-in app client. Forge (quick-desktop) gets tokens only when clientId names it."
         },
         {
           "method": "POST",
@@ -1474,7 +1474,7 @@
           "method": "GET",
           "path": "/api/auth/qr/status",
           "auth": "none",
-          "notes": "Implemented in both runtimes. Requires header X-QR-Poll-Token. Returns status pending, approved or expired. On approved, returns the session payload once, sets the Core session cookie and consumes the challenge. Optional clientId binds any returned tokens to that built-in app client."
+          "notes": "Implemented in both runtimes. Requires header X-QR-Poll-Token. Returns status pending, approved or expired. On approved, returns the session payload once, sets the Core session cookie and consumes the challenge. Optional clientId binds any returned tokens to that built-in app client. Forge (quick-desktop) gets tokens only when clientId names it."
         },
         {
           "method": "GET",

@@ -165,6 +165,7 @@ const BUILTIN: Record<string, Client> = Object.fromEntries([
   native("pulse-mobile", "pulse", "Blasto Pulse Mobile", "blasto-pulse"),
   native("command-center-desktop", "command_center", "Command Center Desktop", null, true),
   native("command-center-mobile", "command_center", "Command Center Mobile", "blasto-command-center"),
+  native("quick-desktop", "core", "Blasto Forge Desktop", null, true),
 ].map((client) => [client.client_id, client]))
 
 /** Registered clients by ID. One saved in Core replaces the configured one, and both replace a built-in one. */

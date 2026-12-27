@@ -1006,6 +1006,7 @@ test(qrTtl("v1") === 180);
 test(qrTtl("v2") === 0);
 test(qrClients("") === "bots-mobile vibe-mobile pulse-mobile command-center-mobile bots-desktop vibe-desktop pulse-desktop command-center-desktop");
 test(qrClients("pulse-desktop") === "pulse-desktop");
+test(qrClients("quick-desktop") === "quick-desktop");
 test(qrClients("other-app") === "");
 test(qrClients("vibe-mobile pulse-mobile") === "");
 test(qrSurface("{\"\":\"o2\",\"/surface\":\"s3:web\",\"/client\":\"s11:vibe-mobile\"}") === "web");
