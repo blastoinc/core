@@ -17,7 +17,7 @@
   "tenant_isolation": [
     "Use the authenticated user for every operation. Only service or installation API bearers can delegate with X-Blasto-User-Id. Unmarked records belong only to owner.",
     "Partition accounts, custom connectors, Apple device snapshots, OAuth states, PKCE verifiers, grants, refresh tokens and secrets by owner_user_id. Check ownership before consuming state or dispatching requests.",
-    "Resolve defaults per user and provider. A connected GitHub account also serves its own user in GET /api/connections and /api/github/. Workers never receive it. Never fall back to another user's keys, Workers AI account, 1Password configuration, Core vault or AI provider, model and voice settings.",
+    "Resolve defaults per user and provider. A connected GitHub account also serves its own user in GET /api/connections and /api/github/. Workers never receive it, except that a job that names a repository, runs outside a bot chat, requests no specific keys and has no saved GitHub key receives its owner's account as GITHUB_TOKEN. No other connected service reaches a job. Never fall back to another user's keys, Workers AI account, 1Password configuration, Core vault or AI provider, model and voice settings.",
     "Keep preferences, workspaces and sessions private. Explicit project grants expose eligible jobs only. Resolve worker credentials from the live job owner.",
     "Only platform OAuth app credentials and broker configuration at oauth.blasto.dev and public health and capability metadata are shared by connectors. Core may use designated organization AI API defaults for model inference as specified in ai-models.blastospec. Connector credentials stay private."
   ],

@@ -4,7 +4,7 @@ Open **Connections & Secrets**. Search for a service, choose **Connect** to sign
 
 Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it. GitHub is the one exception: a job that names a repository also receives the owner's connected GitHub account when it has no saved GitHub key.
 
-A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it.
+A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it, except that a job that names a repository, runs outside a bot chat, requests no specific keys and has no saved GitHub key receives its owner's account as `GITHUB_TOKEN`. No other connected service reaches a job.
 
 ## Share one action
 
