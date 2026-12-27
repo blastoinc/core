@@ -18,7 +18,7 @@ from ..context_limit import OPTIONS
 from ..environment import is_credential
 from ..events import current_sink, parse_line
 from ..i18n import t
-from ..job_home import isolated_cli_env, isolated_job_home
+from ..job_home import REFRESH_S, isolated_cli_env, isolated_job_home, keychain_claude_token
 from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
 from ..toolchains import prefer_runtime_path
@@ -117,6 +117,11 @@ class TaskSecrets:
         self.values = set(known) | sensitive | credential_values(os.environ)
         # A PEM file or pretty-printed JSON may arrive over multiple stdout events.
         self.values |= {line for v in self.values if "\n" in v for line in v.splitlines()}
+        self.hide()
+
+    def hide(self, *values):
+        """Redact the known values, and these too, from everything the task reports."""
+        self.values.update(values)
         clean = make_redactor(self.values, keys=False)
         self.clean = lambda value: scrub(clean(value))
 
@@ -227,13 +232,29 @@ class CodingProvider(ABC):
                 provider=self.config.type,
                 allow_host_login=allow_host_login,
             ) as home:
+                if allow_host_login and self.config.type == "claude":
+                    self._use_host_claude_login(env, home)
                 env.update(isolated_cli_env(home))
-                # On macOS `claude auth login` saves to the Keychain, which a job home cannot read.
-                token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
-                if token and allow_host_login and self.config.type == "claude":
-                    env.setdefault("CLAUDE_CODE_OAUTH_TOKEN", token)
                 return self._run(prompt, cwd, timeout, cancel, event_sink, env)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)
+
+    def _use_host_claude_login(self, env, home):
+        """Sign in to Claude with the worker's token, or on macOS with the login in the Keychain."""
+        if any(env.get(key) for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
+            return
+
+        def refresh():
+            # env still has the host's HOME here. Any request makes Claude Code renew an expired login.
+            subprocess.run(
+                [*(self.config.command or ["claude"]), "-p", "--model", "haiku", "--tools", "", "--", "Reply with OK."],
+                cwd=home, env={**env, "PWD": str(home)}, timeout=REFRESH_S,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or keychain_claude_token(refresh)
+        if token:
+            self.secrets.hide(token)
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
 
     def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
         start = time.monotonic()
