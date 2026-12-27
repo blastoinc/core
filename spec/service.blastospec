@@ -146,6 +146,11 @@
       "severity": "must"
     },
     {
+      "id": "user-chat-send-mode",
+      "rule": "Keep chat_send_mode in user_preferences for the authenticated or authorized delegated user, next to the language and theme. queue sends a message after the current reply and steer interrupts the reply. Without a saved choice the answer is queue. Only the user's own setting applies, also in shared projects. The Messages in Blasto Vibe section of Settings changes it. Blasto Vibe reads it for each message that names no mode and carries it out.",
+      "severity": "must"
+    },
+    {
       "id": "compiled-only-distribution",
       "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
       "severity": "must"
@@ -222,7 +227,7 @@
     },
     {
       "id": "isolated-cli-home",
-      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. Other tenants and unrelated providers receive neither. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. When an owner-owned job refreshes those login files, the worker writes the changed files back to the host with mode 0600, using a lock and an atomic replace, before it deletes the job home. The saved file keeps the time the login was refreshed, so the newest refresh wins whichever job finishes first. A job replaces only the login it started with or one saved by another job. If the owner signs out, signs in or switches accounts on the host during a job, the host keeps that choice. Each job gets its own home, and the worker deletes that home when the job ends, including after an error.",
+      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. When the worker has CLAUDE_CODE_OAUTH_TOKEN set, those Claude jobs also receive it, because on macOS Claude Code keeps its login in the Keychain. Other tenants and unrelated providers receive none of these. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. When an owner-owned job refreshes those login files, the worker writes the changed files back to the host with mode 0600, using a lock and an atomic replace, before it deletes the job home. The saved file keeps the time the login was refreshed, so the newest refresh wins whichever job finishes first. A job replaces only the login it started with or one saved by another job. If the owner signs out, signs in or switches accounts on the host during a job, the host keeps that choice. Each job gets its own home, and the worker deletes that home when the job ends, including after an error.",
       "severity": "must"
     },
     {
@@ -636,6 +641,21 @@
           "request_fields": { "theme_preference": { "type": "string", "required": true } },
           "response_fields": { "theme_preference": { "type": "string" } },
           "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
+        },
+        {
+          "method": "GET",
+          "path": "/api/profile/chat",
+          "auth": "bearer_or_session",
+          "response_fields": { "chat_send_mode": { "type": "string" } },
+          "notes": "Implemented in both runtimes. Returns what a message to a running Blasto Vibe task does by default for the selected user: queue (default) or steer. Open to every signed-in user, whatever their role."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/profile/chat",
+          "auth": "bearer_or_session",
+          "request_fields": { "chat_send_mode": { "type": "string", "required": true, "description": "queue or steer." } },
+          "response_fields": { "chat_send_mode": { "type": "string" } },
+          "notes": "Implemented in both runtimes. Saves the default of the selected user. Any other value returns 400 and changes nothing."
         },
         {
           "method": "POST",

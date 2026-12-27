@@ -228,6 +228,10 @@ class CodingProvider(ABC):
                 allow_host_login=allow_host_login,
             ) as home:
                 env.update(isolated_cli_env(home))
+                # On macOS `claude auth login` saves to the Keychain, which a job home cannot read.
+                token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+                if token and allow_host_login and self.config.type == "claude":
+                    env.setdefault("CLAUDE_CODE_OAUTH_TOKEN", token)
                 return self._run(prompt, cwd, timeout, cancel, event_sink, env)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)
 

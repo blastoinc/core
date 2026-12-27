@@ -2,7 +2,7 @@ import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, l
 import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
-import { assetCache, assetSeen, authorize, accessHandles, theme, themeCookie } from "./access.blasto";
+import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
 import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, nodeAccess, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
@@ -464,6 +464,14 @@ test(accessHandles("/api/users/ann/mfa/challenge") === true);
 test(theme("dark") === true);
 test(theme("") === false);
 test(theme("system") === true);
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s3:GET\"}") === "read");
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s3:PUT\",\"/mode\":\"s5:queue\"}") === "save");
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s3:PUT\",\"/mode\":\"s5:steer\"}") === "save");
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s3:PUT\",\"/mode\":\"s5:Steer\"}") === "invalid");
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s3:PUT\"}") === "invalid");
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s3:PUT\",\"/mode\":\"t\"}") === "invalid");
+test(chatSetting("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/mode\":\"s5:queue\"}") === "method");
+test(authorize("{\"\":\"o9\",\"/method\":\"s3:PUT\",\"/path\":\"s17:/api/profile/chat\",\"/project\":\"s1:p\",\"/user\":\"s3:ann\",\"/service\":\"f\",\"/permitted\":\"t\",\"/verified\":\"f\",\"/enrolled\":\"f\",\"/owner\":\"f\"}") === "{\"decision\":\"exempt\",\"permissions\":[]}");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s14:/blasto-ui.css\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s13:/blasto-ui.js\",\"/current\":\"f\"}") === "public, max-age=300, stale-while-revalidate=86400");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s30:/repo-icons/command-center.svg\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
@@ -1955,6 +1963,7 @@ function main(op: string, value: string): void {
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }
     if (op === "theme") { console.log(theme(value)); }
+    if (op === "chatSetting") { console.log(chatSetting(value)); }
     if (op === "assetCache") { console.log(assetCache(value)); }
     if (op === "assetSeen") { console.log(assetSeen(value)); }
     if (op === "themeCookie") { console.log(themeCookie(value)); }

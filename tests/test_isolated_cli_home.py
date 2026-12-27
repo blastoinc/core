@@ -43,6 +43,7 @@ print(json.dumps({
     "copied_host_file": (home / "host-secret.txt").exists(),
     "openai": os.environ.get("OPENAI_API_KEY"),
     "anthropic": os.environ.get("ANTHROPIC_API_KEY"),
+    "claude_env_login": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
     "ssh_auth_sock": os.environ.get("SSH_AUTH_SOCK"),
     "aws": os.environ.get("AWS_SECRET_ACCESS_KEY"),
 }))
@@ -143,6 +144,30 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertIsNone(payload["ssh_auth_sock"])
         self.assertFalse(home.exists())
         self.assertTrue((self.host / ".claude" / "settings.json").is_file())
+
+    def test_claude_token_of_the_worker_reaches_only_the_owners_claude_jobs(self):
+        # On macOS the login is in the Keychain, so there is no login file to copy.
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "host-claude-token"}):
+            for provider, owner, login, expected in (
+                (ClaudeProvider(ProviderConfig("claude")), "owner", True, True),
+                (ClaudeProvider(ProviderConfig("claude")), "alice", True, False),
+                (ClaudeProvider(ProviderConfig("claude")), "owner", False, False),
+                (CodexProvider(ProviderConfig("codex")), "owner", True, False),
+            ):
+                with self.subTest(provider=provider.config.type, owner=owner, login=login):
+                    payload, _ = self._run(provider, owner, login)
+                    self.assertEqual(payload["claude_env_login"], expected)
+                    self.assertIsNone(payload["claude_login"])
+
+    def test_claude_token_of_the_worker_stays_out_of_the_output(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "host-claude-token"}):
+            result = self._run_script(
+                ClaudeProvider(ProviderConfig("claude")),
+                "import os; print('token', os.environ['CLAUDE_CODE_OAUTH_TOKEN'])",
+            )
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("token", result.stdout)
+        self.assertNotIn("host-claude-token", result.stdout)
 
     def test_missing_host_login_leaves_job_home_empty_of_credentials(self):
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))

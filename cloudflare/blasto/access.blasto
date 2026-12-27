@@ -70,7 +70,8 @@ export function opensMfa(method: string, path: string, own: string, first: boole
 
 /// Requests every signed-in user may make, and user management, which decides per user.
 export function exempt(method: string, path: string): boolean {
-    if (path === "/api/users" || path.startsWith("/api/users/") || path === "/api/profile/theme") { return true; }
+    if (path === "/api/users" || path.startsWith("/api/users/") ||
+        path === "/api/profile/theme" || path === "/api/profile/chat") { return true; }
     if (method === "GET") { return path === "/api/help/docs" || path === "/api/app-switcher" || path === "/api/auth/qr/status"; }
     return method === "POST" && (path === "/api/help/ask" || path === "/api/auth/sso/link/confirm" ||
         path === "/api/auth/qr/create" || path === "/api/auth/qr/approve" || path === "/api/auth/qr/redeem");
@@ -108,6 +109,16 @@ export function accessHandles(path: string): boolean {
 
 export function theme(value: string): boolean {
     return value === "system" || value === "light" || value === "dark";
+}
+
+/// What a request for the default send mode does. A message to a running task waits in the queue or steers the task.
+export function chatSetting(value: string): string {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    if (method === "GET") { return "read"; }
+    if (method !== "PUT") { return "method"; }
+    const mode = text(m, "/mode");
+    return mode === "queue" || mode === "steer" ? "save" : "invalid";
 }
 
 /// How long a browser may keep a public file: the shared UI kit, a brand font or an app icon. Nothing for any other request.

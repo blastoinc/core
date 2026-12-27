@@ -1590,6 +1590,18 @@ class Fleet:
                 return 400, {"error": t("invalid_theme", lang)}, ""
             access.save_preference(s, current, theme_preference=theme)
             return 200, {"theme_preference": theme}, access.theme_cookie(theme, base)
+        if path == access.CHAT_PATH:
+            if not privileged:
+                raise Denied()
+            if method == "GET":
+                return {"chat_send_mode": access.user_chat_send_mode(s, current)}
+            if method != "PUT":
+                return 405, {}, ""
+            mode = data.get("chat_send_mode")
+            if mode not in access.CHAT_SEND_MODES:
+                return 400, {"error": t("invalid_chat_send_mode", lang)}, ""
+            access.save_preference(s, current, chat_send_mode=mode)
+            return {"chat_send_mode": mode}
         if qr_login.handles(method, path):
             user = caller.user if caller else None
             if not user and (method, path) in qr_login.SIGNED:

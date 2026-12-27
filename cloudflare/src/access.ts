@@ -22,6 +22,10 @@ export const userTheme = (fleet: Fleet, id: string): string => userPreferences(f
 export function savePreference(fleet: Fleet, id: string, values: Data) {
   fleet.put("user_preferences", { ...fleet.get("user_preferences"), [id]: { ...userPreferences(fleet, id), ...values } })
 }
+/** What a message to a running Blasto Vibe task does when it names no mode of its own. */
+export const CHAT_PATH = "/api/profile/chat"
+export const chatSetting = (method: string, mode: unknown): string => decide("chatSetting", { method, mode })
+export const userChatSendMode = (fleet: Fleet, id: string): string => userPreferences(fleet, id).chat_send_mode ?? "queue"
 /** Share the choice with every Blasto app on this domain. The page script reads it, so it is not HttpOnly. */
 export function themeCookie(theme: string, { hostname, protocol }: URL) {
   return decide("themeCookie", { theme, hostname, protocol })

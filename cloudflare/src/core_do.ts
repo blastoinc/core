@@ -20,7 +20,7 @@ import { Storage, checkKey, fileScope } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
-import { Access, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userPreferences, userTheme, type Caller } from "./access"
+import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import {
   account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner,
 } from "./auth"
@@ -685,6 +685,13 @@ export class ForemanState extends DurableObject<Env> {
         if (!isTheme(theme_preference)) return Response.json({ error: t("invalid_theme", lang) }, { status: 400 })
         savePreference(this.fleet, current, { theme_preference })
         return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
+      }
+      if (path === CHAT_PATH) {
+        const chat_send_mode = body?.chat_send_mode, action = chatSetting(request.method, chat_send_mode)
+        if (action === "method") return failure(405)
+        if (action === "invalid") return Response.json({ error: t("invalid_chat_send_mode", lang) }, { status: 400 })
+        if (action === "save") savePreference(this.fleet, current, { chat_send_mode })
+        return Response.json({ chat_send_mode: userChatSendMode(this.fleet, current) })
       }
       if (qrHandles(request.method, path)) {
         // An app may also use the access token Core gave it.
