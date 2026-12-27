@@ -132,7 +132,7 @@ For real signup mail, complete this section before creating the owner. Otherwise
 
 ## 4. Connect an execution machine
 
-For guided graphical setup, open **Settings → Machines → Add machine** in Blasto Vibe, download Blasto Node and sign in to your own Core address in your browser. Select **Run jobs on this computer**. The app starts the Blasto Node CLI, so prepare the computer as in step 1 below. On a computer without a desktop, follow all the steps.
+For guided graphical setup, open **Settings → Machines → Add machine** in Blasto Vibe, download Blasto Node and sign in to your own Core address in your browser. Select **Run jobs on this computer**. The app brings its own worker, so the computer only needs Git and a provider signed in with `codex login` or `claude auth login`. Then continue with step 3. On a computer without a desktop, follow all the steps.
 
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
 2. Create a token with `POST /api/nodes/tokens` and copy the returned `join_command`. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
