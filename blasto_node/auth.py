@@ -90,13 +90,16 @@ def extend_session(s, sid, holder):
     return renewed
 
 
-def start_session(s, user_id, amr, old=None, sso=None):
-    """Start a session and return it with its cookie. The same user signing in again keeps the old session."""
+def start_session(s, user_id, amr, old=None, sso=None, own=False):
+    """Start a session and return it with its cookie. The same user signing in again keeps the old session.
+
+    A client with no broker cookie of its own passes own, so a broker-backed session gets a Core cookie too.
+    """
     kept = old if old and old["user_id"] == user_id else None
     if old and not kept:
         end_sessions(s, lambda item: item["sid"] == old["sid"])
     sid = kept["sid"] if kept else secrets.token_urlsafe(32)
-    expires, started = _session_life(s, sid, kept["expires"] if kept else 0, False, True, bool(sso))
+    expires, started = _session_life(s, sid, kept["expires"] if kept else 0, False, True, bool(sso) and not own)
     found = {"sid": sid, "user_id": user_id, "auth_time": int(time.time()), "expires": expires,
              "amr": amr, **({"sso": sso} if sso else {})}
     s["idp_sessions"] = {**sessions(s), sid: found}

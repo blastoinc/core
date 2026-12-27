@@ -25,6 +25,7 @@ const native = { // client ID: app, name and redirect URIs
   "command-center-desktop": ["command_center", "Command Center Desktop", [loopback]],
   "command-center-mobile": ["command_center", "Command Center Mobile", ["blasto-command-center://auth/callback"]],
   "quick-desktop": ["core", "Blasto Forge Desktop", [loopback]],
+  "node-desktop": ["core", "Blasto Node", ["blasto-node://auth/callback"]],
 }
 const challenge = verifier => createHash("sha256").update(verifier).digest("base64url")
 const decode = part => JSON.parse(Buffer.from(part, "base64url"))
@@ -491,7 +492,7 @@ test("The Blasto desktop and mobile apps are built-in public clients", async t =
       assert.equal(location.split("?")[0], redirect_uri)
       const { body } = await request("/token", { form: { grant_type: "authorization_code", client_id, redirect_uri,
         code_verifier: verifier, code: new URL(location).searchParams.get("code") } })
-      assert.equal(decode(body.access_token.split(".")[1]).app, app)
+      if (client_id !== "node-desktop") assert.equal(decode(body.access_token.split(".")[1]).app, app)
       const plain = await authorize(app, { cookie, extra: { client_id, redirect_uri, code_challenge_method: "plain" } })
       assert.equal(errorOf(plain.location), "invalid_request")
     }
@@ -500,6 +501,20 @@ test("The Blasto desktop and mobile apps are built-in public clients", async t =
     assert.equal(refused.body.error, "unauthorized_client")
     await api("admin/sso/clients/" + client_id, undefined, "DELETE", 409)
   }
+})
+
+test("Blasto Node exchanges its code for a Core session of its own", async t => {
+  const { request, authorize, login, owner } = await start(t), browser = await login(owner)
+  const verifier = randomBytes(32).toString("base64url"), redirect_uri = "blasto-node://auth/callback"
+  const { location } = await authorize("vibe", { cookie: browser, verifier, extra: { client_id: "node-desktop", redirect_uri } })
+  const form = { grant_type: "authorization_code", client_id: "node-desktop", redirect_uri, code_verifier: verifier,
+    code: new URL(location).searchParams.get("code") }
+  const { body, cookie } = await request("/token", { form })
+  assert.deepEqual([Object.keys(body).sort(), body.token_type], [["expires_in", "token_type"], "session"])
+  assert.notEqual(cookie.split(".")[0], browser.split(".")[0])
+  const { body: me } = await request("/api/auth/me", { headers: { Cookie: cookie } })
+  assert.deepEqual([me.authenticated, me.login], [true, owner.username])
+  await request("/token", { form, status: 400 }) // single use
 })
 
 test("Configured and saved clients replace a built-in one with the same ID", async t => {

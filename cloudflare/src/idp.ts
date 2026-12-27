@@ -166,6 +166,7 @@ const BUILTIN: Record<string, Client> = Object.fromEntries([
   native("command-center-desktop", "command_center", "Command Center Desktop", null, true),
   native("command-center-mobile", "command_center", "Command Center Mobile", "blasto-command-center"),
   native("quick-desktop", "core", "Blasto Forge Desktop", null, true),
+  { ...native("node-desktop", "core", "Blasto Node", "blasto-node"), post_logout_redirect_uris: [] },
 ].map((client) => [client.client_id, client]))
 
 /** Registered clients by ID. One saved in Core replaces the configured one, and both replace a built-in one. */
@@ -289,6 +290,17 @@ async function issue(c: Context, client: Client, grant: Grant, extra: Data = {})
   const cookie = await renewed
   return json({ access_token, id_token, refresh_token, token_type: "Bearer", expires_in: TOKEN_S,
     scope: "openid profile email offline_access", ...extra }, 200, cookie ? { "Set-Cookie": cookie } : {})
+}
+
+/** Sign Blasto Node in with a Core session of its own, as an approved QR code does. Node registers nodes, which Core
+ * refuses to an app's tokens, so it gets the session cookie instead. Null if the person may not use Core any more. */
+async function nodeSession(c: Context, sid: string) {
+  const found = resolve(c, sid, "core")
+  if (!found) return null
+  const { user_id, amr, sso } = found.session
+  const { session, cookie } = await startSession(c.fleet, user_id, amr, null, sso, true)
+  return json({ token_type: "session", expires_in: Math.max(0, Math.floor(session.expires - seconds())) }, 200,
+    { "Set-Cookie": cookie })
 }
 
 /** Check a TOTP code. Attempts count toward the same limit as in the dashboard. */
@@ -453,6 +465,8 @@ async function token(c: Context, request: Request, data: Data) {
     fleet.put("idp_codes", codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
         !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
+    const answer = decide("codeGrant", { builtin: client === BUILTIN[client.client_id], client: client.client_id })
+    if (answer === "session") return await nodeSession(c, String(grant.sid)) ?? fail("invalid_grant")
     return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type === "refresh_token") {

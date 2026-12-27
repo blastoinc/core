@@ -202,6 +202,7 @@ BUILTIN = {client["client_id"]: client for client in (
     _native("command-center-desktop", "command_center", "Command Center Desktop", loopback=True),
     _native("command-center-mobile", "command_center", "Command Center Mobile", "blasto-command-center"),
     _native("quick-desktop", "core", "Blasto Forge Desktop", loopback=True),
+    {**_native("node-desktop", "core", "Blasto Node", "blasto-node"), "post_logout_redirect_uris": []},
 )}
 
 
@@ -326,6 +327,20 @@ def _issue(c, client, sid, surface, nonce=None, extra=None):
               "refresh_token": refresh, "token_type": "Bearer", "expires_in": TOKEN_S,
               "scope": "openid profile email offline_access", **(extra or {})}
     return (200, tokens, renewed) if renewed else tokens
+
+
+def _node_session(c, sid):
+    """Sign Blasto Node in with a Core session of its own, as an approved QR code does.
+
+    Node registers nodes, which Core refuses to an app's tokens, so it gets the session cookie instead.
+    Return None if the person may not use Core any more.
+    """
+    resolved = _resolve(c, sid, "core")
+    if not resolved:
+        return None
+    signed = resolved[0]
+    session, cookie = auth.start_session(c.s, signed["user_id"], signed["amr"], None, signed.get("sso"), own=True)
+    return 200, {"token_type": "session", "expires_in": max(0, int(session["expires"] - time.time()))}, cookie
 
 
 def _second_factor(c, user, code):
@@ -513,6 +528,8 @@ def _token(c, authorization, data):
                 or not re.fullmatch(r"[A-Za-z0-9_.~-]{43,128}", verifier)
                 or not hmac.compare_digest(auth.challenge(verifier), grant["code_challenge"])):
             return _fail("invalid_grant")
+        if client is BUILTIN["node-desktop"]:
+            return _node_session(c, grant["sid"]) or _fail("invalid_grant")
         return _issue(c, client, grant["sid"], grant["surface"], grant["nonce"]) or _fail("invalid_grant")
     if grant_type == "refresh_token":
         grants, key = _live(c.s, "idp_refresh"), sso.digest(data.get("refresh_token", ""))

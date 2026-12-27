@@ -61,7 +61,7 @@ Core is also the OpenID Connect provider of its own stack. Keep `cloudflare/src/
 
 - Resolve the live session, active user, MFA policy and app role on every token, userinfo and introspection request. Never trust a token's role alone.
 - Redirect only to registered URIs. Require S256 and single-use codes. Allow the password grant only to confidential clients.
-- Keep the nine built-in public clients for the desktop and mobile apps identical in both runtimes and the spec. `SSO_APP_CLIENTS` replaces a built-in client with the same ID, and a client saved in Core replaces both.
+- Keep the ten built-in public clients for the desktop and mobile apps identical in both runtimes and the spec. `SSO_APP_CLIENTS` replaces a built-in client with the same ID, and a client saved in Core replaces both.
 - Keep `core_role` and `vibe_role` in sync with `apps.core` and `apps.vibe`. The `admin` app stays operator-only: owners have it, and nobody else without an explicit grant from an owner.
 - End sessions through `endSessions` or `end_sessions`, so that codes, refresh tokens and back-channel logout follow.
 - Never return or log passwords, salts, the signing key, client secrets or tokens. Show a new client secret once.

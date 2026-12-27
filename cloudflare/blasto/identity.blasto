@@ -132,14 +132,22 @@ export function authorizeRequest(value: string): string {
 /// A sign-in lasts one day and using an app extends it to seven. Neither one shortens a session.
 /// Only the browser that holds the session gets a cookie, never an app's server that redeems a code or refresh token.
 /// A session from the identity broker keeps the broker cookie, which ends with the broker session.
+/// A client with no broker cookie of its own gets a Core cookie, and its session still ends with the broker session.
 export function sessionLife(value: string): string {
     const m = parsed(value);
     const now = whole(m, "/now", 0);
     const kept = whole(m, "/expires", 0);
     const end = now + (yes(m, "/app") ? 604800 : 86400);
     const expires = kept > end ? kept : end;
-    const age = yes(m, "/holder") && !yes(m, "/broker") ? expires - now : 0;
+    const age = yes(m, "/holder") && (!yes(m, "/broker") || yes(m, "/own")) ? expires - now : 0;
     return "{\"expires\":" + expires.toString() + ",\"cookie_age\":" + age.toString() + "}";
+}
+
+/// What an authorization code is exchanged for. Only the built-in Blasto Node client gets a Core session, because
+/// Core refuses node registration to app tokens. A configured or saved replacement gets ordinary tokens.
+export function codeGrant(value: string): string {
+    const m = parsed(value);
+    return yes(m, "/builtin") && text(m, "/client") === "node-desktop" ? "session" : "tokens";
 }
 
 /// A PKCE verifier of 43 to 128 unreserved characters.
