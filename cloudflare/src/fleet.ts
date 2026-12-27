@@ -666,10 +666,11 @@ export class Fleet {
     if (!targets.length) return aiFailure(undefined, lang)
     const messages = aiMessages(body), signal = AbortSignal.timeout(plan.timeout_ms)
     for (const { id, model } of targets) enforceContext(messages.map(m => m.content).join("\n"), model, id)
-    const reserved = this.trust(current, source, policy =>
-      policy.reserveRun({}, "model.infer", { task: body.task }, this.env as unknown as Data))
     let status = 502
     for (const { id, model, url, key } of targets) {
+      // Every attempt can be billed, so each one needs its own reservation.
+      const reserved = this.trust(current, source, policy =>
+        policy.reserveRun({}, "model.infer", { task: body.task }, this.env as unknown as Data))
       const payload = { model, messages, max_completion_tokens: plan.max_tokens,
         ...(id === "openai" && { reasoning_effort: plan.effort, response_format: { type: "json_object" } }) }
       const result = await this.exchangeChat(url, key, payload, { job: {}, reserved }, current, "standard", signal)

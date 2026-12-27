@@ -77,6 +77,15 @@ test("Research falls back to the next provider and reports failures by code", as
   assert.equal((await request(path, research, service, 502)).body.code, "AI_UNAVAILABLE")
 })
 
+test("Each attempt reserves its own usage", async t => {
+  const { request, calls } = await start(t, () => "Not JSON")
+  const used = async () => (await request("/api/trust/usage")).body.headroom
+    .find(row => row.scope === "user" && row.period === "daily" && row.metric === "tool_calls").used
+  await request(path, research, service, 502)
+  assert.equal(calls.length, 2)
+  assert.equal(await used(), 2)
+})
+
 test("Command Center acts as the signed-in person with its client secret", async t => {
   let reply = { text: "I can pause it.", tool: { kind: "bot", action: "pause", id: "b1", input: {}, extra: 1 } }
   const { request, calls } = await start(t, () => reply)

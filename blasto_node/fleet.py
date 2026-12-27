@@ -1215,10 +1215,14 @@ class Fleet:
         def clean(value):
             return scrub(redact(value, store.values(uid)))
 
-        reserved = trust.Trust(s, uid, now, source, clean).reserve_run({}, "model.infer", {"task": body["task"]})
+        first = [trust.Trust(s, uid, now, source, clean).reserve_run({}, "model.infer", {"task": body["task"]})]
+
+        def reserve():
+            return self.policy_transaction(uid, source, lambda p: p.reserve_run({}, "model.infer", {"task": body["task"]}))
 
         def call(url, key, payload, timeout):
-            seen = {}
+            # Every attempt can be billed, so each one needs its own reservation.
+            reserved, seen = first.pop() if first else reserve(), {}
 
             def observe(usage, message):
                 output = clean(message)
@@ -1229,8 +1233,14 @@ class Fleet:
             if isinstance(result, tuple):
                 return result[0], None
             return result["choices"][0]["message"]["content"], seen.get("usage")
+
+        def answer():
+            try:
+                return ai_route.run(body, steps, targets, call, lang)
+            except trust.Reject as error:
+                return error.response(lang)
         # The provider answers after this request saved its state and released the lock.
-        return lambda: ai_route.run(body, steps, targets, call, lang)
+        return answer
 
     def policy_transaction(self, user, origin, run):
         """Protect dispatchers outside handle, without reading the fleet credential store."""
@@ -1567,7 +1577,8 @@ class Fleet:
                 raise Denied()
             if method != "POST":
                 return 405, {}, ""
-            return self.route_ai(s, store, data, caller.kind == "service", app and app[1], current, source, now, lang or "en")
+            return self.route_ai(s, store, data, caller.kind == "service", app and app[1], current, source, now,
+                                 user_language(s, current) or lang or "en")
         privileged = bool(caller)
         if context:
             from .control_plane import system_context_route
