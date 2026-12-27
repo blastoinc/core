@@ -662,16 +662,18 @@ __THEME_HEAD__
 <link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
-main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
-h1{margin:.25em 0}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
-label,output,main code{display:block;margin:.8em 0}
+main{font-size:var(--blasto-text-md)}
+small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
+label,output,main code{display:block}
 input:not([type=checkbox]),textarea,#account select,#security select{display:block;width:100%;margin-top:6px}
 input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:16px}
 input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}fieldset{min-width:0;border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
-main .btn{width:100%;margin:8px 0}
-#forgotToggle,#verifyToggle,#haveResetCode,#resendReset,#resetRequestBack,#resetConfirmBack,#verifyBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
-#authLinks{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
-section{margin:1.5em 0;border-top:1px solid var(--line)}
+.blasto-signin-card :is(form,section,#options,#github,#access,#security,#qrBox){display:grid;gap:16px;min-width:0}
+.blasto-signin-card .btn{width:100%}
+.blasto-signin-card :is(p,h2),.blasto-signin-card>.login-error{margin:0}
+.blasto-signin-card .blasto-signin-links .btn{width:auto;padding-inline:0}
+:is(#options,#security) section{padding-top:16px;border-top:1px solid var(--line)}
+p[role=status]:empty{position:absolute}
 #message:not(:empty){position:sticky;top:calc(var(--blasto-topbar-h) + 8px);z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
 .login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:var(--blasto-danger-solid);color:var(--blasto-on-danger);display:inline-flex;align-items:center;justify-content:center;font-weight:800}
@@ -689,12 +691,11 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
 <div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
 <div data-blasto-app-list></div></div>
-<main>
+<main class="blasto-signin"><section class="blasto-signin-card" aria-labelledby="title">
 <h1 id="title"></h1>
 <div id="loginError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="loginErrorText"></strong></div>
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
-<a hidden id="ssoSign">[[sso_sign]]</a>
 <form id="account" method="post" action="/auth/login">
 <label>[[username]]<input id="username" name="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
@@ -714,44 +715,42 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 </div>
 <div class="cf-turnstile" data-action="login"></div>
 <button class="btn btn-primary" id="submit" type="submit"></button></form>
+<a hidden class="btn btn-secondary" id="ssoSign">[[sso_sign]]</a>
+<a hidden class="btn btn-secondary" id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="qrBox" hidden>
 <p id="qrHint"></p>
 <div id="qrImage"></div>
 <p id="qrCountdown" role="status"></p>
 <button type="button" class="btn btn-secondary" id="qrRefresh">[[qr_refresh]]</button>
 </div>
-<p id="qrActions"><button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
-<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button></p>
-<p hidden id="needInvite"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></p>
-<p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
-<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
+<button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
+<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button>
+<div hidden id="needInvite" class="blasto-signin-links"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></div>
+<div id="authLinks" class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
+<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></div>
 <section id="resetRequest" hidden>
-<h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
-<button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
-<p><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button></p>
-<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button>
-<p role="status" id="resetRequestStatus"></p></section>
+<button type="button" class="btn btn-primary" id="forgot">[[send_reset_code]]</button>
+<p role="status" id="resetRequestStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button>
+<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button></div></section>
 <section id="resetConfirm" hidden>
-<h2>[[reset_password]]</h2>
 <p id="resetSentNote"></p>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button type="button" class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
-<p><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button></p>
-<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button>
-<p role="status" id="resetConfirmStatus"></p></section>
+<button type="button" class="btn btn-primary" id="resetPassword">[[reset_password]]</button>
+<p role="status" id="resetConfirmStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button>
+<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button></div></section>
 <section id="verifyEmail" hidden>
-<h2>[[verify_email]]</h2>
 <label>[[email]]<input id="verifyEmailAddress" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
 <button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
 <label>[[one_time_code]]<input id="verifyCode" autocomplete="one-time-code"></label>
-<button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
-<button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button>
-<p role="status" id="verifyStatus"></p></section>
-<a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
+<button type="button" class="btn btn-primary" id="confirmEmail">[[verify_email]]</button>
+<p role="status" id="verifyStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button></div></section>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
 <button class="btn btn-secondary" hidden id="linkSso">[[sso_link]]</button> <button class="btn btn-secondary" hidden id="logoutSso">[[sso_logout]]</button>
@@ -766,7 +765,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[sso_domains]]<input id="domains"></label>
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
-</main>
+</section></main>
 <script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
@@ -998,6 +997,8 @@ function showAuthView(view,quiet){
   $('verifyEmail').hidden=view!=='verify'
   $('ssoSign').hidden=!ssoReady||!signin
   $('signin').hidden=mode!=='github'||!signin
+  $('qrSignIn').hidden=!signin
+  if(!signin){qrStop();$('qrBox').hidden=true}
   $('title').textContent=signin?t('sign_in'):view==='verify'?t('verify_email'):t('reset_password')
   if(!quiet){
     clearLoginError()
@@ -1699,19 +1700,19 @@ async function act(button,task,opts){
 }
 // The top bar has no room for an inline error.
 const toastErrors=()=>({errorBox:document.createElement('div'),onError:notify})
-// Work that returns nothing, such as a declined confirmation, shows no feedback.
-function onAction(button,work,opts){
-  button.onclick=()=>{
-    const start=()=>{try{return work()}catch(error){return Promise.reject(error)}}
-    let first=start()
-    if(!first)return
-    return act(button,()=>{
-      const run=first||start()||Promise.reject(Error(t('action_canceled')))
-      first=null
-      return run
-    },opts)
-  }
+// Work that returns nothing shows no feedback. The question in ask comes before the button looks busy, a retry asks
+// again, and work gets the answer. Saying no does nothing.
+function onAction(button,work,{ask,...opts}={}){
+  const start=answer=>{try{return work(answer)}catch(error){return Promise.reject(error)}}
+  const begin=()=>ask?ask().then(answer=>answer&&start(answer)):start()
+  const run=first=>first&&act(button,()=>{
+    const result=first||Promise.resolve(begin()).then(value=>value||Promise.reject(Error(t('action_canceled'))))
+    first=null
+    return result
+  },opts)
+  button.onclick=()=>ask?ask().then(answer=>answer&&run(start(answer))):run(start())
 }
+const confirmDanger=(message,confirmLabel)=>BlastoUI.confirmDialog(message,{danger:true,confirmLabel})
 function onSave(form,task,{button=form.querySelector('[type=submit],button:not([type])'),track=true,...opts}={}){
   const mark=state=>{if(track)BlastoUI.setFormDirty(form,state)}
   form.oninput=()=>mark('dirty')
@@ -2088,7 +2089,7 @@ async function loadSchedules(){
       notice(t('deleted')+s.name)
       await loadSchedules()
     }
-    rowAction(row,t('delete_alt'),()=>confirm(t('schedule_delete',{name:s.name}))&&remove(),'btn-danger')
+    rowAction(row,t('delete_alt'),remove,'btn-danger',{ask:()=>confirmDanger(t('schedule_delete',{name:s.name}),t('delete_alt'))})
   }
 }
 function rowAction(row,label,action,style,opts){
@@ -2196,8 +2197,10 @@ async function stackPanel(){
 }
 const stackAsk=action=>api('update/stack',{action}).then(showStack)
 onAction($('stackCheck'),()=>stackAsk('check'),{pendingLabel:t('checking')})
-onAction($('stackUpdate'),()=>confirm(t('stack_confirm_update',{version:stack.offered}))&&stackAsk('update'),{pendingLabel:t('working_label')})
-onAction($('stackUndo'),()=>confirm(t('stack_confirm_undo',{version:stack.undo}))&&stackAsk('undo'),{pendingLabel:t('working_label')})
+onAction($('stackUpdate'),()=>stackAsk('update'),{pendingLabel:t('working_label'),
+  ask:()=>BlastoUI.confirmDialog(t('stack_confirm_update',{version:stack.offered}),{confirmLabel:t('stack_update')})})
+onAction($('stackUndo'),()=>stackAsk('undo'),{pendingLabel:t('working_label'),
+  ask:()=>BlastoUI.confirmDialog(t('stack_confirm_undo',{version:stack.undo}),{confirmLabel:t('stack_undo',{version:stack.undo})})})
 $('stackAutomatic').onchange=event=>api('update/stack/settings',{automatic:event.target.checked},'PUT').then(showStack,error=>{
   event.target.checked=stack.automatic
   notify(error)
@@ -2209,8 +2212,8 @@ async function updatePanel(){
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
-onAction($('updateStart'),()=>confirm(t('confirm_update',{version:release.latest_version}))&&api('update',{}).then(showUpdate),
-  {pendingLabel:t('working_label'),onSuccess:watchUpdate})
+onAction($('updateStart'),()=>api('update',{}).then(showUpdate),{pendingLabel:t('working_label'),onSuccess:watchUpdate,
+  ask:()=>BlastoUI.confirmDialog(t('confirm_update',{version:release.latest_version}),{confirmLabel:t('update_control_plane')})})
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 const workerStrip=BlastoUI.statusStrip.create($('workerStrip'),{})
 let workerCheck=null, workerRows=''
@@ -2316,10 +2319,8 @@ async function resumeAll(reason){
   notice(t('trust_resumed'))
   refresh()
 }
-onAction($('resumeTrust'),()=>{
-  const reason=prompt(t('trust_reason'))
-  return reason?.trim()&&resumeAll(reason)
-},{...toastErrors(),pendingLabel:t('rollout_resuming')})
+onAction($('resumeTrust'),reason=>reason.trim()&&resumeAll(reason),{...toastErrors(),pendingLabel:t('rollout_resuming'),
+  ask:()=>BlastoUI.promptDialog(t('trust_reason'),{required:true,confirmLabel:t('trust_resume')})})
 api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 async function aiStatus(){
   const status=await api('workers-ai/status')
@@ -2484,14 +2485,11 @@ async function loadShared(){
     const out=add(row,'pre','');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto'
     rowAction(row,actionLabel(g.action),async()=>{
       const input=payload?JSON.parse(payload.value):Object.fromEntries(Object.entries(inputs).filter(([,v])=>v.value).map(([k,v])=>[k,v.value]))
-      if(g.action==='mail/send'){
-        if(!confirm(t('share_confirm')))return
-        input.confirm_send=true
-      }
+      if(g.action==='mail/send')input.confirm_send=true
       out.textContent=''
       const result=await api('connectors/shared',{id:g.id,owner,input})
       out.textContent=JSON.stringify(result.result??result.items??result,null,2)
-    })
+    },undefined,g.action==='mail/send'?{ask:()=>BlastoUI.confirmDialog(t('share_confirm'),{confirmLabel:actionLabel(g.action)})}:{})
   }
 }
 onAction($('shareRefresh'),loadShared)
@@ -2532,7 +2530,8 @@ function renderConnections(){
     if(!c.is_default)
       rowAction(row,t('set_default'),()=>changeConnection(c,{is_default:true}))
     add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
-    rowAction(row,t('delete_alt'),()=>confirm(t('confirm_credentials',{account:c.account_label}))&&changeConnection(c),'btn-danger')
+    rowAction(row,t('delete_alt'),()=>changeConnection(c),'btn-danger',
+      {ask:()=>confirmDanger(t('confirm_credentials',{account:c.account_label}),t('delete_alt'))})
   }
   if(!rows.childElementCount)add(rows,'p',connections.length?t('no_matches_try_another_search'):
     t('add_a_service_account_or'))
@@ -3434,8 +3433,8 @@ function showVoice(settings){
     add(row,'button',t('edit')).onclick=()=>openVoice(m)
     allow(rowAction(row,t('remove'),()=>{
       const models=voice.models.filter(x=>x!==m)
-      return confirm(t('remove_alt')+m.label+'?')&&saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
-    },'btn-danger'),voice.models.length>1)
+      return saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
+    },'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+m.label+'?',t('remove'))}),voice.models.length>1)
   }
 }
 async function saveVoice(update){
@@ -3533,7 +3532,7 @@ async function loadSessions(message=''){
       notice(t('revoked'))
       await loadSessions(t('revoked'))
     }
-    rowAction(row,t('idp_revoke'),()=>confirm(t('idp_revoke_confirm'))&&revoke(),'btn-danger')
+    rowAction(row,t('idp_revoke'),revoke,'btn-danger',{ask:()=>confirmDanger(t('idp_revoke_confirm'),t('idp_revoke'))})
   }
 }
 function userRow(u){
@@ -3557,11 +3556,13 @@ function userRow(u){
     await loadAccess(t('copy_now_shown_only_once')+token)
     $('userStatus').scrollIntoView({block:'center'})
   }
-  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),()=>(!u.has_token||confirm(t('rotate_the_api_token_the_current')))&&issue())
+  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),issue,undefined,
+    u.has_token?{ask:()=>confirmDanger(t('rotate_the_api_token_the_current'),t('rotate_token'))}:{})
   const revoke=async()=>{await api(path+'/token',{revoke:true});await finish(t('token_revoked'))}
-  if(u.has_token)rowAction(row,t('revoke_token'),()=>confirm(t('revoke_the_api_token_of')+userTitle(u)+'?')&&revoke(),'btn-danger')
+  if(u.has_token)rowAction(row,t('revoke_token'),revoke,'btn-danger',
+    {ask:()=>confirmDanger(t('revoke_the_api_token_of')+userTitle(u)+'?',t('revoke_token'))})
   const remove=async()=>{await api(path,undefined,'DELETE');await finish(t('user_removed'))}
-  rowAction(row,t('remove'),()=>confirm(t('remove_alt')+userTitle(u)+'?')&&remove(),'btn-danger')
+  rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+userTitle(u)+'?',t('remove'))})
 }
 function openUser(u=null){
   editingUser=u
@@ -3665,20 +3666,18 @@ async function openMethods(id){
     add(info,'b',m.label)
     add(info,'small',mfaNames[m.type]+' · '+(m.last_used_at?t('last_used')+new Date(m.last_used_at).toLocaleString(locale):t('not_used_yet')))
     const rename=async label=>{await api(path+'/'+m.id,{label},'PATCH');await reload()}
-    rowAction(row,t('rename'),()=>{
-      const label=prompt(t('name'),m.label)?.trim()
-      return label&&rename(label)
-    })
+    rowAction(row,t('rename'),label=>label.trim()&&rename(label.trim()),undefined,
+      {ask:()=>BlastoUI.promptDialog(t('name'),{value:m.label,required:true,confirmLabel:t('rename')})})
     const remove=async()=>{
       try{await api(path+'/'+m.id,undefined,'DELETE')}
       catch(error){
         if(error.status!==409)throw error
-        if(!confirm(error.message+t('remove_it_anyway')))return
+        if(!await confirmDanger(error.message+t('remove_it_anyway'),t('remove')))return
         await api(path+'/'+m.id,{override:true},'DELETE')
       }
       await reload()
     }
-    rowAction(row,t('remove'),()=>confirm(t('remove_alt')+m.label+'?')&&remove(),'btn-danger')
+    rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+m.label+'?',t('remove'))})
   }
   if(!methods.length)add($('methodList'),'p',t('no_methods_yet'))
   $('addMethod').onclick=async()=>{await openMfa({user:id,methods,enroll:mfaPolicy.allowed_methods});await reload()}
