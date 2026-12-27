@@ -2105,6 +2105,11 @@ class Fleet:
                 j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
                 return {"ok": True}
             if match[2] != "answer":
+                # Added before the task waits, so no worker can start it without this text.
+                adds = match[2] == "resume" and data.get("text") is not None
+                note = data["text"].strip() if adds else ""
+                if adds and not note:
+                    raise ValueError()
                 status = transition(match[2], j["status"])
                 if status == "deleted":
                     entries.pop(match[1], None)
@@ -2125,7 +2130,10 @@ class Fleet:
                         return blocked
                 release(j)  # the worker sees its lease is gone and kills the agent
                 j.update(status=status, error=None)
-                return {"ok": True}
+                if not adds:
+                    return {"ok": True}
+                j.setdefault("additions", []).append({"text": note, "added_at": timestamp()})
+                return {"ok": True, "appended": True}
             if j["status"] != "needs_human" or not data["answer"].strip():
                 raise ValueError()
             blocked = free_limit_reply(self.license_snapshot(), s, 1, lang, now, True)
