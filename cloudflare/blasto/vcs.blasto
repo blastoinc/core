@@ -170,12 +170,26 @@ export function githubRoute(value: string): string {
     const m = parsed(value);
     const method = text(m, "/method");
     const action = text(m, "/action");
+    if (action === "app" && method === "GET") { return "app"; }
     if (action === "status" && method === "GET") { return "status"; }
     if (action === "repos" && method === "GET") { return "list"; }
     if (action === "repos" && method === "POST") { return "create"; }
     if (action === "pulls" && method === "GET") { return "pulls"; }
     if (action === "pulls/merge" && method === "POST") { return "merge"; }
     if (action === "pulls/link" && method === "POST") { return "link"; }
+    return "";
+}
+
+/// The public ID of Core's GitHub app, or nothing. The app's own settings come first, then the shared ones, then the
+/// app saved in Core. An app with a secret wins, as in browser sign-in. An ID alone is enough for device sign-in.
+export function githubAppId(value: string): string {
+    const m = parsed(value);
+    for (const app of ["/own", "/shared", "/saved"]) {
+        if (filled(m, app + "/id") && yes(m, app + "/secret")) { return text(m, app + "/id"); }
+    }
+    for (const app of ["/own", "/shared", "/saved"]) {
+        if (filled(m, app + "/id")) { return text(m, app + "/id"); }
+    }
     return "";
 }
 

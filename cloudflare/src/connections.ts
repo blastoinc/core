@@ -36,6 +36,17 @@ export const NON_SECRET_FIELDS = new Set(["AWS_DEFAULT_REGION", "CLOUDFLARE_ACCO
   "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "GOOGLE_CLOUD_PROJECT", "JIRA_BASE_URL", "JIRA_EMAIL", "DD_SITE",
   "TWILIO_ACCOUNT_SID"])
 
+/** The public ID of Core's GitHub app. Unlike browser sign-in, it needs no callback address. */
+export function githubAppId(env: Env, app?: Data) {
+  const own = env.BLASTO_OAUTH_GITHUB_CLIENT_ID ? "BLASTO_OAUTH_GITHUB" : "FOREMAN_OAUTH_GITHUB"
+  const pair = (id: unknown, secret: unknown) => ({ id: id ?? "", secret: !!secret })
+  return decide("githubAppId", {
+    own: pair(env[`${own}_CLIENT_ID`], env[`${own}_CLIENT_SECRET`]),
+    shared: pair(env.GITHUB_CLIENT_ID, env.GITHUB_CLIENT_SECRET),
+    saved: pair(app?.id, app?.secret),
+  })
+}
+
 export function oauthClient(env: Env, origin: string, provider: string, app?: Data) {
   const config = definition(provider).oauth
   const tenant = env[`BLASTO_OAUTH_${provider.toUpperCase()}_TENANT`]

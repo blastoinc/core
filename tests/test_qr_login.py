@@ -204,8 +204,12 @@ class QrLoginTests(unittest.TestCase):
         alone = self.link(cookie=self.call("/auth/login", kim)[2].split(";")[0], client="quick-desktop")["accessToken"]
         with self.assertRaises(ValueError):
             self.work(forge, "GET", app)
-        with patch.dict(os.environ, BLASTO_PUBLIC_URL="https://core.example.org", BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app",
-                        BLASTO_OAUTH_GITHUB_CLIENT_SECRET=secrets.token_hex()):
+        shared = {"GITHUB_CLIENT_ID": "shared-app", "GITHUB_CLIENT_SECRET": secrets.token_hex()}
+        with patch.dict(os.environ, shared):  # No HTTPS address of its own.
+            self.assertEqual(self.work(forge, "GET", app), {"client_id": "shared-app"})
+            with patch.dict(os.environ, BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app"):  # An app with a secret wins.
+                self.assertEqual(self.work(forge, "GET", app), {"client_id": "shared-app"})
+        with patch.dict(os.environ, BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app"):
             for token in (forge, alone):
                 self.assertEqual(self.work(token, "GET", app), {"client_id": "github-app"})
         with self.assertRaises(Refused):

@@ -33,7 +33,7 @@ import { advertisement, matches, registry } from "./toolchains"
 import { WorkspaceManager } from "./workspaces"
 import type { Env } from "./index"
 import { equal, hash, cookie, setCookie, startSession, legacyGithub, type Owner, type Session } from "./auth"
-import { Connections, definition, oauthClient, options, publicCatalog, secretValues } from "./connections"
+import { Connections, definition, githubAppId, oauthClient, options, publicCatalog, secretValues } from "./connections"
 import { AIKeys, keyId, keyProvider } from "./ai_keys"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
@@ -868,11 +868,6 @@ export class Fleet {
     const secret: string | undefined = app ? app.secret : this.env.GITHUB_CLIENT_SECRET
     const oauth_configured = !!(id && secret)
     if (!admin && !browser) return fail(401)
-    if (!browser && action === "app" && method === "GET") {
-      // Only the public ID leaves Core, never the app's secret.
-      const client = oauthClient(this.env, url.origin, "github", this.githubApp())
-      return client ? json({ client_id: client.id }) : fail(400)
-    }
     if (browser) {
       const callback = action === "oauth/callback"
       // GitHub redirects with GET; only the same-origin POST consumes state (keeps GETs read-only).
@@ -934,7 +929,13 @@ export class Fleet {
       }
       return fail(403)
     }
-    valid(decide("githubRoute", { method, action }))
+    const route = decide("githubRoute", { method, action })
+    valid(route)
+    if (route === "app") {
+      // Only the public ID leaves Core, never the app's secret.
+      const client_id = githubAppId(this.env, this.githubApp())
+      return client_id ? json({ client_id }) : fail(400)
+    }
     const pid = url.searchParams.get("project") || d.project || "default"
     const { s } = this.read()
     const p = s.projects[pid]

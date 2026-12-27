@@ -123,6 +123,13 @@ test("Core without a GitHub app has no public ID to give", async t => {
   await request("/api/github/app", undefined, { Authorization: "Bearer setup-token" }, 400)
 })
 
+test("Core gives its GitHub app's public ID without an HTTPS address of its own", async t => {
+  const request = server(t, { BLASTO_PUBLIC_URL: "http://192.0.2.1", GITHUB_CLIENT_ID: "local-app", GITHUB_CLIENT_SECRET: "test-confidential" })
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  const body = await (await request("/api/github/app", undefined, { Authorization: "Bearer setup-token" })).text()
+  assert.deepEqual(JSON.parse(body), { client_id: "local-app" })
+})
+
 test("Forge's own token sends work to Core as its user and nothing else", async t => {
   const request = server(t, { BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-app",
     BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "test-confidential" })

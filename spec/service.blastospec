@@ -1196,7 +1196,7 @@
           "method": "GET",
           "path": "/api/github/app",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Returns client_id, the public ID of the GitHub app Core signs in with, to any signed-in user. It never returns the app's secret, starts no connection and saves nothing. Returns HTTP 400 when Core has no GitHub app. Used by Blasto Forge Desktop for GitHub device sign-in."
+          "notes": "Implemented. Returns client_id, the public ID of the GitHub app Core signs in with, to any signed-in user. It never returns the app's secret, starts no connection and saves nothing. It works without a public HTTPS address. Returns HTTP 400 when Core has no GitHub app. Used by Blasto Forge Desktop for GitHub device sign-in."
         },
         {
           "method": "GET",

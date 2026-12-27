@@ -23,7 +23,7 @@ import { secretItem, secretHost, onePasswordRoute, onePasswordRead, onePasswordE
 import { stackRoute, stackAllowed, stackVersion, stackReport, stackConnected, stackAction, stackPending, stackAutomatic, releaseNewer, updateRoute, releaseReply, updateWorkflow, deployState, deployRun, componentRoute, componentName, migrationStep, rolloutTimeout, snapshotManifest, rolloutTarget, componentHealthy, crashLoop } from "./updates.blasto";
 import { workerNeeds, workerReport, smartRouting, routeCandidates, voiceSettings, voiceModel, voiceChoice, jobLanguage } from "./workers.blasto";
 import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport, versionNewer, updateWindow, breakerReason, rolloutSignals, rolloutOverride, rolloutRequest, workerKind } from "./rollouts.blasto";
-import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubCreate, githubCreateStatus } from "./vcs.blasto";
+import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
@@ -1173,6 +1173,13 @@ test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s5:repos\"}"
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:repos\"}") === "create");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s6:status\"}") === "status");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s5:pulls\"}") === "");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s3:GET\",\"/action\":\"s3:app\"}") === "app");
+test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s3:app\"}") === "");
+test(githubAppId("{\"\":\"o0\"}") === "");
+test(githubAppId("{\"\":\"o1\",\"/own\":\"o2\",\"/own/id\":\"s1: \",\"/own/secret\":\"t\"}") === "");
+test(githubAppId("{\"\":\"o1\",\"/own\":\"o2\",\"/own/id\":\"s3:own\",\"/own/secret\":\"f\"}") === "own");
+test(githubAppId("{\"\":\"o2\",\"/own\":\"o2\",\"/own/id\":\"s3:own\",\"/own/secret\":\"f\",\"/saved\":\"o2\",\"/saved/id\":\"s5:saved\",\"/saved/secret\":\"t\"}") === "saved");
+test(githubAppId("{\"\":\"o2\",\"/own\":\"o2\",\"/own/id\":\"s3:own\",\"/own/secret\":\"t\",\"/shared\":\"o2\",\"/shared/id\":\"s6:shared\",\"/shared/secret\":\"t\"}") === "own");
 test(githubRoute("{\"\":\"o2\",\"/method\":\"s4:POST\",\"/action\":\"s11:pulls/merge\"}") === "merge");
 test(githubCreate("{\"\":\"o1\",\"/name\":\"s4:core\"}") === "{\"ok\":true,\"name\":\"core\",\"org\":\"\",\"description\":\"\",\"private\":true,\"auto_init\":true}");
 test(githubCreate("{\"\":\"o4\",\"/name\":\"s4:core\",\"/org\":\"s9:blastoinc\",\"/private\":\"f\",\"/auto_init\":\"f\"}") === "{\"ok\":true,\"name\":\"core\",\"org\":\"blastoinc\",\"description\":\"\",\"private\":false,\"auto_init\":false}");
@@ -2106,6 +2113,7 @@ function main(op: string, value: string): void {
     if (op === "githubQuery") { console.log(githubQuery(value)); }
     if (op === "githubMatch") { console.log(githubMatch(value)); }
     if (op === "githubRoute") { console.log(githubRoute(value)); }
+    if (op === "githubAppId") { console.log(githubAppId(value)); }
     if (op === "githubCreate") { console.log(githubCreate(value)); }
     if (op === "githubCreateStatus") { console.log(githubCreateStatus(value)); }
     if (op === "workspaceCreate") { console.log(workspaceCreate(value)); }

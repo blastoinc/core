@@ -31,6 +31,18 @@ def broker_url():
     return os.getenv("BLASTO_OAUTH_BROKER_URL", "https://oauth.blasto.dev").rstrip("/")
 
 
+def github_app_id(app=None):
+    """Return the public ID of Core's GitHub app, or None. Keep in sync with githubAppId in cloudflare/blasto/vcs.blasto."""
+    own = "BLASTO" if os.getenv("BLASTO_OAUTH_GITHUB_CLIENT_ID") else "FOREMAN"
+    pairs = [(os.getenv(prefix + "_CLIENT_ID"), os.getenv(prefix + "_CLIENT_SECRET"))
+             for prefix in (own + "_OAUTH_GITHUB", "GITHUB")]
+    if app:
+        pairs.append((app["id"], app["secret"]))
+    pairs = [(key, secret) for key, secret in pairs if key and key.strip()]
+    # An app with a secret wins, as in browser sign-in. An ID alone is enough for device sign-in.
+    return next((key for key, secret in pairs if secret), pairs[0][0] if pairs else None)
+
+
 def oauth_client(provider, app=None):
     if "oauth" not in CATALOG.get(provider, {}):
         return None

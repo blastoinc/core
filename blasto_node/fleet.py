@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from . import (USER_AGENT, __version__, access, auth as browser_auth, events, idp, qr_login, reviews, sso, tenants,
                turnstile, voice, worker_updates)
 from .browser import BrowserSessions
-from .connections import SecretStore, catalog, oauth_client, redact
+from .connections import SecretStore, catalog, github_app_id, oauth_client, redact
 from .auto import describe, detect_work, infer_provider, model_catalog, offered, tier_models
 from .presets import MODEL_ALIASES, SPEED_MODES, canonical_pick, migrate_config
 from .contract import DATABASE_OPTIONS, metadata
@@ -1961,10 +1961,10 @@ class Fleet:
             action = path[12:]
             if method == "GET" and action == "app":
                 # Only the public ID leaves Core, never the app's secret.
-                app = oauth_client("github", store.app)
-                if not app:
+                client_id = github_app_id(store.app)
+                if not client_id:
                     raise ValueError()
-                return {"client_id": app[0]}
+                return {"client_id": client_id}
             if (method == "GET" and action in ("status", "repos", "pulls")
                     or method == "POST" and action in ("pulls/merge", "pulls/link", "repos")):
                 result = github(store, pid, action, data, query, jobs, project["repos"], current, method, lang)
