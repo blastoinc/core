@@ -79,7 +79,9 @@ export function authorize(value: string): string {
     const path = text(m, "/path");
     const first = yes(m, "/verified") || !yes(m, "/enrolled");
     const own = "/api/users/" + text(m, "/user") + "/mfa";
-    if (!yes(m, "/service") && !yes(m, "/permitted") && !opensMfa(method, path, own, first)) {
+    // Core checked the second factor of an app's session when it resolved the app's access token.
+    const passed = yes(m, "/service") || yes(m, "/app") || yes(m, "/permitted");
+    if (!passed && !opensMfa(method, path, own, first)) {
         return "{\"decision\":\"mfa\",\"permissions\":[]}";
     }
     if (exempt(method, path)) { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }

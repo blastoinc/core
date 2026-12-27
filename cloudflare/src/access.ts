@@ -32,7 +32,7 @@ const CHALLENGE_S = 300, SESSION_S = 43200
 
 export interface Caller {
   user: User
-  kind: "service" | "session" | "token" // installation bearer, browser or SSO session, or personal bearer
+  kind: "service" | "session" | "token" | "app" // installation bearer, browser or SSO session, personal bearer or app access token
 }
 interface Challenge {
   user: string
@@ -133,7 +133,8 @@ export class Access {
     const status = this.status(user, verified)
     // How a caller completes MFA must work before it. Only the first method needs no proof of an earlier one.
     const { decision, project, permissions } = verdict<{ decision: string; project?: string; permissions: string[] }>(
-      "authorize", { method, path, project: pid, user: user.id, service: kind === "service", permitted: status.permitted,
+      "authorize", { method, path, project: pid, user: user.id, service: kind === "service",
+        app: kind === "app", permitted: status.permitted,
         verified: status.verified, enrolled: user.mfa.length > 0, owner: user.core_role === "owner" })
     if (decision === "mfa") throw new Refused("MFA required", 403, { mfa: status })
     if (decision === "exempt") return // handle() decides per user
