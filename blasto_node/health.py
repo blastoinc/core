@@ -37,16 +37,28 @@ def heartbeat(node, data, now):
         node["drained"] = False
 
 
+def ram_health(node):
+    """Keep in sync with ramHealth in cloudflare/blasto/fleet.blasto.
+
+    macOS keeps reclaimable cache in memory, and older Blasto Node apps report it as used. So a high value
+    ranks a Mac behind healthy workers but never takes its jobs away.
+    """
+    used = node.get("ram_pressure_pct", 0)
+    if used >= 95 and node.get("capabilities", {}).get("os") != "darwin":
+        return "unhealthy"
+    return "degraded" if used >= 85 else "healthy"
+
+
 def evaluate_health(node, now, ttl=120):
     age = now - node.get("last_heartbeat", float("-inf"))
     status = node.get("reported", "healthy")
     if node.get("revoked") or node.get("drained") or age >= ttl or status == "offline":
         return "offline"
     disk = check_worker_storage_policy("scratch_tmp", disk_free_pct=node.get("disk_free_pct", 100))
-    ram, failures = node.get("ram_pressure_pct", 0), node.get("failure_streak", 0)
-    if not disk["allowed"] or ram >= 95 or failures >= 3 or status == "unhealthy":
+    ram, failures = ram_health(node), node.get("failure_streak", 0)
+    if not disk["allowed"] or ram == "unhealthy" or failures >= 3 or status == "unhealthy":
         return "unhealthy"
-    if age > ttl / 2 or disk["warn"] or ram >= 85 or failures:
+    if age > ttl / 2 or disk["warn"] or ram == "degraded" or failures:
         return "degraded"
     return status
 

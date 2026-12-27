@@ -153,6 +153,15 @@ export function recoveryMode(value: string): string {
     return yes(d, "/drained") || yes(d, "/revoked") ? "none" : "automatic";
 }
 
+/// How memory use affects a worker. macOS keeps reclaimable cache in memory, and Blasto Node before this rule
+/// reported that as used. So a high value ranks a Mac behind healthy workers but never takes its jobs away.
+export function ramHealth(value: string): string {
+    const d = parsed(value);
+    const used = amount(d, "/used", 100.0);
+    if (used >= 95.0 && text(d, "/os") !== "darwin") { return "unhealthy"; }
+    return used >= 85.0 ? "degraded" : "healthy";
+}
+
 /// What a recovery does to one job. An automatic one lets the lease of a running job expire, so a late
 /// result still counts. A manual one releases the job, and also one that still remembers a lease this
 /// worker lost earlier, so its late result is refused.
