@@ -365,6 +365,38 @@ for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
     assert.equal(await task(), "sent")
     assert.deepEqual(log, [true, true])
   })
+
+  test(runtime + " asks before it sends an email from a shared account", async () => {
+    const ui = dashboard(source), rows = [], sent = [], asked = []
+    let answer = false
+    ui.context.api = async (path, body) => {
+      if (body) sent.push(body)
+      return body ? { result: {} } : { grants: [{ id: "g1", action: "mail/send", label: "Mail" }, { id: "g2", action: "read", label: "Repo" }] }
+    }
+    ui.context.brand = () => {}
+    ui.context.add = () => ({ style: {}, value: "" })
+    ui.context.rowAction = (row, label, work, style, opts) => {
+      const button = {}
+      ui.context.onAction(button, work, opts)
+      rows.push({ label, style, button })
+    }
+    ui.context.BlastoUI.confirmDialog = async (message, options) => { asked.push([message, { ...options }]); return answer }
+    ui.context.BlastoUI.runAction = async (pressed, work) => ({ ok: true, value: await work() })
+    await ui.context.loadShared()
+    assert.deepEqual(rows.map(row => [row.label, row.style]), [[en.share_mail_send, undefined], [en.share_read, undefined]])
+    await rows[0].button.onclick()
+    assert.equal(sent.length, 0)
+    answer = true
+    await rows[0].button.onclick()
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].input.confirm_send, true)
+    const question = [en.share_confirm, { confirmLabel: en.share_mail_send }]
+    assert.deepEqual(asked, [question, question])
+    await rows[1].button.onclick()
+    assert.equal(sent.length, 2)
+    assert.equal(sent[1].input.confirm_send, undefined)
+    assert.equal(asked.length, 2)
+  })
 }
 
 test("every delete, removal and revoke uses the red dialog with its own button label", () => {

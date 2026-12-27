@@ -2664,14 +2664,11 @@ async function loadShared(){
     const out=add(row,'pre','');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto'
     rowAction(row,actionLabel(g.action),async()=>{
       const input=payload?JSON.parse(payload.value):Object.fromEntries(Object.entries(inputs).filter(([,v])=>v.value).map(([k,v])=>[k,v.value]))
-      if(g.action==='mail/send'){
-        if(!confirm(t('share_confirm')))return
-        input.confirm_send=true
-      }
+      if(g.action==='mail/send')input.confirm_send=true
       out.textContent=''
       const result=await api('connectors/shared',{id:g.id,owner,input})
       out.textContent=JSON.stringify(result.result??result.items??result,null,2)
-    })
+    },undefined,g.action==='mail/send'?{ask:()=>BlastoUI.confirmDialog(t('share_confirm'),{confirmLabel:actionLabel(g.action)})}:{})
   }
 }
 onAction($('shareRefresh'),loadShared)
