@@ -6,7 +6,7 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
 
 The rest of this guide is for operators and developers who deploy Core by hand.
 
-Core is overall system configuration and the job engine. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**.
+Core is overall system configuration and the job engine. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**.
 
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
 
@@ -129,7 +129,7 @@ For guided graphical setup, open [Add a machine](https://blasto.dev/node/#add-ma
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
 
    On a Mac, `claude auth login` saves the login in the Keychain, which chats from Blasto Bots cannot read. Run `claude setup-token`, then set the token it prints as `CLAUDE_CODE_OAUTH_TOKEN` in the environment that starts the worker, and restart the worker. The token lasts one year. Only the owner's own Claude jobs receive it.
-2. In Blasto Vibe, open **Coding → Machines → Add Machine** and copy the generated command. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
+2. Call `POST /api/nodes/tokens` and copy `join_command` from the answer. Run it on that machine only. The machine then appears under **Machines** in Core. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
 3. Refresh the walkthrough in Core. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands” in Blasto Vibe's **Coding** area, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
 
 ## 5. Link services and pair mobile clients

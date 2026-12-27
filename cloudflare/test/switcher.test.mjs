@@ -133,7 +133,7 @@ function dashboard(source, hostname, reply) {
   return { ui, link: $("vibeLink"), shown: () => switcher.apps.map(app => app.id), urls: () => switcher.apps.map(app => app.web_url) }
 }
 
-test("the coding link opens the machines in Blasto Vibe, and hides without that app", async () => {
+test("the coding link opens Blasto Vibe, and hides without that app", async () => {
   const answer = apps => () => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: apps } }) })
   for (const source of [readFileSync("src/ui.ts", "utf8"), readFileSync("../blasto_node/ui.py", "utf8")]) {
     const core = { id: "core", web_url: "https://core.test" }
@@ -141,7 +141,7 @@ test("the coding link opens the machines in Blasto Vibe, and hides without that 
     const { ui, link } = dashboard(source, "core.blasto.dev", reply)
     await ui.refresh(true)
     assert.equal(link.hidden, false)
-    assert.equal(link.href, "https://vibe.test/vibe/settings.html#machines")
+    assert.equal(link.href, "https://vibe.test/vibe/")
     reply.next = answer([core])
     await ui.refresh(true)
     assert.equal(link.hidden, true)
