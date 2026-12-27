@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from . import __version__, auth, human, idp, intake, presets, reviews, trust, turnstile, well_known
+from . import __version__, ai_route, auth, human, idp, intake, presets, reviews, trust, turnstile, well_known
 from .redaction import scrub
 from .i18n import UI_KIT, format_date, format_time, normalize_language, render, resolve_language, t
 from .auto import model_catalog
@@ -419,7 +419,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
                 public = path in ("/auth/setup", "/api/auth/password") or idp.handles(path)
                 lang = self.language(public=True) if public else None
-                if path.startswith(("/api/help/", BASE)):
+                if path.startswith(("/api/help/", BASE)) or path == ai_route.PATH:
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
                 elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH, CHAT_PATH):
                     lang = self.language()
@@ -434,6 +434,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
                     ip=self.client_address[0], license=license_snapshot,
                     poll_token=self.headers.get("X-QR-Poll-Token", ""),
+                    app_session=self.headers.get("X-Blasto-Session", ""),
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)

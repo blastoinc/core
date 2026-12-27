@@ -233,6 +233,8 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
+    if caller.kind == "app" and (method, path) == ("POST", "/api/v1/ai/route"):
+        return  # The route checks which app asks for what. Only an app that proved its client secret gets here as one.
     if path in (THEME_PATH, CHAT_PATH) or (method, path) in (
         ("GET", "/api/app-switcher"), ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
         ("POST", "/api/auth/qr/create"), ("POST", "/api/auth/qr/approve"), ("POST", "/api/auth/qr/redeem"),

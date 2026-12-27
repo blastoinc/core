@@ -20,6 +20,7 @@ import { Storage, checkKey, fileScope } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
+import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
 import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import {
   account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner,
@@ -460,7 +461,9 @@ export class ForemanState extends DurableObject<Env> {
       const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
         || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
       const verified = mfaToken ? await hash(mfaToken) : ""
-      const caller = this.access.identify(token && digest, bearer, signed) ?? local
+      const app = path === AI_ROUTE && post && !token
+        ? await idp.clientCaller({ fleet: this.fleet, access: this.access, env: this.env }, request) : null
+      const caller = this.access.identify(token && digest, bearer, signed) ?? local ?? app?.caller ?? null
       let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
         ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")
       if (get && path === "/api/capabilities") return reply(metadata)
@@ -655,6 +658,12 @@ export class ForemanState extends DurableObject<Env> {
           if (!state.valid) return Response.json({ code: state.code, renewUrl: state.renewUrl },
             { status: state.status === "unavailable" ? 503 : 402, headers })
           return Response.json(switcher(state, this.access.users()[current], this.env, url.hostname), { headers })
+        }
+        if (path === AI_ROUTE) {
+          if (!post) return refuse(405)
+          const plan = aiPlan(body, caller.kind === "service", app?.app)
+          if (plan.status !== 200) return aiRefusal(plan.status, lang)
+          return await this.fleet.routeAI(body, plan, current, source, lang)
         }
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body, lang)
         if (Access.handles(path))

@@ -88,6 +88,8 @@ export function authorize(value: string): string {
     if (!passed && !opensMfa(method, path, own, first)) {
         return "{\"decision\":\"mfa\",\"permissions\":[]}";
     }
+    // The AI route checks which app asks for what. Only an app that proved its client secret gets here as one.
+    if (yes(m, "/app") && method === "POST" && path === "/api/v1/ai/route") { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }
     if (exempt(method, path)) { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }
     const needed = permissionsFor(method, path);
     if (needed === "owner") {

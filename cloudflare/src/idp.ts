@@ -255,6 +255,20 @@ export async function appCaller(c: Pick<Context, "fleet" | "access">, route: str
   return found && { user: found.user, kind: "app" }
 }
 
+/**
+ * The person behind an app's own request to the AI route: the app proves its client secret and names a live session.
+ * resolve() checks the user, their role in that app and the MFA policy, as it does for introspection.
+ */
+export async function clientCaller(c: Pick<Context, "fleet" | "access" | "env">, request: Request):
+  Promise<{ caller: Caller; app: string } | null> {
+  const calling = await callingClient({ ...c, service: false } as Context, request, {})
+  const app = calling?.client?.app
+  const found = app ? resolve(c, request.headers.get("X-Blasto-Session"), app) : null
+  // Blasto decides whether the client and the session may act together.
+  const allowed = allows("aiCaller", { proven: !!calling?.proven, app, session: !!found })
+  return allowed && found && app ? { caller: { user: found.user, kind: "app" }, app } : null
+}
+
 const isoExpires = (stamp: number) => new Date(stamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
 
 /** Issue app tokens for a QR sign-in. Empty when the user cannot open any built-in app. */

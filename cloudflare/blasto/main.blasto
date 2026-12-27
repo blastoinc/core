@@ -1,3 +1,4 @@
+import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
 import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
@@ -110,6 +111,54 @@ function origin(value: string): boolean {
     return parts.length <= 2 && loopback(parts[0]);
 }
 
+// AI requests from Pulse and Command Center
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s4:auto\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":200,\"tier\":1,\"providers\":[\"openai\",\"anthropic\"],\"max_tokens\":16000,\"effort\":\"medium\",\"timeout_ms\":90000}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s4:fast\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":200,\"tier\":0,\"providers\":[\"openai\",\"anthropic\"],\"max_tokens\":16000,\"effort\":\"low\",\"timeout_ms\":90000}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s9:reasoning\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":200,\"tier\":2,\"providers\":[\"openai\",\"anthropic\"],\"max_tokens\":16000,\"effort\":\"medium\",\"timeout_ms\":90000}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":200,\"tier\":2,\"providers\":[\"openai\"],\"max_tokens\":1664,\"effort\":\"low\",\"timeout_ms\":15000}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i128\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":200,\"tier\":2,\"providers\":[\"openai\"],\"max_tokens\":1152,\"effort\":\"low\",\"timeout_ms\":15000}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s5:other\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s4:auto\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s3:gpt\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s4:auto\", \"/input\": \"f\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:2\", \"/locale\": \"s2:en\", \"/model\": \"s4:auto\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:fr\", \"/model\": \"s4:auto\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o8\", \"/service\": \"t\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s4:auto\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i400001\"}") === "{\"status\":413}");
+test(aiRoute("{\"\": \"o9\", \"/service\": \"f\", \"/task\": \"s14:pulse.research\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:en\", \"/model\": \"s4:auto\", \"/input\": \"t\", \"/prompt\": \"f\", \"/size\": \"i900\", \"/app\": \"s14:command_center\"}") === "{\"status\":403}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s5:pulse\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":403}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s0:\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":403}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s5:other\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i0\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i4097\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s14:command_center\", \"/session\": \"t\"}") === true);
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"f\", \"/app\": \"s14:command_center\", \"/session\": \"t\"}") === false);
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s14:command_center\", \"/session\": \"f\"}") === false);
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s0:\", \"/session\": \"t\"}") === false);
+test(aiCaller("{\"\": \"o2\", \"/proven\": \"t\", \"/session\": \"t\"}") === false);
+test(aiFailure("") === "503");
+test(aiFailure("429") === "429");
+test(aiFailure("401") === "502");
+test(aiFailure("502") === "502");
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === true);
+test(aiOpportunity("{\"\": \"o2\", \"/title\": \"s1:A\", \"/problem\": \"s1:B\"}") === true);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s1: \", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === false);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"i3\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === false);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a0\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === false);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s0:\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === false);
+test(aiOpportunity("{\"\": \"o6\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\", \"/evidence\": \"s1:x\"}") === false);
+test(aiOpportunity("{\"\": \"o6\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i70\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\", \"/architecture\": \"s0:\"}") === false);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o5\", \"/score/pain_severity\": \"i80\", \"/score/frequency\": \"i101\", \"/score/willingness_to_pay\": \"i60\", \"/score/market_gap\": \"i50\", \"/score/build_feasibility\": \"i100\"}") === false);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"o1\", \"/score/frequency\": \"i5\"}") === false);
+test(aiOpportunity("{\"\": \"o5\", \"/title\": \"s14:Recovery queue\", \"/problem\": \"s18:Details go missing\", \"/tags\": \"a1\", \"/tags/0\": \"s3:ops\", \"/mvp_scope\": \"a1\", \"/mvp_scope/0\": \"s6:Import\", \"/score\": \"a0\"}") === false);
+test(aiTurn("{\"\": \"o2\", \"/text\": \"s2:Hi\", \"/tool\": \"z\"}") === "text");
+test(aiTurn("{\"\": \"o1\", \"/text\": \"s2:Hi\"}") === "text");
+test(aiTurn("{\"\": \"o2\", \"/text\": \"s2:Hi\", \"/tool\": \"o4\", \"/tool/kind\": \"s3:bot\", \"/tool/action\": \"s5:pause\", \"/tool/id\": \"s2:b1\", \"/tool/input\": \"o0\"}") === "tool");
+test(aiTurn("{\"\": \"o1\", \"/text\": \"s1: \"}") === "");
+test(aiTurn("{\"\": \"o2\", \"/text\": \"s2:Hi\", \"/tool\": \"s5:pause\"}") === "");
+test(aiTurn("{\"\": \"o2\", \"/text\": \"s2:Hi\", \"/tool\": \"o1\", \"/tool/kind\": \"s3:bot\"}") === "");
+test(aiTurn("{\"\": \"o2\", \"/text\": \"s2:Hi\", \"/tool\": \"o3\", \"/tool/kind\": \"s3:bot\", \"/tool/action\": \"s5:pause\", \"/tool/input\": \"s1:x\"}") === "");
+test(authorize("{\"\": \"o10\", \"/method\": \"s4:POST\", \"/path\": \"s16:/api/v1/ai/route\", \"/project\": \"s7:default\", \"/user\": \"s3:sam\", \"/service\": \"f\", \"/app\": \"t\", \"/permitted\": \"f\", \"/verified\": \"f\", \"/enrolled\": \"f\", \"/owner\": \"f\"}") === "{\"decision\":\"exempt\",\"permissions\":[]}");
+test(authorize("{\"\": \"o10\", \"/method\": \"s4:POST\", \"/path\": \"s16:/api/v1/ai/route\", \"/project\": \"s7:default\", \"/user\": \"s3:sam\", \"/service\": \"f\", \"/app\": \"f\", \"/permitted\": \"t\", \"/verified\": \"f\", \"/enrolled\": \"f\", \"/owner\": \"f\"}") === "{\"decision\":\"owner\",\"permissions\":[]}");
 test(route("GET /api/capabilities") === "capabilities");
 test(route("POST /api/v1/waitlist") === "state");
 test(route("POST /api/intake/telemetry") === "telemetry");
@@ -2225,4 +2274,9 @@ function main(op: string, value: string): void {
     if (op === "voiceChoice") { console.log(voiceChoice(value)); }
     if (op === "jobLanguage") { console.log(jobLanguage(value)); }
     if (op === "cleanupRule") { console.log(cleanupRule(value)); }
+    if (op === "aiCaller") { console.log(aiCaller(value)); }
+    if (op === "aiRoute") { console.log(aiRoute(value)); }
+    if (op === "aiFailure") { console.log(aiFailure(value)); }
+    if (op === "aiOpportunity") { console.log(aiOpportunity(value)); }
+    if (op === "aiTurn") { console.log(aiTurn(value)); }
 }

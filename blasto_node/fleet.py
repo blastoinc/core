@@ -48,7 +48,7 @@ from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
-from . import ai_keys, cleanup, context_limit, environment, host, intake, prompt_compression, remote_desktop, schedules, trust
+from . import ai_keys, ai_route, cleanup, context_limit, environment, host, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -495,13 +495,13 @@ def workers_ai_chat(credentials, payload, lang, observe=None):
     return provider_chat(workers_ai_url(credentials["account_id"]), token, payload, lang, observe, workers_ai=True)
 
 
-def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=None):
+def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=None, timeout=120):
     """Make a fixed-destination request outside the fleet lock. Never relay upstream errors."""
     try:
         options = {"speed_mode": mode} if mode in ("fast", "speed") else {}
         # Only the provider's copy is shorter. Usage, audit and limits see the original messages.
         messages, aliases = prompt_compression.compress_messages(payload["messages"])
-        reply = request_json(url, token, dict(payload, messages=messages), timeout=120, **options)
+        reply = request_json(url, token, dict(payload, messages=messages), timeout=timeout, **options)
         message = prompt_compression.expand_message(reply["choices"][0]["message"], aliases)
         if isinstance(message["content"], str) and json.dumps(token)[1:-1] not in json.dumps(message):
             message = scrub(message)
@@ -1198,6 +1198,50 @@ class Fleet:
             self._write_state(path, json.dumps(state, allow_nan=False))
         return True
 
+    def route_ai(self, s, store, body, service, app, uid, source, now, lang):
+        """Answer an app's AI request with the first provider that has a key and replies in the expected shape."""
+        steps = ai_route.plan(body, service, app)
+        if isinstance(steps, int):
+            return ai_route.refusal(steps, lang)
+        connections = store.resolve("default", owner_user_id=uid, refresh=False)
+        targets = [(name, ai_keys.PROVIDERS[name]["base_url"] + "/chat/completions", key) for name in steps["providers"]
+                   if (key := next(filter(None, ai_keys.keys(store, name, uid, connections)), None))]
+        if not targets:
+            return ai_route.failure(503, lang)
+        prompt = "\n".join(message["content"] for message in ai_route.messages(body))
+        for name, *_ in targets:
+            context_limit.enforce(prompt, ai_route.model(name, steps["tier"]), name)
+
+        def clean(value):
+            return scrub(redact(value, store.values(uid)))
+
+        first = [trust.Trust(s, uid, now, source, clean).reserve_run({}, "model.infer", {"task": body["task"]})]
+
+        def reserve():
+            return self.policy_transaction(uid, source, lambda p: p.reserve_run({}, "model.infer", {"task": body["task"]}))
+
+        def call(url, key, payload, timeout):
+            # Every attempt can be billed, so each one needs its own reservation.
+            reserved, seen = first.pop() if first else reserve(), {}
+
+            def observe(usage, message):
+                output = clean(message)
+                seen["usage"] = usage
+                self.policy_transaction(uid, "worker", lambda p: p.model_result({}, reserved, usage, output))
+                return output
+            result = provider_chat(url, key, payload, lang, observe, timeout=timeout)
+            if isinstance(result, tuple):
+                return result[0], None
+            return result["choices"][0]["message"]["content"], seen.get("usage")
+
+        def answer():
+            try:
+                return ai_route.run(body, steps, targets, call, lang)
+            except trust.Reject as error:
+                return error.response(lang)
+        # The provider answers after this request saved its state and released the lock.
+        return answer
+
     def policy_transaction(self, user, origin, run):
         """Protect dispatchers outside handle, without reading the fleet credential store."""
         with self._lock():
@@ -1295,7 +1339,7 @@ class Fleet:
                     storage.save("state", "fleet", {k: state.get(k) for k in keys})
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None, ip="", license=None, poll_token=""):
+               lang=None, surface="", *, _tick=None, ip="", license=None, poll_token="", app_session=""):
         path = self.root / "fleet.json"
         self._license = license
         self._upload = data if isinstance(data, (bytes, bytearray)) else None
@@ -1306,7 +1350,8 @@ class Fleet:
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
             try:
                 return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion,
-                                     origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
+                                     origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token,
+                                     app_session=app_session)
             except trust.Reject as error:
                 return error.response(lang)
         self._clean_stored(path)
@@ -1336,7 +1381,8 @@ class Fleet:
                               if (run := schedules.fire(state, record, now, False, submit))]
                 else:
                     result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
-                                           origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
+                                           origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token,
+                                     app_session=app_session)
             except FreeLimit as error:
                 result = error.reply
             except trust.Reject as error:
@@ -1370,7 +1416,8 @@ class Fleet:
         return result() if callable(result) else result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
-                 user_id="", lang=None, surface="", *, scheduled=None, ip="", poll_token=""):
+                 user_id="", lang=None, surface="", *, scheduled=None, ip="", poll_token="",
+                 app_session=""):
         path, _, query = url.partition("?")
         if path.startswith(intake.ALIAS):
             path = intake.BASE + path[len(intake.ALIAS):]
@@ -1417,7 +1464,9 @@ class Fleet:
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
-        caller = None if path.startswith("/auth/") else (scheduled or access.identify(s, auth, bearer, signed) or local)
+        app = idp.client_caller(s, auth, app_session) if (method, path) == ("POST", ai_route.PATH) else None
+        caller = None if path.startswith("/auth/") else (
+            scheduled or access.identify(s, auth, bearer, signed) or local or app and app[0])
         current = current_user(caller, user_id)
         if store is not None:
             store.request_user_id = current
@@ -1523,6 +1572,13 @@ class Fleet:
                 except ValueError:
                     return 400, {"ok": False, "error": t("invalid_request", language)}, ""
             return 405, {}, ""
+        if path == ai_route.PATH:
+            if not caller:
+                raise Denied()
+            if method != "POST":
+                return 405, {}, ""
+            return self.route_ai(s, store, data, caller.kind == "service", app and app[1], current, source, now,
+                                 user_language(s, current) or lang or "en")
         privileged = bool(caller)
         if context:
             from .control_plane import system_context_route

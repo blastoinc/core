@@ -644,6 +644,20 @@ def app_caller(s, method, path, authorization):
     return access.Caller(found[0], "app") if found else None
 
 
+def client_caller(s, authorization, sid):
+    """Return the person behind an app's own request to the AI route and the app's ID, or None.
+
+    The app proves its client secret and names a live session. _resolve checks the user, their role in that app and
+    the MFA policy, as it does for introspection. Keep in sync with clientCaller in cloudflare/src/idp.ts.
+    """
+    if not re.match(r"Basic ", authorization, re.IGNORECASE):
+        return None
+    c = Context(s, "", "en", False, None, None, "", "")
+    client, proven = _calling_client(c, authorization, {}) or (None, False)
+    found = _resolve(c, sid, client["app"]) if proven and client else None
+    return (access.Caller(found[1], "app"), client["app"]) if found else None
+
+
 def _introspect(c, authorization, data):
     client, proven = _calling_client(c, authorization, data) or (None, False)
     if not proven:
