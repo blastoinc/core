@@ -85,7 +85,7 @@ test("enabled Turnstile checks token, hostname and action", async t => {
 
 test("enabled Turnstile rejects invalid siteverify results", async t => {
   for (const result of [{ success: false, action: "setup" }, { hostname: "evil.test", action: "setup" },
-    { action: "waitlist" }]) {
+    { action: "recovery" }]) {
     const request = server(t, keys, siteverify(result))
     await request("/auth/setup", { invite_code: "TEST", ...credentials, "cf-turnstile-response": "ok" }, {}, 403)
   }

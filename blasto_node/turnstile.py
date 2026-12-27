@@ -28,8 +28,6 @@ ACTIONS = {
     "/auth/setup": "setup",
     "/api/auth/forgot-password": "recovery",
     "/api/auth/verify-email/request": "recovery",
-    "/api/v1/waitlist": "waitlist",
-    "/api/waitlist": "waitlist",
     "/authorize": "authorize",
     "/token": "authorize",
 }

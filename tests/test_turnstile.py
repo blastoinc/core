@@ -91,7 +91,7 @@ class TurnstileFleetTests(unittest.TestCase):
         self.assertEqual(turnstile.widget("login"), "")
         self.assertNotIn("challenges.cloudflare.com", turnstile.login_csp())
 
-    def test_enabled_login_setup_recovery_and_waitlist(self):
+    def test_enabled_login_setup_and_recovery(self):
         with patch.dict(os.environ, KEYS), patch("urllib.request.urlopen", siteverify()):
             self.assertEqual(self.call("/auth/login", self.owner)[0], 400)
             self.assertEqual(self.call("/auth/login", {**self.owner, "cf-turnstile-response": TOKEN})[0], 200)
@@ -107,11 +107,6 @@ class TurnstileFleetTests(unittest.TestCase):
             self.assertNotEqual(confirm[1].get("code"), "TURNSTILE_FAILED")
             self.assertIn("site-key", turnstile.widget("login"))
             self.assertIn("challenges.cloudflare.com", turnstile.login_csp())
-        with patch.dict(os.environ, KEYS), patch("urllib.request.urlopen", siteverify(action="waitlist")):
-            blocked = turnstile.guard("/api/v1/waitlist", {}, "203.0.113.8", "core.example.org")
-            self.assertEqual(blocked[0], 400)
-            self.assertIsNone(turnstile.guard("/api/v1/waitlist", {"cf-turnstile-response": TOKEN},
-                                              "203.0.113.8", "core.example.org"))
 
     def test_enabled_rejects_bad_siteverify(self):
         with patch.dict(os.environ, KEYS):
@@ -119,7 +114,7 @@ class TurnstileFleetTests(unittest.TestCase):
                 self.assertEqual(self.call("/auth/login", {**self.owner, "cf-turnstile-response": TOKEN})[0], 403)
             with patch("urllib.request.urlopen", siteverify(hostname="evil.example.org")):
                 self.assertEqual(self.call("/auth/login", {**self.owner, "cf-turnstile-response": TOKEN})[0], 403)
-            with patch("urllib.request.urlopen", siteverify(action="waitlist")):
+            with patch("urllib.request.urlopen", siteverify(action="recovery")):
                 self.assertEqual(self.call("/auth/login", {**self.owner, "cf-turnstile-response": TOKEN})[0], 403)
 
     def test_partial_config_and_required_flag_fail_closed(self):

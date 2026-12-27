@@ -126,7 +126,7 @@ test("The API contract is versioned and discoverable", async t => {
     remote_desktop_control: true, onepassword_connector: true, core_secrets_vault: true,
     remote_credential_fill: true, remote_webauthn_bridge: true,
     sso_broker: true,
-    invite_only_signup: true, invite_codes: true, waitlist: true, waitlist_enabled: true,
+    invite_only_signup: true, invite_codes: true,
     guided_setup: true, cloudflare_email: true, multi_provider_email: true,
     password_reset: true, email_verification: true,
     unified_intake: true, dual_scored_queues: true } })

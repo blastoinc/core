@@ -105,9 +105,9 @@ class SafetyTests(RepoTestCase):
         self.denied(self.sign())
 
     def test_invalid(self):
-        for path in ("/api/health", "/api/workers/list", "/api/waitlist", "/auth/setup", "/"):
+        for path in ("/api/health", "/api/workers/list", "/api/auth/forgot-password", "/auth/setup", "/"):
             self.denied(path=path)
-        self.denied(method="OPTIONS", path="/api/waitlist")
+        self.denied(method="OPTIONS", path="/api/state")
         self.denied("bad")
         self.denied(self.sign().rsplit(".", 1)[0] + "." + encode(bytes(64)))
         now = int(time.time())
@@ -119,14 +119,11 @@ class SafetyTests(RepoTestCase):
                 self.denied(self.sign(**change))
 
     def test_raw_body_and_fast_path(self):
-        path = "/api/waitlist"
+        path = "/api/auth/forgot-password"
         body = b' { "email": "test@example.org" }\n'
         token = self.sign(body, path=path, method="POST", screened=True, path_type="screened")
-        with patch("blasto_node.signup.waitlist", return_value=(200, {})) as submit:
-            self.denied(token, path, body.strip(), "POST")
-            submit.assert_not_called()
-            self.assertEqual(self.request(token, path, body, "POST")[0], 200)
-            self.assertEqual(submit.call_args.args[0], json.loads(body))
+        self.denied(token, path, body.strip(), "POST")
+        self.assertEqual(self.request(token, path, body, "POST")[0], 200)
         health = "/api/health"
         self.assertNotIn(b"safety_attestation_required", self.request(self.sign(path=health), health)[1])
 

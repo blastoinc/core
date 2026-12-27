@@ -13,7 +13,7 @@ import { storageTarget, storagePolicy, storageConfig, objectKey, plainScope, rep
 import { turnstileMode, turnstilePath, turnstileVerdict } from "./turnstile.blasto";
 import { browserRoute, browserAction, browserOpen, browserControl, browserTurn } from "./browser.blasto";
 import { accountGate, passwordOk, signInProviders, accessClaims, qrRoute, qrMode, qrTtl, qrClients, qrSurface, qrAppToken, forgeRoute, forgeToken, qrCreate, qrRedeem, qrApprove, qrStatus } from "./auth.blasto";
-import { signupReply, offlineInvite, waitlistRoute, waitlistPage, waitlistApproval, waitlistDeletion, waitlistIds } from "./signup.blasto";
+import { signupReply, offlineInvite } from "./signup.blasto";
 import { scheduleRoute, scheduleTrigger, scheduleSource, scheduleTask, scheduleVisible } from "./schedules.blasto";
 import { contextScrub, importLimits, importFile, importZip, importFormat, importAuthor, importCandidate, importCommit, importChoice, contextRoute, contextEntry, contextMerge, globalContextAdmin, contextPlan, contextEpoch, contextWrite, contextVisible, contextPeer, contextCard, contextMemory, contextBudget, peerUrl, learnsFromJob } from "./context.blasto";
 import {
@@ -82,8 +82,6 @@ function helpProvider(value: string): boolean {
 
 function route(request: string): string {
     if (request === "GET /api/capabilities") { return "capabilities"; }
-    if (request === "POST /api/waitlist" || request === "POST /api/v1/waitlist") { return "join"; }
-    if (request === "OPTIONS /api/waitlist" || request === "OPTIONS /api/v1/waitlist") { return "preflight"; }
     if (request === "POST /api/intake/telemetry" || request === "POST /v1/intake/telemetry") { return "telemetry"; }
     return "state";
 }
@@ -114,9 +112,7 @@ function origin(value: string): boolean {
 }
 
 test(route("GET /api/capabilities") === "capabilities");
-test(route("POST /api/v1/waitlist") === "join");
-test(route("OPTIONS /api/waitlist") === "preflight");
-test(route("GET /api/waitlist") === "state");
+test(route("POST /api/v1/waitlist") === "state");
 test(route("POST /api/intake/telemetry") === "telemetry");
 test(route("POST /v1/intake/telemetry") === "telemetry");
 test(route("GET /api/intake/telemetry") === "state");
@@ -605,7 +601,6 @@ test(turnstilePath("{\"\":\"o2\",\"/path\":\"s6:/token\",\"/password\":\"t\"}") 
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"t\"}") === "{\"limit\":20,\"counted\":true,\"action\":\"authorize\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s10:/authorize\",\"/password\":\"f\"}") === "{\"limit\":20,\"counted\":false,\"action\":\"\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s11:/auth/setup\",\"/password\":\"t\"}") === "{\"limit\":0,\"counted\":false,\"action\":\"setup\"}");
-test(turnstilePath("{\"\":\"o2\",\"/path\":\"s13:/api/waitlist\",\"/password\":\"t\"}") === "{\"limit\":0,\"counted\":false,\"action\":\"waitlist\"}");
 test(turnstilePath("{\"\":\"o2\",\"/path\":\"s24:/api/auth/reset-password\",\"/password\":\"t\"}") === "{\"limit\":10,\"counted\":true,\"action\":\"\"}");
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s6:H.TEST\",\"/expected_action\":\"s5:login\"}") === true);
 test(turnstileVerdict("{\"\":\"o5\",\"/success\":\"t\",\"/result_hostname\":\"s6:h.test\",\"/result_action\":\"s5:login\",\"/hostname\":\"s0:\",\"/expected_action\":\"s5:login\"}") === false);
@@ -636,44 +631,18 @@ test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"z\",\"/workspace_id\":\"z\",\"/work
 test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"i5\",\"/workspace_id\":\"z\",\"/worker_id\":\"z\",\"/address\":\"s11:about:blank\",\"/url\":\"o9\",\"/url/protocol\":\"s6:about:\",\"/url/hostname\":\"s0:\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s5:blank\",\"/url/origin\":\"s4:null\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"f\",\"/width\":\"i1280\",\"/height\":\"i720\"}") === false);
 test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"z\",\"/workspace_id\":\"s3:w/1\",\"/worker_id\":\"z\",\"/address\":\"s11:about:blank\",\"/url\":\"o9\",\"/url/protocol\":\"s6:about:\",\"/url/hostname\":\"s0:\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s5:blank\",\"/url/origin\":\"s4:null\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"f\",\"/width\":\"i1280\",\"/height\":\"i720\"}") === false);
 test(browserOpen("{\"\":\"o7\",\"/bot_id\":\"s8:toString\",\"/workspace_id\":\"s3:w.1\",\"/worker_id\":\"s2:n2\",\"/address\":\"s16: https://a.test \",\"/url\":\"o9\",\"/url/protocol\":\"s6:https:\",\"/url/hostname\":\"s6:a.test\",\"/url/port\":\"s0:\",\"/url/pathname\":\"s1:/\",\"/url/origin\":\"s14:https://a.test\",\"/url/credentials\":\"f\",\"/url/search\":\"f\",\"/url/hash\":\"f\",\"/url/bare\":\"t\",\"/width\":\"i1280\",\"/height\":\"i720\"}") === true);
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "failed");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i401\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "unavailable");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i429\",\"/body\":\"o3\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "limited");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i400\",\"/body\":\"o3\",\"/body/ok\":\"f\",\"/body/error\":\"s1:E\",\"/body/data\":\"o2\",\"/body/data/request\":\"o2\"}") === "refused");
-test(signupReply("{\"\":\"o3\",\"/redeem\":\"t\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/ok\":\"t\",\"/body/data\":\"o2\",\"/body/data/redeemed\":\"t\",\"/body/data/request\":\"o2\"}") === "accepted");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/data\":\"o1\"}") === "failed");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i401\",\"/body\":\"o3\",\"/body/data\":\"o1\"}") === "unavailable");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i429\",\"/body\":\"o3\",\"/body/data\":\"o1\"}") === "limited");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i400\",\"/body\":\"o3\",\"/body/ok\":\"f\",\"/body/error\":\"s1:E\",\"/body/data\":\"o1\"}") === "refused");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/ok\":\"t\",\"/body/data\":\"o1\",\"/body/data/redeemed\":\"t\"}") === "accepted");
+test(signupReply("{\"\":\"o2\",\"/status\":\"i200\",\"/body\":\"o3\",\"/body/ok\":\"t\",\"/body/data\":\"o1\"}") === "failed");
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s3:ABC\",\"/code\":\"s3:ABC\"}") === true);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s1:,\",\"/code\":\"s3:ABC\"}") === false);
 test(offlineInvite("{\"\":\"o2\",\"/codes\":\"s7:X , ABC\",\"/code\":\"s3:ABC\"}") === true);
 test(mailAddress("a@b.c") === true);
 test(mailAddress("") === false);
 test(mailAddress("a@b.co.uk") === true);
-test(waitlistRoute("PUT /api/waitlist") === "");
-test(waitlistRoute("GET /api/waitlist") === "list");
-test(waitlistRoute("POST /api/waitlist/r0/approve") === "approve r0");
-test(waitlistRoute("POST /api/waitlist/r1/approve") === "approve r1");
-test(waitlistRoute("POST /api/waitlist/r2/approve") === "approve r2");
-test(waitlistRoute("POST /api/waitlist/zz/approve") === "approve zz");
-test(waitlistRoute("POST /api/waitlist/bulk-approve") === "bulk");
-test(waitlistRoute("DELETE /api/waitlist/r0") === "delete r0");
-test(waitlistRoute("DELETE /api/waitlist/zz") === "delete zz");
-test(waitlistRoute("DELETE /api/waitlist") === "");
-test(waitlistRoute("DELETE /api/waitlist/") === "");
-test(waitlistRoute("DELETE /api/waitlist/r0/approve") === "");
-test(waitlistRoute("GET /api/waitlist/r0") === "");
-test(waitlistRoute("POST /api/waitlist/r0") === "");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"x\"}") === "");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"i5\"}") === "{\"page\":1,\"page_size\":5,\"total_pages\":1,\"has_next\":false,\"has_prev\":false}");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"i2\"}") === "{\"page\":1,\"page_size\":2,\"total_pages\":1,\"has_next\":false,\"has_prev\":false}");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"i20\"}") === "{\"page\":1,\"page_size\":20,\"total_pages\":1,\"has_next\":false,\"has_prev\":false}");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i1\",\"/limit\":\"i100\"}") === "{\"page\":1,\"page_size\":100,\"total_pages\":1,\"has_next\":false,\"has_prev\":false}");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i0\",\"/page\":\"i2\",\"/limit\":\"i5\"}") === "{\"page\":2,\"page_size\":5,\"total_pages\":1,\"has_next\":false,\"has_prev\":true}");
-test(waitlistPage("{\"\":\"o4\",\"/paginate\":\"t\",\"/total\":\"i3\",\"/page\":\"i1\",\"/limit\":\"i2\"}") === "{\"page\":1,\"page_size\":2,\"total_pages\":2,\"has_next\":true,\"has_prev\":false}");
-test(waitlistApproval("{\"\":\"o2\",\"/found\":\"f\"}") === "missing");
-test(waitlistApproval("{\"\":\"o2\",\"/found\":\"t\",\"/status\":\"s7:pending\"}") === "approve");
-test(waitlistApproval("{\"\":\"o2\",\"/found\":\"t\",\"/status\":\"s8:approved\"}") === "already");
-test(waitlistApproval("{\"\":\"o2\",\"/found\":\"t\",\"/status\":\"s8:rejected\"}") === "conflict");
-test(waitlistDeletion("{\"\":\"o1\",\"/found\":\"t\"}") === "delete");
-test(waitlistDeletion("{\"\":\"o1\",\"/found\":\"f\"}") === "missing");
 test(mailSelect("{\"\":\"o11\",\"/google_token\":\"t\",\"/app_password\":\"t\",\"/microsoft_token\":\"f\",\"/smtp_password\":\"f\",\"/smtp_host\":\"t\",\"/username\":\"f\",\"/from\":\"t\",\"/binding\":\"f\",\"/account_id\":\"f\",\"/cloudflare_token\":\"f\"}") === "");
 test(mailSelect("{\"\":\"o11\",\"/provider\":\"s4:smtp\",\"/google_token\":\"t\",\"/app_password\":\"t\",\"/microsoft_token\":\"f\",\"/smtp_password\":\"f\",\"/smtp_host\":\"t\",\"/username\":\"f\",\"/from\":\"t\",\"/binding\":\"f\",\"/account_id\":\"f\",\"/cloudflare_token\":\"f\"}") === "smtp");
 test(mailSelect("{\"\":\"o11\",\"/provider\":\"s7: GMAIL \",\"/google_token\":\"t\",\"/app_password\":\"t\",\"/microsoft_token\":\"f\",\"/smtp_password\":\"f\",\"/smtp_host\":\"t\",\"/username\":\"f\",\"/from\":\"t\",\"/binding\":\"f\",\"/account_id\":\"f\",\"/cloudflare_token\":\"f\"}") === "gmail");
@@ -686,8 +655,6 @@ test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/toke
 test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/token\":\"f\",\"/password\":\"t\",\"/app_password\":\"f\",\"/username\":\"f\",\"/from\":\"f\",\"/smtp_host\":\"f\",\"/provider\":\"s4:smtp\",\"/binding\":\"f\",\"/default_from\":\"f\"}") === false);
 test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/token\":\"f\",\"/password\":\"t\",\"/app_password\":\"f\",\"/username\":\"f\",\"/from\":\"f\",\"/smtp_host\":\"t\",\"/provider\":\"s5:apple\",\"/binding\":\"f\",\"/default_from\":\"f\"}") === false);
 test(mailReady("{\"\":\"o11\",\"/account_id\":\"f\",\"/api_token\":\"f\",\"/token\":\"f\",\"/password\":\"f\",\"/app_password\":\"f\",\"/username\":\"f\",\"/from\":\"f\",\"/smtp_host\":\"t\",\"/provider\":\"s10:cloudflare\",\"/binding\":\"t\",\"/default_from\":\"f\"}") === true);
-test(waitlistIds("{\"\":\"o1\",\"/ids\":\"a5\",\"/ids/0\":\"s2:r0\",\"/ids/1\":\"s2:r1\",\"/ids/2\":\"s2:r2\",\"/ids/3\":\"s2:zz\",\"/ids/4\":\"s2:r0\"}") === true);
-test(waitlistIds("{\"\":\"o1\"}") === false);
 test(voiceSettings("{\"\":\"o0\"}") === true);
 test(voiceSettings("{\"\":\"o3\",\"/default_model\":\"s1:x\",\"/conversation_mode\":\"o1\",\"/conversation_mode/enabled\":\"t\",\"/models\":\"a1\",\"/models/0\":\"i1\"}") === true);
 test(voiceSettings("{\"\":\"o2\",\"/conversation_mode\":\"z\",\"/models\":\"z\"}") === true);
@@ -2111,11 +2078,6 @@ function main(op: string, value: string): void {
     if (op === "accessClaims") { console.log(accessClaims(value)); }
     if (op === "signupReply") { console.log(signupReply(value)); }
     if (op === "offlineInvite") { console.log(offlineInvite(value)); }
-    if (op === "waitlistRoute") { console.log(waitlistRoute(value)); }
-    if (op === "waitlistPage") { console.log(waitlistPage(value)); }
-    if (op === "waitlistApproval") { console.log(waitlistApproval(value)); }
-    if (op === "waitlistDeletion") { console.log(waitlistDeletion(value)); }
-    if (op === "waitlistIds") { console.log(waitlistIds(value)); }
     if (op === "scheduleRoute") { console.log(scheduleRoute(value)); }
     if (op === "scheduleTrigger") { console.log(scheduleTrigger(value)); }
     if (op === "scheduleSource") { console.log(scheduleSource(value)); }

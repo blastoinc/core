@@ -244,13 +244,13 @@ Use `CORE_PROVIDERS` to select the providers a worker advertises.
 
 Open `/` on either dashboard and create the single owner with a username, password and invite code. **Without CORE_API_TOKEN the first visitor with a valid invite can claim the deployment.** If set, enter the existing token during setup. Setup locks permanently. Use HTTPS (or localhost for development) for the Secure session cookie. It lasts one day, or seven days after you open another Blasto app. On Python behind a proxy, set `BLASTO_PUBLIC_URL` to the external HTTPS origin.
 
-Need an invite? Use the setup form or [join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
+Need an invite? [Join the waitlist](https://blasto.dev/#waitlist). Existing users can sign in and change passwords without a code.
 
 Set `BLASTO_INVITE_SERVICE_SECRET` to the same private value on Admin and Core. Use the Python environment or a Worker secret. Missing or rejected credentials block new signup with HTTP 503. Never expose this value to clients.
 
 Both runtimes accept `invite_code` or `inviteCode` on first setup. Core sends the trimmed uppercase code, username, email and product `core` to `POST /api/v1/invites/redeem` before saving the owner. Each successful redemption consumes one use. Set `ADMIN_API_URL` or `BLASTO_ADMIN_URL` to a trusted Admin origin (default `https://admin.blasto.dev`). For offline tests only, set `BLASTO_INVITE_CODES` to a comma-separated list of reusable codes. This replaces Admin validation and bypasses usage limits, expiration and revocation.
 
-Public `POST /api/v1/waitlist` and `POST /api/waitlist` forward a name and email to Admin. Optional fields include `company`, `use_case`, `language` and `source`. A pending request grants no access. After a successful join, Core keeps a local copy for owner review. Owners list requests with `GET /api/waitlist` (`page` and `limit` are optional), approve one request with `POST /api/waitlist/<id>/approve`, or approve several with `POST /api/waitlist/bulk-approve`. `DELETE /api/waitlist/<id>` permanently removes one request, in any status, from this local copy. The copy in Admin is unchanged. Approval emails the applicant when Core email delivery is configured. If delivery is not configured, approval still succeeds and the response reports the email as skipped.
+The waitlist belongs to Blasto Admin. Core has no waitlist routes, page or emails. The setup page links to [blasto.dev](https://blasto.dev/#waitlist), which sends requests to Admin.
 
 During setup or in **Settings → Auth & Security**, optionally enter a GitHub OAuth client ID, secret and one allowed username. Paste the displayed `<origin>/auth/github/callback` into GitHub. Repository credentials are separate. Legacy GitHub sign-in settings are ignored. For Cloudflare Access, enter the team hostname (e.g. `team.cloudflareaccess.com`), application AUD and one allowed email. A valid Access assertion signs you in automatically, even after clearing the dashboard cookie.
 

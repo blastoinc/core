@@ -119,10 +119,6 @@ class CompatibilityTests(unittest.TestCase):
         preflight = request("OPTIONS", "/api/state", 200)
         for name in ("X-Blasto-MFA", "X-Foreman-MFA"):
             self.assertIn(name, preflight["Access-Control-Allow-Headers"])
-        for path in ("/api/waitlist", "/api/v1/waitlist"):
-            public = request("OPTIONS", path, 204)
-            self.assertEqual(public["Access-Control-Allow-Origin"], "*")
-            self.assertNotIn("Access-Control-Allow-Credentials", public)
         cookies = request("POST", "/auth/logout", 200).get_all("Set-Cookie")
         self.assertEqual([c.split("=")[0] for c in cookies], ["blasto_core", "foreman"])
         self.assertTrue(all("Max-Age=0" in c and "Secure" not in c for c in cookies))

@@ -287,52 +287,6 @@ for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
     assert.ok(!posts.some(({ path }) => path === "/api/tasks/submit" || path === "/api/control"))
   })
 
-  test(runtime + " waitlist entries can be deleted after confirmation", async () => {
-    const ui = dashboard(source), { context } = ui
-    const entry = (id, status) => ({ id, status, name: id, email: id + "@example.org", created_at: "2026-01-01T00:00:00Z" })
-    let entries = [entry("a", "pending"), entry("b", "approved")], buttons, boxes, failure, answer = false
-    const deleted = [], notices = [], prompts = []
-    context.document.createElement = tag => {
-      const element = { tag, append() {}, setAttribute() {} }
-      if (tag === "input") boxes.push(element)
-      return element
-    }
-    context.rowAction = (row, label, action, style) => buttons.push({ label, action, style })
-    context.BlastoUI.toast = text => notices.push(text)
-    context.confirm = text => { prompts.push(text); return answer }
-    context.api = async (path, data, method) => {
-      if (method === "DELETE") {
-        if (failure) throw failure
-        deleted.push(path)
-        entries = entries.filter(row => "waitlist/" + row.id !== path)
-        return { ok: true }
-      }
-      buttons = []
-      boxes = []
-      return { requests: entries, page: 1, total_pages: 1, total: entries.length, has_next: false, has_prev: false }
-    }
-    const remove = index => buttons.filter(button => button.label === en.delete_alt)[index].action()
-    await context.loadWaitlist()
-    assert.deepEqual(buttons.map(button => button.label), [en.waitlist_approve, en.delete_alt, en.delete_alt])
-    boxes[0].checked = true
-    boxes[0].onchange()
-    assert.equal(ui.waitlistSelected.textContent, "1 selected")
-    assert.equal(remove(0), false)
-    assert.deepEqual(prompts, [en.waitlist_delete_confirm])
-    assert.deepEqual(deleted, [])
-    answer = true
-    failure = Object.assign(Error("Not found"), { status: 404 })
-    await assert.rejects(remove(0), { message: en.waitlist_delete_failed })
-    assert.deepEqual(notices, [])
-    failure = undefined
-    await remove(0)
-    assert.deepEqual(deleted, ["waitlist/a"])
-    assert.deepEqual(notices, [en.waitlist_deleted])
-    assert.equal(ui.waitlistStatus.textContent, en.waitlist_deleted)
-    assert.equal(ui.waitlistSelected.textContent, "0 selected")
-    assert.deepEqual(buttons.map(button => button.label), [en.delete_alt])
-  })
-
   test(runtime + " schedule form saves the chosen project once", async () => {
     const ui = dashboard(source)
     ui.scheduleNew.onclick()
