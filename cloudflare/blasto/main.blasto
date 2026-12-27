@@ -3,7 +3,7 @@ import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNo
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, theme, themeCookie } from "./access.blasto";
-import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, projectRoles } from "./rbac.blasto";
+import { roleCatalog, appAccess, permissions, accessChange, credentialChange, keepsOwner, appId, userId, appGrant, userRecord, nodeAccess, projectRoles } from "./rbac.blasto";
 import { mfaPolicy, mfaDecision, mfaFlags, mfaCounter, mfaAttempt } from "./mfa.blasto";
 import { licenseUnavailable, licenseClear, licenseFailure, licenseTime, licenseRoute, licenseInput, licenseReady, licenseCache, licenseManifest } from "./licensing.blasto";
 import { machineHash, licenseClaim, freePremium, freePremiumLimit, freePremiumDaily, freePremiumLive, freePremiumActive, freePremiumAdd, freePremiumBurst } from "./free_premium.blasto";
@@ -27,7 +27,7 @@ import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -424,6 +424,13 @@ test(appGrant("{\"\":\"o3\",\"/app\":\"s5:admin\",\"/scopes\":\"t\",\"/grant\":\
 test(appGrant("{\"\":\"o3\",\"/app\":\"s4:bots\",\"/scopes\":\"f\",\"/grant\":\"o1\",\"/grant/scopes\":\"t\"}") === "Invalid app scopes");
 test(appGrant("{\"\":\"o3\",\"/app\":\"s4:core\",\"/scopes\":\"t\",\"/grant\":\"o1\",\"/grant/allow\":\"A300\"}") === "Invalid app permission");
 test(appGrant("{\"\":\"o3\",\"/app\":\"s14:command_center\",\"/scopes\":\"t\",\"/grant\":\"o3\",\"/grant/role\":\"s5:owner\",\"/grant/allow\":\"a3\",\"/grant/allow/0\":\"s12:users:manage\",\"/grant/allow/1\":\"s14:settings:write\",\"/grant/allow/2\":\"s10:tasks:read\",\"/grant/deny\":\"a3\",\"/grant/deny/0\":\"s10:vibe:admin\",\"/grant/deny/1\":\"s14:project:manage\",\"/grant/deny/2\":\"s9:vibe:read\"}") === "");
+test(nodeAccess("{\"/grant\":\"s4:none\",\"/node\":\"s1:a\"}") === false);
+test(nodeAccess("{\"/grant\":\"a1\",\"/grant/0\":\"s1:a\",\"/node\":\"s1:a\"}") === true);
+test(nodeAccess("{\"/grant\":\"a1\",\"/grant/0\":\"s1:a\",\"/node\":\"s1:b\"}") === false);
+test(sharePolicy("{\"/op\":\"s6:github\",\"/action\":\"s4:read\",\"/path\":\"s3:src\"}") === "/contents/src");
+test(sharePolicy("{\"/op\":\"s6:github\",\"/action\":\"s4:read\",\"/path\":\"s4:../x\"}") === "");
+test(sharePolicy("{\"/op\":\"s4:live\",\"/same\":\"f\"}") === "");
+test(sharePolicy("{\"/op\":\"s6:invoke\",\"/route\":\"s9:mail/send\",\"/input\":\"o0\"}") === "");
 test(projectRoles("{\"\":\"o2\",\"/roles\":\"a1\",\"/roles/0\":\"s6:viewer\",\"/projects\":\"t\"}") === true);
 test(projectRoles("{\"\":\"o2\",\"/roles\":\"a1\",\"/roles/0\":\"i1\",\"/projects\":\"t\"}") === false);
 test(projectRoles("{\"\":\"o2\",\"/roles\":\"a1\",\"/roles/0\":\"s6:viewer\",\"/projects\":\"f\"}") === false);
@@ -1955,6 +1962,7 @@ function main(op: string, value: string): void {
     if (op === "userId") { console.log(userId(value)); }
     if (op === "appGrant") { console.log(appGrant(value)); }
     if (op === "userRecord") { console.log(userRecord(value)); }
+    if (op === "nodeAccess") { console.log(nodeAccess(value)); }
     if (op === "projectRoles") { console.log(projectRoles(value)); }
     if (op === "mfaPolicy") { console.log(mfaPolicy(value)); }
     if (op === "mfaDecision") { console.log(mfaDecision(value)); }
@@ -2153,6 +2161,7 @@ function main(op: string, value: string): void {
     if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
     if (op === "connectorSecret") { console.log(connectorSecret(value)); }
     if (op === "connectorCredentials") { console.log(connectorCredentials(value)); }
+    if (op === "sharePolicy") { console.log(sharePolicy(value)); }
     if (op === "connectorReturn") { console.log(connectorReturn(value)); }
     if (op === "callbackCompany") { console.log(callbackCompany(value)); }
     if (op === "githubLink") { console.log(githubLink(value)); }

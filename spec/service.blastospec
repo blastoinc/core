@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 46,
+  "revision": 47,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1366,7 +1366,7 @@
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Responses report has_password and never include a password or salt. Requires users:manage."
+          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",
@@ -1414,7 +1414,7 @@
           "method": "PUT",
           "path": "/api/users/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions. Demoting a secondary Core owner withdraws derived owner app grants, including admin, command_center and bots, unless that app was granted explicitly."
+          "notes": "Implemented, also as PATCH. Changes the given fields, including apps, password and node_access. Changes affect new leases and model reservations. Setting a password or deactivating the user ends their sessions. Demoting a secondary Core owner withdraws derived owner app grants, including admin, command_center and bots, unless that app was granted explicitly."
         },
         {
           "method": "POST",
@@ -2017,6 +2017,30 @@
             }
           },
           "notes": "Implemented in both runtimes. Sends an action to the page. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/shares",
+          "auth": "bearer_or_session",
+          "notes": "Core owners list their own shareable accounts, supported actions, grants and last 200 activity records."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/shares",
+          "auth": "bearer_or_session",
+          "notes": "Core owners grant one supported action by user_id, account_id, action and scope, or revoke by grant ID. GitHub requires one exact repository. Credentials stay in the owner vault."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/shared",
+          "auth": "bearer_or_session",
+          "notes": "Lists live grants to this user from owner (default owner). Requires tasks:read."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/shared",
+          "auth": "bearer_or_session",
+          "notes": "Invoke a live grant by id and optional input and owner. Requires tasks:write. Only the stored grant determines the account, action and scope."
         },
         {
           "method": "GET",

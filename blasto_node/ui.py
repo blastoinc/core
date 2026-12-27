@@ -1471,6 +1471,11 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article id="blastoHub">
 <h2>[[connections_secrets]]</h2>
 <small>[[hub_intro]]</small>
+<details id="receivedPanel"><summary>[[share_received]]</summary>
+<label>[[share_owner]]<input id="shareOwner" value="owner"></label>
+<button id="shareRefresh" class="btn btn-secondary">[[share_refresh]]</button><div id="sharedList"></div></details>
+<details id="sharingPanel"><summary>[[share_title]]</summary><small>[[share_hint]]</small>
+<div id="manageSharing" class="fields"></div></details>
 <div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
 <input id="hubFilter" type="search" aria-label="[[hub_search]]" placeholder="[[hub_search]]">
 <div id="hubProviders"></div>
@@ -1511,7 +1516,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <label hidden id="coreValue">[[key_or_note]]<input type="password" name="value"></label>
 <button class="btn btn-primary">[[save_secret]]</button></form>
 <div id="coreEntries"></div></article>
-<article><h2>[[1password_connector]]</h2>
+<article><h2 id="opBrand">[[1password_connector]]</h2>
 <p id="opStatus"></p>
 <form class="row" id="opSetup" autocomplete="off">
 <label>[[mode]]<select name="mode"><option value="connect">[[connect_server]]</option><option value="service_account">[[service_account]]</option></select></label>
@@ -1610,6 +1615,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <label>[[password]]<input id="userPassword" type="password" minlength="8" maxlength="1024" autocomplete="new-password"></label>
 <label class="row" id="userClearRow"><input type="checkbox" id="userClearPassword"> [[idp_clear_password]]</label>
 <h3>[[idp_app_roles]]</h3><small>[[idp_app_roles_hint]]</small><div id="userApps"></div></div>
+<fieldset id="nodeGrant"><legend>[[node_access]]</legend>
+<select id="nodeMode" aria-label="[[node_access]]"><option value="all">[[node_all]]</option><option value="selected">[[node_selected]]</option><option value="none">[[node_none]]</option></select>
+<div id="nodeChoices" hidden></div><small>[[node_hint]]</small></fieldset>
 <div><h3>[[project_roles]]</h3><small>[[core_owners_and_admins_can_open]]</small><div id="userProjects"></div></div>
 <label class="row"><input type="checkbox" id="userActive"> [[active_label]]</label>
 <p class="minus" role="alert"></p>
@@ -2586,6 +2594,103 @@ $('autoPick').onchange=()=>{
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
 const keyLabel=key=>messages['key_'+key]||(key.endsWith('_TOKEN')?t('field_token'):key.endsWith('_KEY')?t('field_api_key'):key)
+const actionLabel=key=>messages['share_'+key.replaceAll('/','_')]||key
+const grantLabel=g=>[g.label,actionLabel(g.action),g.scope].filter(Boolean).join(' · ')
+async function manageSharing(){
+  const [data,team,profile]=await Promise.all([api('connectors/shares'),api('users'),api('auth/me')])
+  const parent=$('manageSharing')
+  const previous=Array.from(parent.querySelectorAll('select'),s=>s.value)
+  const lastScope=parent.querySelector('input')?.value||''
+  parent.replaceChildren()
+  const options=(label,items)=>{
+    const select=add(add(parent,'label',t(label)),'select','')
+    select.append(...items.map(([key,name])=>new Option(name,key)))
+    return select
+  }
+  const people=team.users.filter(u=>u.active&&u.id!==(profile.id||profile.user_id))
+  if(people.length&&data.accounts.length){
+    const member=options('share_member',people.map(u=>[u.id,userTitle(u)]))
+    const connection=options('share_account',data.accounts.map(a=>[a.id,a.label+' · '+a.provider]))
+    const action=options('share_permission',[])
+    const label=add(parent,'label',''),caption=add(label,'span',''),scope=add(label,'input','')
+    const preview=add(parent,'small','')
+    connection.onchange=()=>{
+      const a=data.accounts[connection.selectedIndex]
+      action.replaceChildren(...a.actions.map(key=>new Option(actionLabel(key),key)))
+      label.hidden=!['github','mcp','rest'].includes(a.provider)
+      caption.textContent=t(a.provider==='github'?'share_repo':'share_operation')
+      scope.value=''
+      preview.replaceChildren(a.label);brand(preview,a.provider)
+    }
+    if(people.some(u=>u.id===previous[0]))member.value=previous[0]
+    if(data.accounts.some(a=>a.id===previous[1]))connection.value=previous[1]
+    connection.onchange()
+    if(connection.value===previous[1]){
+      if(Array.from(action.options).some(o=>o.value===previous[2]))action.value=previous[2]
+      scope.value=lastScope
+    }
+    rowAction(parent,t('share_grant'),async()=>{
+      if(!label.hidden&&!scope.value.trim())throw Error(t('share_scope'))
+      await api('connectors/shares',{user_id:member.value,account_id:connection.value,action:action.value,scope:scope.value.trim()})
+      await manageSharing()
+    },'btn-primary')
+  }else add(parent,'p',t('share_empty'))
+  for(const g of data.grants){
+    const row=add(parent,'div','');row.className='row'
+    brand(add(row,'span',g.user_id+' · '+grantLabel(g)),g.provider)
+    rowAction(row,t('share_revoke'),async()=>{
+      await api('connectors/shares',{revoke:g.id})
+      await manageSharing()
+    },'btn-danger')
+  }
+  const log=add(parent,'details',''),when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
+  add(log,'summary',t('share_history'))
+  for(const e of data.history.reverse())add(log,'p',[when.format(new Date(e.time)),e.actor,t('share_'+e.event),e.user_id,grantLabel(e)].join(' · '))
+}
+async function loadShared(){
+  const parent=$('sharedList'),owner=$('shareOwner').value.trim()||'owner'
+  parent.replaceChildren()
+  const {grants}=await api('connectors/shared?owner='+encodeURIComponent(owner))
+  if(!grants.length)add(parent,'small',t('share_none'))
+  for(const g of grants){
+    const row=add(parent,'details','')
+    brand(add(row,'summary',grantLabel(g)),g.provider)
+    const fields={read:['path'],branch:['branch','sha'],pull:['branch','base','title'], 'tasks/create':['title','project_id','list_id'],
+      'mail/drafts':['to','subject','body'],'mail/send':['to','subject','body'],tasks:['project_id','list_id'],'calendar/events':['calendar_id']}
+    const inputs={}
+    for(const key of fields[g.action]||[])inputs[key]=add(add(row,'label',t('share_field_'+key)),key==='body'?'textarea':'input','')
+    const custom=['send','request','tool'].includes(g.action)
+    const payload=custom?add(add(row,'label',t('share_payload')),'textarea','{}'):null
+    const out=add(row,'pre','');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto'
+    rowAction(row,actionLabel(g.action),async()=>{
+      const input=payload?JSON.parse(payload.value):Object.fromEntries(Object.entries(inputs).filter(([,v])=>v.value).map(([k,v])=>[k,v.value]))
+      if(g.action==='mail/send'){
+        if(!confirm(t('share_confirm')))return
+        input.confirm_send=true
+      }
+      out.textContent=''
+      const result=await api('connectors/shared',{id:g.id,owner,input})
+      out.textContent=JSON.stringify(result.result??result.items??result,null,2)
+    })
+  }
+}
+onAction($('shareRefresh'),loadShared)
+$('sharingPanel').ontoggle=()=>{
+  if($('sharingPanel').open)manageSharing().catch(notify)
+}
+$('receivedPanel').ontoggle=()=>{
+  if($('receivedPanel').open)loadShared().catch(notify)
+}
+const providerLogos=/*__LOGOS__*/{}
+function brand(parent,provider){
+  const src=providerLogos[provider]
+  if(typeof src!=='string')return
+  const image=document.createElement('img')
+  image.src=src;image.alt='';image.width=image.height=24
+  image.style.cssText='object-fit:contain;padding:3px;background:white;border-radius:6px;vertical-align:middle;margin-inline-end:8px'
+  parent.insertBefore(image,parent.firstChild)
+}
+brand($('opBrand'),'1password')
 function renderConnections(){
   $('vaultFilters').hidden=connections.length<2
   if($('vaultFilters').hidden)$('connectionSearch').value=$('category').value=''
@@ -2597,7 +2702,7 @@ function renderConnections(){
     if(![service.display_name,c.provider,c.account_label,...c.env_vars,...c.projects].join(' ').toLowerCase().includes(query))continue
     const row=add(rows,'div',''), info=add(row,'div',''), name=add(info,'div','')
     row.className=name.className='row';info.className='identity'
-    add(name,'b',c.account_label)
+    brand(add(name,'b',c.account_label),c.provider)
     if(c.is_default)add(name,'span',t('default')).className='badge plus'
     const scope=c.projects.includes('*')?t('all_projects'):t('projects')+c.projects.join(', ')
     const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?t('signed_in'):t('api_key_token')
@@ -2835,10 +2940,10 @@ async function loadHub(){
  }
  $('hubNew').onclick=()=>manual()
  // One bordered card per service. Its buttons wrap inside the card, never next to another service.
- function card(parent,name,note){
+ function card(parent,name,note,provider){
   const row=add(parent,'div','');row.className='provider'
   const info=add(row,'div','');info.className='identity'
-  add(info,'b',name)
+  brand(add(info,'b',name),provider)
   if(note)add(info,'small',note)
   const actions=add(row,'div','');actions.className='action-group'
   return actions
@@ -2848,7 +2953,7 @@ async function loadHub(){
   for(const kind of ['accounts','custom']){
    for(const a of (await request(kind))[kind]){
     const p=a.type?null:providers.find(p=>p.provider===a.provider)
-    const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health))
+    const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health),a.type||a.provider)
     const path=kind+'/'+a.id
     button(row,t('hub_test'),async()=>{const {note}=await request(path+'/test',{});notice(note||t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
     if(p&&a.auth_mode==='api_key')button(row,t('edit'),()=>manual(p,a))
@@ -2867,7 +2972,7 @@ async function loadHub(){
    const section=add(parent,'details','');section.open=!!term||first
    add(section,'summary',label+' · '+matches.length.toLocaleString(locale))
    for(const p of matches){
-    const actions=card(section,p.display_name)
+    const actions=card(section,p.display_name,null,p.provider)
     if(p.oauth_available)button(actions,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)},'btn-primary',{pendingLabel:t('connecting')})
     button(actions,t('hub_manual'),()=>manual(p))
    }
@@ -3640,6 +3745,18 @@ function userRow(u){
 }
 function openUser(u=null){
   editingUser=u
+  const mode=$('nodeMode'), choices=$('nodeChoices'), grant=u?.node_access??'all'
+  $('nodeGrant').hidden=u?.id==='owner'
+  const selected=Array.isArray(grant)?grant:[]
+  mode.value=Array.isArray(grant)?'selected':grant
+  mode.onchange=()=>choices.hidden=mode.value!=='selected'
+  mode.onchange()
+  checkboxes('nodeChoices',Object.fromEntries(selected.map(id=>[id,id])),selected)
+  api('nodes').then(({nodes})=>{
+    if(editingUser!==u)return
+    const checked=chosen('nodeChoices')
+    checkboxes('nodeChoices',Object.fromEntries([...selected,...nodes.map(n=>n.node_id)].map(id=>[id,id])),checked)
+  }).catch(notify)
   $('userTitle').textContent=u?t('edit_user'):t('add_user')
   $('userEmail').value=u?.email||'';$('userName').value=u?.username||'';$('userDisplay').value=u?.display_name||''
   $('userCore').replaceChildren(...Object.keys(roles.core).map(r=>new Option(r,r)))
@@ -3698,6 +3815,11 @@ onSave($('userForm'),async()=>{
   if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
     core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked,apps:appGrants(),
     ...($('userClearPassword').checked?{password:null}:$('userPassword').value?{password:$('userPassword').value}:{})})
+  if(editingUser?.id!=='owner'){
+    const mode=$('nodeMode').value
+    data.node_access=mode==='selected'?chosen('nodeChoices'):mode
+    if(!data.node_access.length)throw Error(t('node_choose'))
+  }
   if(data.username===null&&!data.email)throw Error(t('enter_an_email_or_a_username'))
   await api(editingUser?'users/'+editingUser.id:'users',data,editingUser?'PUT':'POST')
   $('userDialog').close()

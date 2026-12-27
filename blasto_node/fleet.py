@@ -537,6 +537,16 @@ def node_status(node, now, ttl):
     return "stale" if age > ttl / 2 else "online"
 
 
+def node_allowed(state, uid, name):
+    user = state.get("users", {}).get(uid, {})
+    grant = user.get("node_access", "all")
+    return user.get("active", True) and (grant == "all" or isinstance(grant, list) and name in grant)
+
+
+def permitted_nodes(state, uid):
+    return {key: n for key, n in state["nodes"].items() if node_allowed(state, uid, key)}
+
+
 def model_load(state, now):
     # A heartbeat may include earlier reservations, but cannot include newer ones.
     load = {name: n["active_requests"] for name, n in state["nodes"].items() if n.get("role") == "model_server"}
@@ -551,7 +561,7 @@ def model_load(state, now):
 
 
 def select_server(nodes, load, model, now, ttl, exclude=()):
-    candidates = (name for name in load if name not in exclude and model in nodes[name]["models"]
+    candidates = (name for name in load if name in nodes and name not in exclude and model in nodes[name]["models"]
                   and node_status(nodes[name], now, ttl) == "online"
                   and load[name] < nodes[name]["max_concurrency"])
     return min(candidates, key=lambda n: (load[n] / nodes[n]["max_concurrency"], n), default=None)
@@ -598,7 +608,7 @@ def inference(state, store, node, path, data, now, ttl, uid="owner", observe=Non
     for rid in list(reservations):
         if reservations[rid]["expires"] <= now:
             del reservations[rid]
-    name = select_server(nodes, model_load(state, now), model, now, ttl, strings(data.get("exclude", [])))
+    name = select_server(permitted_nodes(state, uid), model_load(state, now), model, now, ttl, strings(data.get("exclude", [])))
     if not name:
         return {"server": None}
     # Older clients omit the effective timeout. Cover every provider they may use.
@@ -1105,11 +1115,11 @@ class Fleet:
             state["gh_app"] = app
         return state
 
-    def online(self):
+    def online(self, uid="owner"):
         """Return the fleet state and its workers with a recent heartbeat, by ID."""
         state, now = self.peek(), time.time()
         return state, {name: node for name, node in state.get("nodes", {}).items()
-                       if node.get("role") not in ("model_server", "file_server")
+                       if node_allowed(state, uid, name) and node.get("role") not in ("model_server", "file_server")
                        and node_status(node, now, self.ttl) == "online"}
 
     def identify(self, state, auth, cookies, assertion, method="", path=""):
@@ -1606,6 +1616,11 @@ class Fleet:
             if not privileged and not scoped:
                 return 401, META | {"error": t("hub_auth", lang)}, ""
             params = {k: v[0] for k, v in parse_qs(query).items()}
+            if path in ("/api/connectors/shares", "/api/connectors/shared"):
+                if not caller or caller.kind == "service" and current != caller.user["id"] and path.endswith("/shares"):
+                    raise Refused(t("trust_forbidden", lang))
+                from .sharing import share
+                return share(self.root, store, access.users_of(s), current, method, path.rsplit("/", 1)[1], params | data, lang)
             hub = Hub(self.root, store.app, owner_user_id=current)
             arguments = command["payload"]["body"] if command else params | data
             reply = hub.handle(method, path.split("/", 3)[3], arguments, lang)
@@ -1768,7 +1783,7 @@ class Fleet:
         def catalog_for_user(config):
             if not config or not caller or not has_permission(caller.user, "settings:read"):
                 return {}
-            served = available_server_models(s, now, self.ttl)
+            served = available_server_models(s, now, self.ttl, current)
             live = connected_providers(s, store, config, current, pid, now, self.ttl, served)
             return {p["provider"]: p for p in model_catalog(config, live, served)}
 
@@ -1948,6 +1963,8 @@ class Fleet:
             load = model_load(s, now)
             sessions = BrowserSessions(self.root).for_user(current).loads()
             for name, node in nodes.items():
+                if not node_allowed(s, current, name):
+                    continue
                 age = now - node["last_heartbeat"]
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
@@ -2399,6 +2416,8 @@ class Fleet:
                     if j["repo"] and worker_node.get("repo") and j["repo"] != worker_node["repo"]:
                         return False
                     uid = j.get("owner_user_id", "owner")
+                    if not node_allowed(s, uid, worker_node["node_id"]):
+                        return False
                     if worker_node.get("node_id") == "local" and "local" in tokens and uid != "owner":
                         return False
                     router = job_router(uid)
@@ -2410,7 +2429,7 @@ class Fleet:
                     return any(
                         p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
-                            nodes, load, router.effective(p, task).model, now, self.ttl))
+                            permitted_nodes(s, uid), load, router.effective(p, task).model, now, self.ttl))
                         and ai_keys.available(
                             store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id")))
                         and has_model(router, worker_node, p, task)
@@ -2586,12 +2605,12 @@ def smart_routing(raw, data, surface=""):
     return True if (bots or rated_bot) and not picked else None
 
 
-def available_server_models(s, now, ttl):
+def available_server_models(s, now, ttl, uid="owner"):
     """Use the same capacity and heartbeat checks as a model reservation."""
     served = set()
     for name, count in model_load(s, now).items():
         node = s["nodes"][name]
-        if count < node["max_concurrency"] and node_status(node, now, ttl) == "online":
+        if node_allowed(s, uid, name) and count < node["max_concurrency"] and node_status(node, now, ttl) == "online":
             served.update(node["models"])
     return served
 
@@ -2600,7 +2619,7 @@ def connected_providers(s, store, config, uid, project, now, ttl, served=None):
     """Return the providers that a live worker can run for this user right now."""
     issuers = {t["node_id"]: t.get("owner_user_id", "owner") for t in s["tokens"].values() if t.get("node_id")}
     if served is None:
-        served = available_server_models(s, now, ttl)
+        served = available_server_models(s, now, ttl, uid)
     credentials = ai_credentials(store, uid)
     env = store.resolve(project, owner_user_id=uid, refresh=False)
 
@@ -2616,7 +2635,7 @@ def connected_providers(s, store, config, uid, project, now, ttl, served=None):
 
     live = [n for key, n in s["nodes"].items()
             if n.get("role") not in ("model_server", "file_server") and node_status(n, now, ttl) != "offline"
-            and issuers.get(key, "owner") in ("owner", uid)
+            and node_allowed(s, uid, key) and issuers.get(key, "owner") in ("owner", uid)
             and not (key == "local" and "local" in s["tokens"] and uid != "owner")]
     return {name for name in config.providers if any(serves(n, name) for n in live)}
 
