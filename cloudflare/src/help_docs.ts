@@ -17,7 +17,7 @@ export function docs(language: Language, user_id: string) {
     id, category: t(`help_${id}_category` as const, language), title: t(`help_${id}_title` as const, language),
     summary: t(`help_${id}_summary` as const, language), body: t(`help_${id}_body` as const, language),
   }))
-  return { ...base, language, user_id, app_version: "0.2.4", articles,
+  return { ...base, language, user_id, app_version: "0.2.5", articles,
     categories: [...new Set(articles.map(a => a.category))] }
 }
 

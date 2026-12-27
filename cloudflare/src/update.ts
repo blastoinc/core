@@ -8,7 +8,7 @@ import type { Env } from "./index"
 type Data = Record<string, any>
 
 // Keep in step with blasto_node.__version__ (checked by the Python tests).
-export const VERSION = "0.2.4"
+export const VERSION = "0.2.5"
 const UPSTREAM = "blastoinc/core"
 
 interface Release {
