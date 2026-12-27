@@ -33,7 +33,7 @@ async function start(t, reply, keys = { OPENAI_API_KEY: "openai-private", ANTHRO
   t.after(() => mf.dispose())
   const request = async (url, data, headers = service, status = 200, method = data ? "POST" : "GET") => {
     const response = await mf.dispatchFetch(origin + url, { method, redirect: "manual",
-      headers: { Origin: origin, "Content-Type": "application/json", ...headers }, body: data && JSON.stringify(data) })
+      headers: { ...(url !== path && { Origin: origin }), "Content-Type": "application/json", ...headers }, body: data && JSON.stringify(data) })
     const text = await response.text()
     assert.equal(response.status, status, url + " " + text)
     return { body: text && JSON.parse(text), cookie: response.headers.getSetCookie().map(v => v.split(";")[0]).join("; ") }

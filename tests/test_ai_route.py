@@ -38,7 +38,7 @@ class AIRouteTests(unittest.TestCase):
                 "usage": {"prompt_tokens": 40, "completion_tokens": 9, "total_tokens": 49}}
 
     def call(self, path, data=None, auth="Bearer offline-test", **extra):
-        return self.fleet.handle("GET" if data is None else "POST", path, data or {}, auth, BASE, origin=BASE, **extra)
+        return self.fleet.handle("GET" if data is None else "POST", path, data or {}, auth, BASE, origin="" if path == ai_route.PATH else BASE, **extra)
 
     def test_research(self):
         found = self.call(ai_route.PATH, {**RESEARCH, "provider": "xai"})
