@@ -105,7 +105,7 @@ The default backend needs no external database or bucket. `local` object storage
 
 1. For relational reporting on live jobs, build a separate adapter. The standard databases above do not hold job records.
 2. For large artifacts, create a private R2 bucket with `npx wrangler r2 bucket create blasto-artifacts` and map it under `r2_buckets`. Alternatively provision an S3 bucket, Azure Blob container or GCS bucket and give the adapter credentials scoped to its tenant prefix. Keep keys in server secrets. Store object references with the job and authorize downloads. An internal HTTP S3-compatible endpoint such as MinIO needs `"allow_http_endpoint": "true"`.
-3. To spread objects across machines, start one or more `blasto file-server` processes with `file_server` tokens, then set `objects` to `node`. Replication defaults to 2 copies when at least two servers are healthy.
+3. To spread objects across machines, start one or more `blasto-node file-server` processes with `file_server` tokens, then set `objects` to `node`. Replication defaults to 2 copies when at least two servers are healthy.
 4. Test a write, read, restore and delete in staging. Verify cross-tenant denial and retention rules before copying live data. Keep leases in Core so only one coordinator assigns work.
 
 ## 3. Deliver email
