@@ -3,15 +3,17 @@ import kit from "../../blasto_node/blasto_ui.json"
 import { allows, decide } from "./blasto-policy"
 import { hash } from "./auth"
 
-// The shared UI kit and the app icons. They hold no account data, so they need no Durable Object.
-const assets = new Map<string, { body: string; type: string; hash?: Promise<string> }>([
+// The shared UI kit, the brand fonts and the app icons. They hold no account data, so they need no Durable Object.
+const assets = new Map<string, { body: string | Uint8Array<ArrayBuffer>; type: string; hash?: Promise<string> }>([
   ["/blasto-ui.css", { body: kit.css, type: "text/css; charset=utf-8" }],
   ["/blasto-ui.js", { body: kit.js, type: "text/javascript; charset=utf-8" }],
+  ...Object.entries(kit.fonts).map(([name, font]) =>
+    ["/fonts/" + name, { body: Uint8Array.from(atob(font), char => char.charCodeAt(0)), type: "font/woff2" }] as const),
   ...Object.entries(icons).map(([id, body]) => ["/repo-icons/" + id + ".svg", { body, type: "image/svg+xml" }] as const),
 ])
 
 /** The first characters of the SHA-256 of a file. Each file is hashed once per isolate. */
-const version = (asset: { body: string; hash?: Promise<string> }) =>
+const version = (asset: { body: string | Uint8Array<ArrayBuffer>; hash?: Promise<string> }) =>
   asset.hash ??= hash(asset.body).then(digest => digest.slice(0, 16))
 
 /** Answer a public file, or nothing for any other request. Blasto decides which files count and how long they stay. */

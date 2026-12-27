@@ -281,23 +281,25 @@ class FleetTests(RepoTestCase):
         def get(path, **headers):
             try:
                 with urlopen(Request(self.url + path, headers=headers), timeout=5) as response:
-                    return response.status, response.headers, response.read().decode()
+                    return response.status, response.headers, response.read()
             except HTTPError as exc:
                 with exc:
-                    return exc.code, exc.headers, exc.read().decode()
+                    return exc.code, exc.headers, exc.read()
 
         for path, (body, mime) in ASSETS.items():
-            version = hashlib.sha256(body.encode()).hexdigest()[:16]
-            for query, cache in (("?v=" + version, forever), ("", brief), ("?v=2.1.0", brief)):
+            body = body if isinstance(body, bytes) else body.encode()
+            version = hashlib.sha256(body).hexdigest()[:16]
+            for query, cache in (("?v=" + version, forever), ("", brief), ("?v=2.2.0", brief)):
                 status, headers, text = get(path + query)
                 self.assertEqual((status, headers["Cache-Control"], headers.get_content_type(), text), (200, cache, mime, body))
             for seen in (f'"{version}"', f'W/"{version}"', f'"old", "{version}"'):
                 status, headers, text = get(path, **{"If-None-Match": seen})
-                self.assertEqual((status, headers["ETag"], text), (304, f'"{version}"', ""))
+                self.assertEqual((status, headers["ETag"], text), (304, f'"{version}"', b""))
             self.assertEqual(get(path, **{"If-None-Match": '"old"'})[0], 200)
         # Pages name their files by content. Pages, API answers and unknown files are never stored.
         for headers in ({}, auth):
             _, answer, page = get("/", **headers)
+            page = page.decode()
             self.assertEqual(answer["Cache-Control"], "no-store")
             self.assertEqual('id="signOut"' in page, bool(headers))
             for path in ("/blasto-ui.css", "/blasto-ui.js", "/repo-icons/core.svg"):
