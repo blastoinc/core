@@ -12,7 +12,7 @@ const source = read("src/ui.ts")
 const fragment = text => text.match(/function appSwitcher\(\)[\s\S]*?const switcherUI=appSwitcher\(\)/)[0]
 // The top bar, navigation sheet and quick jump of the dashboard, then the top bar and sheet of the sign-in page.
 const dashboardBar = text => text.match(/<header class="blasto-topbar">(?:(?!<header)[\s\S])*?<dialog id="appJump"[\s\S]*?<\/dialog>/)[0]
-const signInBar = text => text.match(/<header class="blasto-topbar">(?:(?!<header|id="signOut")[\s\S])*?<div id="navSheet"[\s\S]*?\n(?=<main>)/)[0]
+const signInBar = text => text.match(/<header class="blasto-topbar">(?:(?!<header|id="signOut")[\s\S])*?<div id="navSheet"[\s\S]*?\n(?=<main\b)/)[0]
 const tick = () => new Promise(resolve => setTimeout(resolve))
 const answer = list => ({ ok: true, status: 200, json: async () => ({ switcher: { entitled_apps: list } }) })
 
@@ -245,7 +245,7 @@ async function connections(t, lang = "en", listed, accounts, tested) {
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
   const helper = name => source.match(new RegExp("\\nfunction " + name + "\\([\\s\\S]*?\\n}"))[0]
   const hub = source.match(/const categoryNames=[\s\S]*?(?=const opPath=)/)[0]
-  window.eval([helper("add"), helper("rowAction"),
+  window.eval([helper("add"), helper("rowAction"), "const providerLogos={}", helper("brand"),
     "function onAction(button,work){button.onclick=work}",
     "function onSave(form,task){form.onsubmit=event=>{event.preventDefault();return task()}}",
     hub, "window.ready=loadHub()"].join("\n"))
@@ -530,7 +530,13 @@ for (const runtime of Object.keys(pages)) {
     // The card looks again after five seconds. A button shows its result for 1.5 seconds, and the page is not read during that time.
     const timers = [], later = window.setTimeout.bind(window)
     window.setTimeout = (work, ms) => ms === 5000 ? -timers.push(work) : later(work, ms === 1500 ? 0 : ms)
-    window.confirm = () => true
+    const answerDialog = async choice => {
+      const dialog = window.document.querySelector(".blasto-dialog")
+      assert.equal(dialog.querySelector(".blasto-dialog-message").textContent, messages.stack_confirm_update.replace("{{version}}", "1.1.0"))
+      dialog.querySelector(choice).click()
+      await tick()
+      assert.equal(window.document.querySelector(".blasto-dialog"), null)
+    }
     const stack = { known: true, installed: "1.0.0", target: "cloudflare", offered: "1.1.0", available: true, undo: "", connected: true, state: "idle",
       step: "", problem: "", requested: "", automatic: false }
     const show = extra => finish({ "update/stack": { ...stack, ...extra } })
@@ -542,6 +548,11 @@ for (const runtime of Object.keys(pages)) {
     assert.deepEqual([get("stackCard").hidden, get("controlPlane").hidden, get("stackUpdate").disabled, get("stackAway").hidden, get("stackUndo").hidden],
       [false, true, false, true, true])
     get("stackUpdate").click()
+    await answerDialog(".btn-secondary")
+    assert.equal(waiting.length, 0) // canceling asks Core for nothing
+    get("stackUpdate").click()
+    assert.equal(waiting.length, 0)
+    await answerDialog("[type=submit]")
     assert.equal(waiting.at(-1).method, "POST")
     await show({ requested: "update" })
     assert.equal(get("stackStatus").textContent, messages.stack_waiting)
