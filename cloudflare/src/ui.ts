@@ -4,7 +4,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.2.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
 strong:not(.blasto-md strong){font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
@@ -60,6 +60,7 @@ pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid 
 #helpList .btn{display:block;width:100%;padding:10px 14px;text-align:left;margin-bottom:6px}
 #helpList small{display:block;font-weight:400}
 #helpPanel p:not(.blasto-md p){white-space:pre-wrap;margin:8px 0}
+.blasto-md :is(p,li){white-space:pre-line}
 #helpLog article{padding:10px 14px;margin:6px 0}
 #helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
 .repoPick{position:relative;display:block;width:100%}
@@ -504,7 +505,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
-<script src="/blasto-ui.js?v=2.2.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -2783,7 +2784,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.2.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
 main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
@@ -2891,7 +2892,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
 </main>
-<script src="/blasto-ui.js?v=2.2.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){

@@ -25,6 +25,8 @@ test("both runtimes render Markdown with the shared kit and keep no copy of thei
     // Dashboard rules that would otherwise beat the kit inside an answer.
     assert.match(source, /#helpPanel p:not\(\.blasto-md p\)\{white-space:pre-wrap/)
     assert.match(source, /^strong:not\(\.blasto-md strong\)\{/m)
+    // A single line break in an answer stays visible.
+    assert.match(source, /\.blasto-md :is\(p,li\)\{white-space:pre-line\}/)
   }
 })
 
@@ -36,6 +38,7 @@ test("answers keep headings, emphasis, lists, code, tables and links", () => cas
     '<th class="blasto-md-right">B</th></tr></thead><tbody><tr><td class="blasto-md-center">1</td><td class="blasto-md-right"><code>x|y</code></td></tr></tbody></table></div>'],
   ["[a](https://example.org/x_(y)) [b](/docs) [d](mailto:a@example.org)",
     '<p><a href="https://example.org/x_(y)" target="_blank" rel="noopener noreferrer">a</a> <a href="/docs">b</a> <a href="mailto:a@example.org">d</a></p>'],
+  ["See https://example.org/a_b.", '<p>See <a href="https://example.org/a_b" target="_blank" rel="noopener noreferrer">https://example.org/a_b</a>.</p>'],
   ["![x](https://example.org/i.png)", '<p><a href="https://example.org/i.png" target="_blank" rel="noopener noreferrer">x</a></p>'],
 ]))
 

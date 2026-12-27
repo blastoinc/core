@@ -51,7 +51,7 @@ test("the menu button opens a sheet with the app list above the pages", () => {
 })
 
 test("the kit sets the 56px bar, its border and the 280px menu, and no page overrides them", () => {
-  assert.equal(kit.version, "2.2.0")
+  assert.equal(kit.version, "2.4.1")
   assert.match(kit.css, /--blasto-topbar-h: 56px;/)
   const rule = selector => kit.css.slice(kit.css.indexOf(selector + " {")).split("}")[0]
   assert.match(rule(".blasto-topbar, .blasto-header"), /border-bottom: 1px solid var\(--blasto-topbar-line\)/)
@@ -60,6 +60,6 @@ test("the kit sets the 56px bar, its border and the 280px menu, and no page over
     assert.doesNotMatch(source, /--blasto-topbar-h:|\.blasto-topbar[^"]*\{|\.appBar|#appMenu/)
     assert.equal(source.split("/blasto-ui.css?v=" + kit.version + '"').length, 3)
     assert.equal(source.split("/blasto-ui.js?v=" + kit.version + '"').length, 3)
-    assert.doesNotMatch(source, /blasto-ui\.(css|js)\?v=(?!2\.2\.0)/)
+    assert.doesNotMatch(source, /blasto-ui\.(css|js)\?v=(?!2\.4\.1)/)
   }
 })
