@@ -6,7 +6,7 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
@@ -18,7 +18,7 @@ Use the Core dashboard to configure sign-in, users and access, connections and s
 
 In **Team & Permissions**, edit the person and choose **Node permissions**. **All nodes** includes future registrations and is the default for existing users. **Selected nodes** uses an explicit list of machine IDs. Include a model server as well as a worker if the job requires both. **No nodes** hides the list and prevents new worker assignments. Waiting jobs can run later if access is restored. Existing leases can finish. Browser placement and actions check the user's current permissions.
 
-Project roles, pairing ownership and worker capabilities still apply. Managing machines requires `fleet:manage`. In Vibe, map each account to its individual Core token in `VIBE_CORE_USER_TOKENS`. The Machines screen uses that token. A member using the same Core does not need a second pairing.
+Project roles, pairing ownership and worker capabilities still apply. Managing machines requires `fleet:manage`, which owners and admins have. Open **Machines** in the Core dashboard (`/#machines`). Blasto Vibe and Blasto Bots link to it. In Vibe, map each account to its individual Core token in `VIBE_CORE_USER_TOKENS` for coding work. A member using the same Core does not need a second pairing.
 
 [Share a specific connection action](docs/CONNECTORS.md#share-one-action) independently of machine access.
 
@@ -49,7 +49,7 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 ## 60-Second Setup
 
 1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In Blasto Vibe, open **Coding → Machines → Add Machine** and copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+2. In Core, open **Machines** to install the Blasto Node app. For the CLI instead, call `POST /api/nodes/tokens` and copy `join_command` from the answer. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
 
    ```sh
    blasto-node worker --control-plane https://blasto.example.org --token <node-token> --execute
@@ -126,7 +126,7 @@ Workers honor the check-in interval only while idle and never wait longer than a
 
 ### Model Server Nodes
 
-In Blasto Vibe, open **Coding → Machines → Add Model Server** and choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
+Run a reporting agent alongside an existing backend. Create its separate node token with `POST /api/nodes/tokens` and `{"role":"model_server"}`. It then appears under **Machines** in Core. With `BLASTO_NODE_TOKEN` already set, an example is
 
 ```sh
 blasto-node model-server --control-plane https://core.example.org \
@@ -326,7 +326,7 @@ Only run trusted tasks and nodes. Agents can use the credentials in their enviro
 
 > Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.
 
-Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. In Blasto Vibe, use **Coding → Machines** to add a container worker with a name, parallel job count, provider names and labels without a terminal. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
+Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. Add a container worker with `POST /api/nodes/container` and a name, parallel job count, provider names and labels. It then appears under **Machines** in Core. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
 
 ### Quota countdown
 
@@ -370,7 +370,7 @@ For a coding job in `review` with a nonempty patch, the worker applies the patch
 
 For automatic PRs the worker uses its leased GitHub credential, falling back to a machine-local `GH_TOKEN` or `GITHUB_TOKEN`. Grant permission to push branches and open PRs. No GitHub CLI is required. Revoking a node stops future requests. Rotate any credentials a compromised machine may have received.
 
-Both Core dashboards follow your system theme and remember a Light/Dark override. The sidebar folds into a menu on small screens. Job output, AI usage and machines are in Blasto Vibe.
+Both Core dashboards follow your system theme and remember a Light/Dark override. The sidebar folds into a menu on small screens. Machines are in Core. Job output is in Blasto Vibe.
 
 ### Link a pull request to a task
 
@@ -923,8 +923,8 @@ to every task. These combine with each task's own dependencies and any serial or
 
 ### Choosing a worker
 
-Fleet workers report their OS, architecture, tools, features, disk, memory and load. See them under
-**Coding → Machines** in Blasto Vibe or with `GET /api/workers`. A submitted task can say what it needs from a worker:
+Fleet workers report their OS, architecture, tools, features, disk, memory and load. See the full
+report with `GET /api/workers`, or status and capacity under **Machines** in Core. A submitted task can say what it needs from a worker:
 
 ```json
 {
