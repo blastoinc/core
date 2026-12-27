@@ -127,6 +127,8 @@ For real signup mail, complete this section before creating the owner. Otherwise
 For guided graphical setup, open [Add a machine](https://blasto.dev/node/#add-machine), follow the available installation instructions, sign in in your browser, and use your own Core address. If a packaged build is not available, use the CLI path below.
 
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
+
+   On a Mac, `claude auth login` saves the login in the Keychain, which chats from Blasto Bots cannot read. Run `claude setup-token`, then set the token it prints as `CLAUDE_CODE_OAUTH_TOKEN` in the environment that starts the worker, and restart the worker. The token lasts one year. Only the owner's own Claude jobs receive it.
 2. Call `POST /api/nodes/tokens` and copy `join_command` from the answer. Run it on that machine only. The machine then appears under **Machines** in Core. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
 3. Refresh the walkthrough in Core. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands” in Blasto Vibe's **Coding** area, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
 
