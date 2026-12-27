@@ -34,6 +34,13 @@ test("the 9-dot switcher comes first, then the brand, title, actions and Sign ou
   }
 })
 
+test("both pages reach the window edges and show the Core icon in the browser tab", () => {
+  for (const source of [worker, python]) {
+    assert.equal(source.split('<link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">').length, 3)
+    assert.equal(source.split("<style>\nbody{margin:0}\n").length, 3)
+  }
+})
+
 test("the menu button opens a sheet with the app list above the pages", () => {
   for (const markup of bars(worker)) {
     assert.match(markup, /id="menu"[^>]*aria-controls="navSheet"/)

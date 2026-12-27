@@ -721,8 +721,10 @@ LOGIN_TEMPLATE = r"""<!doctype html><html lang="__LANG__" dir="ltr" data-mode="_
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
+<link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
 <link rel="stylesheet" href="/blasto-ui.css?v=2.1.0">
 <style>
+body{margin:0}
 main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
 h1{margin:.25em 0}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
 label,output,main code{display:block;margin:.8em 0}
@@ -1179,8 +1181,10 @@ DASHBOARD_TEMPLATE = r"""<!doctype html>
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
+<link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
 <link rel="stylesheet" href="/blasto-ui.css?v=2.1.0">
 <style>
+body{margin:0}
 strong{font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
 h2{font:600 var(--blasto-text-card-title)/1.25 var(--blasto-font-heading);margin:0 0 12px}h3{font:600 16px/1.3 var(--blasto-font-heading)}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
