@@ -28,7 +28,7 @@ import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, works
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1735,6 +1735,14 @@ test(connectorCredentials("{\"\":\"o3\",\"/auth_mode\":\"s7:api_key\",\"/fields\
 test(connectorCredentials("{\"\":\"o3\",\"/auth_mode\":\"s7:api_key\",\"/fields\":\"o1\",\"/fields/client_secret\":\"t\",\"/credentials\":\"a4\",\"/credentials/0\":\"o2\",\"/credentials/0/name\":\"s13:client_secret\",\"/credentials/0/state\":\"s4:text\",\"/credentials/1\":\"o2\",\"/credentials/1/name\":\"s5:other\",\"/credentials/1/state\":\"s4:text\",\"/credentials/2\":\"o2\",\"/credentials/2/name\":\"s5:other\",\"/credentials/2/state\":\"s5:blank\",\"/credentials/3\":\"o2\",\"/credentials/3/name\":\"s5:token\",\"/credentials/3/state\":\"s5:other\"}") === "[\"trim\",\"keep\",\"keep\",\"keep\"]");
 test(connectorCredentials("{\"\":\"o3\",\"/auth_mode\":\"s5:oauth\",\"/fields\":\"o1\",\"/fields/token\":\"t\",\"/credentials\":\"a3\",\"/credentials/0\":\"o2\",\"/credentials/0/name\":\"s12:access_token\",\"/credentials/0/state\":\"s4:text\",\"/credentials/1\":\"o2\",\"/credentials/1/name\":\"s13:refresh_token\",\"/credentials/1/state\":\"s5:blank\",\"/credentials/2\":\"o2\",\"/credentials/2/name\":\"s5:token\",\"/credentials/2/state\":\"s5:empty\"}") === "[\"keep\",\"keep\",\"remove\"]");
 test(connectorCredentials("{\"\":\"o3\",\"/auth_mode\":\"s7:api_key\",\"/fields\":\"o0\",\"/credentials\":\"a0\"}") === "[]");
+test(connectorReturn("GET oauth/github/callback 200") === "/?oauth=connected#settings");
+test(connectorReturn("GET oauth/custom/callback 200") === "/?oauth=connected#settings");
+test(connectorReturn("GET oauth/github/callback 400") === "/?oauth=connect#settings");
+test(connectorReturn("GET oauth/github/callback 302") === "");
+test(connectorReturn("POST oauth/github/callback 200") === "");
+test(connectorReturn("POST oauth/github/callback 400") === "");
+test(connectorReturn("GET oauth/github/start 400") === "");
+test(connectorReturn("GET accounts 200") === "");
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s7:9130357\"}") === true);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s7:12/../3\"}") === false);
 test(callbackCompany("{\"\":\"o2\",\"/provider\":\"s10:quickbooks\",\"/realm_id\":\"s0:\"}") === false);
@@ -2175,6 +2183,7 @@ function main(op: string, value: string): void {
     if (op === "connectorToolsReply") { console.log(connectorToolsReply(value)); }
     if (op === "connectorSecret") { console.log(connectorSecret(value)); }
     if (op === "connectorCredentials") { console.log(connectorCredentials(value)); }
+    if (op === "connectorReturn") { console.log(connectorReturn(value)); }
     if (op === "callbackCompany") { console.log(callbackCompany(value)); }
     if (op === "githubLink") { console.log(githubLink(value)); }
     if (op === "githubAccount") { console.log(githubAccount(value)); }

@@ -55,6 +55,7 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("connectorToolsReply", lambda e: rules.tools_reply(**e))
         self.replay("connectorSecret", rules.secret)
         self.replay("connectorCredentials", rules.credentials)
+        self.replay("connectorReturn", rules.callback_return)
         self.replay("callbackCompany", lambda e: rules.callback_company(**e))
 
 
