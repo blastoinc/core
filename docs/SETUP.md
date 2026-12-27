@@ -14,7 +14,7 @@ Start with one dashboard, one repository and one trusted machine. You can run th
 
 For [offline safety bundles](self-hosting.md#signed-safety-bundles), pin the publisher key and configure the two feeds or import both signed files through the gateway. As a Core administrator, check `GET /api/v1/core-safety/bundles/status` for `offline_ready` and compare the versions with the running gateway.
 
-Every Blasto Core deployment requires [core-safety](self-hosting.md#core-safety-front-door). Core verifies attestations by default, so configure the gateway public key before owner setup. Use its address for the dashboard, API and workers. If you see `safety_blocked`, read the reason or supportive message. If a safe task was misunderstood, clarify its purpose. A verification error instead calls for checking the gateway address and signing configuration.
+Every Blasto Core deployment requires its [integrated safety gateway](self-hosting.md#core-safety-front-door). This is a Core infrastructure component, not a standalone product. Core verifies attestations by default, so configure the gateway public key before owner setup. Use its address for the dashboard, API and workers. If you see `safety_blocked`, read the reason or supportive message. If a safe task was misunderstood, clarify its purpose. A verification error instead calls for checking the gateway address and signing configuration.
 
 ## Follow a task through Blasto
 
