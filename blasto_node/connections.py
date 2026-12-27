@@ -429,8 +429,10 @@ class SecretStore:
 
     def redaction_values(self):
         """Worker reports can include output from concurrent leases for different users."""
+        from .connectors import github_credentials
+
         return self._values(self._items, [self.workers_ai, *self.user_workers_ai.values()]) + [
-            key for keys in self.user_ai_keys.values() for key in keys.values()]
+            key for keys in self.user_ai_keys.values() for key in keys.values()] + github_credentials(self.path.parent)
 
     def _values(self, items, credentials):
         values = [v for item in items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]

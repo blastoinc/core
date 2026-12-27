@@ -780,6 +780,17 @@ def normalize(result):
     )
 
 
+def github_credentials(root):
+    """Every user's connected GitHub credentials. Tasks can receive them, so worker reports are redacted with them."""
+    values = []
+    for path in (root / "connectors.enc", *root.glob("hub*.enc")):
+        hub = Hub(root)
+        hub.path = path
+        values += [v for a in hub.github() for k in ("access_token", "token", "api_key", "GITHUB_TOKEN", "refresh_token")
+                   if isinstance(v := a["credentials"].get(k), str) and v]
+    return values
+
+
 class Hub:
     def __init__(self, root, app=None, http=None, owner_user_id="owner"):
         from .tenants import validate_user_id

@@ -271,7 +271,11 @@ class ConnectionsTests(RepoTestCase):
             request = {"lease_id": claim["lease_id"]}
             result = [self.api("nodes/secrets", request | more, node)["env"] for more in ({}, {"connection_ids": []})]
             self.rejected(401, "nodes/secrets", request | {"connection_ids": [account["id"]]}, node)
-            self.api("nodes/a/complete", dict(request, status="blocked"), node)
+            event = {"summary": "push failed", "data": {"msg": "hub-token"}}
+            self.api("nodes/a/heartbeat", dict(request, streams={claim["lease_id"]: [event]}), node)
+            self.api("nodes/a/complete", dict(request, status="blocked", error="hub-token"), node)
+            job = self.api("jobs/" + ident)
+            self.assertEqual([job["error"], job["events"][0]["data"]["msg"]], ["[REDACTED]"] * 2)
             return result
 
         self.assertEqual(lease("no-repo"), [{}, {}])

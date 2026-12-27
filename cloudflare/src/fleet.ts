@@ -448,6 +448,8 @@ export class Fleet {
   private refreshing = new Map<string, Promise<void>>()
 
   private aiTokens = new Map<string, string>()
+  // Connected GitHub credentials. Tasks can receive them, so worker reports are redacted with them.
+  private githubTokens = new Set<string>()
   private aiKeys: AIKeys
   license: Data | undefined
 
@@ -461,8 +463,19 @@ export class Fleet {
     return unseal(saved, saved.local ? this.get("local_key") : this.env.BLASTO_CONNECTOR_KEY)
   }
 
+  rememberGithub(accounts: Data[]) {
+    for (const { provider, credentials } of accounts) if (provider === "github")
+      for (const key of ["access_token", "token", "api_key", "GITHUB_TOKEN", "refresh_token"])
+        if (typeof credentials[key] === "string" && credentials[key]) this.githubTokens.add(credentials[key])
+  }
+
   async loadConnections() {
     if (this.ready) {
+      for (const row of this.sql.exec("SELECT data FROM credentials WHERE id GLOB 'connectors:*' OR id='connectors'").toArray())
+        try {
+          const { accounts } = await unseal(JSON.parse(String(row.data)), this.env.BLASTO_CONNECTOR_KEY)
+          this.rememberGithub(Object.values(accounts))
+        } catch { /* Tasks cannot receive accounts that this key does not open. */ }
       this.aiKeys.saved.clear()
       for (const row of this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()) {
         const id = String(row.id)
@@ -672,7 +685,7 @@ export class Fleet {
     // Worker reports can contain output from concurrent leases across users.
     if (nodeToken) {
       for (const account of this.cached) values.push(...secretValues(account))
-      values.push(...this.aiTokens.values(), this.env.CLOUDFLARE_API_TOKEN ?? "")
+      values.push(...this.githubTokens, ...this.aiTokens.values(), this.env.CLOUDFLARE_API_TOKEN ?? "")
     }
     return new Connections(this.cached,
       [nodeToken, ...values, ...this.aiKeys.redactions(current, !!nodeToken),

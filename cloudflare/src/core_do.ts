@@ -827,6 +827,7 @@ export class ForemanState extends DurableObject<Env> {
       if (claimOwner && !completing) await this.fleet.refreshOAuth(url.origin, claimOwner)
       const github = claimOwner && !completing
         ? { owner: claimOwner, accounts: await this.hub.github(claimOwner, url.origin) } : undefined
+      if (github) this.fleet.rememberGithub(github.accounts)
       const execute = () =>
         this.fleet.run(
           url,

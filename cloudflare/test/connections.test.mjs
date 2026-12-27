@@ -331,7 +331,12 @@ test("a GitHub account from Connectors works everywhere without writing on GET",
     assert.equal(claim.task.id, id)
     const secrets = (await api("/api/nodes/secrets", { lease_id: claim.lease_id }, { token })).env
     const none = (await api("/api/nodes/secrets", { lease_id: claim.lease_id, connection_ids: [] }, { token })).env
+    const events = [{ summary: "push failed", data: { msg: "hub-token-two" } }]
+    await api("/api/nodes/one/heartbeat", { lease_id: claim.lease_id, streams: { [claim.lease_id]: events } }, { token })
     await api("/api/nodes/one/complete", { lease_id: claim.lease_id, status: "blocked", error: "hub-token-one" }, { token })
+    const job = await api("/api/jobs/" + id)
+    assert.equal(job.error, "[REDACTED]")
+    assert.equal(job.events[0].data.msg, "[REDACTED]")
     return [secrets, none]
   }
   assert.deepEqual(await lease("with-repo"), [{ GITHUB_TOKEN: "hub-token-one" }, {}])
