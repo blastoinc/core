@@ -37,7 +37,10 @@ const fleet = [
   { node_id: "mac", role: "worker", status: "online", hostname: "studio", max_concurrency: 2, active_leases: [{}],
     telemetry: { disk_free_pct: 5, disk_free_bytes: 2 ** 30, disk_total_bytes: 2 ** 34 } },
   { node_id: "old", role: "worker", status: "offline", revoked: true, active_leases: [] },
-  { node_id: "gpu", role: "model_server", status: "stale", paused: true, max_concurrency: 4, active_requests: 1, active_leases: [] },
+  { node_id: "gpu", role: "model_server", status: "stale", paused: true, max_concurrency: 4, active_requests: 1, active_leases: [],
+    // A machine without a disk reading reports null, which is not low disk space.
+    telemetry: { disk_free_pct: null, disk_free_bytes: null, disk_total_bytes: null } },
+  { node_id: "part", role: "worker", status: "online", active_leases: [], telemetry: { disk_free_pct: 5, disk_free_bytes: null, disk_total_bytes: null } },
 ]
 
 for (const [runtime, file] of [["Worker", "../src/ui.ts"], ["Python", "../../blasto_node/ui.py"]]) {
@@ -46,9 +49,9 @@ for (const [runtime, file] of [["Worker", "../src/ui.ts"], ["Python", "../../bla
     await page.context.loadMachines()
     assert.deepEqual(page.rows().map(page.texts), [
       ["mac", "studio", "Active: 1 of 2", "Low disk space: 1 GiB free of 16 GiB", "Online"],
-      ["old", "Offline", "Revoked"], ["gpu", "Model server", "Active: 1 of 4", "Not responding", "Paused"]])
+      ["old", "Offline", "Revoked"], ["gpu", "Model server", "Active: 1 of 4", "Not responding", "Paused"], ["part", "Online"]])
     assert.deepEqual(page.rows().map(row => page.buttons(row).map(item => item.textContent)),
-      [["Pause", "Revoke"], ["Delete"], ["Resume", "Revoke"]])
+      [["Pause", "Revoke"], ["Delete"], ["Resume", "Revoke"], ["Pause", "Revoke"]])
     assert.equal(page.elements.addMachine.hidden, false)
     assert.equal(page.elements.machinesReadOnly.hidden, true)
     // An unchanged list keeps its rows, so a poll never replaces a button in use.
@@ -79,7 +82,7 @@ for (const [runtime, file] of [["Worker", "../src/ui.ts"], ["Python", "../../bla
   test(runtime + " Machines page is read-only without fleet:manage", async () => {
     const page = machines(file, fleet, ["tasks:read"])
     await page.context.loadMachines()
-    assert.equal(page.rows().length, 3)
+    assert.equal(page.rows().length, fleet.length)
     assert.doesNotMatch(JSON.stringify(page.rows()), /"button"/)
     assert.equal(page.elements.addMachine.hidden, true)
     assert.equal(page.elements.machinesReadOnly.hidden, false)

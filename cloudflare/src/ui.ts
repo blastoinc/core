@@ -1214,7 +1214,7 @@ async function loadMachines(){
       server?join(t('machine_model_server'),n.backend,n.endpoint_url,n.models)
         :join(n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,n.labels,n.providers),
       n.max_concurrency&&t('machine_active_of',{active:number(server?n.active_requests??0:n.active_leases.length),max:number(n.max_concurrency)}),
-      disk_free_pct<10&&t('machine_low_disk',{free:number(disk_free_bytes/2**30),total:number(disk_total_bytes/2**30)}),
+      disk_free_pct!=null&&disk_free_bytes!=null&&disk_total_bytes!=null&&disk_free_pct<10&&t('machine_low_disk',{free:number(disk_free_bytes/2**30),total:number(disk_total_bytes/2**30)}),
     ].filter(Boolean)}
   })
   // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
