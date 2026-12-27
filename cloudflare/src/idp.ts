@@ -298,7 +298,7 @@ async function nodeSession(c: Context, sid: string) {
   const found = resolve(c, sid, "core")
   if (!found) return null
   const { user_id, amr, sso } = found.session
-  const { session, cookie } = await startSession(c.fleet, user_id, amr, null, sso)
+  const { session, cookie } = await startSession(c.fleet, user_id, amr, null, sso, true)
   return json({ token_type: "session", expires_in: Math.max(0, Math.floor(session.expires - seconds())) }, 200,
     { "Set-Cookie": cookie })
 }
@@ -465,7 +465,8 @@ async function token(c: Context, request: Request, data: Data) {
     fleet.put("idp_codes", codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
         !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
-    if (client === BUILTIN["node-desktop"]) return await nodeSession(c, String(grant.sid)) ?? fail("invalid_grant")
+    const answer = decide("codeGrant", { builtin: client === BUILTIN[client.client_id], client: client.client_id })
+    if (answer === "session") return await nodeSession(c, String(grant.sid)) ?? fail("invalid_grant")
     return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type === "refresh_token") {

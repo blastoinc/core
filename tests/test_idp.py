@@ -7,6 +7,7 @@ import time
 import unittest
 from contextlib import closing
 from http.client import HTTPConnection
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -257,6 +258,15 @@ class IdentityProviderTests(unittest.TestCase):
         s = {"owner": {"key": "00" * 32}}
         found, cookie = auth.start_session(s, "owner", ["fed"], None, "parent")
         self.assertEqual((cookie, auth.extend_session(s, found["sid"], True)), ("", ""))
+
+    def test_blasto_node_gets_a_cookie_after_a_broker_sign_in(self):
+        s = {"owner": {"key": "00" * 32}, "sso_sessions": {"parent": {"expires": time.time() + 60}}}
+        browser = auth.start_session(s, "owner", ["fed"], None, "parent")[0]
+        code, _, cookie = idp._node_session(SimpleNamespace(s=s), browser["sid"])
+        app = cookie.split(";")[0]
+        self.assertEqual((code, auth.cookie_session(s, app)["user_id"]), (200, "owner"))
+        s["sso_sessions"].clear()
+        self.assertIsNone(auth.cookie_session(s, app))
 
     def test_refused_requests(self):
         cookie = self.login(self.sam)

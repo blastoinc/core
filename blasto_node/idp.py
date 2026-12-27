@@ -339,7 +339,7 @@ def _node_session(c, sid):
     if not resolved:
         return None
     signed = resolved[0]
-    session, cookie = auth.start_session(c.s, signed["user_id"], signed["amr"], None, signed.get("sso"))
+    session, cookie = auth.start_session(c.s, signed["user_id"], signed["amr"], None, signed.get("sso"), own=True)
     return 200, {"token_type": "session", "expires_in": max(0, int(session["expires"] - time.time()))}, cookie
 
 

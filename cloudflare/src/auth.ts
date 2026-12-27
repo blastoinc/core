@@ -134,7 +134,7 @@ export async function cookieSession(fleet: Fleet, owner: Owner | null, request: 
   return equal(value, await session(owner, sid + "." + expires)) ? liveSession(fleet, sid) : null
 }
 
-const life = (facts: { expires: number; app: boolean; holder: boolean; broker: boolean }) =>
+const life = (facts: { expires: number; app: boolean; holder: boolean; broker: boolean; own?: boolean }) =>
   verdict<{ expires: number; cookie_age: number }>("sessionLife", { now: seconds(), ...facts })
 
 /** The browser cookie of a session, or "" for an age of 0. */
@@ -151,11 +151,12 @@ export async function extendSession(fleet: Fleet, sid: string, holder: boolean) 
 }
 
 /** Start a session and return it with its cookie. The same user signing in again keeps the old session. */
-export async function startSession(fleet: Fleet, user_id: string, amr: string[], old?: Session | null, sso?: string) {
+export async function startSession(fleet: Fleet, user_id: string, amr: string[], old?: Session | null, sso?: string,
+  own = false) {
   const kept = old?.user_id === user_id ? old : null
   if (old && !kept) endSessions(fleet, (s) => s.sid === old.sid)
   const sid = kept?.sid ?? randomId()
-  const { expires, cookie_age } = life({ expires: kept?.expires ?? 0, app: false, holder: true, broker: !!sso })
+  const { expires, cookie_age } = life({ expires: kept?.expires ?? 0, app: false, holder: true, broker: !!sso, own })
   const saved: Session = { sid, user_id, auth_time: seconds(), expires, amr, ...(sso && { sso }) }
   fleet.put("idp_sessions", { ...sessions(fleet), [sid]: saved })
   return { session: saved, cookie: await coreCookie(fleet, sid, expires, cookie_age) }
