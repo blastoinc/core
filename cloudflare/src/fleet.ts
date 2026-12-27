@@ -20,6 +20,7 @@ import * as updates from "./worker_updates"
 import { metadata, failure } from "./contract"
 import { heartbeat, recoverLeases, recoverOfflineWorkers } from "./health"
 import { invoke } from "./blasto-runtime"
+import { githubCall, restorer } from "./restore"
 import { allows, decide, holds, verdict } from "./blasto-policy"
 
 const verdictLimit = (license: Data, usage: { daily: number, burst: number[] }, concurrent: number, adding: number) =>
@@ -995,6 +996,13 @@ export class Fleet {
     const repo = d.repo ?? url.searchParams.get("repo")
     const allowedRepo = (p: Data) => !p.repos.length || p.repos.includes(repo)
     valid(repository(repo) && allowedRepo(p))
+    if (action === "restore") {
+      const number = Number(d.number ?? url.searchParams.get("number"))
+      valid(positive(number))
+      const { view, restore } = restorer(repo, number, githubCall(token), status => new Refused(t(status === 409 ? "restore_changed" : "restore_failed", lang), status),
+        t("restore_title", lang, { number: String(number) }))
+      return json(vault.redact(method === "GET" ? await view() : await restore(d.sha)))
+    }
     const path = "repos/" + repo + "/pulls"
     if (action === "pulls") return json(vault.redact(await githubApi(path + "?per_page=100", token)))
     valid(positive(d.number))

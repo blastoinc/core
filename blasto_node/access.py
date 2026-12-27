@@ -196,6 +196,8 @@ def _needs(method, path, pid):
             return pid, ("fleet:manage",)
         case ["review"] | ["github", "pulls", "merge" | "link"]:
             return pid, ("tasks:write", "project:approve")
+        case ["github", "restore"] if not read:
+            return pid, ("tasks:write", "project:approve")
         case ["state" | "events" | "jobs" | "tasks" | "github", *_]:
             return pid, tasks
     return pid, None

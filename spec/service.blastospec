@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 46,
+  "revision": 47,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -1257,6 +1257,42 @@
             }
           },
           "notes": "Implemented. Creates a repository with the selected GitHub account token, chosen as in GET /api/github/repos. Returns HTTP 201 with repo, full_name, private and html_url. Invalid names return 400. Missing GitHub credentials return 403. GitHub validation failures return 422."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/restore",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {"type": "string", "required": false, "description": "Project id; defaults to \"default\"."},
+            "account_id": {"type": "string", "required": false, "description": "Connection to use; defaults to the project's account."},
+            "repo": {"type": "string", "required": true, "description": "Repository of the project."},
+            "number": {"type": "number", "required": true, "description": "A pull request."}
+          },
+          "response_fields": {
+            "state": {"type": "string", "description": "kept: its changes are in the project. undone: the files are as before it. none: it was not merged, was rebased or left the history."},
+            "later": {"type": "number", "description": "Commits since it was merged."},
+            "sha": {"type": "string", "required": false, "description": "The current version, for the restore."},
+            "by": {"type": "number", "required": false, "description": "For undone, the pull request that put the older files back, or null."}
+          },
+          "notes": "Implemented. Tells whether the project can go back to how it was before a merged pull request. Reads GitHub and changes nothing."
+        },
+        {
+          "method": "POST",
+          "path": "/api/github/restore",
+          "auth": "bearer_or_session",
+          "request_fields": {
+            "project": {"type": "string", "required": false, "description": "Project id; defaults to \"default\"."},
+            "account_id": {"type": "string", "required": false, "description": "Connection to use; defaults to the project's account."},
+            "repo": {"type": "string", "required": true, "description": "Repository of the project."},
+            "number": {"type": "number", "required": true, "description": "The merged pull request to go back before."},
+            "sha": {"type": "string", "required": true, "description": "The version from GET. Any other current version returns 409."}
+          },
+          "response_fields": {
+            "restored": {"type": "boolean"},
+            "number": {"type": "number"},
+            "url": {"type": "string"}
+          },
+          "notes": "Implemented. Needs the same permissions as a merge. Puts the files back to how they were before the pull request, later changes included, as a new commit on a branch blasto/restore-NUMBER-VERSION with its own pull request, and merges it. History is never rewritten. restored is false when GitHub wants a review first; the pull request then stays open. Repeating a request after a lost answer continues the same branch and pull request. To bring the changes back, restore the pull request that by names."
         },
         {
           "method": "GET",

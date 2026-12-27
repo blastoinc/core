@@ -1,7 +1,7 @@
 // Pull requests and pipelines on GitHub, Bitbucket and Origin. src/vcs.ts sends the requests.
 import {
     parsed, text, given, isText, isList, isNull, units, truthy, yes, filled, alnum, numeric, choice, item, quoted,
-    unset, optionalText, isFlag, hasControl, trimmed
+    unset, optionalText, isFlag, hasControl, trimmed, isWhole, factBody, madeOf
 } from "./facts.blasto";
 
 /// The host of a clone URL, or nothing for a plain owner/name.
@@ -176,6 +176,8 @@ export function githubRoute(value: string): string {
     if (action === "pulls" && method === "GET") { return "pulls"; }
     if (action === "pulls/merge" && method === "POST") { return "merge"; }
     if (action === "pulls/link" && method === "POST") { return "link"; }
+    if (action === "restore" && method === "GET") { return "restoreView"; }
+    if (action === "restore" && method === "POST") { return "restore"; }
     return "";
 }
 
@@ -206,4 +208,45 @@ export function githubCreate(value: string): string {
     const autoInit = unset(m, "/auto_init") || yes(m, "/auto_init");
     return "{\"ok\":true,\"name\":" + quoted(name) + ",\"org\":" + quoted(org) + ",\"description\":" + quoted(description) +
         ",\"private\":" + privately.toString() + ",\"auto_init\":" + autoInit.toString() + "}";
+}
+
+/// Where a project stands around one merged pull request, compared by the content of its files.
+/// kept: the changes are in the project. undone: the project is as before them. none: neither can be told.
+/// before, kept and now name the files before the changes, right after them and today, order says whether the changes
+/// are still in the history, and later counts the changes since.
+/// Keep restoreState, restoreAllowed, restoreBranch, restoreBranchName and restoreNext in sync with blasto_node/restore.py.
+export function restoreState(value: string): string {
+    const m = parsed(value);
+    const before = text(m, "/before");
+    const known = yes(m, "/merged") && !yes(m, "/rebased") && before !== "" && before !== text(m, "/kept");
+    if (!known || !["ahead", "identical"].includes(text(m, "/order"))) { return `{"state":"none","later":0}`; }
+    const later = isWhole(m, "/later") ? factBody(m, "/later") : "0";
+    return `{"state":"${text(m, "/now") === before ? "undone" : "kept"}","later":${later}}`;
+}
+
+/// Only the version that the person saw is put back.
+export function restoreAllowed(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/state") === "kept" && filled(m, "/head") && text(m, "/seen") === text(m, "/head");
+}
+
+/// The branch of a restore. The version in its name keeps two restores of one pull request apart.
+export function restoreBranch(value: string): string {
+    const m = parsed(value);
+    return "blasto/restore-" + factBody(m, "/number") + "-" + text(m, "/head").slice(0, 7);
+}
+
+export function restoreBranchName(name: string): boolean {
+    const parts: string[] = name.split("-");
+    if (parts.length !== 3 || (parts.at(0) ?? "") !== "blasto/restore") { return false; }
+    const number = parts.at(1) ?? "";
+    const version = parts.at(2) ?? "";
+    return number !== "" && madeOf(number, "0123456789") && version.chars() === 7 && madeOf(version, "0123456789abcdef");
+}
+
+/// After a try to merge a restore: done, again while GitHub still works out whether it can be merged, or open for a person.
+export function restoreNext(value: string): string {
+    const m = parsed(value);
+    if (yes(m, "/merged")) { return "done"; }
+    return text(m, "/refused") === "405" && ["i1", "i2"].includes(m.get("/tries") ?? "") ? "again" : "open";
 }

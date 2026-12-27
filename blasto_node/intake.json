@@ -136,6 +136,7 @@
         "/api/github/pulls/link",
         "/api/github/pulls/merge",
         "/api/github/repos",
+        "/api/github/restore",
         "/api/health",
         "/api/help/ask",
         "/api/help/docs",

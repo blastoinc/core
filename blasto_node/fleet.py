@@ -59,6 +59,7 @@ from .toolchains import advertisement, discover_toolchains, matches, registry
 from .providers import OpenAICompatibleProvider
 from .pulls import PublishError, check_pr_url, github_repo, open_pr, sync_clone
 from .rbac import Refused, has_permission
+from .restore import Restorer
 from .router import TaskRouter
 from .runner import GitError, QueueRunner, StateStore, _git
 from .system_context import BASE, CAPABILITIES as CONTEXT, failure, record_job
@@ -764,7 +765,23 @@ def github(store, project, path, data, query, jobs, repos, owner_user_id="owner"
         repo = redact(github_repo_view(created), private_values, keys=False)
         return 201, {"repo": repo, "full_name": repo["full_name"], "private": repo["private"],
                      "html_url": repo["html_url"]}, ""
+    if path == "restore":
+        return github_restore(repos, token, data, params, method, lang)
     return github_pulls(jobs, repos, token, path, data, query)
+
+
+def github_restore(repos, token, data, params, method, lang):
+    repo = data.get("repo") or params["repo"][0]
+    check_repo(repo)
+    number = data["number"] if method == "POST" else int(params["number"][0])
+    if not token or (repos and repo not in repos) or type(number) is not int or not 0 < number < 2**53:
+        raise ValueError()
+    work = Restorer(repo, number, token, request_json, lambda: Refused(t("restore_changed", lang), 409),
+                    t("restore_title", lang, number=number))
+    try:
+        return work.restore(data.get("sha")) if method == "POST" else work.look()["view"]
+    except (HTTPError, KeyError, TypeError, IndexError):
+        raise Refused(t("restore_failed", lang), 400) from None
 
 
 def github_pulls(jobs, repos, token, path, data, query):
@@ -1959,8 +1976,8 @@ class Fleet:
             return vcs_request(s, store, project, method, path[9:], params | data, current)
         if path.startswith("/api/github/"):
             action = path[12:]
-            if (method == "GET" and action in ("status", "repos", "pulls")
-                    or method == "POST" and action in ("pulls/merge", "pulls/link", "repos")):
+            if (method == "GET" and action in ("status", "repos", "pulls", "restore")
+                    or method == "POST" and action in ("pulls/merge", "pulls/link", "repos", "restore")):
                 result = github(store, pid, action, data, query, jobs, project["repos"], current, method, lang)
                 return redact(result, store.values(current), keys=False) if action == "pulls/merge" else result
         if method == "POST" and path == "/api/review":

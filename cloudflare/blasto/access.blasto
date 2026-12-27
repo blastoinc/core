@@ -42,7 +42,8 @@ export function permissionsFor(method: string, path: string): string {
     if (area === "projects" && key !== "" && !hasSegment(path, 4)) { return "project:manage"; }
     if (route === "nodes" && read) { return "tasks:read"; }
     if (among(area, "nodes control sync")) { return "fleet:manage"; }
-    if (route === "review" || route === "github/pulls/merge" || route === "github/pulls/link") {
+    if (route === "review" || route === "github/pulls/merge" || route === "github/pulls/link" ||
+        route === "github/restore" && !read) {
         return "tasks:write project:approve";
     }
     if (among(area, "state events jobs tasks github")) { return tasks; }

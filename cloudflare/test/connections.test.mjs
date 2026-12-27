@@ -366,3 +366,132 @@ test("the Blasto policy picks the GitHub account without seeing a credential, an
   const restore = faultBlastoOps(["githubAccount"])
   try { assert.throws(() => vault.github("app"), error => error.name === "BlastoRuntimeError") } finally { restore() }
 })
+
+// A small GitHub: versions of the files by name, branches, and pull requests that merge at once unless the test says no.
+function forge({ refuse = [], commits = {}, pulls = {}, main }) {
+  const refs = { main }, calls = []
+  let made = 0
+  const reply = (status, data) => Response.json(data, { status })
+  const count = (from, to) => { let steps = 0; for (let at = to; at; at = commits[at].parents[0]) { if (at === from) return steps; steps++ } return -1 }
+  return { refs, commits, pulls, calls, async handle(req) {
+    const url = new URL(req.url), path = decodeURIComponent(url.pathname), body = req.method === "GET" ? null : await req.json()
+    if (path === "/user") return reply(200, { login: "tester" })
+    calls.push(req.method + " " + path.replace("/repos/demo/app/", ""))
+    const [, kind, rest] = /^\/repos\/demo\/app\/(git\/commits|git\/refs|git\/ref\/heads|commits|compare|pulls)\/?(.*)$/.exec(path) ?? []
+    const commit = sha => ({ sha, tree: { sha: commits[sha].tree }, parents: commits[sha].parents.map(sha => ({ sha })) })
+    if (kind === "git/commits" && body) {
+      const sha = "abc" + String(++made).padStart(37, "0")
+      commits[sha] = { tree: body.tree, parents: body.parents }
+      return reply(201, commit(sha))
+    }
+    if (kind === "git/commits") return reply(200, commit(rest))
+    if (kind === "git/refs") {
+      const name = body.ref.slice(11)
+      if (refs[name]) return reply(422, { message: "Reference already exists" })
+      refs[name] = body.sha
+      return reply(201, {})
+    }
+    if (kind === "git/ref/heads") return refs[rest] ? reply(200, { object: { sha: refs[rest] } }) : reply(404, {})
+    if (kind === "commits") return reply(200, Object.values(pulls).filter(pull => pull.owns.includes(rest.split("/")[0])))
+    if (kind === "compare") {
+      const [from, to] = rest.split("..."), later = count(from, to)
+      return reply(200, later < 0 ? { status: "diverged", ahead_by: 1 } : { status: later ? "ahead" : "identical", ahead_by: later })
+    }
+    if (rest.endsWith("/merge")) {
+      const status = refuse.shift(), pull = pulls[rest.split("/")[0]]
+      if (status) return reply(status, { message: "Not now" })
+      const sha = "f".repeat(39) + pull.number
+      commits[sha] = { tree: commits[body.sha].tree, parents: [refs.main, body.sha] }
+      refs.main = sha
+      Object.assign(pull, { merged: true, merged_at: "2026-01-01", merge_commit_sha: sha, state: "closed", owns: [body.sha, sha] })
+      return reply(200, { merged: true, sha })
+    }
+    if (body) {
+      const number = Math.max(...Object.keys(pulls)) + 1
+      pulls[number] = { number, commits: 1, merged: false, state: "open", owns: [refs[body.head]], head: { ref: body.head }, base: { ref: body.base },
+        title: body.title, html_url: "https://github.com/demo/app/pull/" + number }
+      return reply(201, pulls[number])
+    }
+    if (rest) return pulls[rest] ? reply(200, pulls[rest]) : reply(404, {})
+    return reply(200, Object.values(pulls).filter(pull => pull.state === "open" && "demo:" + pull.head.ref === url.searchParams.get("head")))
+  } }
+}
+const merged = (number, sha, owns, commits = 1) => ({ number, commits, merged: true, merged_at: "2026-01-01", state: "closed", merge_commit_sha: sha, owns,
+  head: { ref: "blasto/t" + number }, base: { ref: "main" } })
+// Two changes on top of a start: number 1 merged with its own commit, number 2 squashed.
+const history = () => ({ main: "c2", pulls: { 1: merged(1, "c1", ["w1", "c1"]), 2: merged(2, "c2", ["c2"], 3) },
+  commits: { c0: { tree: "empty", parents: [] }, w1: { tree: "one", parents: ["c0"] }, c1: { tree: "one", parents: ["c0", "w1"] }, c2: { tree: "two", parents: ["c1"] } } })
+
+test("a merged change can be undone and brought back, and history stays", async t => {
+  const github = forge(history())
+  const request = worker(t, {}, req => github.handle(req))
+  const api = async (...args) => (await request(...args)).json()
+  await api("/api/connections", { provider: "github", token: "gh-token" })
+  const view = number => api("/api/github/restore?repo=demo/app&number=" + number)
+  assert.deepEqual(await view(2), { state: "kept", later: 0, sha: "c2", by: null })
+  assert.deepEqual(await view(1), { state: "kept", later: 1, sha: "c2", by: null })
+  assert.ok(github.calls.every(call => call.startsWith("GET")))
+  await request("/api/github/restore", { repo: "demo/app", number: 2, sha: "old" }, { status: 409 })
+  await request("/api/github/restore", { repo: "demo/app", number: 2 }, { status: 409 })
+  await request("/api/github/restore", { repo: "demo/app", number: 9, sha: "c2" }, { status: 400 })
+  await request("/api/github/restore?repo=demo/app&number=0", undefined, { status: 400 })
+  assert.ok(github.calls.every(call => call.startsWith("GET")), "a refused restore writes nothing")
+  // Going back before the first change takes the later one along.
+  const done = await api("/api/github/restore", { repo: "demo/app", number: 1, sha: "c2" })
+  assert.deepEqual(done, { restored: true, number: 3, url: "https://github.com/demo/app/pull/3" })
+  assert.equal(github.pulls[3].title, "Go back to before #1")
+  assert.equal(github.pulls[3].head.ref, "blasto/restore-1-c2")
+  assert.equal(github.commits[github.refs.main].tree, "empty")
+  assert.deepEqual(github.commits[github.refs.main].parents[0], "c2", "nothing leaves the history")
+})
+
+test("a restore that undid a change can be undone itself", async t => {
+  const start = history(), head = "a1b2c3d" + "0".repeat(33)
+  start.commits[head] = { tree: "three", parents: ["c2"] }
+  Object.assign(start, { main: head, pulls: { ...start.pulls, 3: merged(3, head, [head]) } })
+  const github = forge(start)
+  const request = worker(t, {}, req => github.handle(req))
+  const api = async (...args) => (await request(...args)).json()
+  await api("/api/connections", { provider: "github", token: "gh-token" })
+  const { sha } = await api("/api/github/restore?repo=demo/app&number=3")
+  assert.equal((await api("/api/github/restore", { repo: "demo/app", number: 3, sha })).number, 4)
+  const undone = await api("/api/github/restore?repo=demo/app&number=3")
+  assert.deepEqual([undone.state, undone.by], ["undone", 4])
+  assert.equal((await api("/api/github/restore", { repo: "demo/app", number: undone.by, sha: undone.sha })).restored, true)
+  assert.equal(github.commits[github.refs.main].tree, "three")
+  assert.equal((await api("/api/github/restore?repo=demo/app&number=3")).state, "kept")
+})
+
+test("a restore waits for GitHub, stays open for a review and continues after a lost answer", async t => {
+  const github = forge({ ...history(), refuse: [405, 0, 403] })
+  const request = worker(t, {}, req => github.handle(req))
+  const api = async (...args) => (await request(...args)).json()
+  await api("/api/connections", { provider: "github", token: "gh-token" })
+  const back = { repo: "demo/app", number: 2, sha: "c2" }
+  assert.equal((await api("/api/github/restore", back)).restored, true)
+  assert.equal(github.calls.filter(call => call.endsWith("/merge")).length, 2)
+  const waiting = forge({ ...history(), refuse: [403] })
+  Object.assign(github, waiting)
+  const open = await api("/api/github/restore", back)
+  assert.deepEqual([open.restored, open.number], [false, 3])
+  assert.equal(github.refs.main, "c2")
+  // The same request again finds its branch and its pull request.
+  assert.deepEqual([(await api("/api/github/restore", back)).restored, Object.keys(github.pulls).length], [true, 3])
+  // Someone else's branch of that name is never used.
+  Object.assign(github, forge(history()))
+  github.refs["blasto/restore-2-c2"] = "c1"
+  await request("/api/github/restore", back, { status: 409 })
+})
+
+test("a rebased, unmerged or lost change offers no way back", async t => {
+  const start = history()
+  start.commits.c3 = { tree: "three", parents: ["c2"] }
+  start.pulls[2] = merged(2, "c3", ["c2", "c3"], 2)
+  start.pulls[4] = { ...merged(4, "x", []), merged: false }
+  start.pulls[5] = merged(5, "gone", ["gone"])
+  start.commits.gone = { tree: "gone", parents: ["c0"] }
+  const github = forge({ ...start, main: "c3" })
+  const request = worker(t, {}, req => github.handle(req))
+  await request("/api/connections", { provider: "github", token: "gh-token" })
+  for (const number of [2, 4, 5]) assert.equal((await (await request("/api/github/restore?repo=demo/app&number=" + number)).json()).state, "none", number)
+})
