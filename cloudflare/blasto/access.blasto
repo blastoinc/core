@@ -111,9 +111,14 @@ export function theme(value: string): boolean {
     return value === "system" || value === "light" || value === "dark";
 }
 
-/// What a message to a running task does by default: wait in the queue or steer the task.
-export function chatSendMode(value: string): boolean {
-    return value === "queue" || value === "steer";
+/// What a request for the default send mode does. A message to a running task waits in the queue or steers the task.
+export function chatSetting(value: string): string {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    if (method === "GET") { return "read"; }
+    if (method !== "PUT") { return "method"; }
+    const mode = text(m, "/mode");
+    return mode === "queue" || mode === "steer" ? "save" : "invalid";
 }
 
 /// How long a browser may keep a public file: the shared UI kit, a brand font or an app icon. Nothing for any other request.
