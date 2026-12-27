@@ -117,7 +117,7 @@ class AutoPRTests(RepoTestCase):
         self.assertEqual("blasto/fix", self.github.requests[0]["head"])
         headers = self.github.headers_seen[0]
         self.assertEqual("Bearer " + self.secret, headers["Authorization"])
-        self.assertEqual("blasto-node/0.2.4", headers["User-Agent"])
+        self.assertEqual("blasto-node/0.2.5", headers["User-Agent"])
         self.api("jobs/fix/delete", {})
         retry = self.submit(worker)
         self.assertEqual(PR, retry.get("pr_url"), retry)

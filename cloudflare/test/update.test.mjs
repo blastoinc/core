@@ -60,10 +60,10 @@ test("release check uses CORE_RELEASES_TOKEN before a connected GitHub token", a
 })
 
 test("release check falls back to the Connections GitHub token", async t => {
-  const { request, calls } = worker(t, { CORE_RELEASES_TOKEN: "  " }, release("v0.2.4"))
+  const { request, calls } = worker(t, { CORE_RELEASES_TOKEN: "  " }, release("v0.2.5"))
   await request("/api/connections", { provider: "github", env: { GITHUB_TOKEN: "connected-token" } })
   const result = await request("/api/update/check")
-  assert.equal(result.latest_version, "0.2.4")
+  assert.equal(result.latest_version, "0.2.5")
   assert.equal(result.update_available, false)
   assert.deepEqual(calls.map(call => call.auth), ["Bearer connected-token"])
 })
@@ -155,7 +155,7 @@ test("policy runtime failures in the updater propagate instead of a cached error
     globalThis.fetch = async url => String(url).includes("/runs?") ? Response.json({ workflow_runs: [] })
       : String(url).endsWith("/dispatches") ? new Response(null, { status: 204 }) : Response.json({ tag_name: "v9.9.9" })
     await faulted(["updateWorkflow"], () => call("/api/update", "POST"))
-    store.update = { state: "running", message: "", method: "workflow", from: "0.2.4", started: Date.now(), after: 0 }
+    store.update = { state: "running", message: "", method: "workflow", from: "0.2.5", started: Date.now(), after: 0 }
     await faulted(["updateWorkflow"], () => call("/api/update/status"))
     assert.equal((await call("/api/update/status")).status, 200)
   } finally { globalThis.fetch = original }
