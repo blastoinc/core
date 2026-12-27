@@ -163,7 +163,7 @@ def _needs(method, path, pid):
             return "default", tasks
         case ["v1", "schedules", *_]:
             return pid, tasks[:1]  # Check each stored project inside the schedule route.
-        case ["trust", *_] | ["v1", "core-safety", "bundles", *_]:
+        case ["trust", *_]:
             return pid, ("fleet:manage",)
         case ["admin", "sso", "clients" | "sessions", *_]:
             return pid, ("settings:write",)

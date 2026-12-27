@@ -309,49 +309,12 @@ def retry_wait(attempt, *, base=RETRY_BASE_S, cap=RETRY_CAP_S):
     return delay + random.uniform(0, delay * 0.25)
 
 
-def http_error_payload(exc):
-    """Read and cache a JSON error body so later handlers can classify the failure."""
-    cached = getattr(exc, "payload", None)
-    if isinstance(cached, dict):
-        return cached
-    raw = b""
-    with contextlib.suppress(Exception):
-        raw = exc.read() or b""
-    if not isinstance(raw, (bytes, bytearray)):
-        raw = str(raw).encode()
-    # Leave the error readable for provider quota and rate-limit classification.
-    with contextlib.suppress(Exception):
-        restored = BytesIO(raw)
-        exc.fp = restored
-        exc.file = restored
-        exc.read = restored.read
-    text = raw.decode("utf-8", "replace")
-    try:
-        data = json.loads(text) if text else {}
-    except ValueError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    data["_raw"] = text[:500]
-    exc.payload = data
-    return data
+def is_auth_rejected(code):
+    return code in (401, 403)
 
 
-def is_safety_blocked(code, payload):
-    """Gateway 403 safety_blocked is transient. Core token rejection is not."""
-    if code != 403 or not isinstance(payload, dict):
-        return False
-    if payload.get("code") == "safety_blocked":
-        return True
-    return "safety_blocked" in (str(payload.get("error", "")) + str(payload.get("_raw", "")))
-
-
-def is_auth_rejected(code, payload):
-    return code == 401 or (code == 403 and not is_safety_blocked(code, payload))
-
-
-def is_transient_http(code, payload):
-    return is_safety_blocked(code, payload) or code in (408, 429) or code >= 500
+def is_transient_http(code):
+    return code in (408, 429) or code >= 500
 
 
 def bound_text(value, limit):
@@ -2780,10 +2743,9 @@ class NodeClient:
             try:
                 return request_json(url, self.args.token, data, timeout=timeout)
             except HTTPError as exc:
-                payload = http_error_payload(exc)
                 attempt += 1
                 remaining = deadline - time.monotonic()
-                if (not is_transient_http(exc.code, payload) or attempt > retries or remaining <= 0):
+                if not is_transient_http(exc.code) or attempt > retries or remaining <= 0:
                     raise
                 time.sleep(min(retry_wait(attempt), remaining))
             except OSError:
@@ -2815,10 +2777,9 @@ class NodeClient:
                     delay = self.next_delay(self.tick())
                     self.transport_failures = 0
                 except HTTPError as exc:
-                    payload = http_error_payload(exc)
-                    if is_auth_rejected(exc.code, payload):
+                    if is_auth_rejected(exc.code):
                         raise ValueError(t("server_node_rejected")) from None
-                    if is_transient_http(exc.code, payload):
+                    if is_transient_http(exc.code):
                         self.transport_failures += 1
                         delay = max(delay, retry_wait(
                             self.transport_failures, base=self.args.poll_interval,
@@ -3011,7 +2972,7 @@ class Worker(NodeClient):
             try:
                 return call()
             except (HTTPError, OSError) as exc:
-                if isinstance(exc, HTTPError) and not is_transient_http(exc.code, http_error_payload(exc)):
+                if isinstance(exc, HTTPError) and not is_transient_http(exc.code):
                     raise
                 attempt += 1
                 if cancel.wait(retry_wait(attempt, base=self.args.poll_interval, cap=30)):
@@ -3258,14 +3219,13 @@ class Worker(NodeClient):
         try:
             self.post_complete(pending["payload"])
         except HTTPError as exc:
-            payload = http_error_payload(exc)
-            if is_auth_rejected(exc.code, payload):
+            if is_auth_rejected(exc.code):
                 raise
             if exc.code == 409:
                 self.drop_pending_complete(lid)
                 return
             if exc.code != 402 and (exc.code < 500 and exc.code not in (408, 429)):
-                self.refuse_complete(lid, pending, is_safety_blocked(exc.code, payload))
+                self.refuse_complete(lid, pending)
                 return
             self.defer_complete(lid, pending)  # Core is busy, or the license needs attention
             return
@@ -3274,12 +3234,12 @@ class Worker(NodeClient):
             return
         self.drop_pending_complete(lid)
 
-    def refuse_complete(self, lid, pending, blocked):
-        """Core or its gateway refused this payload. Send less of it, and give up only when that fails too."""
+    def refuse_complete(self, lid, pending):
+        """Core refused this payload. Send less of it, and give up only when that fails too."""
         pending["refused"] += 1
-        if not pending["shrunk"] and (not blocked or pending["refused"] >= COMPLETE_RETRIES):
+        if not pending["shrunk"]:
             pending.update(payload=shrink_complete_payload(pending["payload"]), shrunk=True, refused=0, next_at=0)
-        elif pending["shrunk"] and pending["refused"] >= COMPLETE_RETRIES:
+        elif pending["refused"] >= COMPLETE_RETRIES:
             logging.warning("Dropping refused completion for lease %s after %s attempts", lid, pending["attempts"])
             self.drop_pending_complete(lid)
         else:

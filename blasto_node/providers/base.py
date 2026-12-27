@@ -15,7 +15,7 @@ from typing import ClassVar
 
 from ..connections import make_redactor
 from ..context_limit import OPTIONS
-from ..environment import CREDENTIAL_NAMES
+from ..environment import is_credential
 from ..events import current_sink, parse_line
 from ..i18n import t
 from ..job_home import isolated_cli_env, isolated_job_home
@@ -83,11 +83,12 @@ def execution_env(env, control_token_env=None):
     private = {
         "BLASTO_UPDATE_ADAPTERS", "BLASTO_ALERT_HOOK",
         "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
-        *CREDENTIAL_NAMES, control_token_env, "CLOUDFLARE_API_TOKEN",
+        control_token_env, "CLOUDFLARE_API_TOKEN",
         "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET", "HYPERDRIVE_URL", "MYSQL_URL", "CF_API_TOKEN",
         "GOOGLE_TOKEN", "GMAIL_TOKEN", "MICROSOFT_TOKEN", "APP_PASSWORD", "SMTP_PASSWORD",
     }
-    return {k: v for k, v in env.items() if k not in private and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
+    return {k: v for k, v in env.items()
+            if k not in private and not is_credential(k) and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
 
 
 def credential_values(env):

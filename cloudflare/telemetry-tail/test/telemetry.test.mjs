@@ -490,7 +490,7 @@ test("the shipped program answers every policy operation", () => {
   const other = { ...event, attributes: { ...event.attributes, fingerprint: "cf_2" } }
   const core = { protocol: "https:", credentials: false, token: true }, source = { account: true, token: true, scripts: 1 }
   const defaults = JSON.parse(invoke("policy", "{}"))
-  assert.equal(defaults.scripts.length, 10)
+  assert.equal(defaults.scripts.length, 9)
   const { operations } = replay(new URL("../", import.meta.url), invoke, { cases: {
     core: [[core, true], [{ ...core, protocol: "http:" }, false], [{ ...core, credentials: true }, false], [{ ...core, token: false }, false]],
     source: [[source, true], [{ ...source, account: false }, false], [{ ...source, token: false }, false], [{ ...source, scripts: 0 }, false]],

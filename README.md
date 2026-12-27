@@ -38,10 +38,6 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ![Settings in Dark mode](docs/screenshots/settings-dark.png)
 
-## Core safety front door
-
-Every Blasto Core deployment runs behind [core-safety](https://github.com/blastoinc/core-safety). Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
-
 ## 60-Second Setup
 
 1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
@@ -615,7 +611,7 @@ Add this section to a config with a configured `claude` provider.
 blasto-node ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
-Point core-safety at `http://127.0.0.1:8765` and open the dashboard through the gateway at `http://127.0.0.1:8787`. Run the queue in a separate
+Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
 terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. The dashboard holds system settings. Follow local jobs with `blasto-node status`,
 the job files or the API. Pausing the queue creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.

@@ -1,4 +1,4 @@
-"""Worker transport resilience for gateway blocks, oversized streams and checkpoints."""
+"""Worker transport resilience for busy servers, oversized streams and checkpoints."""
 
 import json
 import shutil
@@ -59,15 +59,14 @@ class WorkerResilienceTests(unittest.TestCase):
         )
         return worker, root
 
-    def test_safety_blocked_is_retried_without_exiting(self):
+    def test_a_busy_core_is_retried_without_exiting(self):
         worker = self.worker()
         calls = {"n": 0}
 
         def tick():
             calls["n"] += 1
             if calls["n"] == 1:
-                raise http_error(403, {"ok": False, "api_version": "v1", "code": "safety_blocked",
-                                       "error": "blocked", "category": "S5"})
+                raise http_error(503, {"error": "unavailable"})
             raise SystemExit("continued")
 
         worker.tick = tick
@@ -78,22 +77,21 @@ class WorkerResilienceTests(unittest.TestCase):
 
     def test_auth_failures_still_stop_the_worker(self):
         for code, body in ((401, {"error": "unauthorized"}),
-                           (403, {"error": "forbidden"}),
-                           (403, {"code": "safety_attestation_required"})):
+                           (403, {"error": "forbidden"})):
             worker = self.worker()
             worker.tick = lambda code=code, body=body: (_ for _ in ()).throw(http_error(code, body))
             with self.assertRaises(ValueError) as caught:
                 worker.run()
             self.assertEqual(t("server_node_rejected"), str(caught.exception))
 
-    def test_api_retries_safety_blocked_and_503(self):
+    def test_api_retries_429_and_503(self):
         worker = self.worker()
         attempts = {"n": 0}
 
         def fake(url, token, data=None, method=None, timeout=15, speed_mode=None):
             attempts["n"] += 1
             if attempts["n"] == 1:
-                raise http_error(403, {"code": "safety_blocked"})
+                raise http_error(429, {"error": "rate limited"})
             if attempts["n"] == 2:
                 raise http_error(503, {"error": "unavailable"})
             return {"ok": True, "ttl": 90}

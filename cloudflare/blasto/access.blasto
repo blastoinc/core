@@ -27,7 +27,7 @@ export function permissionsFor(method: string, path: string): string {
     const tasks = read ? "tasks:read project:read" : "tasks:write project:write";
     if (area === "context" && key === "system") { return ""; }
     if (area === "v1" && key === "schedules") { return read ? "tasks:read" : "tasks:write"; }
-    if (area === "trust" || path.startsWith("/api/v1/core-safety/bundles/")) { return "fleet:manage"; }
+    if (area === "trust") { return "fleet:manage"; }
     if (area === "admin" && key === "sso" && among(action, "clients sessions")) { return "settings:write"; }
     if (among(route, "rbac/roles rbac/check auth/me")) { return ""; }
     if (route === "mfa/policy") { return read ? "" : "mfa:policy"; }
