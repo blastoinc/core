@@ -5,7 +5,7 @@
   "intl_locales": { "en": "en-US", "es": "es-ES" },
   "catalogs": "blasto_node/locales/{language}.json",
   "dashboard": {
-    "assets": "scripts/vendor_blasto_ui.py builds blasto_node/blasto_ui.json. Include it in pyproject.toml package data. Serve matching CSS and JavaScript through ASSETS in blasto_node/ui.py and the same kit in cloudflare/src/core_do.ts.",
+    "assets": "scripts/vendor_blasto_ui.py builds blasto_node/blasto_ui.json. Include it in pyproject.toml package data. Serve matching CSS, fonts and JavaScript through ASSETS in blasto_node/ui.py and the same kit in cloudflare/src/core_do.ts.",
     "templates": "Keep DASHBOARD_TEMPLATE and LOGIN_TEMPLATE in blasto_node/ui.py in sync with html and loginPage in cloudflare/src/ui.ts. The render helpers in blasto_node/i18n.py and cloudflare/src/i18n.ts insert the shared theme script, language and messages before display.",
     "navigation": "placeNav uses the phone breakpoint at 767px to move the page list and toolbar into navSheet. Keep the localized signOut control outside the moving toolbar. signOut, sheetLogout and logout all show signing_out while waiting.",
     "feedback": "The login action and dashboard act, onAction, rowAction and onSave helpers use BlastoUI.runAction. Keep allowed and allow in sync with pending buttons, and isEditing with form state. Use notify, notice and toastErrors for localized messages. Localize errors from resumeAll. Use notify for sendRemote failures and remoteError for remote session errors.",

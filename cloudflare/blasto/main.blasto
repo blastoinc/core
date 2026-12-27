@@ -463,6 +463,10 @@ test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s30:/repo-icons
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s20:/repo-icons/core.svg\",\"/current\":\"f\"}") === "public, max-age=300, stale-while-revalidate=86400");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s4:POST\",\"/path\":\"s13:/blasto-ui.js\",\"/current\":\"t\"}") === "");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s21:/repo-icons/other.svg\",\"/current\":\"t\"}") === "");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s19:/fonts/outfit.woff2\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/fonts/geist.woff2\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s23:/fonts/geist-mono.woff2\",\"/current\":\"t\"}") === "public, max-age=31536000, immutable");
+test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s18:/fonts/other.woff2\",\"/current\":\"t\"}") === "");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s1:/\",\"/current\":\"t\"}") === "");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s10:/api/state\",\"/current\":\"t\"}") === "");
 test(assetCache("{\"\":\"o3\",\"/method\":\"s3:GET\",\"/path\":\"s17:/api/app-switcher\",\"/current\":\"t\"}") === "");

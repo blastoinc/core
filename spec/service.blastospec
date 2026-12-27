@@ -122,12 +122,12 @@
     },
     {
       "id": "shared-ui-kit",
-      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. It has no outer margin, so the top bar reaches the window edges, and its browser tab icon is /repo-icons/core.svg. The dashboard and the login page use the kit's sticky 56px unified top bar with a bottom border. From the left it holds the 9-dot app switcher, the Core logo and name, the page title, page actions and, when signed in, Sign out at the far right. On phones a menu button at the far left replaces the 9-dot button and opens the navigation sheet, which starts with the same app list. The dashboard's placeNav moves navigation and tools into that sheet and keeps Sign out in the header. BlastoUI.initNavSheet and BlastoUI.initAppSwitcher handle taps in both lists, so that links open on iPhone Safari.",
+      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. It also holds the brand fonts Outfit, Geist and Geist Mono and their rules, which lead the stylesheet. No font comes from another site. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. It has no outer margin, so the top bar reaches the window edges, and its browser tab icon is /repo-icons/core.svg. The dashboard and the login page use the kit's sticky 56px unified top bar with a bottom border. From the left it holds the 9-dot app switcher, the Core logo and name, the page title, page actions and, when signed in, Sign out at the far right. On phones a menu button at the far left replaces the 9-dot button and opens the navigation sheet, which starts with the same app list. The dashboard's placeNav moves navigation and tools into that sheet and keeps Sign out in the header. BlastoUI.initNavSheet and BlastoUI.initAppSwitcher handle taps in both lists, so that links open on iPhone Safari.",
       "severity": "must"
     },
     {
       "id": "static-file-caching",
-      "rule": "The shared UI kit (/blasto-ui.css, /blasto-ui.js) and the six app icons (/repo-icons/{id}.svg) are the only public files, and they hold no account data. A request with ?v= and the first 16 characters of the SHA-256 of the current content gets public, max-age=31536000, immutable. Any other address of these files gets public, max-age=300, stale-while-revalidate=86400. Both carry an ETag, and a matching If-None-Match gets 304. HTML, API answers and every other path are never publicly cached. Both runtimes write the current ?v= into the page when they serve it. The Worker answers these files before the Durable Object. Blasto access.blasto decides which files count and how long they stay; asset_cache in blasto_node/ui.py mirrors it.",
+      "rule": "The shared UI kit (/blasto-ui.css, /blasto-ui.js), the three brand fonts (/fonts/{name}.woff2) and the six app icons (/repo-icons/{id}.svg) are the only public files, and they hold no account data. A request with ?v= and the first 16 characters of the SHA-256 of the current content gets public, max-age=31536000, immutable. Any other address of these files gets public, max-age=300, stale-while-revalidate=86400. Both carry an ETag, and a matching If-None-Match gets 304. HTML, API answers and every other path are never publicly cached. Both runtimes write the current ?v= into the page when they serve it, and the stylesheet names each font the same way. The Worker answers these files before the Durable Object. Blasto access.blasto decides which files count and how long they stay; asset_cache in blasto_node/ui.py mirrors it.",
       "severity": "must"
     },
     {
@@ -429,6 +429,12 @@
           "path": "/blasto-ui.js",
           "auth": "none",
           "notes": "Public Blasto UI browser script. Returns text/javascript with the caching of rule static-file-caching."
+        },
+        {
+          "method": "GET",
+          "path": "/fonts/{name}.woff2",
+          "auth": "none",
+          "notes": "Public brand fonts geist, geist-mono and outfit. Returns font/woff2 with the caching of rule static-file-caching. Any other name is 404."
         },
         {
           "method": "GET",

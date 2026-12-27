@@ -155,7 +155,8 @@
         "/api/state",
         "/api/tasks/submit",
         "/blasto-ui.css",
-        "/blasto-ui.js"
+        "/blasto-ui.js",
+        "/fonts/{name}.woff2"
       ]
     },
     {
