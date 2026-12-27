@@ -117,6 +117,19 @@ test("an app's own token creates and approves QR sign-ins", async t => {
   await approve(renewed.access_token, 401)
 })
 
+test("Core without a GitHub app has no public ID to give", async t => {
+  const request = server(t)
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  await request("/api/github/app", undefined, { Authorization: "Bearer setup-token" }, 400)
+})
+
+test("Core gives its GitHub app's public ID without an HTTPS address of its own", async t => {
+  const request = server(t, { BLASTO_PUBLIC_URL: "http://192.0.2.1", GITHUB_CLIENT_ID: "local-app", GITHUB_CLIENT_SECRET: "test-confidential" })
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  const body = await (await request("/api/github/app", undefined, { Authorization: "Bearer setup-token" })).text()
+  assert.deepEqual(JSON.parse(body), { client_id: "local-app" })
+})
+
 test("Forge's own token sends work to Core as its user and nothing else", async t => {
   const request = server(t, { BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-app",
     BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "test-confidential" })
@@ -133,12 +146,15 @@ test("Forge's own token sends work to Core as its user and nothing else", async 
   assert.equal((await (await request("/api/jobs/" + id, undefined, mine)).json()).prompt, "Draw a clock")
   await request("/api/jobs/" + id + "/append", { text: "Make it blue" }, mine)
   assert.notEqual((await request("/api/github/repos", undefined, mine, 0)).status, 401)
+  const app = "/api/github/app"
+  assert.deepEqual(await (await request(app, undefined, mine)).json(), { client_id: "github-app" })
+  await request(app, undefined, {}, 401)
   const oauth = "/api/connectors/oauth/github/"
   const started = await (await request(oauth + "start", {}, mine)).json()
   assert.match(started.authorize_url, /^https:\/\/github\.com\/login\/oauth\/authorize\?.*client_id=github-app/)
   await request(oauth + "callback?code=x&state=" + started.state, undefined, mine, 401)
   for (const [path, data] of [["/api/auth/me"], ["/api/users"], ["/api/state"], ["/api/config"], ["/api/config", {}], ["/api/ai/models", {}],
-    ["/api/jobs/" + id + "/delete", {}], ["/api/jobs/" + id + "/stop", {}], [oauth + "start"], [oauth + "callback", {}],
+    ["/api/jobs/" + id + "/delete", {}], ["/api/jobs/" + id + "/stop", {}], [app, {}], [oauth + "start"], [oauth + "callback", {}],
     [oauth + "revoke", {}], ["/api/connectors/oauth/gitlab/start", {}], ["/api/connectors/accounts"],
     ["/api/github/pulls/merge", {}]]) await request(path, data, mine, 401)
 
@@ -164,12 +180,20 @@ test("Forge's own token sends work to Core as its user and nothing else", async 
   await request("/api/github/repos", { name: "no" }, viewer, 403)
   await request(oauth + "start", {}, viewer, 403)
 
+  // Anyone signed in may read the GitHub app's public ID, even without a project.
+  const kim = { username: "kim", password: randomUUID() }
+  await request("/api/users", { id: "kim", email: "kim@example.org", core_role: "member", projects: {}, ...kim }, bearer("setup-token"), 0)
+  for (const token of [viewer, bearer((await link(kim)).accessToken)])
+    assert.deepEqual(await (await request(app, undefined, token)).json(), { client_id: "github-app" })
+  await request("/api/github/repos", undefined, bearer((await link(kim)).accessToken), 403)
+
   // A required second factor stops a session without one. A session that passed it needs no other code.
   const session = cookie(await request("/auth/login", sam)), path = "/api/users/sam/mfa"
   const { challenge_id, secret } = await (await request(path + "/challenge", { purpose: "enroll", type: "totp" }, { Cookie: session })).json()
   const enrolled = await request(path, { challenge_id, code: await totpCode(secret, Math.floor(Date.now() / 30000)) }, { Cookie: session })
   await request("/api/mfa/policy", { mode: "required" }, bearer("setup-token"), 200, "PUT")
   await request("/api/ai/models", undefined, viewer, 401)
+  await request(app, undefined, viewer, 401)
   const { qrUri } = await (await request("/api/auth/qr/create", { mode: "link" }, { Cookie: session + "; " + cookie(enrolled) })).json()
   const code = new URL(qrUri.replace("blasto://", "https://")).searchParams.get("code")
   const { tokens } = await (await request("/api/auth/qr/redeem", { code, clientId: "quick-desktop" })).json()

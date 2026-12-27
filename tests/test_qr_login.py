@@ -197,8 +197,27 @@ class QrLoginTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 self.work(forge, method, path, {"prompt": "No", "name": "no", "text": "No"})
         self.assertIn("providers", self.work(forge, "GET", "/api/ai/models"))
+        # Anyone signed in may read the GitHub app's public ID, even without a project.
+        app = "/api/github/app"
+        kim = {"username": "kim", "password": secrets.token_hex()}
+        self.bearer("/api/users", {"id": "kim", "email": "kim@example.org", "core_role": "member", "projects": {}, **kim}, "offline-test")
+        alone = self.link(cookie=self.call("/auth/login", kim)[2].split(";")[0], client="quick-desktop")["accessToken"]
+        with self.assertRaises(ValueError):
+            self.work(forge, "GET", app)
+        shared = {"GITHUB_CLIENT_ID": "shared-app", "GITHUB_CLIENT_SECRET": secrets.token_hex()}
+        with patch.dict(os.environ, shared):  # No HTTPS address of its own.
+            self.assertEqual(self.work(forge, "GET", app), {"client_id": "shared-app"})
+            with patch.dict(os.environ, BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app"):  # An app with a secret wins.
+                self.assertEqual(self.work(forge, "GET", app), {"client_id": "shared-app"})
+        with patch.dict(os.environ, BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app"):
+            for token in (forge, alone):
+                self.assertEqual(self.work(token, "GET", app), {"client_id": "github-app"})
+        with self.assertRaises(Refused):
+            self.work(alone, "GET", "/api/github/repos")
+        self.assertEqual(self.work(forge, "POST", app), 401)
         self.fleet.handle("PUT", "/api/mfa/policy", {"mode": "required"}, "Bearer offline-test", BASE, "", origin=BASE)
         self.assertEqual(self.work(forge, "GET", "/api/ai/models"), 401)
+        self.assertEqual(self.work(forge, "GET", app), 401)
         # A session that passed its second factor works without another code.
         live = auth.live_session
         with patch("blasto_node.idp.access.mfa_status", return_value={"permitted": False, "enrolled": True}), \

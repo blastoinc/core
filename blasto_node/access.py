@@ -182,7 +182,7 @@ def _needs(method, path, pid):
             return pid, ("settings:write",)
         case ["config" | "voice-models" | "update", *_]:
             return pid, ("settings:read" if read else "settings:write",)
-        case ["tenants", "me"] | ["projects", "shared"] if read:
+        case ["tenants", "me"] | ["projects", "shared"] | ["github", "app"] if read:
             return pid, ()
         case ["projects", key, "shares", *_]:
             return key, ("project:manage",)

@@ -363,7 +363,7 @@
     {
       "id": "forge-app-token",
       "severity": "must",
-      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
+      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos, GET /api/github/app and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
     },
     {
       "id": "app-sign-out",
@@ -1191,6 +1191,12 @@
             }
           },
           "notes": "Implemented. Lists the selected user's connection metadata with masked previews, never credentials. Also lists the user's connected GitHub accounts from Connectors, after saved ones and once per token, with source set to connectors and projects set to *. Their created_at and updated_at are empty when Connectors did not record them. Change or remove those accounts through /api/connectors/accounts. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/github/app",
+          "auth": "bearer_or_session",
+          "notes": "Implemented. Returns client_id, the public ID of the GitHub app Core signs in with, to any signed-in user. It never returns the app's secret, starts no connection and saves nothing. It works without a public HTTPS address. Returns HTTP 400 when Core has no GitHub app. Used by Blasto Forge Desktop for GitHub device sign-in."
         },
         {
           "method": "GET",
