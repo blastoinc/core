@@ -169,6 +169,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article id="appearance"><h2>[[appearance]]</h2>
 <h3 id="themeLabel">[[theme]]</h3><div data-blasto-theme-control aria-labelledby="themeLabel"></div>
 <p><small>[[theme_help]]</small></p></article>
+<article id="vibeMessages"><h2>[[vibe_messages]]</h2>
+<label>[[chat_send_mode]] <select id="chatSendMode" aria-describedby="chatSendModeHelp" disabled><option value="queue">[[chat_queue]]</option><option value="steer">[[chat_steer]]</option></select></label>
+<p><small id="chatSendModeHelp">[[chat_send_mode_help]]</small></p></article>
 <article id="aiConfig"><h2>[[global_ai_config]]</h2><div class="row">
 <label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
 <label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
@@ -622,6 +625,17 @@ async function saveTheme(theme_preference){
   }
 }
 BlastoUI.initTheme({onChange:saveTheme})
+const profileChat='profile/chat',sendMode=$('chatSendMode')
+let savedSendMode='queue'
+function showSendMode({chat_send_mode}){
+  sendMode.value=savedSendMode=chat_send_mode
+  sendMode.disabled=false
+}
+sendMode.onchange=async()=>{
+  sendMode.disabled=true
+  try{showSendMode(await api(profileChat,{chat_send_mode:sendMode.value},'PUT'));notice(t('saved'))}
+  catch(error){showSendMode({chat_send_mode:savedSendMode});notify(error)}
+}
 $('theme').onclick=()=>BlastoUI.setPreference(BlastoUI.resolveTheme()==='dark'?'light':'dark')
 // The page list and utilities move from the sidebar and top bar into the sheet on phones.
 const phone=matchMedia('(max-width:767px)')
@@ -2688,6 +2702,7 @@ function unlock({user_id}){
   })()
 }
 async function settings(){
+  api(profileChat).then(showSendMode).catch(notify)
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)

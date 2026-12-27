@@ -35,7 +35,7 @@ from .events import recent
 from .component_updates import API, ComponentUpdates
 from .contract import metadata
 from .fleet import Conflict, Denied, FileDownload, Fleet, LocalJob, current_user, deleted_local, user_language, versioned
-from .access import THEME_PATH, users_of
+from .access import CHAT_PATH, THEME_PATH, users_of
 from .switcher import ICONS, switcher
 from .rbac import Refused
 from .system_context import BASE, CAPABILITIES as CONTEXT, failure
@@ -421,7 +421,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 lang = self.language(public=True) if public else None
                 if path.startswith(("/api/help/", BASE)):
                     lang = resolve_language(header=self.headers.get("Accept-Language"))
-                elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH):
+                elif path.startswith(("/api/connectors/", "/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")) or path in ("/api/connections/providers", "/api/preferences", THEME_PATH, CHAT_PATH):
                     lang = self.language()
                 result = fleet.handle(
                     self.command,
@@ -1283,6 +1283,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article id="appearance"><h2>[[appearance]]</h2>
 <h3 id="themeLabel">[[theme]]</h3><div data-blasto-theme-control aria-labelledby="themeLabel"></div>
 <p><small>[[theme_help]]</small></p></article>
+<article id="vibeMessages"><h2>[[vibe_messages]]</h2>
+<label>[[chat_send_mode]] <select id="chatSendMode" aria-describedby="chatSendModeHelp" disabled><option value="queue">[[chat_queue]]</option><option value="steer">[[chat_steer]]</option></select></label>
+<p><small id="chatSendModeHelp">[[chat_send_mode_help]]</small></p></article>
 <article id="aiConfig"><h2>[[global_ai_config]]</h2><div class="row">
 <label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
 <label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
@@ -1736,6 +1739,17 @@ async function saveTheme(theme_preference){
   }
 }
 BlastoUI.initTheme({onChange:saveTheme})
+const profileChat='profile/chat',sendMode=$('chatSendMode')
+let savedSendMode='queue'
+function showSendMode({chat_send_mode}){
+  sendMode.value=savedSendMode=chat_send_mode
+  sendMode.disabled=false
+}
+sendMode.onchange=async()=>{
+  sendMode.disabled=true
+  try{showSendMode(await api(profileChat,{chat_send_mode:sendMode.value},'PUT'));notice(t('saved'))}
+  catch(error){showSendMode({chat_send_mode:savedSendMode});notify(error)}
+}
 $('theme').onclick=()=>BlastoUI.setPreference(BlastoUI.resolveTheme()==='dark'?'light':'dark')
 // The page list and utilities move from the sidebar and top bar into the sheet on phones.
 const phone=matchMedia('(max-width:767px)')
@@ -3777,6 +3791,7 @@ function unlock({user_id}){
   })()
 }
 async function settings(){
+  api(profileChat).then(showSendMode).catch(notify)
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)

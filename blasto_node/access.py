@@ -19,6 +19,8 @@ CHALLENGE_S, SESSION_S = 300, 43200
 MAX_FAILURES, LOCK_S = 5, 300
 THEMES = ("system", "light", "dark")
 THEME_PATH = "/api/profile/theme"
+CHAT_SEND_MODES = ("queue", "steer")
+CHAT_PATH = "/api/profile/chat"
 _PRIVATE = {"mfa", "token", "failures", "token_surface", "password", "salt"}
 _METHOD_PRIVATE = {"secret", "public_key", "last_counter"}
 
@@ -57,6 +59,11 @@ def backfill_owner_apps(s):
 
 def user_theme(s, uid):
     return s.get("user_preferences", {}).get(uid, {}).get("theme_preference", "system")
+
+
+def user_chat_send_mode(s, uid):
+    """What a message to a running Blasto Vibe task does when it names no mode of its own."""
+    return s.get("user_preferences", {}).get(uid, {}).get("chat_send_mode", "queue")
 
 
 def save_preference(s, uid, **values):
@@ -226,7 +233,7 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
-    if path == THEME_PATH or (method, path) in (
+    if path in (THEME_PATH, CHAT_PATH) or (method, path) in (
         ("GET", "/api/app-switcher"), ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
         ("POST", "/api/auth/qr/create"), ("POST", "/api/auth/qr/approve"), ("POST", "/api/auth/qr/redeem"),
         ("GET", "/api/auth/qr/status"),

@@ -141,6 +141,11 @@
       "severity": "must"
     },
     {
+      "id": "user-chat-send-mode",
+      "rule": "Keep chat_send_mode in user_preferences for the authenticated or authorized delegated user, next to the language and theme. queue sends a message after the current reply and steer interrupts the reply. Without a saved choice the answer is queue. Only the user's own setting applies, also in shared projects. The Messages in Blasto Vibe section of Settings changes it. Blasto Vibe reads it for each message that names no mode and carries it out.",
+      "severity": "must"
+    },
+    {
       "id": "compiled-only-distribution",
       "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
       "severity": "must"
@@ -631,6 +636,21 @@
           "request_fields": { "theme_preference": { "type": "string", "required": true } },
           "response_fields": { "theme_preference": { "type": "string" } },
           "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
+        },
+        {
+          "method": "GET",
+          "path": "/api/profile/chat",
+          "auth": "bearer_or_session",
+          "response_fields": { "chat_send_mode": { "type": "string" } },
+          "notes": "Implemented in both runtimes. Returns what a message to a running Blasto Vibe task does by default for the selected user: queue (default) or steer. Open to every signed-in user, whatever their role."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/profile/chat",
+          "auth": "bearer_or_session",
+          "request_fields": { "chat_send_mode": { "type": "string", "required": true, "description": "queue or steer." } },
+          "response_fields": { "chat_send_mode": { "type": "string" } },
+          "notes": "Implemented in both runtimes. Saves the default of the selected user. Any other value returns 400 and changes nothing."
         },
         {
           "method": "POST",
