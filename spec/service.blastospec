@@ -363,7 +363,7 @@
     {
       "id": "forge-app-token",
       "severity": "must",
-      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos and POST /api/github/repos, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Every other job action, connector, setting and user route refuses Forge's token too."
+      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos, POST /api/github/repos and POST /api/connectors/oauth/github/start, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Only an owner may start a GitHub connection, and finishing one needs a browser session. Every other job action, connector, setting and user route refuses Forge's token too."
     },
     {
       "id": "app-sign-out",

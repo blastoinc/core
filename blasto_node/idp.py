@@ -588,6 +588,8 @@ def _forge_route(method, path):
             return True
         case ("GET" | "POST", "", "api", "github", "repos"):
             return True
+        case ("POST", "", "api", "connectors", "oauth", "github", "start"):
+            return True  # Finishing the connection needs a browser session.
         case ("GET", "", "api", "jobs", job) | ("POST", "", "api", "jobs", job, "append"):
             return bool(job)
     return False
