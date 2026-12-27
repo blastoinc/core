@@ -595,19 +595,19 @@ async function act(button,task,opts){
 }
 // The top bar has no room for an inline error.
 const toastErrors=()=>({errorBox:document.createElement('div'),onError:notify})
-// Work that returns nothing, such as a declined confirmation, shows no feedback.
-function onAction(button,work,opts){
-  button.onclick=()=>{
-    const start=()=>{try{return work()}catch(error){return Promise.reject(error)}}
-    let first=start()
-    if(!first)return
-    return act(button,()=>{
-      const run=first||start()||Promise.reject(Error(t('action_canceled')))
-      first=null
-      return run
-    },opts)
-  }
+// Work that returns nothing shows no feedback. The question in ask comes before the button looks busy, a retry asks
+// again, and work gets the answer. Saying no does nothing.
+function onAction(button,work,{ask,...opts}={}){
+  const start=answer=>{try{return work(answer)}catch(error){return Promise.reject(error)}}
+  const begin=()=>ask?ask().then(answer=>answer&&start(answer)):start()
+  const run=first=>first&&act(button,()=>{
+    const result=first||Promise.resolve(begin()).then(value=>value||Promise.reject(Error(t('action_canceled'))))
+    first=null
+    return result
+  },opts)
+  button.onclick=()=>ask?ask().then(answer=>answer&&run(start(answer))):run(start())
 }
+const confirmDanger=(message,confirmLabel)=>BlastoUI.confirmDialog(message,{danger:true,confirmLabel})
 function onSave(form,task,{button=form.querySelector('[type=submit],button:not([type])'),track=true,...opts}={}){
   const mark=state=>{if(track)BlastoUI.setFormDirty(form,state)}
   form.oninput=()=>mark('dirty')
@@ -1155,7 +1155,7 @@ async function loadSchedules(){
       notice(t('deleted')+s.name)
       await loadSchedules()
     }
-    rowAction(row,t('delete_alt'),()=>confirm(t('schedule_delete',{name:s.name}))&&remove(),'btn-danger')
+    rowAction(row,t('delete_alt'),remove,'btn-danger',{ask:()=>confirmDanger(t('schedule_delete',{name:s.name}),t('delete_alt'))})
   }
 }
 function rowAction(row,label,action,style,opts){
@@ -1263,8 +1263,10 @@ async function stackPanel(){
 }
 const stackAsk=action=>api('update/stack',{action}).then(showStack)
 onAction($('stackCheck'),()=>stackAsk('check'),{pendingLabel:t('checking')})
-onAction($('stackUpdate'),()=>confirm(t('stack_confirm_update',{version:stack.offered}))&&stackAsk('update'),{pendingLabel:t('working_label')})
-onAction($('stackUndo'),()=>confirm(t('stack_confirm_undo',{version:stack.undo}))&&stackAsk('undo'),{pendingLabel:t('working_label')})
+onAction($('stackUpdate'),()=>stackAsk('update'),{pendingLabel:t('working_label'),
+  ask:()=>BlastoUI.confirmDialog(t('stack_confirm_update',{version:stack.offered}),{confirmLabel:t('stack_update')})})
+onAction($('stackUndo'),()=>stackAsk('undo'),{pendingLabel:t('working_label'),
+  ask:()=>BlastoUI.confirmDialog(t('stack_confirm_undo',{version:stack.undo}),{confirmLabel:t('stack_undo',{version:stack.undo})})})
 $('stackAutomatic').onchange=event=>api('update/stack/settings',{automatic:event.target.checked},'PUT').then(showStack,error=>{
   event.target.checked=stack.automatic
   notify(error)
@@ -1276,8 +1278,8 @@ async function updatePanel(){
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
-onAction($('updateStart'),()=>confirm(t('confirm_update',{version:release.latest_version}))&&api('update',{}).then(showUpdate),
-  {pendingLabel:t('working_label'),onSuccess:watchUpdate})
+onAction($('updateStart'),()=>api('update',{}).then(showUpdate),{pendingLabel:t('working_label'),onSuccess:watchUpdate,
+  ask:()=>BlastoUI.confirmDialog(t('confirm_update',{version:release.latest_version}),{confirmLabel:t('update_control_plane')})})
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 const workerStrip=BlastoUI.statusStrip.create($('workerStrip'),{})
 let workerCheck=null, workerRows=''
@@ -1383,10 +1385,8 @@ async function resumeAll(reason){
   notice(t('trust_resumed'))
   refresh()
 }
-onAction($('resumeTrust'),()=>{
-  const reason=prompt(t('trust_reason'))
-  return reason?.trim()&&resumeAll(reason)
-},{...toastErrors(),pendingLabel:t('rollout_resuming')})
+onAction($('resumeTrust'),reason=>reason.trim()&&resumeAll(reason),{...toastErrors(),pendingLabel:t('rollout_resuming'),
+  ask:()=>BlastoUI.promptDialog(t('trust_reason'),{required:true,confirmLabel:t('trust_resume')})})
 api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 async function aiStatus(){
   const status=await api('workers-ai/status')
@@ -1576,14 +1576,11 @@ async function loadShared(){
     const out=add(row,'pre','');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto'
     rowAction(row,actionLabel(g.action),async()=>{
       const input=payload?JSON.parse(payload.value):Object.fromEntries(Object.entries(inputs).filter(([,v])=>v.value).map(([k,v])=>[k,v.value]))
-      if(g.action==='mail/send'){
-        if(!confirm(t('share_confirm')))return
-        input.confirm_send=true
-      }
+      if(g.action==='mail/send')input.confirm_send=true
       out.textContent=''
       const result=await api('connectors/shared',{id:g.id,owner,input})
       out.textContent=JSON.stringify(result.result??result.items??result,null,2)
-    })
+    },undefined,g.action==='mail/send'?{ask:()=>BlastoUI.confirmDialog(t('share_confirm'),{confirmLabel:actionLabel(g.action)})}:{})
   }
 }
 onAction($('shareRefresh'),loadShared)
@@ -1624,7 +1621,8 @@ function renderConnections(){
     if(!c.is_default)
       rowAction(row,t('set_default'),()=>changeConnection(c,{is_default:true}))
     add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
-    rowAction(row,t('delete_alt'),()=>confirm(t('confirm_credentials',{account:c.account_label}))&&changeConnection(c),'btn-danger')
+    rowAction(row,t('delete_alt'),()=>changeConnection(c),'btn-danger',
+      {ask:()=>confirmDanger(t('confirm_credentials',{account:c.account_label}),t('delete_alt'))})
   }
   if(!rows.childElementCount)add(rows,'p',connections.length?t('no_matches_try_another_search'):
     t('add_a_service_account_or'))
@@ -2526,8 +2524,8 @@ function showVoice(settings){
     add(row,'button',t('edit')).onclick=()=>openVoice(m)
     allow(rowAction(row,t('remove'),()=>{
       const models=voice.models.filter(x=>x!==m)
-      return confirm(t('remove_alt')+m.label+'?')&&saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
-    },'btn-danger'),voice.models.length>1)
+      return saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
+    },'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+m.label+'?',t('remove'))}),voice.models.length>1)
   }
 }
 async function saveVoice(update){
@@ -2625,7 +2623,7 @@ async function loadSessions(message=''){
       notice(t('revoked'))
       await loadSessions(t('revoked'))
     }
-    rowAction(row,t('idp_revoke'),()=>confirm(t('idp_revoke_confirm'))&&revoke(),'btn-danger')
+    rowAction(row,t('idp_revoke'),revoke,'btn-danger',{ask:()=>confirmDanger(t('idp_revoke_confirm'),t('idp_revoke'))})
   }
 }
 function userRow(u){
@@ -2649,11 +2647,13 @@ function userRow(u){
     await loadAccess(t('copy_now_shown_only_once')+token)
     $('userStatus').scrollIntoView({block:'center'})
   }
-  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),()=>(!u.has_token||confirm(t('rotate_the_api_token_the_current')))&&issue())
+  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),issue,undefined,
+    u.has_token?{ask:()=>confirmDanger(t('rotate_the_api_token_the_current'),t('rotate_token'))}:{})
   const revoke=async()=>{await api(path+'/token',{revoke:true});await finish(t('token_revoked'))}
-  if(u.has_token)rowAction(row,t('revoke_token'),()=>confirm(t('revoke_the_api_token_of')+userTitle(u)+'?')&&revoke(),'btn-danger')
+  if(u.has_token)rowAction(row,t('revoke_token'),revoke,'btn-danger',
+    {ask:()=>confirmDanger(t('revoke_the_api_token_of')+userTitle(u)+'?',t('revoke_token'))})
   const remove=async()=>{await api(path,undefined,'DELETE');await finish(t('user_removed'))}
-  rowAction(row,t('remove'),()=>confirm(t('remove_alt')+userTitle(u)+'?')&&remove(),'btn-danger')
+  rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+userTitle(u)+'?',t('remove'))})
 }
 function openUser(u=null){
   editingUser=u
@@ -2757,20 +2757,18 @@ async function openMethods(id){
     add(info,'b',m.label)
     add(info,'small',mfaNames[m.type]+' · '+(m.last_used_at?t('last_used')+new Date(m.last_used_at).toLocaleString(locale):t('not_used_yet')))
     const rename=async label=>{await api(path+'/'+m.id,{label},'PATCH');await reload()}
-    rowAction(row,t('rename'),()=>{
-      const label=prompt(t('name'),m.label)?.trim()
-      return label&&rename(label)
-    })
+    rowAction(row,t('rename'),label=>label.trim()&&rename(label.trim()),undefined,
+      {ask:()=>BlastoUI.promptDialog(t('name'),{value:m.label,required:true,confirmLabel:t('rename')})})
     const remove=async()=>{
       try{await api(path+'/'+m.id,undefined,'DELETE')}
       catch(error){
         if(error.status!==409)throw error
-        if(!confirm(error.message+t('remove_it_anyway')))return
+        if(!await confirmDanger(error.message+t('remove_it_anyway'),t('remove')))return
         await api(path+'/'+m.id,{override:true},'DELETE')
       }
       await reload()
     }
-    rowAction(row,t('remove'),()=>confirm(t('remove_alt')+m.label+'?')&&remove(),'btn-danger')
+    rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+m.label+'?',t('remove'))})
   }
   if(!methods.length)add($('methodList'),'p',t('no_methods_yet'))
   $('addMethod').onclick=async()=>{await openMfa({user:id,methods,enroll:mfaPolicy.allowed_methods});await reload()}
