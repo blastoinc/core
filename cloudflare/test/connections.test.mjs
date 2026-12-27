@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import test from "node:test"
 
@@ -363,10 +364,20 @@ test("GitHub signs in with a code, without a secret or a callback", async t => {
 })
 
 test("a sign-in with a code needs an app, and refusals carry a code for apps", async t => {
+  const github = JSON.parse(readFileSync(new URL("../../blasto_node/catalog.json", import.meta.url)))
+    .find(item => item.provider === "github")
+  assert.equal(github.oauth.device_client_id, "Ov23liU8JxCDohK0e2vU")
   let answer
-  const request = worker(t, {}, () => Response.json(answer[1], { status: answer[0] }))
+  const calls = []
+  const request = worker(t, {}, async req => {
+    if (req.url === "https://github.com/login/device/code") calls.push([req.url, await req.json()])
+    return Response.json(answer[1], { status: answer[0] })
+  })
   const code = async (status, ...args) => (await (await request(...args, { status })).json()).code
+  // The shipped ID is used when nothing is configured. GitHub refusing that app is still unavailable.
+  answer = [200, { error: "device_flow_disabled" }]
   assert.equal(await code(409, "/api/connections/device/github", {}), "device_unavailable")
+  assert.deepEqual(calls, [["https://github.com/login/device/code", { client_id: "Ov23liU8JxCDohK0e2vU", scope: "repo" }]])
   assert.equal(await code(403, "/api/github/repos", { name: "shop" }), "github_not_connected")
   await request("/api/connections", { provider: "github", token: "github-private" })
   const taken = { message: "Repository creation failed.", errors: [{ field: "name", message: "name already exists on this account" }] }

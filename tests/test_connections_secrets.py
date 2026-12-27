@@ -33,7 +33,8 @@ class ConnectionsTests(RepoTestCase):
         super().setUp()
         self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="offline-test", FOREMAN_PUBLIC_URL="",
                                      FOREMAN_SECRET_KEY="", GITHUB_CLIENT_ID="", GITHUB_CLIENT_SECRET="",
-                                     FOREMAN_OAUTH_GITHUB_CLIENT_ID="", FOREMAN_OAUTH_GITHUB_CLIENT_SECRET=""))
+                                     FOREMAN_OAUTH_GITHUB_CLIENT_ID="", FOREMAN_OAUTH_GITHUB_CLIENT_SECRET="",
+                                     BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID="", BLASTO_OAUTH_GITHUB_CLIENT_ID=""))
         self.runner_local = self.runner({"fake": agent("pass")})
         self.root = self.runner_local.state.root
         self.url = serve(self, server(self.runner_local, port=0))
@@ -287,8 +288,11 @@ class ConnectionsTests(RepoTestCase):
             self.assertEqual(caught.exception.code, status)
             return json.load(caught.exception).get("code")
 
-        # Nothing to sign in with yet, and nothing is asked.
-        with patch.object(auth, "exchange") as exchange:
+        # The shipped public client ID is used when nothing is configured.
+        self.assertEqual(auth.CATALOG["github"]["oauth"]["device_client_id"], "Ov23liU8JxCDohK0e2vU")
+        self.assertEqual(auth.device_client(), "Ov23liU8JxCDohK0e2vU")
+        # An empty catalog ID and no override leave nothing to sign in with, and nothing is asked.
+        with patch.dict(auth.CATALOG["github"]["oauth"], {"device_client_id": ""}), patch.object(auth, "exchange") as exchange:
             self.assertEqual(code(409, path, {}), "device_unavailable")
             exchange.assert_not_called()
         self.enterContext(patch.dict(os.environ, BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID="public-id"))
