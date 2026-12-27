@@ -224,7 +224,7 @@ export function userId(value: string): string {
     const m = parsed(value);
     if (!isText(m, "/id") || units(m, "/id") > 64 || !safeId(text(m, "/id"))) { return "Invalid user ID"; }
     if (!yes(m, "/same")) { return "Invalid user field"; }
-    if (!onlyFields(m, "/fields", "email username display_name core_role vibe_role projects apps active")) {
+    if (!onlyFields(m, "/fields", "email username display_name core_role vibe_role projects apps active node_access")) {
         return "Invalid user field";
     }
     return "";
@@ -285,6 +285,20 @@ export function userRecord(value: string): string {
 }
 
 /// Every role a user has on a project is a known one. The host confirms that the projects exist.
+// A missing grant preserves pre-existing installations. An explicit list is closed.
+export function nodeAccess(value: string): boolean {
+    const m = parsed(value);
+    if (given(m, "/active") && !yes(m, "/active")) { return false; }
+    if (!given(m, "/grant") || text(m, "/grant") === "all") { return true; }
+    if (text(m, "/grant") === "none") { return !given(m, "/node"); }
+    if (!isList(m, "/grant") || units(m, "/grant") < 1 || units(m, "/grant") > 256) { return false; }
+    for (let i: i64 = 0; i < units(m, "/grant"); i++) {
+        const k = item("/grant", i);
+        if (!isText(m, k) || units(m, k) < 1 || units(m, k) > 256 || hasControl(text(m, k))) { return false; }
+    }
+    return !given(m, "/node") || listHas(m, "/grant", text(m, "/node"));
+}
+
 export function projectRoles(value: string): boolean {
     const m = parsed(value);
     if (!yes(m, "/projects") || !isList(m, "/roles")) { return false; }

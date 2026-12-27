@@ -18,6 +18,7 @@ export interface AppGrant {
 export interface User {
   id: string
   email: string | null
+  node_access?: "all" | "none" | string[]
   username: string | null
   display_name: string | null
   core_role: string
@@ -217,6 +218,7 @@ export function saveUser(users: Users, id: unknown, data: Data, projects: Data, 
     id, email: null, username: null, display_name: null, core_role: "member", vibe_role: "none", projects: {},
     active: true, created_at: now, mfa: [], ...(old as Partial<User> | undefined), ...fields, updated_at: now,
   }
+  check(allows("nodeAccess", { grant: user.node_access }), "Invalid node access")
   if (fields.apps !== undefined) {
     check(isMap(fields.apps) && Object.keys(fields.apps).length <= 50, "Invalid app grant")
     user.apps = Object.fromEntries(Object.entries(fields.apps).map(([app, value]) => [app, appGrant(app, value)]))

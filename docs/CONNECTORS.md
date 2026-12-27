@@ -6,6 +6,20 @@ Each Core owner workspace has one hub vault. Administrator bearers share that wo
 
 A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it.
 
+## Share one action
+
+1. In **Team & Permissions**, create the recipient as an individual Core user. Use their own Core identity for Vibe. Sharing a Core token between people gives everyone the same permissions.
+2. In **Connections & Secrets → Share a connection**, choose the team member, connection and action. Review the action carefully. Reading account details can return business data such as a Stripe balance. Mail, calendar, file and task actions cover the connected account.
+3. For GitHub, enter a single repository such as `company/site`. Grant each action separately. **Read repository contents** lists a directory or reads one file on the default branch. **Create a branch** needs a branch name and a commit SHA. **Open a pull request** needs a title and two branches in that repository. Merge, push, administration and account-wide repository listing are unavailable through a share.
+4. For REST or MCP, enter the exact configured operation or tool name. The recipient can supply its inputs. A webhook grant allows sending a payload to the configured destination. Give these permissions only for operations whose inputs you trust the recipient to control.
+5. The recipient opens **Connections & Secrets → Shared with me**, enters the sharing owner's Core ID if different from `owner`, and loads the connections. Listing requires `tasks:read` and invoking requires `tasks:write`. Sending email requires confirmation.
+
+Use **Revoke access** to stop future calls. **Recent activity** shows the last 200 events in the owner's encrypted connector store. Calls already dispatched can finish. Account edits can invalidate a grant. Remove it and grant access again after checking the updated connection.
+
+Core brokers these actions. A grant never adds the connection to the recipient's personal vault, GitHub picker or job environment. Built-in providers use the actions in [the action registry](../blasto_node/share_actions.json). Availability depends on the provider's API permissions and sign-in method. For Saved Keys, only compatible accounts that apply to all projects are candidates. Core uses the [field mapping](../blasto_node/share_fields.json) for multi-field accounts. Use the provider connection form when additional settings such as a mail server are required. Project-specific secrets, raw custom secrets and password vault entries stay private.
+
+The dashboard embeds the [provider artwork](../blasto_node/provider_logos.json) locally. Brand marks come from [SVG Logos](https://github.com/gilbarbara/logos) and [Simple Icons](https://simpleicons.org/) via Iconify (`@iconify-json/logos` 1.2.21 and `@iconify-json/simple-icons` 1.2.107, CC0). Trademarks belong to their respective owners. Generic connection types and Origin use local symbols.
+
 ## Configure Core
 
 1. Set `BLASTO_PUBLIC_URL` to the externally visible HTTPS origin. Set a random, persistent `BLASTO_CONNECTOR_KEY` of at least 32 random bytes in the process secret manager or run `npx wrangler secret put BLASTO_CONNECTOR_KEY` from the Core Worker package. Keep the key separate from backups. Changing it without migrating data prevents access.

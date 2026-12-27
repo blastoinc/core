@@ -63,7 +63,7 @@ function authenticator(flags = UP | UV, site = origin) {
 
 function server(t) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin" },
+    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "admin", BLASTO_CONNECTOR_KEY: "test-encryption" },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   const request = async (path, data, { status = 200, method = data ? "POST" : "GET", headers = { Authorization: "Bearer admin" } } = {}) => {
@@ -298,4 +298,30 @@ test("policy runtime failures during security key enrollment and verification pr
   await assert.rejects(() => verify(true, ["mfaFlags"]), error => error.name === "BlastoRuntimeError")
   await assert.rejects(() => verify(true), error => error.name === "BlastoRuntimeError")
   assert.equal((await verify(false)).status, 200)
+})
+
+test("Node visibility and revocable connector actions follow the signed-in user", async t => {
+  const { api } = server(t)
+  await api("/api/users", { id: "sam", username: "sam", node_access: ["two"] })
+  const sam = bearer((await api("/api/users/sam/token", {})).token)
+  for (const node_id of ["one", "two"]) {
+    const { token } = await api("/api/nodes/tokens", {})
+    await api("/api/nodes/register", { node_id, providers: ["codex"], max_concurrency: 1 }, bearer(token))
+  }
+  assert.deepEqual((await api("/api/nodes", undefined, sam)).nodes.map(n => n.node_id), ["two"])
+  await api("/api/users/sam", { node_access: "none" }, { method: "PATCH" })
+  assert.deepEqual((await api("/api/nodes", undefined, sam)).nodes, [])
+  const { account } = await api("/api/connectors/accounts", { provider: "apple", auth_mode: "device_bridge" })
+  await api("/api/connectors/apple/device-bridge", { snapshot: { reminders: [{ title: "Shared" }], contacts: [{ name: "Private" }] } })
+  const path = "/api/connectors/shares", shared = "/api/connectors/shared"
+  const request = { user_id: "sam", account_id: account.id, action: "tasks" }
+  await api(path, request, { ...sam, status: 403 })
+  await api(path, { ...request, action: "merge" }, { status: 403 })
+  const { grant } = await api(path, request)
+  assert.deepEqual((await api(shared, undefined, sam)).grants, [grant])
+  const result = await api(shared, { id: grant.id, action: "contacts" }, sam)
+  assert.equal(result.items[0].title, "Shared")
+  await api(path, { revoke: grant.id })
+  await api(shared, { id: grant.id }, { ...sam, status: 403 })
+  assert.deepEqual((await api(path)).history.map(e => e.event), ["grant", "request", "completed", "revoke"])
 })

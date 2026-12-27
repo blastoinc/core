@@ -714,7 +714,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (connector) {
         const method = request.method as "GET" | "POST" | "PATCH" | "DELETE"
-        if (!command) return await this.hub.handle(url, method, body, lang, current)
+        if (!command) return await this.hub.handle(url, method, body, lang, current, undefined, caller?.user.id !== current)
         const prepared = await prepare(command)
         const response = await this.hub.handle(new URL(path, url.origin), method, command.payload.body, lang, current,
           () => { this.fleet.trust(current, source, policy => policy.gate(command, prepared)) })

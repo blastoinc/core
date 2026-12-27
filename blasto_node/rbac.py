@@ -30,7 +30,7 @@ OWNER_APP_ROLES = {
     "core": "owner", "vibe": "admin", "pulse": "admin", "bots": "admin", "command_center": "owner", "admin": "admin",
 }
 
-_FIELDS = {"email", "username", "display_name", "core_role", "vibe_role", "projects", "apps", "active"}
+_FIELDS = {"email", "username", "display_name", "core_role", "vibe_role", "projects", "apps", "active", "node_access"}
 _READ_ONLY = {"id", "mfa_methods", "has_token", "has_password", "created_at", "updated_at"}  # ignored, so a GET can be sent back
 
 
@@ -189,6 +189,12 @@ def save_user(users, key, data, projects, now):
         "projects": {}, "active": True, "created_at": now, "mfa": [],
         **(old or {}), **{k: v for k, v in data.items() if k in _FIELDS}, "updated_at": now,
     }
+    nodes = user.get("node_access", "all")
+    if nodes not in ("all", "none") and not (
+        isinstance(nodes, list) and 0 < len(nodes) <= 256
+        and all(isinstance(n, str) and 0 < len(n) <= 256 and n.isprintable() for n in nodes)
+    ):
+        raise ValueError("Invalid node access")
     if "apps" in data:
         if not isinstance(data["apps"], dict) or len(data["apps"]) > 50:
             raise ValueError("invalid app grant")
