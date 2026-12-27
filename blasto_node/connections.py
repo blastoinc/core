@@ -255,7 +255,7 @@ class SecretStore:
             elif "encrypted" in document:
                 document = _open(document, self._key)
         self._items = document["connections"]
-        # GitHub accounts from Connectors. They are never saved here or sent to workers.
+        # GitHub accounts from Connectors. They are never saved here. A task gets one only in node_secrets.
         self._linked = []
         # Server-only OAuth application credentials never participate in worker resolution.
         self.app = document.get("github_app")
@@ -429,8 +429,10 @@ class SecretStore:
 
     def redaction_values(self):
         """Worker reports can include output from concurrent leases for different users."""
+        from .connectors import github_credentials
+
         return self._values(self._items, [self.workers_ai, *self.user_workers_ai.values()]) + [
-            key for keys in self.user_ai_keys.values() for key in keys.values()]
+            key for keys in self.user_ai_keys.values() for key in keys.values()] + github_credentials(self.path.parent)
 
     def _values(self, items, credentials):
         values = [v for item in items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]

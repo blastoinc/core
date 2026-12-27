@@ -220,6 +220,13 @@ export function githubAccount(value: string): string {
     return "";
 }
 
+/// Whether a task gets the owner's connected GitHub account: it names a repository, runs outside a bot chat,
+/// asked for no specific keys and has no GitHub key of its own.
+export function taskGithub(value: string): boolean {
+    const m = parsed(value);
+    return text(m, "/repo") !== "" && !yes(m, "/bot") && !yes(m, "/requested") && !yes(m, "/saved");
+}
+
 /// Whether to renew a sign-in now: it has a refresh token and expires within a minute.
 export function grantDue(value: string): boolean {
     const m = parsed(value);
