@@ -114,6 +114,21 @@ class Connectors(unittest.TestCase):
             )
             self.assertEqual(cancelled[0], 302)
             self.assertEqual(cancelled[1], "/?oauth=connect#settings")
+            # A browser goes back to the dashboard, whether the sign-in worked or its state was already used.
+            state = self.api("oauth/google/start", {})["state"]
+            with patch("blasto_node.connectors.exchange", return_value=dict(access_token="private-test")):
+                for location in ("/?oauth=connected#settings", "/?oauth=connect#settings"):
+                    returned = self.fleet.handle(
+                        "GET",
+                        "/api/connectors/oauth/google/callback?code=returned&state=" + state,
+                        {},
+                        "Bearer admin",
+                        "https://core.blasto.dev",
+                    )
+                    self.assertEqual(returned, (302, location, ""))
+                    accounts = self.api("accounts")["accounts"]
+                    self.assertEqual(len(accounts), 1)
+            self.api("accounts/" + accounts[0]["id"], m="DELETE")
 
     def account(self, p):
         return self.api("accounts", dict(provider=p, token="private-test"))["account"][

@@ -395,6 +395,15 @@ def credentials(e):
     return [step(**x) for x in e["credentials"]]
 
 
+def callback_return(answer):
+    """Where a browser goes after a provider sends it back, or "" to answer with JSON. See connectorReturn."""
+    if not answer.startswith("GET oauth/"):
+        return ""
+    if answer.endswith("/callback 200"):
+        return "/?oauth=connected#settings"
+    return "/?oauth=connect#settings" if answer.endswith("/callback 400") else ""
+
+
 def callback_company(provider, realm_id):
     """Whether a QuickBooks sign-in came back with a company ID."""
     return provider == "quickbooks" and isinstance(realm_id, str) and bool(re.fullmatch("[0-9]{1,32}", realm_id))

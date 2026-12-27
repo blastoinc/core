@@ -2937,6 +2937,12 @@ window.onunhandledrejection=e=>{
   }
 }
 settings()
+if(new URLSearchParams(location.search).get('oauth')==='connected'){
+  openPage('connections')
+  notice(t('connection_saved'))
+  // A reload must not say it again.
+  history.replaceState(null,'','/#settings')
+}
 // Read every 5 seconds while something is changing and every 15 seconds otherwise, one read at a time.
 // Pause while hidden, and leave rows alone while one of their buttons reports its state.
 let waited=0, polling=false

@@ -38,6 +38,10 @@ const types = ["mcp", "rest", "mail_dav", "webhook"]
 const collections = ["events", "contacts", "reminders", "notes"]
 const bytes = new TextEncoder()
 const encode = (s: string) => bytes.encode(s)
+const redirect = (location: string) => new Response(null, {
+  status: 302,
+  headers: { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+})
 const json = (data: Data, status = 200) =>
   Response.json({ ...meta, ...data }, { status, headers: { "Cache-Control": "no-store" } })
 function check(ok: any): asserts ok {
@@ -539,6 +543,10 @@ export class Hub {
           if (isBlastoRuntimeError(e)) throw e
           return json({ error: e instanceof ConnectorError ? e.text(lang) : t("hub_failure", lang) }, 400)
         })
+        .then((response) => {
+          const location = ask("connectorReturn", `${method} ${url.pathname.split("/").slice(3).join("/")} ${response.status}`)
+          return location ? redirect(location) : response
+        })
     })
     this.queue = task.then(() => {}, () => {})
     return task
@@ -649,10 +657,7 @@ export class Hub {
         }
         await this.save()
         return m === "GET"
-          ? new Response(null, {
-              status: 302,
-              headers: { Location: start.url, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
-            })
+          ? redirect(start.url)
           : json({ authorize_url: start.url, state, oauth_mode: c.broker ? "broker" : "direct" })
       }
       if (action === "callback") {
@@ -661,10 +666,7 @@ export class Hub {
             flow.provider === id && flow.exp > Date.now() && flow.redirect === c.redirect_uri) {
           delete pending[d.state]
           await this.save()
-          return new Response(null, {
-            status: 302,
-            headers: { Location: "/?oauth=connect#settings", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
-          })
+          return redirect("/?oauth=connect#settings")
         }
         check((flow?.owner_user_id ?? "owner") === this.current && flow?.provider === id && flow.exp > Date.now() && d.code && flow.redirect === c.redirect_uri)
         delete pending[d.state]
