@@ -165,9 +165,9 @@ class CodingProvider(ABC):
         for name in PROXY_VARS:
             keys = (name, name.lower())
             value = next((src[k] for src in sources for k in keys if k in src), None)
-            for key in keys[:1] if host.WINDOWS else keys:  # Windows names have no case
+            for key in keys:
                 env.pop(key, None)
-                if value is not None:
+                if value is not None and (key == name or not host.WINDOWS):  # Windows names have no case
                     env[key] = value
 
         if config.included_only:
@@ -192,7 +192,7 @@ class CodingProvider(ABC):
         program = host.resolve(argv[0], env.get("PATH"))
         if program is None:
             raise FileNotFoundError(f"{argv[0]} is not installed or cannot start without a command shell")
-        if self.stdin_prompt is None:
+        if self.stdin_prompt is None or argv[-2:] != ["--", prompt]:
             return [*program, *argv[1:]], None
         return [*program, *argv[1:-2], *self.stdin_prompt], prompt
 

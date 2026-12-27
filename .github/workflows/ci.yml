@@ -25,6 +25,7 @@ jobs:
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
+      PYTHONPATH: tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,10 +33,10 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install .
       - run: >-
-          python -m unittest -v tests.test_host tests.test_runner tests.test_providers tests.test_isolated_cli_home
-          tests.test_worker_resilience tests.test_worker_no_git tests.test_worker_secrets tests.test_events
-          tests.test_workspaces_toolchains tests.test_task_controls tests.test_human tests.test_auto_pr
-          tests.test_fallback tests.test_job_lifecycle
+          python -m unittest -v test_host test_runner test_providers test_isolated_cli_home
+          test_worker_resilience test_worker_no_git test_worker_secrets test_events
+          test_workspaces_toolchains test_task_controls test_human test_auto_pr
+          test_fallback test_job_lifecycle
 
   cloudflare-config:
     runs-on: ubuntu-latest

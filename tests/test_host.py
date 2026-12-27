@@ -41,9 +41,10 @@ IF EXIST "%dp0%\\node.exe" (\r
 \r
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" --no-warnings "%dp0%\\node_modules\\agent\\cli.js" %*\r
 """
-AGENT = """let text = ''
+AGENT = """const NAMES = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'SYSTEMDRIVE', 'AWS_SECRET_ACCESS_KEY']
+let text = ''
 process.stdin.on('data', part => text += part).on('end', () =>
-  console.log(JSON.stringify({args: process.argv.slice(2), text, cwd: process.cwd(), env: process.env})))
+  console.log(JSON.stringify({args: process.argv.slice(2), text, env: Object.fromEntries(NAMES.map(name => [name, process.env[name]]))})))
 """
 
 
@@ -254,7 +255,7 @@ class WindowsTests(unittest.TestCase):
         homes = self.root / "homes"
         homes.mkdir()
         with patch("blasto_node.job_home.job_homes_root", return_value=homes):
-            env = {key.upper(): value for key, value in self.run_agent("codex", "hi", secrets)["env"].items()}
+            env = self.run_agent("codex", "hi", secrets)["env"]
             self.assertEqual(os.listdir(homes), [])
             with isolated_job_home(provider="codex", allow_host_login=True) as home:
                 self.assertEqual((home / ".codex" / "auth.json").read_text(), "login")

@@ -42,7 +42,7 @@ class CodexProvider(CodingProvider):
 
     def invocation(self, prompt, env):
         argv, text = super().invocation(prompt, env)
-        if host.WINDOWS and not self._windows_sandbox_chosen(env):
+        if text is not None and not self._windows_sandbox_chosen(env):
             # The elevated sandbox needs an administrator to answer a prompt, and nobody is there to do it.
             argv[-len(self.stdin_prompt):-len(self.stdin_prompt)] = ["-c", 'windows.sandbox="unelevated"']
         return argv, text
