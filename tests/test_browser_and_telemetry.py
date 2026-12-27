@@ -250,7 +250,7 @@ class ContractTests(ServerTests):
                 "remote_desktop_control": True, "onepassword_connector": True, "core_secrets_vault": True,
                 "remote_credential_fill": True, "remote_webauthn_bridge": True,
                 "sso_broker": True,
-                "invite_only_signup": True, "invite_codes": True, "waitlist": True, "waitlist_enabled": True,
+                "invite_only_signup": True, "invite_codes": True,
                 "guided_setup": True, "cloudflare_email": True, "multi_provider_email": True,
                 "password_reset": True, "email_verification": True,
                 "unified_intake": True, "dual_scored_queues": True}})

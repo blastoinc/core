@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, signup, trust, turnstile, well_known
+from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, trust, turnstile, well_known
 from .redaction import scrub
 from .i18n import UI_KIT, format_date, format_time, normalize_language, render, resolve_language, t
 from .auto import model_catalog
@@ -232,9 +232,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 self.send_header("Content-Length", str(len(data)))
             if "Cache-Control" not in (headers or {}):
                 self.send_header("Cache-Control", "no-store")
-            if self.command in ("POST", "OPTIONS") and self.path.partition("?")[0] in signup.WAITLIST:
-                self.waitlist_headers()
-            elif origin := self.local_origin():
+            if origin := self.local_origin():
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
@@ -600,23 +598,13 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 return self.stream(ticks())
             self.send_error(404)
 
-        def waitlist_headers(self):
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
-
         def do_OPTIONS(self):
-            if self.path.partition("?")[0] not in signup.WAITLIST:
-                if self.local_origin():
-                    return self.send({})
-                return self.send_error(404)
-            self.send_response(204)
-            self.waitlist_headers()
-            self.end_headers()
+            if self.local_origin():
+                return self.send({})
+            return self.send_error(404)
 
         def do_POST(self):
             path = self.path.partition("?")[0]
-            public = self.command == "POST" and path in signup.WAITLIST
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 if (path in ("/auth/setup", "/api/auth/password") and 0 < size <= 65536
@@ -650,20 +638,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 data = json.loads(self.read_body(size) or b"{}")
                 if not isinstance(data, dict):
                     raise TypeError("expected an object")
-                if public:
-                    lang = resolve_language(header=self.headers.get("Accept-Language"))
-                    origin = os.getenv("BLASTO_PUBLIC_URL") or os.getenv("FOREMAN_PUBLIC_URL") or ("http://" + self.headers.get("Host", ""))
-                    blocked = turnstile.guard(path, data, self.client_address[0], turnstile.hostname_of(origin), lang, "waitlist")
-                    if blocked:
-                        return self.send(blocked[1], code=blocked[0])
-                    status, body = signup.waitlist(data, lang)
-                    request_id = ((body.get("data") or {}).get("request") or {}).get("id") if isinstance(body, dict) else None
-                    if status == 200 and request_id:
-                        try:
-                            fleet.record_waitlist(data, request_id)
-                        except (OSError, TypeError, ValueError):
-                            pass
-                    return self.send(body, code=status)
                 if self.route(data):
                     return
                 if self.command != "POST":
@@ -688,10 +662,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if self.path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
                     return self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                           code="invalid_request"), code=400)
-                if public:
-                    status, body = signup.waitlist({}, resolve_language(header=self.headers.get("Accept-Language")))
-                    return self.send(body, code=status)
-
                 if self.path.startswith("/api/updates/"):
                     return self.send({"ok": False, "api_version": "1", "error": {
                         "code": "invalid_request", "message": t("invalid_body", self.language())}}, code=400)
@@ -813,16 +783,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 </div>
 <p id="qrActions"><button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
 <button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button></p>
-<details hidden id="waitlist"><summary>[[signup_toggle]]</summary>
-<form id="waitForm">
-<label>[[signup_name]]<input name="name" autocomplete="name" required></label>
-<label>[[email]]<input name="email" type="email" autocomplete="email" required></label>
-<label>[[signup_company]]<input name="company" autocomplete="organization"></label>
-<label>[[signup_use]]<input name="use_case"></label>
-<div class="cf-turnstile" data-action="waitlist"></div>
-<button class="btn btn-secondary">[[signup_send]]</button></form>
-<p role="status" id="waitStatus"></p>
-<a href="https://blasto.dev/#waitlist">[[signup_link]]</a></details>
+<p hidden id="needInvite"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></p>
 <p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
 <button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
 <section id="resetRequest" hidden>
@@ -991,8 +952,7 @@ async function request(path,data){
     if(result.code==='TURNSTILE_FAILED')throw Error(t('turnstile_failed'))
     if(result.code==='TURNSTILE_MISCONFIGURED')throw Error(t('turnstile_misconfigured'))
     if(res.status===429)throw Error(t('too_many_attempts'))
-    if(path==='/auth/setup'||path==='/api/v1/waitlist'){
-      if(path==='/api/v1/waitlist')throw Error(t(res.status===400?'signup_fields':'signup_unavailable'))
+    if(path==='/auth/setup'){
       if(result.error==='INVITE_REQUIRED')throw Error(t('signup_required'))
       if(result.error?.startsWith('INVITE_'))throw Error(t('signup_invalid'))
       if(res.status>=500)throw Error(t('signup_unavailable'))
@@ -1015,7 +975,7 @@ function action(element,fn,pendingLabel=t('working_label')){
       {pendingLabel,errorBox:document.createElement('div')})
     if(error){
       showLoginError(loginFailure(error))
-      resetTurnstile(form?element:element.closest('section')||element.closest('details')||document)
+      resetTurnstile(form?element:element.closest('section')||document)
     }
     return ok
   }
@@ -1080,17 +1040,8 @@ if(settings){
   action($('logoutSso'),async()=>location.assign((await request(ssoPath+'logout',{})).logout_url))
 }
 $('signupAddress').hidden=!setup
-$('inviteField').hidden=$('waitlist').hidden=!setup
+$('inviteField').hidden=$('needInvite').hidden=!setup
 $('inviteCode').required=setup
-action($('waitForm'),async()=>{
-  const form=$('waitForm'), status=$('waitStatus')
-  status.textContent=''
-  try{
-    await request('/api/v1/waitlist',withTurnstile(form,{...Object.fromEntries(new FormData(form)),language:document.documentElement.lang,source:'core'}))
-    form.reset()
-    status.textContent=t('signup_sent')
-  }catch(err){throw err instanceof TypeError?Error(t('signup_unavailable')):err}
-},t('sending'))
 if(settings)request('/api/email/status').then(s=>{$('signupAddress').hidden=!!s.email})
 let authView='signin', ssoReady=false
 function recoveryNote(id,text){
@@ -1121,7 +1072,6 @@ function showAuthView(view,quiet){
 if(settings||setup){
   $('authLinks').hidden=$('resetRequest').hidden=$('resetConfirm').hidden=$('verifyEmail').hidden=true
 }else showAuthView('signin',true)
-$('waitlist').ontoggle=syncTurnstile
 $('forgotToggle').onclick=()=>showAuthView('reset-request')
 $('verifyToggle').onclick=()=>showAuthView('verify')
 $('haveResetCode').onclick=()=>{
@@ -1381,7 +1331,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="error" role="alert"></div>
 <div class="layout"><div id="sidebar"><nav id="nav" aria-label="[[settings]]">
 <button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[team_permissions]]</button>
-<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button><button class="nav-item" data-open="waitlist">[[waitlist]]</button></nav></div>
+<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
 <p><a class="btn btn-secondary" href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[get_blasto_node]]</a></p>
@@ -1678,18 +1628,6 @@ dialog form>.row:last-child{justify-content:flex-end}
 <p class="row"><button class="btn btn-primary" id="scheduleSave">[[save_changes]]</button>
 <button class="btn btn-secondary" type="button" id="scheduleCancel">[[cancel]]</button><span role="alert" id="scheduleError"></span></p>
 </form></article><div id="scheduleList" aria-live="polite"></div></section>
-<section data-page="waitlist" hidden>
-<article><div class="row"><h2>[[waitlist]]</h2>
-<button class="btn btn-primary" id="waitlistApproveSelected" disabled>[[waitlist_approve_selected]]</button>
-<span id="waitlistSelected"></span></div>
-<label><input type="checkbox" id="waitlistSelectAll" aria-label="[[waitlist_select_all]]"> [[waitlist_select_all]]</label>
-</article>
-<div id="waitlistList" aria-live="polite"></div>
-<div class="row"><button class="btn btn-secondary" id="waitlistPrev">[[waitlist_prev]]</button>
-<span id="waitlistPage"></span>
-<button class="btn btn-secondary" id="waitlistNext">[[waitlist_next]]</button>
-<span id="waitlistTotal"></span></div>
-<p role="status" id="waitlistStatus"></p></section>
 </div></div>
 <dialog id="connectionDialog" aria-labelledby="connectionTitle"><form id="connectionForm" autocomplete="off">
 <h2 id="connectionTitle">[[add_connection]]</h2>
@@ -2579,87 +2517,11 @@ async function storagePanel(){
     $('storageStatus').textContent=e.message
   }
 }
-let waitlistPage=1, waitlistPending=[]
-const waitlistSelected=new Set()
-function waitlistNote(email){
-  return t(email==='sent'?'waitlist_email_sent':email==='error'?'waitlist_email_error':'waitlist_email_skipped')
-}
-function syncWaitlistSelection(){
-  $('waitlistSelected').textContent=t('waitlist_selected',{count:waitlistSelected.size})
-  allow($('waitlistApproveSelected'),waitlistSelected.size>0)
-  $('waitlistSelectAll').checked=waitlistPending.length>0&&waitlistPending.every(id=>waitlistSelected.has(id))
-}
-async function loadWaitlist(){
-  const data=await api('waitlist?page='+waitlistPage+'&limit=20')
-  // Deleting the last entry of a page leaves that page empty.
-  if(waitlistPage>data.total_pages){waitlistPage=data.total_pages;return loadWaitlist()}
-  const list=$('waitlistList'), when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
-  list.replaceChildren()
-  waitlistPending=data.requests.filter(row=>row.status==='pending').map(row=>row.id)
-  for(const id of [...waitlistSelected])if(!waitlistPending.includes(id))waitlistSelected.delete(id)
-  if(!data.requests.length)add(list,'p',t('waitlist_none'))
-  for(const row of data.requests){
-    const card=add(list,'article',''), head=add(card,'div','')
-    head.className='row'
-    if(row.status==='pending'){
-      const box=add(head,'input')
-      box.type='checkbox'
-      box.checked=waitlistSelected.has(row.id)
-      box.setAttribute('aria-label',row.name)
-      box.onchange=()=>{box.checked?waitlistSelected.add(row.id):waitlistSelected.delete(row.id);syncWaitlistSelection()}
-    }
-    add(head,'strong',row.name)
-    add(card,'p',row.email)
-    add(card,'p',t(row.status==='approved'?'waitlist_approved':'waitlist_pending')+' · '+when.format(new Date(row.created_at)))
-    if(row.status==='pending'){
-      rowAction(card,t('waitlist_approve'),async()=>{
-        const result=await api('waitlist/'+encodeURIComponent(row.id)+'/approve',{})
-        $('waitlistStatus').textContent=waitlistNote(result.email)
-        notice(waitlistNote(result.email))
-        waitlistSelected.delete(row.id)
-        await loadWaitlist()
-      })
-    }
-    const remove=async()=>{
-      try{await api('waitlist/'+encodeURIComponent(row.id),undefined,'DELETE')}
-      catch(error){throw error.status===404||error.status>=500?Error(t('waitlist_delete_failed')):error}
-      waitlistSelected.delete(row.id)
-      $('waitlistStatus').textContent=t('waitlist_deleted')
-      notice(t('waitlist_deleted'))
-      await loadWaitlist()
-    }
-    rowAction(card,t('delete_alt'),()=>confirm(t('waitlist_delete_confirm'))&&remove(),'btn-danger')
-  }
-  $('waitlistPage').textContent=t('waitlist_page',{page:data.page,pages:data.total_pages})
-  $('waitlistTotal').textContent=t('waitlist_total',{count:data.total})
-  allow($('waitlistPrev'),data.has_prev)
-  allow($('waitlistNext'),data.has_next)
-  syncWaitlistSelection()
-}
-async function openWaitlist(step){
-  waitlistPage+=step
-  try{await loadWaitlist()}catch(error){waitlistPage-=step;throw error}
-}
-onAction($('waitlistPrev'),()=>waitlistPage>1&&openWaitlist(-1),{pendingLabel:t('loading')})
-onAction($('waitlistNext'),()=>openWaitlist(1),{pendingLabel:t('loading')})
-$('waitlistSelectAll').onchange=()=>{
-  if($('waitlistSelectAll').checked)for(const id of waitlistPending)waitlistSelected.add(id)
-  else for(const id of waitlistPending)waitlistSelected.delete(id)
-  loadWaitlist()
-}
-onAction($('waitlistApproveSelected'),async()=>{
-  const result=await api('waitlist/bulk-approve',{ids:[...waitlistSelected]})
-  $('waitlistStatus').textContent=t('waitlist_bulk_done',{approved:result.approved.length,skipped:result.already_approved.length,failed:result.failed.length})
-  notice($('waitlistStatus').textContent)
-  waitlistSelected.clear()
-  await loadWaitlist()
-})
 // Set while something on the open page is changing. The page then reads again sooner.
 let quick=false
 async function refresh(){
   quick=false
   if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
-  if(page==='waitlist')return firstLoad(['waitlistList'],loadWaitlist)
   if(page!=='system')return
   // The computer that updates the stack can come back at any time.
   if(stack!==false)stackPanel().catch(()=>{})
