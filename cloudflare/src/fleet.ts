@@ -868,6 +868,11 @@ export class Fleet {
     const secret: string | undefined = app ? app.secret : this.env.GITHUB_CLIENT_SECRET
     const oauth_configured = !!(id && secret)
     if (!admin && !browser) return fail(401)
+    if (!browser && action === "app" && method === "GET") {
+      // Only the public ID leaves Core, never the app's secret.
+      const client = oauthClient(this.env, url.origin, "github", this.githubApp())
+      return client ? json({ client_id: client.id }) : fail(400)
+    }
     if (browser) {
       const callback = action === "oauth/callback"
       // GitHub redirects with GET; only the same-origin POST consumes state (keeps GETs read-only).

@@ -37,6 +37,8 @@ export function permissionsFor(method: string, path: string): string {
     if (among(area, "connections secrets")) { return "settings:write"; }
     if (among(area, "config voice-models update")) { return read ? "settings:read" : "settings:write"; }
     if (read && (route === "tenants/me" || route === "projects/shared")) { return ""; }
+    // The GitHub app's public ID. GitHub shows it to anyone who signs in with the app.
+    if (read && route === "github/app") { return ""; }
     if (area === "projects" && key !== "" && action === "shares") { return "project:manage"; }
     if (route === "projects") { return read ? "tasks:read" : "settings:write"; }
     if (area === "projects" && key !== "" && !hasSegment(path, 4)) { return "project:manage"; }

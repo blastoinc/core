@@ -1959,6 +1959,12 @@ class Fleet:
             return vcs_request(s, store, project, method, path[9:], params | data, current)
         if path.startswith("/api/github/"):
             action = path[12:]
+            if method == "GET" and action == "app":
+                # Only the public ID leaves Core, never the app's secret.
+                app = oauth_client("github", store.app)
+                if not app:
+                    raise ValueError()
+                return {"client_id": app[0]}
             if (method == "GET" and action in ("status", "repos", "pulls")
                     or method == "POST" and action in ("pulls/merge", "pulls/link", "repos")):
                 result = github(store, pid, action, data, query, jobs, project["repos"], current, method, lang)

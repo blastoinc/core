@@ -132,6 +132,7 @@
         "/api/connections",
         "/api/control",
         "/api/events",
+        "/api/github/app",
         "/api/github/pulls",
         "/api/github/pulls/link",
         "/api/github/pulls/merge",

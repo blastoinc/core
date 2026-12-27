@@ -72,11 +72,11 @@ export function qrAppToken(value: string): boolean {
 }
 
 /// The work requests Forge sends to Core: list models, submit a task, read a job or add to it, list or create GitHub
-/// repositories, and start a GitHub connection. Finishing one needs a browser session. Keep in sync with _forge_route in blasto_node/idp.py.
+/// repositories, read the GitHub app's public ID, and start a GitHub connection. Finishing one needs a browser session. Keep in sync with _forge_route in blasto_node/idp.py.
 export function forgeRoute(value: string): boolean {
     if (value === "GET /api/ai/models" || value === "POST /api/tasks/submit") { return true; }
     if (value === "GET /api/github/repos" || value === "POST /api/github/repos") { return true; }
-    if (value === "POST /api/connectors/oauth/github/start") { return true; }
+    if (value === "GET /api/github/app" || value === "POST /api/connectors/oauth/github/start") { return true; }
     const path = pathOf(value);
     if (path.slice(0, 1000) !== path || !path.startsWith("/api/jobs/") || segment(path, 3) === "") { return false; }
     if (methodOf(value) === "GET") { return !hasSegment(path, 4); }
