@@ -72,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--poll-interval", type=_positive_float, default=5)
     worker.add_argument("--execute", action="store_true")
     worker.add_argument("--auto-pr", action="store_true")
+    worker.add_argument("--supervised", action="store_true", help=t("worker_supervised_help"))
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-c", "--config", help=t("queue_config_help"))
@@ -198,8 +199,13 @@ def _run(args: argparse.Namespace) -> int:
                 print("Keeping", name)
         return 0
     if args.command == "worker":
+        from . import host
         from .fleet import Worker
-        return Worker(args).run()
+        host.prepare()
+        node = Worker(args)
+        if args.supervised:
+            node.follow_stdin()
+        return node.run()
     if args.command == "model-server":
         from .fleet import ModelServer
         args.endpoint_url = endpoint_url(args.endpoint_url)

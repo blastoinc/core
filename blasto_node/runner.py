@@ -1,7 +1,6 @@
 """Queue execution in isolated git worktrees with persistent JSON state."""
 
 import copy
-import fcntl
 import json
 import os
 import shutil
@@ -18,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import ai_keys, events, human, planner
+from . import ai_keys, events, host, human, planner
 from .connections import SecretStore
 from .licensing import LicenseManager
 from .models import HELD, JobRecord, ProviderConfig, ProviderResult, QueueConfig, Task, _check_name, transition, with_additions
@@ -28,13 +27,17 @@ from .router import QuotaGate, TaskRouter
 from .system_context import record_job
 
 
+# Windows limits paths to 260 characters unless git is told otherwise.
+GIT = ["git", "-c", "core.longpaths=true"] if host.WINDOWS else ["git"]
+
+
 class GitError(RuntimeError):
     pass
 
 
 def _git(cwd: Path, *args: str) -> bytes:
     try:
-        result = subprocess.run(["git", *args], cwd=cwd, env=execution_env(os.environ), capture_output=True)
+        result = subprocess.run([*GIT, *args], cwd=cwd, env=execution_env(os.environ), capture_output=True)
     except FileNotFoundError as exc:  # git is not installed
         raise GitError(f"git {args[0]} failed: {exc}") from exc
     if result.returncode:
@@ -114,7 +117,7 @@ class StateStore:
             if path.name in ("job.json", "tasks.json"):
                 continue
             if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
+                host.remove_tree(path)
             else:
                 path.unlink(missing_ok=True)
 
@@ -122,8 +125,7 @@ class StateStore:
     def lock(self) -> Iterator[None]:
         """Serialize record updates between threads and processes. Not reentrant."""
         self.root.mkdir(parents=True, exist_ok=True)
-        with (self.root / "state.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with (self.root / "state.lock").open("a") as lock, host.exclusive(lock):
             yield
 
     def enqueue(self, tasks: list[Task]) -> None:
@@ -140,7 +142,7 @@ class StateStore:
             ignore.write_text("*\n", encoding="utf-8")
         tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        host.replace(tmp, path)
 
     def all(self) -> list[JobRecord]:
         paths = sorted((self.root / "jobs").glob("*/job.json"))
@@ -609,7 +611,7 @@ class QueueRunner:
                 self.active_tree = None
                 with self._git_lock:
                     subprocess.run(
-                        ["git", "worktree", "remove", "--force", str(path)],
+                        [*GIT, "worktree", "remove", "--force", str(path)],
                         cwd=self.repo,
                         env=execution_env(os.environ),
                         capture_output=True,

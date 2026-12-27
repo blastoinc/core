@@ -236,6 +236,11 @@
       "severity": "must"
     },
     {
+      "id": "worker-platforms",
+      "rule": "The worker runs jobs on Linux, macOS and Windows 10 or later. On Windows it starts each coding CLI inside a job object, so a timeout, a cancel or the end of the worker ends every process of the run. It never passes a prompt through a command shell: it starts the program behind an npm batch file directly, does not offer a CLI whose batch file it cannot read, and sends the prompt to Claude Code and Codex on stdin. It never starts a program from the current directory. Isolated jobs also get USERPROFILE, APPDATA and LOCALAPPDATA inside the job home, and of the host environment only system locations are added. Codex runs in its unelevated Windows sandbox unless the provider arguments or the Codex configuration choose another one, because nobody can answer an administrator prompt. blasto-node worker --supervised stops when its stdin closes and ends within 15 seconds.",
+      "severity": "must"
+    },
+    {
       "id": "headless-coding-session",
       "rule": "Headless coding sessions run Claude with permission_mode bypassPermissions and Codex with approval_policy never unless the saved provider options override them. The worker prefers an installed Node 22 or newer runtime on PATH, including /home/box/node22/bin and standard nvm, volta, fnm and local node22 directories, and tells the session it may install missing tools needed to run tests.",
       "severity": "must"

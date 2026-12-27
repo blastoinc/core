@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
+from . import host
 from .models import check_repo
 from .providers.base import execution_env
 from .runner import GitError, _git
@@ -40,13 +41,15 @@ case "$1" in
   Password*) printf '%s\\n' "${CORE_GIT_TOKEN:-$FOREMAN_GIT_TOKEN}" ;;
   *) exit 1 ;;
 esac
-""")
+""", newline="\n")
     askpass.chmod(0o700)
     # Ignore URL rewrites, credential helpers, hooks and tracing from the host.
     env = {k: v for k, v in execution_env(os.environ).items()
            if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
                GIT_ASKPASS=str(askpass), LC_ALL="C")
+    if host.WINDOWS:
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.longpaths", GIT_CONFIG_VALUE_0="true")
     return env
 
 
@@ -71,6 +74,9 @@ def sync_clone(path, repo, token):
             return result.stdout.decode()
 
         git("init", "--quiet")
+        if host.WINDOWS:  # for the git commands of agents in worktrees of this clone
+            git("config", "core.longpaths", "true")
+            git("config", "core.autocrlf", "false")
         git("config", "remote.origin.url", f"{ORIGIN}/{repo}.git")
         # Local branches too, so that a ref such as main is as fresh as origin/main.
         git("fetch", "--quiet", "--prune", "--update-head-ok", "origin",

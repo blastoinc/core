@@ -214,6 +214,7 @@
   "queue_config_help": "archivo o URL de configuración de la cola (queue.json, blasto-node.json o agent-foreman.json)",
   "secret_store_key_error": "El almacén de secretos no es compatible o falta CORE_SECRET_KEY",
   "display_token_required": "Se requiere CORE_API_TOKEN",
+  "worker_supervised_help": "detener cuando se cierre la entrada estándar, para la aplicación que inició este agente",
   "server_cli_help": "anunciar un motor de modelos a los agentes",
   "file_server_cli_help": "guardar objetos para el motor de nodos opcional",
   "file_server_url_help": "URL del servidor de archivos accesible desde Core",
