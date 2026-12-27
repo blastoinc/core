@@ -222,7 +222,7 @@
     },
     {
       "id": "degraded-worker-dispatch",
-      "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. Among workers of equal health, one whose repo is the job's repo comes before one without a repo. A degraded worker, or one without a repo for a job that has one, leaves a job to an online worker that comes first, can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
+      "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. Memory use of 85% or more makes a worker degraded and 95% or more unhealthy, except on macOS, where it never goes past degraded because reclaimable cache can count as used. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. Among workers of equal health, one whose repo is the job's repo comes before one without a repo. A degraded worker, or one without a repo for a job that has one, leaves a job to an online worker that comes first, can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
       "severity": "must"
     },
     {

@@ -106,6 +106,11 @@ test("health transitions and idempotent drain", () => {
   for (const [id, report] of Object.entries({ a: {}, b: { disk_free_pct: 14 }, c: { ram_pressure_pct: 96 },
     d: { status: "recovering" }, e: { failure_streak: 3 } })) heartbeat(nodes[id], { health: report }, 1)
   assert.deepEqual(evaluateFleetHealth(nodes, 2), { a: "healthy", b: "degraded", c: "unhealthy", d: "recovering", e: "unhealthy" })
+  // Older Blasto Node apps on macOS count reclaimable cache as used memory.
+  const mac = { capabilities: { os: "darwin" }, drained: true }
+  heartbeat(mac, { ram_pressure_pct: 98.7 }, 2)
+  assert.equal(mac.drained, false)
+  assert.equal(evaluateFleetHealth({ mac }, 2).mac, "degraded")
   const state = { nodes }, job = { status: "running", node_id: "a", task_id: "t" }
   for (let i = 0; i < 2; i++) recoverOfflineWorkers(state, [job], 121, 120, j => j.status = "waiting")
   assert.equal(job.status, "waiting")
