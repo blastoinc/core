@@ -84,7 +84,8 @@ class CompatibilityTests(unittest.TestCase):
         names = ("CORE_API_TOKEN", "FOREMAN_API_TOKEN", "CORE_SECRET_KEY", "FOREMAN_SECRET_KEY",
                  "BLASTO_NODE_TOKEN", "FOREMAN_NODE_TOKEN", "AGENT_FOREMAN_TOKEN",
                  "BLASTO_NODE_WORKER_TOKEN", "FOREMAN_WORKER_TOKEN", "CORE_GIT_TOKEN", "FOREMAN_GIT_TOKEN",
-                 "BLASTO_OAUTH_GITHUB_CLIENT_SECRET", "FOREMAN_OAUTH_GITHUB_CLIENT_SECRET")
+                 "BLASTO_OAUTH_GITHUB_CLIENT_SECRET", "FOREMAN_OAUTH_GITHUB_CLIENT_SECRET",
+                 "BLASTO_RETIRED_FEED_TOKEN", "CORE_RETIRED_FEED_URL")
         values = {name: name.lower() for name in names}
         self.assertEqual(execution_env(values), {})
         with patch.dict(os.environ, values, clear=True):

@@ -11,6 +11,11 @@ CREDENTIAL_NAMES = {
 }
 
 
+def is_credential(name):
+    """Feed addresses and tokens can stay behind from an older version. They stay private too."""
+    return name in CREDENTIAL_NAMES or name.startswith(("BLASTO_", "CORE_")) and name.endswith(("_FEED_TOKEN", "_FEED_URL"))
+
+
 def api_token():
     return os.getenv("CORE_API_TOKEN") or os.getenv("FOREMAN_API_TOKEN", "")
 
