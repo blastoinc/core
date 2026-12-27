@@ -259,6 +259,28 @@ class ConnectionsTests(RepoTestCase):
         self.assertEqual(self.api("jobs/build")["error"], "[REDACTED]")
         self.assertEqual(redact("12345 123456", ["12345", "123456", ""]), "12345 [REDACTED]")
 
+    def test_a_job_with_a_repository_gets_the_connected_github_account(self):
+        node = self.node("a")
+        account = self.api("connectors/accounts", dict(
+            provider="github", account_label="Work", credentials={"token": "hub-token"}))["account"]
+
+        def lease(ident, **extra):
+            self.api("tasks/submit", dict(id=ident, prompt="go", **extra))
+            claim = self.api("nodes/a/claim", {}, node)
+            self.assertEqual(claim["task"]["id"], ident)
+            request = {"lease_id": claim["lease_id"]}
+            result = [self.api("nodes/secrets", request | more, node)["env"] for more in ({}, {"connection_ids": []})]
+            self.rejected(401, "nodes/secrets", request | {"connection_ids": [account["id"]]}, node)
+            self.api("nodes/a/complete", dict(request, status="blocked"), node)
+            return result
+
+        self.assertEqual(lease("no-repo"), [{}, {}])
+        self.api("projects/default", {"repos": ["team/app"]}, method="PUT")
+        self.assertEqual(lease("with-repo", repo="team/app"), [{"GITHUB_TOKEN": "hub-token"}, {}])
+        # A saved key comes first.
+        self.api("connections", {"provider": "github", "account_label": "Saved", "token": "saved-token"})
+        self.assertEqual(lease("saved-first", repo="team/app")[0], {"GITHUB_TOKEN": "saved-token"})
+
     def oauth(self, path, status, data=None, cookie=""):
         connection = HTTPConnection(urlsplit(self.url).netloc, timeout=3)
         self.addCleanup(connection.close)

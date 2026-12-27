@@ -313,7 +313,7 @@ test("a GitHub account from Connectors works everywhere without writing on GET",
   for (const path of ["github/status", "connections", "github/repos", "github/pulls?repo=tester/app"])
     assert.doesNotMatch(await (await request("/api/" + path)).text(), /(hub|gitlab)-token/, path)
 
-  // The account stays private to its user, out of Saved Keys and out of jobs.
+  // The account stays private to its user and out of Saved Keys. Only a job with a repository gets it.
   assert.deepEqual((await api("/api/secrets")).secrets, [])
   assert.deepEqual((await api("/api/connections/context")).connections, [])
   await request("/api/connections/" + one.id, {}, { method: "DELETE", status: 404 })
@@ -323,6 +323,21 @@ test("a GitHub account from Connectors works everywhere without writing on GET",
   const { lease_id } = await api("/api/nodes/one/claim", {}, { token })
   assert.deepEqual((await api("/api/nodes/secrets", { task_id: "fix", lease_id }, { token })).env, {})
   await request("/api/nodes/secrets", { task_id: "fix", lease_id, connection_ids: [one.id] }, { token, status: 403 })
+  await api("/api/nodes/one/complete", { lease_id, status: "blocked" }, { token })
+  await api("/api/projects/default", { repos: ["tester/app"] }, { method: "PUT" })
+  const lease = async (id, extra = {}, as = {}) => {
+    await api("/api/tasks/submit", { id, prompt: "Fix tests", repo: "tester/app", ...extra }, as)
+    const claim = await api("/api/nodes/one/claim", {}, { token })
+    assert.equal(claim.task.id, id)
+    const secrets = (await api("/api/nodes/secrets", { lease_id: claim.lease_id }, { token })).env
+    const none = (await api("/api/nodes/secrets", { lease_id: claim.lease_id, connection_ids: [] }, { token })).env
+    await api("/api/nodes/one/complete", { lease_id: claim.lease_id, status: "blocked", error: "hub-token-one" }, { token })
+    return [secrets, none]
+  }
+  assert.deepEqual(await lease("with-repo"), [{ GITHUB_TOKEN: "hub-token-one" }, {}])
+  const bot = { bot_id: "helper", task_id: "bot-chat" }
+  const { lease_token } = await api("/api/trust/leases", { ...bot, scopes: ["jobs:submit"] })
+  assert.deepEqual(await lease("bot-chat", { ...bot, lease_token }), [{}, {}])
   await api("/api/users", { id: "sam", username: "sam", core_role: "owner" })
   const personal = (await api("/api/users/sam/token", {})).token
   assert.deepEqual((await api("/api/connections", undefined, { token: personal })).connections, [])
@@ -332,6 +347,7 @@ test("a GitHub account from Connectors works everywhere without writing on GET",
 
   // A saved account comes first. A hub account with the same token is the same account.
   const saved = await api("/api/connections", { provider: "github", account_label: "Saved", token: "hub-token-two" })
+  assert.deepEqual((await lease("saved-first"))[0], { GITHUB_TOKEN: "hub-token-two" })
   assert.deepEqual((await api("/api/connections")).connections.map(c => [c.id, c.is_default]), [[saved.id, true], [one.id, false]])
   assert.equal((await api("/api/github/status")).login, "Saved")
   assert.equal((await api("/api/github/status?account_id=" + one.id)).login, "Work")

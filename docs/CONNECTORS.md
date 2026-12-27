@@ -2,7 +2,7 @@
 
 Open **Connections & Secrets**. Search for a service, choose **Connect** to sign in or **Connect with Key** to paste a key, token or app password, give the account a distinct label, and select **Test Connection**. **Connect** appears only when OAuth is configured for that service. The dialog asks for the details that service needs and says where to find them. **Edit** changes the label, the key or any other detail. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
 
-Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it.
+Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it. GitHub is the one exception: a job that names a repository also receives the owner's connected GitHub account when it has no saved GitHub key.
 
 A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it.
 

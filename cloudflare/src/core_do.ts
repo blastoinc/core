@@ -825,6 +825,8 @@ export class ForemanState extends DurableObject<Env> {
       const claimOwner = completing ? this.fleet.completionOwner(token, digest, body)
         : path === "/api/nodes/secrets" ? this.fleet.claimOwner(token, digest, body) : undefined
       if (claimOwner && !completing) await this.fleet.refreshOAuth(url.origin, claimOwner)
+      const github = claimOwner && !completing
+        ? { owner: claimOwner, accounts: await this.hub.github(claimOwner, url.origin) } : undefined
       const execute = () =>
         this.fleet.run(
           url,
@@ -840,6 +842,7 @@ export class ForemanState extends DurableObject<Env> {
           lang,
           request.headers.get("X-Blasto-Surface") ?? "",
           !!caller && hasPermission(caller.user, "settings:read"),
+          github,
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)

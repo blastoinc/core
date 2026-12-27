@@ -926,7 +926,12 @@ def node_secrets(state, store, node_id, data, now):
     requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
     ids = [key for group in requested for key in group] if requested else None
     try:
-        result["env"] = store.resolve(project, ids, job.get("owner_user_id", "owner"))
+        owner = job.get("owner_user_id", "owner")
+        env = result["env"] = store.resolve(project, ids, owner)
+        if job.get("repo") and ids is None and not (env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")):
+            store.link(owner)
+            if account := store.github(project, owner_user_id=owner):
+                env.update(account["env"])
         return result
     except PermissionError:
         raise Denied() from None

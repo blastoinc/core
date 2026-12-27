@@ -1384,7 +1384,7 @@ export class Fleet {
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
     readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en",
-    origin = "", readSettings = false) {
+    origin = "", readSettings = false, github?: { owner: string; accounts: Data[] }) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -1397,7 +1397,7 @@ export class Fleet {
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
     const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
-    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings)
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings, github)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
@@ -1546,6 +1546,7 @@ export class Fleet {
     current: string,
     origin: string,
     readSettings = false,
+    github?: { owner: string; accounts: Data[] },
   ) {
     const fail = reject(lang)
     const path = url.pathname,
@@ -1616,7 +1617,11 @@ export class Fleet {
         const vault = this.connections("", uid)
         const selected = vault.selected(claim.project, requested.length ? requested.flat() : undefined)
         if (!selected) return fail(403)
-        return json({ env: Object.assign({}, ...selected.map(a => a.env)), ...proxy })
+        const env: Data = Object.assign({}, ...selected.map(a => a.env))
+        if (github && github.owner === uid && allows("taskGithub", { repo: claim.job.repo, bot: !!claim.job.bot_id,
+          requested: requested.length > 0, saved: !!(env.GITHUB_TOKEN || env.GH_TOKEN) }))
+          Object.assign(env, vault.link(github.accounts).github(claim.project)?.env)
+        return json({ env, ...proxy })
       }
       if (
         (worker || register) &&

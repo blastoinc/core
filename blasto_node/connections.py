@@ -255,7 +255,7 @@ class SecretStore:
             elif "encrypted" in document:
                 document = _open(document, self._key)
         self._items = document["connections"]
-        # GitHub accounts from Connectors. They are never saved here or sent to workers.
+        # GitHub accounts from Connectors. They are never saved here. A task gets one only in node_secrets.
         self._linked = []
         # Server-only OAuth application credentials never participate in worker resolution.
         self.app = document.get("github_app")
