@@ -138,7 +138,7 @@ The `file_server` role is off by default. Mint a token with
 `POST /api/nodes/tokens` and `"role": "file_server"`, then run:
 
 ```sh
-blasto file-server --control-plane https://core.example.org \
+blasto-node file-server --control-plane https://core.example.org \
   --node-id files-1 --directory /var/lib/blasto/files --port 9001
 ```
 
@@ -394,7 +394,8 @@ your own) and collect reviewable patches, reports and follow-up tasks.
 ## Use Standalone or With the Cloudflare Control Plane
 
 Use the `blasto-node` command from the compiled Blasto packages. The licensed Blasto Docker image includes it.
-The `blasto` and `agent-foreman` commands remain aliases. Existing Python scripts
+The `blasto` and `agent-foreman` commands remain aliases. Prefer `blasto-node`, because the
+Blasto compiler is also named `blasto` and does not know these commands. Existing Python scripts
 can still import `agent_foreman` or run `python -m agent_foreman`.
 
 Run `blasto-node init` inside a Git repository with at least one commit. Review

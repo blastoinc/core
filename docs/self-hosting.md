@@ -213,7 +213,7 @@ registration, because Core has [built-in clients](SSO_BROKER.md#built-in-desktop
 
 Self-hosted Core uses the `local` object backend by default and stores files in
 the persistent `/data` volume. Files survive a Core restart. Optional
-`file_server` nodes (`blasto file-server`) can back the `node` object backend
+`file_server` nodes (`blasto-node file-server`) can back the `node` object backend
 on the internal network.
 
 Enable optional infrastructure with
