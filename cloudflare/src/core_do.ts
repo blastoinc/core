@@ -1,6 +1,5 @@
 import { intakeBody, telemetryBusy, TelemetryWindow } from "./intake-bridge"
 import { invoke, isBlastoRuntimeError } from "./blasto-runtime"
-import { SafetyBundles, bundleBase } from "./safety_bundles"
 import { control, prepare, Reject, surface, tier } from "./trust"
 import { base as scheduleBase } from "./schedules"
 import { scrub } from "./redaction"
@@ -21,7 +20,8 @@ import { Storage, checkKey, fileScope } from "./storage"
 import { checkpointKey, latestCheckpoint, saveCheckpoint } from "./state_sync"
 import * as sso from "./sso"
 import * as idp from "./idp"
-import { Access, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userPreferences, userTheme, type Caller } from "./access"
+import { AI_ROUTE, aiPlan, aiRefusal } from "./ai_route"
+import { Access, CHAT_PATH, chatSetting, isTheme, MFA_COOKIE, savePreference, THEME_PATH, themeCookie, userChatSendMode, userPreferences, userTheme, type Caller } from "./access"
 import {
   account, cookie, cookieSession, endSessions, equal, hash, legacyGithub, liveSession, sessionCookie, signedIn, type Owner,
 } from "./auth"
@@ -100,15 +100,12 @@ export class ForemanState extends DurableObject<Env> {
   // Telemetry changes on every sync, so it stays in memory to save SQLite writes.
   private synced = new Map<string, Record<string, unknown>>()
   private access: Access
-  private bundles = new SafetyBundles(this.ctx.storage, this.env)
   private sql = this.ctx.storage.sql
   private clients = new Map<ReadableStreamDefaultController<Uint8Array>, string>()
   private encoder = new TextEncoder()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    const next = this.bundles.deadline()
-    if (Number.isFinite(next)) ctx.waitUntil(this.scheduleAlarm(next))
     this.fleet = new Fleet(this.sql, env, ctx)
     ctx.blockConcurrencyWhile?.(() => this.fleet.loadConnections())
     this.hub = new Hub(this.fleet, env)
@@ -134,7 +131,7 @@ export class ForemanState extends DurableObject<Env> {
   }
 
   private async wakeSchedules() {
-    let first = this.bundles.deadline()
+    let first = Infinity
     for (const record of this.fleet.schedules())
       if (record.status === "active" && record.next_run_at) first = Math.min(first, Date.parse(record.next_run_at))
     const lease = this.fleet.nextLeaseExpiry()
@@ -414,7 +411,6 @@ export class ForemanState extends DurableObject<Env> {
         await this.fleet.schedule(url, "POST", {}, record.owner_user_id, undefined, !!blocked)
         this.broadcast(record.project)
       }
-      await this.bundles.sync(true)
     } finally {
       await this.wakeSchedules()
     }
@@ -444,10 +440,9 @@ export class ForemanState extends DurableObject<Env> {
     let lang = resolveLanguage(browser, request.headers.get("Accept-Language"))
     const intake = path.startsWith("/api/intake/") && invoke("intakeRoute", request.method + " " + path)
     const trust = path.startsWith("/api/trust/")
-    const bundles = path.startsWith(bundleBase)
     const schedules = path === scheduleBase || path.startsWith(scheduleBase + "/")
     const contract = /^\/api\/(workers$|capabilities$|browser\/)/.test(path)
-    const refuse = (status: number) => trust || schedules || bundles ? Response.json({ ok: false, api_version: "v1",
+    const refuse = (status: number) => trust || schedules ? Response.json({ ok: false, api_version: "v1",
       code: status === 401 ? "unauthorized" : "forbidden", error: t("rejected", lang) }, { status }) : contract ? reply({}, status) : failure(status, t("rejected", lang))
     try {
       const digest = await hash(token)
@@ -466,7 +461,9 @@ export class ForemanState extends DurableObject<Env> {
       const mfaToken = request.headers.get("X-Blasto-MFA") || request.headers.get("X-Foreman-MFA")
         || cookie(request, MFA_COOKIE) || cookie(request, "foreman_mfa")
       const verified = mfaToken ? await hash(mfaToken) : ""
-      const caller = this.access.identify(token && digest, bearer, signed) ?? local
+      const app = path === AI_ROUTE && post && !token
+        ? await idp.clientCaller({ fleet: this.fleet, access: this.access, env: this.env }, request) : null
+      const caller = this.access.identify(token && digest, bearer, signed) ?? local ?? app?.caller ?? null
       let current = validateUserId(caller?.kind === "service" && request.headers.has("X-Blasto-User-Id")
         ? request.headers.get("X-Blasto-User-Id") : caller?.user.id ?? "owner")
       if (get && path === "/api/capabilities") return reply(metadata)
@@ -559,7 +556,7 @@ export class ForemanState extends DurableObject<Env> {
       const readOnly = get && path !== "/api/updates/status" && path !== "/api/auth/qr/status"
       if (!readOnly && path !== "/api/trust/dry-run") this.initialize()
       if (contextPeer) return await systemContext(this.fleet, request.method, url, body, current, "member", true, lang, "peer:" + contextPeer)
-      if ((trust || schedules || bundles || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
+      if ((trust || schedules || intake) && (!body || typeof body !== "object" || Array.isArray(body))) throw new Reject()
       const pid = url.searchParams.get("project") || body.project || "default"
       const bound = caller?.kind === "token" ? caller.user.token_surface : undefined
       const source = surface(bound, request.headers.get("X-Blasto-Surface"), url.searchParams.get("surface"), body.surface)
@@ -593,22 +590,6 @@ export class ForemanState extends DurableObject<Env> {
         }
         if (path === "/api/files" || path.startsWith("/api/files/"))
           return await this.files(request, path, current, lang)
-        if (bundles) {
-          if (!get && source === "carplay") throw new Reject("carplay_forbidden")
-          const action = path.slice(bundleBase.length)
-          if (post && action === "import") {
-            try {
-              await this.bundles.install(body)
-            } catch (e) {
-              // A policy runtime failure is a service failure, not an invalid bundle.
-              if (isBlastoRuntimeError(e)) throw e
-              return Response.json({ ok: false, api_version: "v1", code: "invalid_bundle",
-                error: t("safety_invalid_bundle", lang) }, { status: 400, headers: { "Cache-Control": "no-store" } })
-            }
-          } else if (post && action === "sync") await this.bundles.sync()
-          else if (!get || action !== "status") throw new Reject("not_found")
-          return Response.json(await this.bundles.status(), { headers: { "Cache-Control": "no-store" } })
-        }
         if (schedules) {
           if (!get && source === "carplay") throw new Reject("carplay_forbidden")
           const result = await this.fleet.schedule(url, request.method,
@@ -678,6 +659,12 @@ export class ForemanState extends DurableObject<Env> {
             { status: state.status === "unavailable" ? 503 : 402, headers })
           return Response.json(switcher(state, this.access.users()[current], this.env, url.hostname), { headers })
         }
+        if (path === AI_ROUTE) {
+          if (!post) return refuse(405)
+          const plan = aiPlan(body, caller.kind === "service", app?.app)
+          if (plan.status !== 200) return aiRefusal(plan.status, lang)
+          return await this.fleet.routeAI(body, plan, current, source, lang)
+        }
         if (path.startsWith("/api/license/")) return await this.licensing.handle(request.method, path, body, lang)
         if (Access.handles(path))
           return await this.access.handle(caller, request.method, path, body, url.origin, verified)
@@ -708,6 +695,13 @@ export class ForemanState extends DurableObject<Env> {
         savePreference(this.fleet, current, { theme_preference })
         return Response.json({ theme_preference }, { headers: { "Set-Cookie": themeCookie(theme_preference, url) } })
       }
+      if (path === CHAT_PATH) {
+        const chat_send_mode = body?.chat_send_mode, action = chatSetting(request.method, chat_send_mode)
+        if (action === "method") return failure(405)
+        if (action === "invalid") return Response.json({ error: t("invalid_chat_send_mode", lang) }, { status: 400 })
+        if (action === "save") savePreference(this.fleet, current, { chat_send_mode })
+        return Response.json({ chat_send_mode: userChatSendMode(this.fleet, current) })
+      }
       if (qrHandles(request.method, path)) {
         // An app may also use the access token Core gave it.
         const app = caller ? null : await idp.appSession(provider, request.method + " " + path, token)
@@ -736,7 +730,7 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (connector) {
         const method = request.method as "GET" | "POST" | "PATCH" | "DELETE"
-        if (!command) return await this.hub.handle(url, method, body, lang, current)
+        if (!command) return await this.hub.handle(url, method, body, lang, current, undefined, caller?.user.id !== current)
         const prepared = await prepare(command)
         const response = await this.hub.handle(new URL(path, url.origin), method, command.payload.body, lang, current,
           () => { this.fleet.trust(current, source, policy => policy.gate(command, prepared)) })
@@ -847,6 +841,9 @@ export class ForemanState extends DurableObject<Env> {
       const claimOwner = completing ? this.fleet.completionOwner(token, digest, body)
         : path === "/api/nodes/secrets" ? this.fleet.claimOwner(token, digest, body) : undefined
       if (claimOwner && !completing) await this.fleet.refreshOAuth(url.origin, claimOwner)
+      const github = claimOwner && !completing
+        ? { owner: claimOwner, accounts: await this.hub.github(claimOwner, url.origin) } : undefined
+      if (github) this.fleet.rememberGithub(github.accounts)
       const execute = () =>
         this.fleet.run(
           url,
@@ -862,6 +859,7 @@ export class ForemanState extends DurableObject<Env> {
           lang,
           request.headers.get("X-Blasto-Surface") ?? "",
           !!caller && hasPermission(caller.user, "settings:read"),
+          github,
         )
       // Worker status reads advance timers and may schedule the next batch.
       const res = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
@@ -917,7 +915,7 @@ export class ForemanState extends DurableObject<Env> {
       if (e && typeof e === "object" && "response" in e && (e as { response: Response }).response instanceof Response)
         return (e as { response: Response }).response
       if (e instanceof Reject) return e.response(lang)
-      if (trust || schedules || bundles || intake) {
+      if (trust || schedules || intake) {
         if (e instanceof Refused) return Response.json({ ...e.body, ok: false, api_version: "v1", code: "forbidden",
           error: t("trust_forbidden", lang) }, { status: e.status })
         return new Reject().response(lang)

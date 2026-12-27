@@ -4,6 +4,9 @@ import { userKey } from "./tenants"
 import { isMessage, t, type MessageKey } from "./i18n"
 import type { Language } from "./languages"
 import { b64, seal, unseal } from "./vault"
+import { usersOf } from "./rbac"
+import shareFields from "../../blasto_node/share_fields.json"
+import shareActions from "../../blasto_node/share_actions.json"
 import catalog from "../../blasto_node/catalog.json"
 import { oauthClient } from "./connections"
 import { authorize, exchangeGrant, grantDue, granted, GrantError, refreshGrant, type Grant } from "./oauth"
@@ -524,6 +527,22 @@ function normalize(r: Data) {
   return Array.isArray(r) ? { items: r.map(item) } : { item: item(r) }
 }
 
+async function sharedGithub(a: Account, grant: Data, input: Data) {
+  const { branch, sha, title, base, path = "" } = input
+  const suffix = decide("sharePolicy", { op: "github", action: grant.action, path, branch, sha, title, base })
+  const token = a.credentials.access_token || a.credentials.token || a.credentials.api_key
+  check(suffix && token)
+  const url = "https://api.github.com/repos/" + grant.scope + suffix
+  const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json",
+    "Content-Type": "application/json", "User-Agent": "Blasto Core" }
+  const body = suffix === "/git/refs" ? { ref: "refs/heads/" + branch, sha } :
+    suffix === "/pulls" ? { title, head: branch, base } : undefined
+  const result = await http(url, body ? "POST" : "GET", headers, JSON.stringify(body))
+  const fields = body ? ["ref", "number", "html_url"] : ["name", "path", "type", "sha", "size", "encoding", "content"]
+  const entry = (r: Data) => Object.fromEntries(fields.filter(k => k in r).map(k => [k, r[k]]))
+  return Array.isArray(result) ? result.map(entry) : entry(result)
+}
+
 export class Hub {
   private queue = Promise.resolve()
   private db: Data = {}
@@ -533,11 +552,11 @@ export class Hub {
     private env: Env,
     private current = "owner",
   ) {}
-  handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current, gate?: () => void) {
+  handle(url: URL, method: Method, body: Data, lang: Language = "en", current = this.current, gate?: () => void, delegated = false) {
     const task = this.queue.then(() => {
       // Check the live pause, lease and approval after earlier connector requests finish.
       gate?.()
-      return new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang)
+      return new Hub(this.fleet, this.env, current).run(url, method, { ...Object.fromEntries(url.searchParams), ...body }, lang, delegated, !!gate)
         .catch((e) => {
           // A policy runtime failure is a service failure, not a connector failure.
           if (isBlastoRuntimeError(e)) throw e
@@ -592,8 +611,102 @@ export class Hub {
     this.fleet.initialize()
     this.fleet.put(userKey("connectors", this.current), sealed)
   }
-  private async run(url: URL, m: Method, d: Data, lang: Language): Promise<Response> {
+  private async sharing(url: URL, method: Method, d: Data, lang: Language, manage: boolean, delegated: boolean, scoped: boolean) {
+    const actor = this.current, owner = manage ? actor : d.owner ?? "owner"
+    const users = usersOf(this.fleet)
+    const denied = () => json({ error: t("share_denied", lang) }, 403)
+    const permit = (op: string, facts: Data) => decide("sharePolicy", { op, ...facts }) === "ok"
+    if (typeof owner !== "string" || !permit("open", { manage, delegated, scoped, method,
+      active: users[actor]?.active, ownerActive: users[owner]?.active, role: users[owner]?.core_role })) return denied()
+    const hub = new Hub(this.fleet, this.env, owner)
+    await hub.load()
+    const rows = new Map<string, Account>()
+    for (const a of [...Object.values<Account>(hub.db.accounts), ...Object.values<Account>(hub.db.custom)]) rows.set(a.id, a)
+    for (const a of this.fleet.connections("", owner).accounts) {
+      const fields = Object.values(a.env)
+      const mapping = (shareFields as Record<string, Record<string, string>>)[a.provider]
+      if (!permit("saved", { global: a.projects.includes("*"), single: fields.length === 1,
+        mapped: !!mapping, provider: a.provider })) continue
+      const id = "saved-" + a.id
+      const credentials = mapping ? Object.fromEntries(Object.entries(mapping)
+        .filter(([key]) => Object.hasOwn(a.env, key)).map(([key, field]) => [field, a.env[key]])) :
+        { token: a.env.GITHUB_TOKEN || a.env.GH_TOKEN || fields[0] }
+      const account = { id, provider: a.provider, account_label: a.account_label, updated_at: a.updated_at,
+        credentials, email: a.env.EMAIL ?? "", auth_mode: "api_key" }
+      try {
+        hub.details(account, { credentials })
+        rows.set(id, account)
+      } catch (error) {
+        if (!(error instanceof ConnectorError)) throw error
+      }
+    }
+    const grants: Data = hub.db.shares ??= {}, history: Data[] = hub.db.share_history ??= []
+    const audit = async (event: string, g: Data) => {
+      history.push({ time: new Date().toISOString(), actor, event, ...g })
+      hub.db.share_history = history.slice(-200)
+      await hub.save()
+    }
+    const live = (g: Data) => {
+      const a = rows.get(g.account_id), u = users[g.user_id]
+      return permit("live", { same: g.user_id === actor, active: u?.active, joined: u?.created_at === g.joined,
+        version: a?.updated_at === g.version, provider: a?.provider === g.provider })
+    }
+    if (method === "GET") {
+      const list = Object.values<Data>(grants).filter(g => manage || live(g))
+      return json({ grants: list, ...(manage && { history, accounts: [...rows.values()]
+        .filter(a => Object.hasOwn(shareActions, a.provider)).map(a => ({ id: a.id, label: a.account_label,
+          provider: a.provider, actions: Object.keys((shareActions as Data)[a.provider]) })) }) })
+    }
+    if (manage) {
+      if ("revoke" in d) {
+        if (!Object.hasOwn(grants, d.revoke)) return denied()
+        const grant = grants[d.revoke]
+        delete grants[d.revoke]
+        await audit("revoke", grant)
+        return json({ ok: true })
+      }
+      const a = rows.get(d.account_id), user = users[d.user_id], scope = d.scope ?? ""
+      if (!a || typeof d.action !== "string" || !permit("grant", { scope, provider: a.provider,
+        active: user?.active, self: user?.id === actor, space: Object.keys(grants).length < 256,
+        supported: Object.hasOwn((shareActions as Data)[a.provider] ?? {}, d.action) })) return denied()
+      const id = crypto.randomUUID()
+      const grant = grants[id] = { id, account_id: a.id, provider: a.provider, action: d.action, scope,
+        user_id: user.id, joined: user.created_at, label: a.account_label, version: a.updated_at }
+      await audit("grant", grant)
+      return json({ grant })
+    }
+    if (!Object.hasOwn(grants, d.id) || !live(grants[d.id])) return denied()
+    const g = grants[d.id], a = rows.get(g.account_id)!, input = d.input ?? {}
+    const [verb, route] = (shareActions as Data)[a.provider][g.action]
+    if (!permit("invoke", { route, input: Array.isArray(input) ? null : typeof input === "object" ? {} : null,
+      confirm: input.confirm_send })) return denied()
+    const client = a.auth_mode === "oauth" ? oauthClient(this.env, url.origin, a.provider, this.fleet.githubApp())
+      : a.auth_mode === "oauth2_pkce" ? hub.customClient(a, url.origin) : undefined
+    await audit("request", g)
+    try {
+      const result = await hub.attempt(a, client, false, async () => {
+        if (route === "github") return sharedGithub(a, g, input)
+        if (route === "custom" && a.type !== "mail_dav")
+          return custom(a, false, { action: g.scope || undefined, input }, this.env.BLASTO_ALLOW_LOCAL_CONNECTORS === "1")
+        const args: Data = { action: g.action }
+        for (const k of ["title", "list_id", "project_id", "calendar_id", "to", "subject", "body"])
+          if (typeof input[k] === "string") args[k] = input[k]
+        if (a.auth_mode === "device_bridge") return hub.db.snapshot?.[({ tasks: "reminders", "calendar/events": "events" } as Data)[route] ?? route] ?? []
+        return hub.adapter(a, a.type === "mail_dav" ? g.action : route, a.type === "mail_dav" ? "GET" : verb, args)
+      })
+      await audit("completed", g)
+      const safe = clean(result, a.credentials)
+      return json(["github", "custom", "actions/invoke"].includes(route) ? { result: safe } : normalize(safe))
+    } catch (e) {
+      await audit("failed", g)
+      if (isBlastoRuntimeError(e)) throw e
+      return denied()
+    }
+  }
+
+  private async run(url: URL, m: Method, d: Data, lang: Language, delegated: boolean, scoped: boolean): Promise<Response> {
     const path = url.pathname.split("/").slice(3).join("/")
+    if (path === "shared" || path === "shares") return this.sharing(url, m, d, lang, path === "shares", delegated, scoped)
     const parts = path.split("/"),
       [kind, id, action] = parts
     const env = this.env,

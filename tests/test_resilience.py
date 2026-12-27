@@ -288,6 +288,11 @@ class ResilienceTests(unittest.TestCase):
             heartbeat(node, data, 10)
             self.assertEqual(evaluate_fleet_health({"a": node}, 10)["a"], expected)
             self.assertEqual(evaluate_fleet_health({"a": node}, 130)["a"], "offline")
+        # Older Blasto Node apps on macOS count reclaimable cache as used memory.
+        mac = {"capabilities": {"os": "darwin"}, "drained": True}
+        heartbeat(mac, dict(ram_pressure_pct=98.7), 10)
+        self.assertFalse(mac["drained"])
+        self.assertEqual(evaluate_fleet_health({"a": mac}, 10)["a"], "degraded")
         with self.assertRaises(ValueError):
             heartbeat({}, dict(disk_free_pct=-1), 10)
 

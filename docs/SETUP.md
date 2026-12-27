@@ -6,23 +6,15 @@ Use the [Blasto stack installer](https://github.com/blastoinc/stack-installer) t
 
 The rest of this guide is for operators and developers who deploy Core by hand.
 
-Core is overall system configuration and the job engine. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**.
+Core is overall system configuration and the job engine. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**.
 
 Start with one dashboard, one repository and one trusted machine. You can run the dashboard locally first or deploy it to Cloudflare. Choose one control plane per workspace. A local dashboard and a hosted dashboard have separate queues and owners.
-
-## Configure core-safety
-
-For [offline safety bundles](self-hosting.md#signed-safety-bundles), pin the publisher key and configure the two feeds or import both signed files through the gateway. As a Core administrator, check `GET /api/v1/core-safety/bundles/status` for `offline_ready` and compare the versions with the running gateway.
-
-Every Blasto Core deployment requires [core-safety](self-hosting.md#core-safety-front-door). Core verifies attestations by default, so configure the gateway public key before owner setup. Use its address for the dashboard, API and workers. If you see `safety_blocked`, read the reason or supportive message. If a safe task was misunderstood, clarify its purpose. A verification error instead calls for checking the gateway address and signing configuration.
 
 ## Follow a task through Blasto
 
 ```text
 vibe-mobile (Flutter) ↔ Blasto Vibe ↔ Blasto Bots ↔ bots-mobile (Flutter)
                          ↕              ↕
-                    core-safety gateway
-                         ↕
                     Blasto Core API and dashboard
                          ↕              ↘ Email delivery
                 queue and leases
@@ -38,7 +30,7 @@ Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can colle
 
 ## 1. Prepare the Blasto Node CLI
 
-Install Git and Python 3.11 or later on Linux or macOS. Use the Blasto Node CLI from the compiled Blasto packages. You do not clone a repository or build anything. The command and environment variable names below are stable compatibility interfaces.
+Install Git and Python 3.11 or later on Linux or macOS. On Windows, use the Blasto Node app, which runs coding jobs without a separate Python. Use the Blasto Node CLI from the compiled Blasto packages. You do not clone a repository or build anything. The command and environment variable names below are stable compatibility interfaces.
 
 ### Option A · Local dashboard
 
@@ -52,7 +44,7 @@ blasto-node ui --host 127.0.0.1 --port 8765
 
 The `blasto` and `agent-foreman` commands still work. On upgrades, existing `FOREMAN_*` and `AGENT_FOREMAN_*` settings remain valid. Set the new names to override them.
 
-Inspect the starter task before executing anything. Keep the terminal running. Point core-safety at `http://127.0.0.1:8765` and open `http://localhost:8787`. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
+Inspect the starter task before executing anything. Open `http://localhost:8765` and keep the terminal running. Use localhost for secure cookies. For remote use, put the server behind HTTPS, set `BLASTO_PUBLIC_URL` to its exact external origin and set a strong `CORE_API_TOKEN` before exposing it. Persist the state directory, including `fleet.json` and the secrets store, on private storage. Back it up separately from any encryption key.
 
 ### Option B · Hosted dashboard
 
@@ -135,6 +127,8 @@ For real signup mail, complete this section before creating the owner. Otherwise
 For guided graphical setup, open **Settings → Machines → Add machine** in Blasto Vibe, download Blasto Node and sign in to your own Core address in your browser. Select **Run jobs on this computer**. The app brings its own worker, so the computer only needs Git and a provider signed in with `codex login` or `claude auth login`. Then continue with step 3. On a computer without a desktop, follow all the steps.
 
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
+
+   On a Mac, `claude auth login` saves the login in the Keychain. The worker reads it there for chats from Blasto Bots and passes only the short-lived access token to the owner's own Claude jobs. When that token has expired, the worker first sends one very short request with Claude Code, which renews the login. If the worker cannot open the Keychain, or runs with `CLAUDE_CONFIG_DIR` set, run `claude setup-token`, set the token it prints as `CLAUDE_CODE_OAUTH_TOKEN` in the environment that starts the worker, and restart the worker. That token lasts one year and takes priority over the Keychain.
 2. Create a token with `POST /api/nodes/tokens` and copy the returned `join_command`. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
 3. Refresh the walkthrough in Core. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands” in Blasto Vibe's **Coding** area, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
 

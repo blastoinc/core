@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import host
 from .models import _check_name
 
 _NODE_VERSION = re.compile(r"v?(\d+)")
@@ -65,7 +66,8 @@ def _home_dirs():
 
 
 def _candidate_node_dirs(path):
-    dirs = [Path(item) for item in _NODE22_DIRS]
+    # On Windows these would be folders that any local user can create.
+    dirs = [] if host.WINDOWS else [Path(item) for item in _NODE22_DIRS]
     for home in _home_dirs():
         dirs.extend((
             home / "node22" / "bin",
@@ -90,7 +92,7 @@ def _candidate_node_dirs(path):
 
 
 def _node_major(directory):
-    node = Path(directory) / "node"
+    node = Path(directory) / ("node.exe" if host.WINDOWS else "node")
     if not node.is_file():
         return None
     try:
@@ -127,14 +129,21 @@ def prefer_runtime_path(path=None, home=None):
     return result
 
 
+def _find(binary, path):
+    """Return the path of a program. Python for Windows installs python.exe and no python3."""
+    names = (binary, "python") if host.WINDOWS and binary == "python3" else (binary,)
+    return next(filter(None, (shutil.which(name, path=path) for name in names)), None)
+
+
 def discover_toolchains(workspace_slots=1, active_workspaces=0, profiles=registry):
     versions = {}
     path = prefer_runtime_path()
     env = dict(os.environ, PATH=path)
     for name, profile in profiles.profiles.items():
-        if all(shutil.which(binary, path=path) for binary in profile["binaries"]):
+        if all(_find(binary, path) for binary in profile["binaries"]):
             try:
-                output = subprocess.check_output(profile["version_cmd"], stderr=subprocess.STDOUT,
+                program, *options = profile["version_cmd"]
+                output = subprocess.check_output([_find(program, path) or program, *options], stderr=subprocess.STDOUT,
                                                  timeout=5, text=True, errors="replace", env=env)
                 if output.strip():
                     versions[name] = output.strip().splitlines()[0]

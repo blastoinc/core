@@ -12,9 +12,9 @@ export const equal = (a: string, b: string) => {
   for (let i = 0; i < b.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
   return diff === 0
 }
-export async function hash(token: string) {
+export async function hash(token: string | Uint8Array<ArrayBuffer>) {
   return Array.from(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))),
+    new Uint8Array(await crypto.subtle.digest("SHA-256", typeof token === "string" ? new TextEncoder().encode(token) : token)),
     (b) => b.toString(16).padStart(2, "0"),
   ).join("")
 }

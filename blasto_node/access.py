@@ -19,6 +19,8 @@ CHALLENGE_S, SESSION_S = 300, 43200
 MAX_FAILURES, LOCK_S = 5, 300
 THEMES = ("system", "light", "dark")
 THEME_PATH = "/api/profile/theme"
+CHAT_SEND_MODES = ("queue", "steer")
+CHAT_PATH = "/api/profile/chat"
 _PRIVATE = {"mfa", "token", "failures", "token_surface", "password", "salt"}
 _METHOD_PRIVATE = {"secret", "public_key", "last_counter"}
 
@@ -57,6 +59,11 @@ def backfill_owner_apps(s):
 
 def user_theme(s, uid):
     return s.get("user_preferences", {}).get(uid, {}).get("theme_preference", "system")
+
+
+def user_chat_send_mode(s, uid):
+    """What a message to a running Blasto Vibe task does when it names no mode of its own."""
+    return s.get("user_preferences", {}).get(uid, {}).get("chat_send_mode", "queue")
 
 
 def save_preference(s, uid, **values):
@@ -157,13 +164,15 @@ def _needs(method, path, pid):
     read = method == "GET"
     tasks = ("tasks:read", "project:read") if read else ("tasks:write", "project:write")
     match path.split("/")[2:]:
+        case ["connectors", "shared"] if method in ("GET", "POST"):
+            return pid, ("tasks:read" if read else "tasks:write",)
         case ["intake", "settings"]:
             return "default", ("settings:read" if read else "settings:write",)
         case ["intake", *_]:
             return "default", tasks
         case ["v1", "schedules", *_]:
             return pid, tasks[:1]  # Check each stored project inside the schedule route.
-        case ["trust", *_] | ["v1", "core-safety", "bundles", *_]:
+        case ["trust", *_]:
             return pid, ("fleet:manage",)
         case ["admin", "sso", "clients" | "sessions", *_]:
             return pid, ("settings:write",)
@@ -224,7 +233,9 @@ def authorize(s, caller, method, path, pid, token, now):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user
-    if path == THEME_PATH or (method, path) in (
+    if caller.kind == "app" and (method, path) == ("POST", "/api/v1/ai/route"):
+        return  # The route checks which app asks for what. Only an app that proved its client secret gets here as one.
+    if path in (THEME_PATH, CHAT_PATH) or (method, path) in (
         ("GET", "/api/app-switcher"), ("GET", "/api/help/docs"), ("POST", "/api/help/ask"), ("POST", "/api/auth/sso/link/confirm"),
         ("POST", "/api/auth/qr/create"), ("POST", "/api/auth/qr/approve"), ("POST", "/api/auth/qr/redeem"),
         ("GET", "/api/auth/qr/status"),

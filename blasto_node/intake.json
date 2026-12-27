@@ -148,17 +148,17 @@
         "/api/jobs/{id}/resume",
         "/api/jobs/{id}/stop",
         "/api/preferences",
+        "/api/profile/chat",
         "/api/profile/theme",
         "/api/projects",
         "/api/projects/{id}",
         "/api/review",
         "/api/state",
         "/api/tasks/submit",
-        "/api/v1/core-safety/bundles/import",
-        "/api/v1/core-safety/bundles/status",
-        "/api/v1/core-safety/bundles/sync",
+        "/api/v1/ai/route",
         "/blasto-ui.css",
-        "/blasto-ui.js"
+        "/blasto-ui.js",
+        "/fonts/{name}.woff2"
       ]
     },
     {
@@ -211,6 +211,8 @@
         "/api/connectors/1password/items",
         "/api/connectors/1password/status",
         "/api/connectors/1password/vaults",
+        "/api/connectors/shared",
+        "/api/connectors/shares",
         "/api/health/fleet",
         "/api/nodes",
         "/api/nodes/ai-chat",

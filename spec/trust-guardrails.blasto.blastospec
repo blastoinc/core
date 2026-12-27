@@ -9,7 +9,6 @@
   "envelope": {"success":["ok","api_version"], "failure":["ok","api_version","code","error"], "fields":"Route fields are top-level. CSV export returns text/csv."},
   "integration": [
     "POST /api/nodes/ai-chat requires a live worker lease and an eligible model for its job owner. Reserve model.infer usage and record the redacted result. A provider key override cannot change the authorized destination or grant access to a paid route.",
-    "Every Blasto Core deployment uses core-safety. Core enforces attestation verification by default before trust checks, including on fast paths. See spec/core-safety.blasto.json. A signature grants no permissions. Gateway safety_blocked decisions are final and never enter the approval queue. Preserve any supportive safe_response.",
     "POST /api/users/{id}/token optionally accepts surface=carplay. The personal bearer retains this restriction regardless of X-Blasto-Surface or body surface.",
     "POST /api/tasks/submit accepts bot_id, task_id, store_id, org_id and lease_token. Bot submissions require one id equal to task_id and jobs:submit. Bot claims receive no raw connector credentials.",
     "Guarded operations accept optional risk_tier, surface, approval_id, usage and execution context. A listed connector operation can also authenticate using a scoped execution bearer. Lease issuance requires the owner role. Never send lease tokens in query strings.",

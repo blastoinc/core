@@ -1,21 +1,30 @@
 """Per-job HOME directories for isolated CLI runs."""
 
-import fcntl
 import hashlib
 import json
 import logging
 import os
 import re
-import shutil
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from . import host
+
 _LOG = logging.getLogger(__name__)
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,80}")
+_WINDOWS_DIRS = ("AppData", "AppData/Roaming", "AppData/Local") if host.WINDOWS else ()
 _CLAUDE_ACCOUNT_KEYS = ("oauthAccount", "userID")
+_KEYCHAIN_ITEM = "Claude Code-credentials"
+_KEYCHAIN_S = 10  # a locked Keychain may wait for a password that nobody is there to type
+REFRESH_S = 60
+_REFRESH = threading.Lock()
 
 
 def _resolved(path):
@@ -58,7 +67,8 @@ def job_homes_root():
     candidates.append(_account_home() / ".blasto-node" / "job-homes")
     if state := os.environ.get("XDG_STATE_HOME"):
         candidates.append(Path(state) / "blasto-node" / "job-homes")
-    candidates.append(Path("/var/tmp") / "blasto-node-job-homes")
+    if not host.WINDOWS:
+        candidates.append(Path("/var/tmp") / "blasto-node-job-homes")
     for candidate in candidates:
         if is_temporary_path(candidate):
             continue
@@ -75,7 +85,7 @@ def job_homes_root():
 def _host_home():
     if home := os.environ.get("HOME"):
         return Path(home)
-    return None
+    return Path.home() if host.WINDOWS else None
 
 
 def _regular_file(path):
@@ -109,13 +119,13 @@ def _atomic_write_secret(dest, data, mtime_ns):
     os.chmod(dest.parent, 0o700)
     fd, tmp = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
     try:
-        os.fchmod(fd, 0o600)
+        host.private(fd)
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.utime(tmp, ns=(mtime_ns, mtime_ns))
-        os.replace(tmp, dest)
+        host.replace(tmp, dest)
         os.chmod(dest, 0o600)
     except Exception:
         try:
@@ -132,11 +142,10 @@ def _credential_lock(path):
     lock_path = path.with_name(path.name + ".lock")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield fd
+        host.private(fd)
+        with host.exclusive(fd):
+            yield fd
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
 
@@ -240,7 +249,8 @@ def _digest(data):
 
 def _saved_by_job(lock, data):
     """True when a job wrote this login. The lock file keeps the digest of the last one."""
-    return os.pread(lock, 64, 0) == _digest(data)
+    os.lseek(lock, 0, os.SEEK_SET)
+    return os.read(lock, 64) == _digest(data)
 
 
 def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None):
@@ -276,15 +286,67 @@ def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None)
                         continue
                     if dest.stat().st_mtime_ns >= refreshed:
                         continue
-                os.pwrite(lock, _digest(data), 0)
+                os.lseek(lock, 0, os.SEEK_SET)
+                os.write(lock, _digest(data))
                 _atomic_write_secret(dest, data, refreshed)
         except OSError:
             _LOG.warning("Could not save refreshed %s login files", provider)
 
 
+def _keychain_login():
+    """Return (access token, expiry in seconds or None) of the host's Claude login, or None."""
+    try:
+        found = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", _KEYCHAIN_ITEM, "-w"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=_KEYCHAIN_S,
+        )
+        login = json.loads(found.stdout)["claudeAiOauth"] if found.returncode == 0 else {}
+        token, expires = login.get("accessToken"), login.get("expiresAt")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(token, str) or not token:
+        return None
+    return token, expires / 1000 if type(expires) in (int, float) else None
+
+
+def keychain_claude_token(refresh):
+    """Return the access token that macOS keeps in the Keychain for the host's Claude login, or None.
+
+    A job home cannot read that entry, because Claude Code keys it to its configuration directory.
+    Only the short-lived access token leaves the Keychain. Claude Code itself renews an expired login
+    when refresh() runs it with the host's own home, so the host never loses its refresh token.
+    """
+    if sys.platform != "darwin" or os.environ.get("CLAUDE_CONFIG_DIR"):
+        return None
+
+    def usable(login):
+        return login and (login[1] is None or login[1] > time.time() + 60)
+
+    login = _keychain_login()
+    if login and not usable(login):
+        with _REFRESH:  # one renewal serves every waiting job
+            login = _keychain_login()
+            if login and not usable(login):
+                try:
+                    refresh()
+                except (OSError, subprocess.SubprocessError):
+                    _LOG.warning("Could not renew the Claude login of this Mac")
+                login = _keychain_login()
+    if not usable(login):
+        _LOG.warning("Found no usable Claude login in the Keychain of this Mac")
+        return None
+    return login[0]
+
+
 def isolated_cli_env(home):
     home = str(home)
+    windows = {
+        "USERPROFILE": home,
+        "APPDATA": os.path.join(home, "AppData", "Roaming"),
+        "LOCALAPPDATA": os.path.join(home, "AppData", "Local"),
+    } if host.WINDOWS else {}
     return {
+        **windows,
         "HOME": home,
         "XDG_CONFIG_HOME": home + "/.config",
         "XDG_DATA_HOME": home + "/.local/share",
@@ -310,7 +372,7 @@ def isolated_job_home(job_id=None, provider=None, allow_host_login=False):
     os.chmod(home, 0o700)
     copied = {}
     try:
-        for name in (".config", ".local", ".local/share", ".cache", ".codex", ".claude"):
+        for name in (".config", ".local", ".local/share", ".cache", ".codex", ".claude", *_WINDOWS_DIRS):
             path = home / name
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(path, 0o700)
@@ -323,4 +385,4 @@ def isolated_job_home(job_id=None, provider=None, allow_host_login=False):
             )
         except OSError:
             _LOG.warning("Could not save refreshed CLI login files")
-        shutil.rmtree(home, ignore_errors=True)
+        host.remove_tree(home)

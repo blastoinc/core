@@ -3,12 +3,14 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from blasto_node.job_home import is_temporary_path, persist_cli_logins
@@ -19,6 +21,8 @@ from blasto_node.providers.codex import CodexProvider
 from blasto_node.providers.command import CommandProvider
 
 
+# Windows keeps these private with access lists, which file modes do not show.
+PRIVATE_FILE, PRIVATE_DIR = (0o666, 0o777) if os.name == "nt" else (0o600, 0o700)
 INSPECT = r"""
 import json, os, stat
 from pathlib import Path
@@ -41,6 +45,7 @@ print(json.dumps({
     "copied_host_file": (home / "host-secret.txt").exists(),
     "openai": os.environ.get("OPENAI_API_KEY"),
     "anthropic": os.environ.get("ANTHROPIC_API_KEY"),
+    "claude_env_login": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
     "ssh_auth_sock": os.environ.get("SSH_AUTH_SOCK"),
     "aws": os.environ.get("AWS_SECRET_ACCESS_KEY"),
 }))
@@ -105,14 +110,14 @@ class IsolatedCliHomeTests(unittest.TestCase):
         home = Path(payload["home"])
         self.assertTrue(Path(payload["codex_home"]).is_relative_to(home))
         self.assertTrue(Path(payload["claude_config_dir"]).is_relative_to(home))
-        self.assertEqual(payload["home_mode"], 0o700)
+        self.assertEqual(payload["home_mode"], PRIVATE_DIR)
         self.assertFalse(home.exists())
 
     def test_codex_job_copies_only_login_file(self):
         self._write_host_login()
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))
         self.assertEqual(payload["codex_login"], '{"tokens":{"access":"codex-login"}}')
-        self.assertEqual(payload["codex_login_mode"], 0o600)
+        self.assertEqual(payload["codex_login_mode"], PRIVATE_FILE)
         self.assertIsNone(payload["claude_login"])
         self.assertIsNone(payload["claude_user"])
         self.assertFalse(payload["ssh"])
@@ -128,7 +133,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self._write_host_login()
         payload, home = self._run(ClaudeProvider(ProviderConfig("claude")))
         self.assertEqual(payload["claude_login"], '{"claudeAiOauth":{"accessToken":"claude-login"}}')
-        self.assertEqual(payload["claude_login_mode"], 0o600)
+        self.assertEqual(payload["claude_login_mode"], PRIVATE_FILE)
         self.assertIsNone(payload["codex_login"])
         self.assertEqual(payload["claude_user"], {
             "oauthAccount": {"emailAddress": "worker@example.com"},
@@ -141,6 +146,105 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertIsNone(payload["ssh_auth_sock"])
         self.assertFalse(home.exists())
         self.assertTrue((self.host / ".claude" / "settings.json").is_file())
+
+    def test_claude_token_of_the_worker_reaches_only_the_owners_claude_jobs(self):
+        # On macOS the login is in the Keychain, so there is no login file to copy.
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "host-claude-token"}):
+            for provider, owner, login, expected in (
+                (ClaudeProvider(ProviderConfig("claude")), "owner", True, True),
+                (ClaudeProvider(ProviderConfig("claude")), "alice", True, False),
+                (ClaudeProvider(ProviderConfig("claude")), "owner", False, False),
+                (CodexProvider(ProviderConfig("codex")), "owner", True, False),
+            ):
+                with self.subTest(provider=provider.config.type, owner=owner, login=login):
+                    payload, _ = self._run(provider, owner, login)
+                    self.assertEqual(payload["claude_env_login"], expected)
+                    self.assertIsNone(payload["claude_login"])
+
+    def test_claude_token_of_the_worker_stays_out_of_the_output(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "host-claude-token"}):
+            result = self._run_script(
+                ClaudeProvider(ProviderConfig("claude")),
+                "import os; print('token', os.environ['CLAUDE_CODE_OAUTH_TOKEN'])",
+            )
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("token", result.stdout)
+        self.assertNotIn("host-claude-token", result.stdout)
+
+    def _keychain(self, *logins):
+        """Act as a Mac whose Keychain holds each login in turn, keeping the last. Records every command."""
+        left, calls, real = list(logins), [], subprocess.run
+
+        def run(args, **options):
+            if args[0] not in ("claude", "/usr/bin/security"):
+                return real(args, **options)
+            calls.append((args, options))
+            if args[0] == "claude":
+                return subprocess.CompletedProcess(args, 0)
+            login = left.pop(0) if len(left) > 1 else left[0]
+            return subprocess.CompletedProcess(args, 0 if login else 44, json.dumps(login).encode() if login else b"")
+
+        self.enterContext(patch("blasto_node.job_home.sys", SimpleNamespace(platform="darwin")))
+        self.enterContext(patch("subprocess.run", run))
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        return calls
+
+    @staticmethod
+    def _login(token, seconds):
+        return {"claudeAiOauth": {
+            "accessToken": token, "refreshToken": "keychain-refresh", "expiresAt": int((time.time() + seconds) * 1000)}}
+
+    SHOW = "import os; t = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', ''); print(t[::-1], t, 'keychain-refresh' in str(os.environ))"
+
+    def test_keychain_login_reaches_only_the_owners_claude_jobs(self):
+        calls = self._keychain(self._login("keychain-access", 3600))
+        for provider, owner, login, expected in (
+            (ClaudeProvider(ProviderConfig("claude")), "alice", True, False),
+            (ClaudeProvider(ProviderConfig("claude")), "owner", False, False),
+            (CodexProvider(ProviderConfig("codex")), "owner", True, False),
+            (ClaudeProvider(ProviderConfig("claude")), "owner", True, True),
+        ):
+            with self.subTest(provider=provider.config.type, owner=owner, login=login):
+                payload, _ = self._run(provider, owner, login)
+                self.assertEqual(payload["claude_env_login"], expected)
+                self.assertEqual(len(calls), int(expected))  # nobody else's job even opens the Keychain
+
+    def test_keychain_access_token_is_passed_and_redacted_without_the_refresh_token(self):
+        self._keychain(self._login("keychain-access", 3600))
+        result = self._run_script(ClaudeProvider(ProviderConfig("claude")), self.SHOW)
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("keychain-access"[::-1], result.stdout)
+        self.assertNotIn("keychain-access", result.stdout)
+        self.assertIn("False", result.stdout)
+
+    def test_expired_keychain_login_is_renewed_by_claude_with_the_host_home(self):
+        old, new = self._login("old-access", -5), self._login("new-access", 3600)
+        calls = self._keychain(old, old, new)
+        result = self._run_script(ClaudeProvider(ProviderConfig("claude")), self.SHOW)
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("new-access"[::-1], result.stdout)
+        renewals = [(args, options) for args, options in calls if args[0] == "claude"]
+        self.assertEqual(len(renewals), 1)
+        args, options = renewals[0]
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        self.assertEqual(options["env"]["HOME"], str(self.host))
+        self.assertNotIn("CLAUDE_CONFIG_DIR", options["env"])
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", options["env"])
+
+    def test_login_that_cannot_be_used_is_not_passed_on(self):
+        for login in (None, {}, {"claudeAiOauth": None}, {"mcpOAuth": {}}, self._login("old-access", -5)):
+            with self.subTest(login=login):
+                self._keychain(login)
+                payload, _ = self._run(ClaudeProvider(ProviderConfig("claude")))
+                self.assertFalse(payload["claude_env_login"])
+
+    def test_token_of_the_worker_wins_over_the_keychain(self):
+        calls = self._keychain(self._login("keychain-access", 3600))
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "host-claude-token"}):
+            payload, _ = self._run(ClaudeProvider(ProviderConfig("claude")))
+        self.assertTrue(payload["claude_env_login"])
+        self.assertEqual(calls, [])
 
     def test_missing_host_login_leaves_job_home_empty_of_credentials(self):
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))
@@ -194,7 +298,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         host = self.host / ".claude" / ".credentials.json"
         self.assertEqual(host.read_text(), refreshed)
-        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), PRIVATE_FILE)
 
     def test_codex_job_writes_refreshed_auth_back(self):
         self._write_host_login()
@@ -209,7 +313,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         host = self.host / ".codex" / "auth.json"
         self.assertEqual(host.read_text(), refreshed)
-        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), PRIVATE_FILE)
 
     def test_refreshed_credentials_are_saved_when_the_job_fails(self):
         self._write_host_login()
@@ -271,7 +375,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
             thread.join()
         payload = json.loads(dest.read_text())
         self.assertIn(payload["claudeAiOauth"]["accessToken"], {"one", "two", "claude-login"})
-        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), PRIVATE_FILE)
 
     def test_newest_refresh_wins_in_any_finishing_order(self):
         self._write_host_login()
@@ -296,7 +400,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
                             os.utime(job_file, (refreshed, refreshed))
                             persist_cli_logins(home, provider=provider, allow_host_login=True, copied=copied)
                         self.assertEqual(json.loads(dest.read_text()), {"token": "newer"})
-                        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+                        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), PRIVATE_FILE)
 
     def test_owner_choice_on_the_host_during_a_job_is_kept(self):
         self._write_host_login()

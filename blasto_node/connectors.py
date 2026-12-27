@@ -780,6 +780,17 @@ def normalize(result):
     )
 
 
+def github_credentials(root):
+    """Every user's connected GitHub credentials. Tasks can receive them, so worker reports are redacted with them."""
+    values = []
+    for path in (root / "connectors.enc", *root.glob("hub*.enc")):
+        hub = Hub(root)
+        hub.path = path
+        values += [v for a in hub.github() for k in ("access_token", "token", "api_key", "GITHUB_TOKEN", "refresh_token")
+                   if isinstance(v := a["credentials"].get(k), str) and v]
+    return values
+
+
 class Hub:
     def __init__(self, root, app=None, http=None, owner_user_id="owner"):
         from .tenants import validate_user_id
@@ -1332,3 +1343,33 @@ class Hub:
                 **(dict(settings=dict(realm_id=company)) if rules.callback_company(p, company) else {}),
             ),
         )
+
+
+def github_request(account, action, repo, args, http):
+    """Only fixed GitHub operations on the repository stored in the grant."""
+    credentials = account["credentials"]
+    token = credentials.get("access_token") or credentials.get("token") or credentials.get("api_key")
+    check(token)
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+               "User-Agent": "Blasto Core", "Content-Type": "application/json"}
+    base = "https://api.github.com/repos/" + repo
+    if action == "read":
+        path = args.get("path", "")
+        check(isinstance(path, str) and len(path) <= 500)
+        if path:
+            check(all(re.fullmatch(r"[a-zA-Z0-9_.-]+", part) and part not in (".", "..") for part in path.split("/")))
+        result = http("GET", base + "/contents/" + path, headers)
+        def entry(row):
+            return {k: row[k] for k in ("name", "path", "type", "sha", "size", "encoding", "content") if k in row}
+        return [entry(row) for row in result] if isinstance(result, list) else entry(result)
+    branch = args["branch"]
+    check(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", branch))
+    if action == "branch":
+        check(re.fullmatch("[a-fA-F0-9]{40}", args["sha"]))
+        path, body = "/git/refs", dict(ref="refs/heads/" + branch, sha=args["sha"])
+    else:
+        check(action == "pull" and re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", args["base"]))
+        check(isinstance(args["title"], str) and 0 < len(args["title"]) <= 256)
+        path, body = "/pulls", dict(title=args["title"], head=branch, base=args["base"])
+    result = http("POST", base + path, headers, json.dumps(body).encode())
+    return {k: result[k] for k in ("ref", "number", "html_url") if k in result}

@@ -71,7 +71,7 @@ function positive(raw: string, fallback: u32, ceiling: u32): u32 {
 }
 
 function policy(env: Map<string,string>): Policy {
-    const defaults = "blasto-admin,core-safety,blasto-pulse,blasto-bots,command-center,blasto-vibe,agent-foreman,blasto-dev,blasto-sso-broker,blasto-oauth-broker";
+    const defaults = "blasto-admin,blasto-pulse,blasto-bots,command-center,blasto-vibe,agent-foreman,blasto-dev,blasto-sso-broker,blasto-oauth-broker";
     const scripts = env.get("TELEMETRY_SCRIPTS") ?? defaults;
     const result: Policy = {
         scripts: scripts.split(",").map(s => s.trim()).filter(s => s !== "" && s !== "blasto-cf-telemetry-tail"),
@@ -272,7 +272,7 @@ function plan(input: Input): Plan {
     const p = input.policy;
     let found: Event[] = [];
     for (const s of input.samples) {
-        // Core and its safety gateway are also producers. Never tail our own writes.
+        // Core is also a producer. Never tail our own writes.
         const destination = s.path.stripSuffix("/");
         if (["/api/intake/telemetry","/v1/intake/telemetry","/api/trust/breakers/signals"].includes(destination)) { continue; }
         if (s.script === "" || s.script.bytes() > 128 || s.script === "blasto-cf-telemetry-tail" || redact(s.script) !== s.script) { continue; }

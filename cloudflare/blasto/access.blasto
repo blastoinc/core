@@ -27,7 +27,8 @@ export function permissionsFor(method: string, path: string): string {
     const tasks = read ? "tasks:read project:read" : "tasks:write project:write";
     if (area === "context" && key === "system") { return ""; }
     if (area === "v1" && key === "schedules") { return read ? "tasks:read" : "tasks:write"; }
-    if (area === "trust" || path.startsWith("/api/v1/core-safety/bundles/")) { return "fleet:manage"; }
+    if (route === "connectors/shared" && (read || method === "POST")) { return read ? "tasks:read" : "tasks:write"; }
+    if (area === "trust") { return "fleet:manage"; }
     if (area === "admin" && key === "sso" && among(action, "clients sessions")) { return "settings:write"; }
     if (among(route, "rbac/roles rbac/check auth/me")) { return ""; }
     if (route === "mfa/policy") { return read ? "" : "mfa:policy"; }
@@ -69,7 +70,8 @@ export function opensMfa(method: string, path: string, own: string, first: boole
 
 /// Requests every signed-in user may make, and user management, which decides per user.
 export function exempt(method: string, path: string): boolean {
-    if (path === "/api/users" || path.startsWith("/api/users/") || path === "/api/profile/theme") { return true; }
+    if (path === "/api/users" || path.startsWith("/api/users/") ||
+        path === "/api/profile/theme" || path === "/api/profile/chat") { return true; }
     if (method === "GET") { return path === "/api/help/docs" || path === "/api/app-switcher" || path === "/api/auth/qr/status"; }
     return method === "POST" && (path === "/api/help/ask" || path === "/api/auth/sso/link/confirm" ||
         path === "/api/auth/qr/create" || path === "/api/auth/qr/approve" || path === "/api/auth/qr/redeem");
@@ -86,6 +88,8 @@ export function authorize(value: string): string {
     if (!passed && !opensMfa(method, path, own, first)) {
         return "{\"decision\":\"mfa\",\"permissions\":[]}";
     }
+    // The AI route checks which app asks for what. Only an app that proved its client secret gets here as one.
+    if (yes(m, "/app") && method === "POST" && path === "/api/v1/ai/route") { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }
     if (exempt(method, path)) { return "{\"decision\":\"exempt\",\"permissions\":[]}"; }
     const needed = permissionsFor(method, path);
     if (needed === "owner") {
@@ -109,12 +113,23 @@ export function theme(value: string): boolean {
     return value === "system" || value === "light" || value === "dark";
 }
 
-/// How long a browser may keep a public file: the shared UI kit or an app icon. Nothing for any other request.
+/// What a request for the default send mode does. A message to a running task waits in the queue or steers the task.
+export function chatSetting(value: string): string {
+    const m = parsed(value);
+    const method = text(m, "/method");
+    if (method === "GET") { return "read"; }
+    if (method !== "PUT") { return "method"; }
+    const mode = text(m, "/mode");
+    return mode === "queue" || mode === "steer" ? "save" : "invalid";
+}
+
+/// How long a browser may keep a public file: the shared UI kit, a brand font or an app icon. Nothing for any other request.
 /// current says that the address names the content it gets, so that answer can never change.
 export function assetCache(value: string): string {
     const m = parsed(value);
     const path = text(m, "/path");
-    const files = ["/blasto-ui.css", "/blasto-ui.js", "/repo-icons/admin.svg", "/repo-icons/bots.svg",
+    const files = ["/blasto-ui.css", "/blasto-ui.js", "/fonts/geist.woff2", "/fonts/geist-mono.woff2", "/fonts/outfit.woff2",
+        "/repo-icons/admin.svg", "/repo-icons/bots.svg",
         "/repo-icons/command-center.svg", "/repo-icons/core.svg", "/repo-icons/pulse.svg", "/repo-icons/vibe.svg"];
     if (text(m, "/method") !== "GET" || !files.includes(path)) { return ""; }
     return yes(m, "/current") ? "public, max-age=31536000, immutable" : "public, max-age=300, stale-while-revalidate=86400";

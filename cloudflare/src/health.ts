@@ -26,9 +26,10 @@ export function evaluateHealth(node: Data, now: number, ttl = 120): Health {
   const status = node.reported ?? "healthy"
   if (node.revoked || node.drained || age >= ttl || status === "offline") return "offline"
   const disk = checkWorkerStoragePolicy("scratch_tmp", 0, node.disk_free_pct)
-  if (!disk.allowed || node.ram_pressure_pct >= 95 || node.failure_streak >= 3 || status === "unhealthy")
+  const ram = decide("ramHealth", { used: node.ram_pressure_pct ?? 0, os: node.capabilities?.os })
+  if (!disk.allowed || ram === "unhealthy" || node.failure_streak >= 3 || status === "unhealthy")
     return "unhealthy"
-  if (age > ttl / 2 || disk.warn || node.ram_pressure_pct >= 85 || node.failure_streak) return "degraded"
+  if (age > ttl / 2 || disk.warn || ram === "degraded" || node.failure_streak) return "degraded"
   return status
 }
 

@@ -324,3 +324,84 @@ for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
     assert.equal(ui.scheduleSave.disabled, false)
   })
 }
+
+for (const [runtime, source] of [["Worker", script], ["Python", python]]) {
+  test(runtime + " asks in the kit's dialog before it acts, and saying no sends nothing", async () => {
+    assert.doesNotMatch(source, /(?<![\w.$])(?:window\.)?(?:confirm|prompt|alert)\(/)
+    const ui = dashboard(source), asked = []
+    let answer = null
+    ui.context.BlastoUI.promptDialog = ui.context.BlastoUI.confirmDialog = async (message, options) => {
+      asked.push([message, { ...options }])
+      return answer
+    }
+    const settled = () => new Promise(done => setImmediate(done))
+    const reason = [en.trust_reason, { required: true, confirmLabel: en.trust_resume }]
+    await ui.resumeTrust.onclick()
+    answer = "  "
+    await ui.resumeTrust.onclick()
+    assert.deepEqual([asked, ui.posts.length], [[reason, reason], 0])
+    answer = "Checked"
+    const resumed = ui.resumeTrust.onclick()
+    await settled()
+    assert.equal(ui.posts[0].path, "/api/trust/kill-switch/resume")
+    assert.deepEqual(ui.posts[0].body, { scope: "tenant", surface: "admin", reason: "Checked" })
+    assert.ok(ui.resumeTrust.disabled)
+    ui.posts[0].resolve(Response.json({}, { status: 400 }))
+    await resumed
+
+    // The button stays idle while the question is open, a no leaves it alone and a retry asks again.
+    const button = {}, log = []
+    let task
+    ui.context.BlastoUI.runAction = async (pressed, work) => { task = work; return { ok: true, value: await work() } }
+    ui.context.onAction(button, async value => { log.push(value); return "sent" }, { ask: async () => answer })
+    answer = false
+    await button.onclick()
+    assert.deepEqual([log, task], [[], undefined])
+    answer = true
+    assert.equal((await button.onclick()).value, "sent")
+    answer = false
+    await assert.rejects(task(), { message: en.action_canceled })
+    answer = true
+    assert.equal(await task(), "sent")
+    assert.deepEqual(log, [true, true])
+  })
+
+  test(runtime + " asks before it sends an email from a shared account", async () => {
+    const ui = dashboard(source), rows = [], sent = [], asked = []
+    let answer = false
+    ui.context.api = async (path, body) => {
+      if (body) sent.push(body)
+      return body ? { result: {} } : { grants: [{ id: "g1", action: "mail/send", label: "Mail" }, { id: "g2", action: "read", label: "Repo" }] }
+    }
+    ui.context.brand = () => {}
+    ui.context.add = () => ({ style: {}, value: "" })
+    ui.context.rowAction = (row, label, work, style, opts) => {
+      const button = {}
+      ui.context.onAction(button, work, opts)
+      rows.push({ label, style, button })
+    }
+    ui.context.BlastoUI.confirmDialog = async (message, options) => { asked.push([message, { ...options }]); return answer }
+    ui.context.BlastoUI.runAction = async (pressed, work) => ({ ok: true, value: await work() })
+    await ui.context.loadShared()
+    assert.deepEqual(rows.map(row => [row.label, row.style]), [[en.share_mail_send, undefined], [en.share_read, undefined]])
+    await rows[0].button.onclick()
+    assert.equal(sent.length, 0)
+    answer = true
+    await rows[0].button.onclick()
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].input.confirm_send, true)
+    const question = [en.share_confirm, { confirmLabel: en.share_mail_send }]
+    assert.deepEqual(asked, [question, question])
+    await rows[1].button.onclick()
+    assert.equal(sent.length, 2)
+    assert.equal(sent[1].input.confirm_send, undefined)
+    assert.equal(asked.length, 2)
+  })
+}
+
+test("every delete, removal and revoke uses the red dialog with its own button label", () => {
+  for (const source of [script, python])
+    assert.deepEqual([...source.matchAll(/confirmDanger\(t\('(\w+)'.*?,t\('(\w+)'\)\)/g)].map(match => match.slice(1)), [
+      ["schedule_delete", "delete_alt"], ["confirm_credentials", "delete_alt"], ["remove_alt", "remove"], ["idp_revoke_confirm", "idp_revoke"],
+      ["rotate_the_api_token_the_current", "rotate_token"], ["revoke_the_api_token_of", "revoke_token"], ["remove_alt", "remove"], ["remove_alt", "remove"]])
+})

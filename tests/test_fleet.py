@@ -14,7 +14,7 @@ from test_ui import serve
 
 from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, merge_config
-from blasto_node.i18n import UI_KIT, render
+from blasto_node.i18n import UI_KIT, render, t
 from blasto_node.ui import ASSETS, DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, LOGIN, VERSIONS, server
 
 
@@ -281,23 +281,25 @@ class FleetTests(RepoTestCase):
         def get(path, **headers):
             try:
                 with urlopen(Request(self.url + path, headers=headers), timeout=5) as response:
-                    return response.status, response.headers, response.read().decode()
+                    return response.status, response.headers, response.read()
             except HTTPError as exc:
                 with exc:
-                    return exc.code, exc.headers, exc.read().decode()
+                    return exc.code, exc.headers, exc.read()
 
         for path, (body, mime) in ASSETS.items():
-            version = hashlib.sha256(body.encode()).hexdigest()[:16]
-            for query, cache in (("?v=" + version, forever), ("", brief), ("?v=2.1.0", brief)):
+            body = body if isinstance(body, bytes) else body.encode()
+            version = hashlib.sha256(body).hexdigest()[:16]
+            for query, cache in (("?v=" + version, forever), ("", brief), ("?v=2.2.0", brief)):
                 status, headers, text = get(path + query)
                 self.assertEqual((status, headers["Cache-Control"], headers.get_content_type(), text), (200, cache, mime, body))
             for seen in (f'"{version}"', f'W/"{version}"', f'"old", "{version}"'):
                 status, headers, text = get(path, **{"If-None-Match": seen})
-                self.assertEqual((status, headers["ETag"], text), (304, f'"{version}"', ""))
+                self.assertEqual((status, headers["ETag"], text), (304, f'"{version}"', b""))
             self.assertEqual(get(path, **{"If-None-Match": '"old"'})[0], 200)
         # Pages name their files by content. Pages, API answers and unknown files are never stored.
         for headers in ({}, auth):
             _, answer, page = get("/", **headers)
+            page = page.decode()
             self.assertEqual(answer["Cache-Control"], "no-store")
             self.assertEqual('id="signOut"' in page, bool(headers))
             for path in ("/blasto-ui.css", "/blasto-ui.js", "/repo-icons/core.svg"):
@@ -306,7 +308,19 @@ class FleetTests(RepoTestCase):
                 self.assertNotRegex(get(path + "?v=" + VERSIONS["/blasto-ui.css"], **headers)[1].get("Cache-Control", ""),
                                     "public|immutable|max-age")
 
+    def ai_route_error(self, language):
+        """Return the error text of an invalid AI request with this Accept-Language."""
+        request = Request(self.url + "/api/v1/ai/route", b"{}", {
+            "Authorization": "Bearer offline-test", "Content-Type": "application/json", "Accept-Language": language})
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(request, timeout=5)
+        with caught.exception as error:
+            self.assertEqual(error.code, 400)
+            return json.loads(error.read())["error"]
+
     def test_workspace_language(self):
+        self.assertEqual(self.ai_route_error("es"), t("invalid_request", "es"))
+        self.assertEqual(self.ai_route_error("en"), t("invalid_request", "en"))
         self.assertEqual(self.api("preferences"), {"preferred_language": "en", "theme_preference": "system"})
         request = Request(self.url + "/", headers={"Accept-Language": "fr,en;q=.3,es-MX;q=.9"})
         with urlopen(request, timeout=5) as response:
@@ -315,6 +329,7 @@ class FleetTests(RepoTestCase):
         self.assertEqual(self.api("preferences", {"locale": "es-419"}),
                          {"preferred_language": "es", "theme_preference": "system"})
         self.assertEqual(self.api("state")["preferred_language"], "es")
+        self.assertEqual(self.ai_route_error("en"), t("invalid_request", "es"))
         with self.assertRaises(HTTPError) as caught:
             self.api("preferences", {"preferred_language": "fr"})
         with caught.exception as error:
@@ -346,7 +361,7 @@ class FleetTests(RepoTestCase):
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)
         self.assertEqual(sections, [("general", ""), ("access", " hidden"), ("connections", " hidden"),
-                                    ("system", " hidden"), ("schedules", " hidden")])
+                                    ("machines", " hidden"), ("system", " hidden"), ("schedules", " hidden")])
         for path in ("tasks/submit", "api('state", "api('jobs", "api('review'", "nodes/tokens", "nodes/container"):
             self.assertNotIn(path, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"

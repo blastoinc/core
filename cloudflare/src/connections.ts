@@ -129,7 +129,7 @@ export function secretValues(account: Account) {
 // Each instance edits a private snapshot of one user's accounts.
 export class Connections {
   readonly accounts: Account[]
-  // GitHub accounts from Connectors. They are never saved here or sent to workers.
+  // GitHub accounts from Connectors. They are never saved here. A task gets one only through taskGithub.
   private readonly linked: Account[] = []
 
   constructor(accounts: Account[], private extraValues: string[] = [], readonly current = "owner") {

@@ -1,10 +1,9 @@
 """Provider interface and the shared subprocess runner."""
 
+import contextlib
 import logging
 import os
 import re
-import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -13,12 +12,13 @@ from copy import copy
 from pathlib import Path
 from typing import ClassVar
 
+from .. import host
 from ..connections import make_redactor
 from ..context_limit import OPTIONS
-from ..environment import CREDENTIAL_NAMES
+from ..environment import is_credential
 from ..events import current_sink, parse_line
 from ..i18n import t
-from ..job_home import isolated_cli_env, isolated_job_home
+from ..job_home import REFRESH_S, isolated_cli_env, isolated_job_home, keychain_claude_token
 from ..redaction import scrub
 from ..models import ProviderConfig, ProviderResult
 from ..toolchains import prefer_runtime_path
@@ -83,11 +83,12 @@ def execution_env(env, control_token_env=None):
     private = {
         "BLASTO_UPDATE_ADAPTERS", "BLASTO_ALERT_HOOK",
         "BLASTO_LICENSE_KEY", "BLASTO_LICENSE_SIGNING_SECRET",
-        *CREDENTIAL_NAMES, control_token_env, "CLOUDFLARE_API_TOKEN",
+        control_token_env, "CLOUDFLARE_API_TOKEN",
         "CLOUDFLARE_EMAIL_API_TOKEN", "SESSION_SECRET", "GITHUB_CLIENT_SECRET", "HYPERDRIVE_URL", "MYSQL_URL", "CF_API_TOKEN",
         "GOOGLE_TOKEN", "GMAIL_TOKEN", "MICROSOFT_TOKEN", "APP_PASSWORD", "SMTP_PASSWORD",
     }
-    return {k: v for k, v in env.items() if k not in private and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
+    return {k: v for k, v in env.items()
+            if k not in private and not is_credential(k) and not k.startswith(("BLASTO_OAUTH_", "FOREMAN_OAUTH_"))}
 
 
 def credential_values(env):
@@ -116,6 +117,11 @@ class TaskSecrets:
         self.values = set(known) | sensitive | credential_values(os.environ)
         # A PEM file or pretty-printed JSON may arrive over multiple stdout events.
         self.values |= {line for v in self.values if "\n" in v for line in v.splitlines()}
+        self.hide()
+
+    def hide(self, *values):
+        """Redact the known values, and these too, from everything the task reports."""
+        self.values.update(values)
         clean = make_redactor(self.values, keys=False)
         self.clean = lambda value: scrub(clean(value))
 
@@ -126,6 +132,7 @@ class CodingProvider(ABC):
     control_token_env = "BLASTO_NODE_TOKEN"
     api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
+    stdin_prompt: ClassVar[tuple[str, ...] | None] = None  # replaces "-- prompt" when the CLI reads it from stdin
     secrets: TaskSecrets | None = None
     git_workspace = True  # False when the task runs in a plain directory
 
@@ -165,7 +172,7 @@ class CodingProvider(ABC):
             value = next((src[k] for src in sources for k in keys if k in src), None)
             for key in keys:
                 env.pop(key, None)
-                if value is not None:
+                if value is not None and (key == name or not host.WINDOWS):  # Windows names have no case
                     env[key] = value
 
         if config.included_only:
@@ -176,7 +183,23 @@ class CodingProvider(ABC):
         return execution_env(env, self.control_token_env)
 
     def check_available(self) -> bool:
-        return shutil.which(self.build_command("")[0], path=self.build_env().get("PATH")) is not None
+        return host.resolve(self.build_command("")[0], self.build_env().get("PATH")) is not None
+
+    def invocation(self, prompt, env):
+        """Return the argv and the text for stdin.
+
+        Windows caps a command line at 32,767 characters and any program may read it, so a CLI that can
+        read the prompt from stdin gets it there.
+        """
+        argv = self.build_command(prompt)
+        if not host.WINDOWS:
+            return argv, None
+        program = host.resolve(argv[0], env.get("PATH"))
+        if program is None:
+            raise FileNotFoundError(f"{argv[0]} is not installed or cannot start without a command shell")
+        if self.stdin_prompt is None or argv[-2:] != ["--", prompt]:
+            return [*program, *argv[1:]], None
+        return [*program, *argv[1:-2], *self.stdin_prompt], prompt
 
     def run_task(self, kind, prompt, cwd, **kwargs):
         return self.run(prompt, cwd, **kwargs)
@@ -209,23 +232,43 @@ class CodingProvider(ABC):
                 provider=self.config.type,
                 allow_host_login=allow_host_login,
             ) as home:
+                if allow_host_login and self.config.type == "claude":
+                    self._use_host_claude_login(env, home)
                 env.update(isolated_cli_env(home))
                 return self._run(prompt, cwd, timeout, cancel, event_sink, env)
         return self._run(prompt, cwd, timeout, cancel, event_sink, env)
 
+    def _use_host_claude_login(self, env, home):
+        """Sign in to Claude with the worker's token, or on macOS with the login in the Keychain."""
+        if any(env.get(key) for key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
+            return
+
+        def refresh():
+            # env still has the host's HOME here. Any request makes Claude Code renew an expired login.
+            subprocess.run(
+                [*(self.config.command or ["claude"]), "-p", "--model", "haiku", "--tools", "", "--", "Reply with OK."],
+                cwd=home, env={**env, "PWD": str(home)}, timeout=REFRESH_S,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or keychain_claude_token(refresh)
+        if token:
+            self.secrets.hide(token)
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+
     def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
         start = time.monotonic()
         try:
-            proc = subprocess.Popen(
-                self.build_command(prompt),
+            argv, text = self.invocation(prompt, env)
+            proc = host.start(  # so that kill() reaches the agent's children too
+                argv,
                 cwd=cwd,
                 env={**env, "PWD": str(cwd)},
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 encoding="utf-8",
                 errors="replace",
-                start_new_session=True,  # lets us kill the agent's children too
             )
         except OSError as exc:
             return ProviderResult(ok=False, error=f"could not start: {exc}")
@@ -251,6 +294,12 @@ class CodingProvider(ABC):
         readers = [threading.Thread(target=drain, args=(key,)) for key in output]
         for reader in readers:
             reader.start()
+        if text is not None:
+            def feed():
+                with contextlib.suppress(OSError), proc.stdin.buffer as pipe:  # the CLI may exit without reading it
+                    pipe.write(text.encode("utf-8", "replace"))
+
+            threading.Thread(target=feed, daemon=True).start()
         error = None
         while proc.poll() is None or any(r.is_alive() for r in readers):
             if cancel is not None and cancel.is_set():
@@ -258,10 +307,7 @@ class CodingProvider(ABC):
             elif timeout is not None and time.monotonic() - start >= timeout:
                 error = f"timed out after {timeout:g}s"
             if error:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                host.kill(proc)
                 proc.wait()
                 for reader in readers:
                     reader.join()
@@ -270,6 +316,7 @@ class CodingProvider(ABC):
                 reader.join(0.05)
             if proc.poll() is None and not any(r.is_alive() for r in readers):
                 time.sleep(0.01)
+        host.finish(proc)
         stdout, stderr = ("".join(lines) for lines in output.values())
 
         ok = error is None and proc.returncode == 0

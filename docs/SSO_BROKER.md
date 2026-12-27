@@ -2,10 +2,6 @@
 
 This opt-in integration connects Blasto Core on a customer domain to the identity broker at `https://auth.blasto.dev`. The separate connector service at `oauth.blasto.dev` has no role in authentication. This change does not provision infrastructure, DNS, provider applications or credentials.
 
-## Gateway routing
-
-Every Blasto Core deployment uses [core-safety](self-hosting.md#core-safety-front-door). Sign-in under `/auth/*`, `/api/auth/sso/*` and OIDC/SSO discovery, authorization, token, user info, introspection, revocation and logout routes use the fast path. Keep credentials and grants out of content inspection and logs. Core enforces attestation verification by default and accepts signed fast paths with `screened=false` and `path_type=fast`. Preserve registered redirect URLs, PKCE and local session checks.
-
 ## Operator checklist
 
 1. Obtain deployment and provider registration approval. Review the [OIDC contract](../spec/sso-broker.blasto.blastospec) and Core's `core.sso.v1` endpoints. Keep preview URLs disabled. Route the approved hostname only to the separate SSO Worker.
@@ -120,7 +116,7 @@ Every Core already has the public clients of the Blasto desktop and mobile apps.
 
 Forge can also use its access token to send work to Core as the person who signed in. It can list AI models, submit a task, read a job or add instructions to it, and list or create GitHub repositories. Anyone signed in can read the public ID of Core's GitHub app with `GET /api/github/app`, which Forge uses to sign in to GitHub on the computer. Core never returns the app's secret. An owner can also start a GitHub connection. Finishing a connection in Core still needs a browser session. The person's Core role and permissions still apply. Core refuses that token everywhere else except when creating or approving a QR sign-in, and refuses the other apps' tokens on these requests.
 
-Blasto Node signs in as `node-desktop` with the same steps, but its code exchange returns a `blasto_core` session cookie and no tokens, because Core does not let an app token register a node. The session is separate from the browser's and lasts as long as one from a QR sign-in. If the browser signed in through the broker, Blasto Node's session ends with that broker sign-in, and signing out of either ends both. A replacement for this client gets ordinary tokens, which Blasto Node cannot use.
+Blasto Node signs in as `node-desktop` with the same steps, but its code exchange returns a `blasto_core` session cookie and no tokens, because Core does not let an app token register a node. The session is separate from the browser's and lasts as long as one from a QR sign-in. If the browser signed in through the broker, Blasto Node's session ends with that broker sign-in, and signing out of either ends both. If the browser passed a second factor, Blasto Node also gets a `blasto_core_mfa` cookie for a copy of that second-factor session, ending at the same time, at most 12 hours after the factor was checked. Where your policy requires a second factor, sign in again after that to make account changes from Blasto Node. A replacement for this client gets ordinary tokens, which Blasto Node cannot use.
 
 Mobile clients also return to their address after sign-out. These clients have no secret, need PKCE with S256 and cannot use the password grant. People still need a role in the app.
 

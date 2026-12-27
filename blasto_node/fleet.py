@@ -2,7 +2,6 @@
 
 import contextlib
 import copy
-import fcntl
 import functools
 import hashlib
 import hmac
@@ -49,7 +48,7 @@ from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
-from . import ai_keys, cleanup, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
+from . import ai_keys, ai_route, cleanup, context_limit, environment, host, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -309,49 +308,12 @@ def retry_wait(attempt, *, base=RETRY_BASE_S, cap=RETRY_CAP_S):
     return delay + random.uniform(0, delay * 0.25)
 
 
-def http_error_payload(exc):
-    """Read and cache a JSON error body so later handlers can classify the failure."""
-    cached = getattr(exc, "payload", None)
-    if isinstance(cached, dict):
-        return cached
-    raw = b""
-    with contextlib.suppress(Exception):
-        raw = exc.read() or b""
-    if not isinstance(raw, (bytes, bytearray)):
-        raw = str(raw).encode()
-    # Leave the error readable for provider quota and rate-limit classification.
-    with contextlib.suppress(Exception):
-        restored = BytesIO(raw)
-        exc.fp = restored
-        exc.file = restored
-        exc.read = restored.read
-    text = raw.decode("utf-8", "replace")
-    try:
-        data = json.loads(text) if text else {}
-    except ValueError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    data["_raw"] = text[:500]
-    exc.payload = data
-    return data
+def is_auth_rejected(code):
+    return code in (401, 403)
 
 
-def is_safety_blocked(code, payload):
-    """Gateway 403 safety_blocked is transient. Core token rejection is not."""
-    if code != 403 or not isinstance(payload, dict):
-        return False
-    if payload.get("code") == "safety_blocked":
-        return True
-    return "safety_blocked" in (str(payload.get("error", "")) + str(payload.get("_raw", "")))
-
-
-def is_auth_rejected(code, payload):
-    return code == 401 or (code == 403 and not is_safety_blocked(code, payload))
-
-
-def is_transient_http(code, payload):
-    return is_safety_blocked(code, payload) or code in (408, 429) or code >= 500
+def is_transient_http(code):
+    return code in (408, 429) or code >= 500
 
 
 def bound_text(value, limit):
@@ -533,13 +495,13 @@ def workers_ai_chat(credentials, payload, lang, observe=None):
     return provider_chat(workers_ai_url(credentials["account_id"]), token, payload, lang, observe, workers_ai=True)
 
 
-def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=None):
+def provider_chat(url, token, payload, lang, observe, *, workers_ai=False, mode=None, timeout=120):
     """Make a fixed-destination request outside the fleet lock. Never relay upstream errors."""
     try:
         options = {"speed_mode": mode} if mode in ("fast", "speed") else {}
         # Only the provider's copy is shorter. Usage, audit and limits see the original messages.
         messages, aliases = prompt_compression.compress_messages(payload["messages"])
-        reply = request_json(url, token, dict(payload, messages=messages), timeout=120, **options)
+        reply = request_json(url, token, dict(payload, messages=messages), timeout=timeout, **options)
         message = prompt_compression.expand_message(reply["choices"][0]["message"], aliases)
         if isinstance(message["content"], str) and json.dumps(token)[1:-1] not in json.dumps(message):
             message = scrub(message)
@@ -574,6 +536,16 @@ def node_status(node, now, ttl):
     return "stale" if age > ttl / 2 else "online"
 
 
+def node_allowed(state, uid, name):
+    user = state.get("users", {}).get(uid, {})
+    grant = user.get("node_access", "all")
+    return user.get("active", True) and (grant == "all" or isinstance(grant, list) and name in grant)
+
+
+def permitted_nodes(state, uid):
+    return {key: n for key, n in state["nodes"].items() if node_allowed(state, uid, key)}
+
+
 def model_load(state, now):
     # A heartbeat may include earlier reservations, but cannot include newer ones.
     load = {name: n["active_requests"] for name, n in state["nodes"].items() if n.get("role") == "model_server"}
@@ -588,7 +560,7 @@ def model_load(state, now):
 
 
 def select_server(nodes, load, model, now, ttl, exclude=()):
-    candidates = (name for name in load if name not in exclude and model in nodes[name]["models"]
+    candidates = (name for name in load if name in nodes and name not in exclude and model in nodes[name]["models"]
                   and node_status(nodes[name], now, ttl) == "online"
                   and load[name] < nodes[name]["max_concurrency"])
     return min(candidates, key=lambda n: (load[n] / nodes[n]["max_concurrency"], n), default=None)
@@ -635,7 +607,7 @@ def inference(state, store, node, path, data, now, ttl, uid="owner", observe=Non
     for rid in list(reservations):
         if reservations[rid]["expires"] <= now:
             del reservations[rid]
-    name = select_server(nodes, model_load(state, now), model, now, ttl, strings(data.get("exclude", [])))
+    name = select_server(permitted_nodes(state, uid), model_load(state, now), model, now, ttl, strings(data.get("exclude", [])))
     if not name:
         return {"server": None}
     # Older clients omit the effective timeout. Cover every provider they may use.
@@ -954,7 +926,12 @@ def node_secrets(state, store, node_id, data, now):
     requested = [strings(data[k]) for k in ("connection_ids", "secret_ids") if k in data]
     ids = [key for group in requested for key in group] if requested else None
     try:
-        result["env"] = store.resolve(project, ids, job.get("owner_user_id", "owner"))
+        owner = job.get("owner_user_id", "owner")
+        env = result["env"] = store.resolve(project, ids, owner)
+        if job.get("repo") and ids is None and not (env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")):
+            store.link(owner)
+            if account := store.github(project, owner_user_id=owner):
+                env.update(account["env"])
         return result
     except PermissionError:
         raise Denied() from None
@@ -1142,11 +1119,11 @@ class Fleet:
             state["gh_app"] = app
         return state
 
-    def online(self):
+    def online(self, uid="owner"):
         """Return the fleet state and its workers with a recent heartbeat, by ID."""
         state, now = self.peek(), time.time()
         return state, {name: node for name, node in state.get("nodes", {}).items()
-                       if node.get("role") not in ("model_server", "file_server")
+                       if node_allowed(state, uid, name) and node.get("role") not in ("model_server", "file_server")
                        and node_status(node, now, self.ttl) == "online"}
 
     def identify(self, state, auth, cookies, assertion, method="", path=""):
@@ -1182,8 +1159,7 @@ class Fleet:
             finally:
                 _held.depth -= 1
             return
-        with (self.root / "fleet.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with (self.root / "fleet.lock").open("a") as lock, host.exclusive(lock):
             _held.depth = 1
             try:
                 yield
@@ -1222,6 +1198,50 @@ class Fleet:
             self._write_state(path, json.dumps(state, allow_nan=False))
         return True
 
+    def route_ai(self, s, store, body, service, app, uid, source, now, lang):
+        """Answer an app's AI request with the first provider that has a key and replies in the expected shape."""
+        steps = ai_route.plan(body, service, app)
+        if isinstance(steps, int):
+            return ai_route.refusal(steps, lang)
+        connections = store.resolve("default", owner_user_id=uid, refresh=False)
+        targets = [(name, ai_keys.PROVIDERS[name]["base_url"] + "/chat/completions", key) for name in steps["providers"]
+                   if (key := next(filter(None, ai_keys.keys(store, name, uid, connections)), None))]
+        if not targets:
+            return ai_route.failure(503, lang)
+        prompt = "\n".join(message["content"] for message in ai_route.messages(body))
+        for name, *_ in targets:
+            context_limit.enforce(prompt, ai_route.model(name, steps["tier"]), name)
+
+        def clean(value):
+            return scrub(redact(value, store.values(uid)))
+
+        first = [trust.Trust(s, uid, now, source, clean).reserve_run({}, "model.infer", {"task": body["task"]})]
+
+        def reserve():
+            return self.policy_transaction(uid, source, lambda p: p.reserve_run({}, "model.infer", {"task": body["task"]}))
+
+        def call(url, key, payload, timeout):
+            # Every attempt can be billed, so each one needs its own reservation.
+            reserved, seen = first.pop() if first else reserve(), {}
+
+            def observe(usage, message):
+                output = clean(message)
+                seen["usage"] = usage
+                self.policy_transaction(uid, "worker", lambda p: p.model_result({}, reserved, usage, output))
+                return output
+            result = provider_chat(url, key, payload, lang, observe, timeout=timeout)
+            if isinstance(result, tuple):
+                return result[0], None
+            return result["choices"][0]["message"]["content"], seen.get("usage")
+
+        def answer():
+            try:
+                return ai_route.run(body, steps, targets, call, lang)
+            except trust.Reject as error:
+                return error.response(lang)
+        # The provider answers after this request saved its state and released the lock.
+        return answer
+
     def policy_transaction(self, user, origin, run):
         """Protect dispatchers outside handle, without reading the fleet credential store."""
         with self._lock():
@@ -1242,7 +1262,7 @@ class Fleet:
             tmp.write(after.encode())
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.replace(tmp.name, path)
+        host.replace(tmp.name, path)
         if not (self.root / ".gitignore").exists():
             (self.root / ".gitignore").write_text("*\n")
 
@@ -1319,7 +1339,7 @@ class Fleet:
                     storage.save("state", "fleet", {k: state.get(k) for k in keys})
 
     def handle(self, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="", user_id="",
-               lang=None, surface="", *, _tick=None, ip="", license=None, poll_token=""):
+               lang=None, surface="", *, _tick=None, ip="", license=None, poll_token="", app_session=""):
         path = self.root / "fleet.json"
         self._license = license
         self._upload = data if isinstance(data, (bytes, bytearray)) else None
@@ -1330,7 +1350,8 @@ class Fleet:
             state = json.loads(path.read_text()) if path.exists() else {"tokens": {}, "nodes": {}}
             try:
                 return self.dispatch(state, None, method, url, data, auth, base, cookies, assertion,
-                                     origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
+                                     origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token,
+                                     app_session=app_session)
             except trust.Reject as error:
                 return error.response(lang)
         self._clean_stored(path)
@@ -1360,7 +1381,8 @@ class Fleet:
                               if (run := schedules.fire(state, record, now, False, submit))]
                 else:
                     result = self.dispatch(state, store, method, url, data, auth, base, cookies, assertion,
-                                           origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token)
+                                           origin, mfa, user_id, lang, surface, ip=ip, poll_token=poll_token,
+                                     app_session=app_session)
             except FreeLimit as error:
                 result = error.reply
             except trust.Reject as error:
@@ -1394,7 +1416,8 @@ class Fleet:
         return result() if callable(result) else result
 
     def dispatch(self, s, store, method, url, data, auth, base, cookies="", assertion="", origin=None, mfa="",
-                 user_id="", lang=None, surface="", *, scheduled=None, ip="", poll_token=""):
+                 user_id="", lang=None, surface="", *, scheduled=None, ip="", poll_token="",
+                 app_session=""):
         path, _, query = url.partition("?")
         if path.startswith(intake.ALIAS):
             path = intake.BASE + path[len(intake.ALIAS):]
@@ -1441,7 +1464,9 @@ class Fleet:
             return metadata()
         pid = parse_qs(query).get("project", [data.get("project", "default")])[0]
         oauth = re.fullmatch(r"/api/connections/oauth/([a-z0-9_]+)/(start|callback)", path)
-        caller = None if path.startswith("/auth/") else (scheduled or access.identify(s, auth, bearer, signed) or local)
+        app = idp.client_caller(s, auth, app_session) if (method, path) == ("POST", ai_route.PATH) else None
+        caller = None if path.startswith("/auth/") else (
+            scheduled or access.identify(s, auth, bearer, signed) or local or app and app[0])
         current = current_user(caller, user_id)
         if store is not None:
             store.request_user_id = current
@@ -1547,6 +1572,13 @@ class Fleet:
                 except ValueError:
                     return 400, {"ok": False, "error": t("invalid_request", language)}, ""
             return 405, {}, ""
+        if path == ai_route.PATH:
+            if not caller:
+                raise Denied()
+            if method != "POST":
+                return 405, {}, ""
+            return self.route_ai(s, store, data, caller.kind == "service", app and app[1], current, source, now,
+                                 user_language(s, current) or lang or "en")
         privileged = bool(caller)
         if context:
             from .control_plane import system_context_route
@@ -1614,6 +1646,18 @@ class Fleet:
                 return 400, {"error": t("invalid_theme", lang)}, ""
             access.save_preference(s, current, theme_preference=theme)
             return 200, {"theme_preference": theme}, access.theme_cookie(theme, base)
+        if path == access.CHAT_PATH:
+            if not privileged:
+                raise Denied()
+            if method == "GET":
+                return {"chat_send_mode": access.user_chat_send_mode(s, current)}
+            if method != "PUT":
+                return 405, {}, ""
+            mode = data.get("chat_send_mode")
+            if mode not in access.CHAT_SEND_MODES:
+                return 400, {"error": t("invalid_chat_send_mode", lang)}, ""
+            access.save_preference(s, current, chat_send_mode=mode)
+            return {"chat_send_mode": mode}
         if qr_login.handles(method, path):
             user = caller.user if caller else None
             if not user and (method, path) in qr_login.SIGNED:
@@ -1643,6 +1687,11 @@ class Fleet:
             if not privileged and not scoped:
                 return 401, META | {"error": t("hub_auth", lang)}, ""
             params = {k: v[0] for k, v in parse_qs(query).items()}
+            if path in ("/api/connectors/shares", "/api/connectors/shared"):
+                if not caller or caller.kind == "service" and current != caller.user["id"] and path.endswith("/shares"):
+                    raise Refused(t("trust_forbidden", lang))
+                from .sharing import share
+                return share(self.root, store, access.users_of(s), current, method, path.rsplit("/", 1)[1], params | data, lang)
             hub = Hub(self.root, store.app, owner_user_id=current)
             arguments = command["payload"]["body"] if command else params | data
             reply = hub.handle(method, path.split("/", 3)[3], arguments, lang)
@@ -1805,7 +1854,7 @@ class Fleet:
         def catalog_for_user(config):
             if not config or not caller or not has_permission(caller.user, "settings:read"):
                 return {}
-            served = available_server_models(s, now, self.ttl)
+            served = available_server_models(s, now, self.ttl, current)
             live = connected_providers(s, store, config, current, pid, now, self.ttl, served)
             return {p["provider"]: p for p in model_catalog(config, live, served)}
 
@@ -1985,6 +2034,8 @@ class Fleet:
             load = model_load(s, now)
             sessions = BrowserSessions(self.root).for_user(current).loads()
             for name, node in nodes.items():
+                if not node_allowed(s, current, name):
+                    continue
                 age = now - node["last_heartbeat"]
                 leases = [
                     {k: j[k] for k in ("task_id", "lease_id", "lease_expires_at")}
@@ -2054,6 +2105,11 @@ class Fleet:
                 j.setdefault("additions", []).append({"text": text, "added_at": timestamp()})
                 return {"ok": True}
             if match[2] != "answer":
+                # Added before the task waits, so no worker can start it without this text.
+                adds = match[2] == "resume" and data.get("text") is not None
+                note = data["text"].strip() if adds else ""
+                if adds and not note:
+                    raise ValueError()
                 status = transition(match[2], j["status"])
                 if status == "deleted":
                     entries.pop(match[1], None)
@@ -2074,7 +2130,10 @@ class Fleet:
                         return blocked
                 release(j)  # the worker sees its lease is gone and kills the agent
                 j.update(status=status, error=None)
-                return {"ok": True}
+                if not adds:
+                    return {"ok": True}
+                j.setdefault("additions", []).append({"text": note, "added_at": timestamp()})
+                return {"ok": True, "appended": True}
             if j["status"] != "needs_human" or not data["answer"].strip():
                 raise ValueError()
             blocked = free_limit_reply(self.license_snapshot(), s, 1, lang, now, True)
@@ -2436,6 +2495,8 @@ class Fleet:
                     if j["repo"] and worker_node.get("repo") and j["repo"] != worker_node["repo"]:
                         return False
                     uid = j.get("owner_user_id", "owner")
+                    if not node_allowed(s, uid, worker_node["node_id"]):
+                        return False
                     if worker_node.get("node_id") == "local" and "local" in tokens and uid != "owner":
                         return False
                     router = job_router(uid)
@@ -2447,7 +2508,7 @@ class Fleet:
                     return any(
                         p in router.config.providers and router.permits(p, task) and p in worker_node["providers"]
                         and (router.config.providers[p].type != "model_server" or select_server(
-                            nodes, load, router.effective(p, task).model, now, self.ttl))
+                            permitted_nodes(s, uid), load, router.effective(p, task).model, now, self.ttl))
                         and ai_keys.available(
                             store, router.config.providers[p], uid, env, worker_node, bot=bool(j.get("bot_id")))
                         and has_model(router, worker_node, p, task)
@@ -2623,12 +2684,12 @@ def smart_routing(raw, data, surface=""):
     return True if (bots or rated_bot) and not picked else None
 
 
-def available_server_models(s, now, ttl):
+def available_server_models(s, now, ttl, uid="owner"):
     """Use the same capacity and heartbeat checks as a model reservation."""
     served = set()
     for name, count in model_load(s, now).items():
         node = s["nodes"][name]
-        if count < node["max_concurrency"] and node_status(node, now, ttl) == "online":
+        if node_allowed(s, uid, name) and count < node["max_concurrency"] and node_status(node, now, ttl) == "online":
             served.update(node["models"])
     return served
 
@@ -2637,7 +2698,7 @@ def connected_providers(s, store, config, uid, project, now, ttl, served=None):
     """Return the providers that a live worker can run for this user right now."""
     issuers = {t["node_id"]: t.get("owner_user_id", "owner") for t in s["tokens"].values() if t.get("node_id")}
     if served is None:
-        served = available_server_models(s, now, ttl)
+        served = available_server_models(s, now, ttl, uid)
     credentials = ai_credentials(store, uid)
     env = store.resolve(project, owner_user_id=uid, refresh=False)
 
@@ -2653,7 +2714,7 @@ def connected_providers(s, store, config, uid, project, now, ttl, served=None):
 
     live = [n for key, n in s["nodes"].items()
             if n.get("role") not in ("model_server", "file_server") and node_status(n, now, ttl) != "offline"
-            and issuers.get(key, "owner") in ("owner", uid)
+            and node_allowed(s, uid, key) and issuers.get(key, "owner") in ("owner", uid)
             and not (key == "local" and "local" in s["tokens"] and uid != "owner")]
     return {name for name in config.providers if any(serves(n, name) for n in live)}
 
@@ -2764,6 +2825,29 @@ class NodeClient:
         self.failures = 0
         self.transport_failures = 0
         self.pool = None
+        self.stopping = threading.Event()
+
+    def follow_stdin(self, grace=15):
+        """Stop with the app that started this worker. Its end of stdin closes even when the app crashes."""
+        source = host.take_stdin()
+
+        def watch():
+            with contextlib.suppress(OSError):
+                while os.read(source, 4096):
+                    pass
+            self.stopping.set()
+            for _, _, cancel in list(self.active.values()):
+                cancel.set()
+            time.sleep(grace)
+            os._exit(1)
+
+        threading.Thread(target=watch, daemon=True).start()
+
+    def pause(self, delay):
+        if getattr(self.args, "supervised", False):
+            self.stopping.wait(delay)
+        else:
+            time.sleep(delay)
 
     def api(self, path, data=None, *, timeout=15):
         query = self.query.replace("?", "&", 1) if "?" in path else self.query
@@ -2780,10 +2864,9 @@ class NodeClient:
             try:
                 return request_json(url, self.args.token, data, timeout=timeout)
             except HTTPError as exc:
-                payload = http_error_payload(exc)
                 attempt += 1
                 remaining = deadline - time.monotonic()
-                if (not is_transient_http(exc.code, payload) or attempt > retries or remaining <= 0):
+                if not is_transient_http(exc.code) or attempt > retries or remaining <= 0:
                     raise
                 time.sleep(min(retry_wait(attempt), remaining))
             except OSError:
@@ -2809,16 +2892,15 @@ class NodeClient:
 
     def run(self):
         try:
-            while True:
+            while not self.stopping.is_set():
                 delay = self.args.poll_interval
                 try:
                     delay = self.next_delay(self.tick())
                     self.transport_failures = 0
                 except HTTPError as exc:
-                    payload = http_error_payload(exc)
-                    if is_auth_rejected(exc.code, payload):
+                    if is_auth_rejected(exc.code):
                         raise ValueError(t("server_node_rejected")) from None
-                    if is_transient_http(exc.code, payload):
+                    if is_transient_http(exc.code):
                         self.transport_failures += 1
                         delay = max(delay, retry_wait(
                             self.transport_failures, base=self.args.poll_interval,
@@ -2838,7 +2920,7 @@ class NodeClient:
                     delay = max(delay, retry_wait(
                         self.transport_failures, base=self.args.poll_interval,
                         cap=max(self.args.poll_interval, 30)))
-                time.sleep(delay)
+                self.pause(delay)
         finally:
             for _, _, cancel in self.active.values():
                 cancel.set()
@@ -3002,7 +3084,7 @@ class Worker(NodeClient):
             logging.warning("Task %s failed on this worker: %s", job.get("id"), reason)
             return {"status": "blocked", "error": t("worker_run_failed", reason=reason)}
         finally:
-            shutil.rmtree(runner.state.root / "repos", ignore_errors=True)  # the lease's own clone, see clone()
+            host.remove_tree(runner.state.root / "repos")  # the lease's own clone, see clone()
 
     def patient(self, call, cancel):
         """Read from Core while it is busy. The lease stays valid, so wait instead of failing the task."""
@@ -3011,7 +3093,7 @@ class Worker(NodeClient):
             try:
                 return call()
             except (HTTPError, OSError) as exc:
-                if isinstance(exc, HTTPError) and not is_transient_http(exc.code, http_error_payload(exc)):
+                if isinstance(exc, HTTPError) and not is_transient_http(exc.code):
                     raise
                 attempt += 1
                 if cancel.wait(retry_wait(attempt, base=self.args.poll_interval, cap=30)):
@@ -3170,12 +3252,12 @@ class Worker(NodeClient):
                     continue
                 age = max(0, time.time() - path.stat().st_mtime)
                 if check_worker_storage_policy("scratch_tmp", age_seconds=age)["evict"]:
-                    shutil.rmtree(path, ignore_errors=True)
+                    host.remove_tree(path)
         if not self.active:
             for path in (root / "repos").glob("*/*/*"):
                 age = max(0, time.time() - path.stat().st_mtime)
                 if check_worker_storage_policy("git_checkout", age_seconds=age)["evict"]:
-                    shutil.rmtree(path, ignore_errors=True)
+                    host.remove_tree(path)
         payload = {
             **self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
             "health": health, "lease_ids": held, "streams": streams, "provider_metrics": metrics,
@@ -3258,14 +3340,13 @@ class Worker(NodeClient):
         try:
             self.post_complete(pending["payload"])
         except HTTPError as exc:
-            payload = http_error_payload(exc)
-            if is_auth_rejected(exc.code, payload):
+            if is_auth_rejected(exc.code):
                 raise
             if exc.code == 409:
                 self.drop_pending_complete(lid)
                 return
             if exc.code != 402 and (exc.code < 500 and exc.code not in (408, 429)):
-                self.refuse_complete(lid, pending, is_safety_blocked(exc.code, payload))
+                self.refuse_complete(lid, pending)
                 return
             self.defer_complete(lid, pending)  # Core is busy, or the license needs attention
             return
@@ -3274,12 +3355,12 @@ class Worker(NodeClient):
             return
         self.drop_pending_complete(lid)
 
-    def refuse_complete(self, lid, pending, blocked):
-        """Core or its gateway refused this payload. Send less of it, and give up only when that fails too."""
+    def refuse_complete(self, lid, pending):
+        """Core refused this payload. Send less of it, and give up only when that fails too."""
         pending["refused"] += 1
-        if not pending["shrunk"] and (not blocked or pending["refused"] >= COMPLETE_RETRIES):
+        if not pending["shrunk"]:
             pending.update(payload=shrink_complete_payload(pending["payload"]), shrunk=True, refused=0, next_at=0)
-        elif pending["shrunk"] and pending["refused"] >= COMPLETE_RETRIES:
+        elif pending["refused"] >= COMPLETE_RETRIES:
             logging.warning("Dropping refused completion for lease %s after %s attempts", lid, pending["attempts"])
             self.drop_pending_complete(lid)
         else:

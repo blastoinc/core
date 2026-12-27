@@ -329,10 +329,24 @@ def _issue(c, client, sid, surface, nonce=None, extra=None):
     return (200, tokens, renewed) if renewed else tokens
 
 
-def _node_session(c, sid):
+def _copy_proof(s, user_id, proof):
+    """Return the cookie of a new second-factor session copied from a live one, or None without one."""
+    found = s.get("mfa_sessions", {}).get(proof) if proof else None
+    if not found:
+        return None
+    user, age = access.users_of(s)[user_id], int(found["expires"] - time.time())
+    if found["user"] != user_id or age <= 0 or not any(m["id"] == found["method"] for m in user["mfa"]):
+        return None
+    token = sso.random()
+    s["mfa_sessions"] = {**s["mfa_sessions"], access._digest(token): dict(found)}
+    return auth.cookie(access.MFA_COOKIE, token, age)
+
+
+def _node_session(c, sid, proof=None):
     """Sign Blasto Node in with a Core session of its own, as an approved QR code does.
 
     Node registers nodes, which Core refuses to an app's tokens, so it gets the session cookie instead.
+    It also gets its own copy of the browser's second-factor session, which ends when the browser's does.
     Return None if the person may not use Core any more.
     """
     resolved = _resolve(c, sid, "core")
@@ -340,7 +354,9 @@ def _node_session(c, sid):
         return None
     signed = resolved[0]
     session, cookie = auth.start_session(c.s, signed["user_id"], signed["amr"], None, signed.get("sso"), own=True)
-    return 200, {"token_type": "session", "expires_in": max(0, int(session["expires"] - time.time()))}, cookie
+    cookies, second = [cookie], _copy_proof(c.s, signed["user_id"], proof)
+    cookies += [second] if second else []
+    return 200, {"token_type": "session", "expires_in": max(0, int(session["expires"] - time.time()))}, cookies
 
 
 def _second_factor(c, user, code):
@@ -477,16 +493,17 @@ def _authorize(c, method, data):
 <p><a href="/">{text("idp_back")}</a></p><form method="post" action="/logout">
 {fields}<button>{text("sign_out")}</button></form>"""), cookies
 
-    status, wrong = access.mfa_status(s, user, c.mfa, time.time()), False
+    node, proof = client is BUILTIN["node-desktop"], c.mfa
+    status, wrong = access.mfa_status(s, user, proof, time.time()), False
     if not status["permitted"] and post and data.get("mfa_code"):
         factor = _second_factor(c, user, data["mfa_code"])
         wrong = not factor
         if factor:
-            status = factor["status"]
-            cookies.append(auth.cookie(access.MFA_COOKIE, factor["mfa_token"], access.SESSION_S))
+            status, proof = factor["status"], factor["mfa_token"]
+            cookies.append(auth.cookie(access.MFA_COOKIE, proof, access.SESSION_S))
     if status["verified"] and status["permitted"] and "mfa" not in session["amr"]:
         s["idp_sessions"][session["sid"]] = {**session, "amr": [*session["amr"], "mfa"]}
-    elif not status["permitted"] and not _resolve(c, session["sid"], client["app"]):
+    elif not status["permitted"] and (node or not _resolve(c, session["sid"], client["app"])):
         if silent:
             return answer(error="interaction_required")
         body = _banner(text("idp_mfa_wrong")) if wrong else ""
@@ -502,7 +519,8 @@ required autofocus></label>""", "sign_in")
     code = sso.random()
     s["idp_codes"] = {**_live(s, "idp_codes"), sso.digest(code): {
         "sid": session["sid"], "client_id": client["client_id"], "redirect_uri": uri, "surface": surface,
-        "code_challenge": data["code_challenge"], "nonce": data.get("nonce"), "expires": time.time() + CODE_S}}
+        "code_challenge": data["code_challenge"], "nonce": data.get("nonce"), "expires": time.time() + CODE_S,
+        "proof": access._digest(proof) if node and status["verified"] else None}}
     # The app keeps this session for seven days, so the browser does too. This replaces a cookie from signing in just now.
     if renewed := auth.extend_session(s, session["sid"], True):
         cookies[:] = [*(value for value in cookies if not value.startswith(auth.SESSION_COOKIE + "=")), renewed]
@@ -529,7 +547,7 @@ def _token(c, authorization, data):
                 or not hmac.compare_digest(auth.challenge(verifier), grant["code_challenge"])):
             return _fail("invalid_grant")
         if client is BUILTIN["node-desktop"]:
-            return _node_session(c, grant["sid"]) or _fail("invalid_grant")
+            return _node_session(c, grant["sid"], grant.get("proof")) or _fail("invalid_grant")
         return _issue(c, client, grant["sid"], grant["surface"], grant["nonce"]) or _fail("invalid_grant")
     if grant_type == "refresh_token":
         grants, key = _live(c.s, "idp_refresh"), sso.digest(data.get("refresh_token", ""))
@@ -624,6 +642,20 @@ def app_caller(s, method, path, authorization):
         return None
     found = app_session(s, "", authorization, ("quick-desktop",))
     return access.Caller(found[0], "app") if found else None
+
+
+def client_caller(s, authorization, sid):
+    """Return the person behind an app's own request to the AI route and the app's ID, or None.
+
+    The app proves its client secret and names a live session. _resolve checks the user, their role in that app and
+    the MFA policy, as it does for introspection. Keep in sync with clientCaller in cloudflare/src/idp.ts.
+    """
+    if not re.match(r"Basic ", authorization, re.IGNORECASE):
+        return None
+    c = Context(s, "", "en", False, None, None, "", "")
+    client, proven = _calling_client(c, authorization, {}) or (None, False)
+    found = _resolve(c, sid, client["app"]) if proven and client else None
+    return (access.Caller(found[1], "app"), client["app"]) if found else None
 
 
 def _introspect(c, authorization, data):

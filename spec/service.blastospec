@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 46,
+  "revision": 48,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -22,9 +22,9 @@
   "architecture": {
     "boundaries": [
       "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
-      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, safety attestations and bundles, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
+      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
-      "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
+      "For users, Core's dashboard is overall system configuration. It includes the Machines page, which serves both Blasto Vibe and Blasto Bots. Blasto Vibe owns the project and coding screens.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
       "Python runtime and Cloudflare Worker expose the same behavior for shared routes.",
       "Workers reach the control plane with scoped tokens and never access its durable storage directly."
@@ -122,17 +122,22 @@
     },
     {
       "id": "shared-ui-kit",
-      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. The dashboard and the login page use the kit's sticky 56px unified top bar with a bottom border. From the left it holds the 9-dot app switcher, the Core logo and name, the page title, page actions and, when signed in, Sign out at the far right. On phones a menu button at the far left replaces the 9-dot button and opens the navigation sheet, which starts with the same app list. The dashboard's placeNav moves navigation and tools into that sheet and keeps Sign out in the header. BlastoUI.initNavSheet and BlastoUI.initAppSwitcher handle taps in both lists, so that links open on iPhone Safari.",
+      "rule": "Both runtimes render the same dashboard and login page from the Blasto UI kit in blasto_node/blasto_ui.json, which scripts/vendor_blasto_ui.py regenerates from blastoinc/branding. It also holds the brand fonts Outfit, Geist and Geist Mono and their rules, which lead the stylesheet. No font comes from another site. Load the kit's theme script before any stylesheet for 06 Light and 03 Dark. Buttons that call an API report pending, success and failure through BlastoUI.runAction, except the 2FA dialog. The page never scrolls sideways at 320px or wider. It has no outer margin, so the top bar reaches the window edges, and its browser tab icon is /repo-icons/core.svg. The dashboard and the login page use the kit's sticky 56px unified top bar with a bottom border. From the left it holds the 9-dot app switcher, the Core logo and name, the page title, page actions and, when signed in, Sign out at the far right. On phones a menu button at the far left replaces the 9-dot button and opens the navigation sheet, which starts with the same app list. The dashboard's placeNav moves navigation and tools into that sheet and keeps Sign out in the header. BlastoUI.initNavSheet and BlastoUI.initAppSwitcher handle taps in both lists, so that links open on iPhone Safari. Assistant replies in the help panel show Markdown with BlastoUI.renderMarkdown and its styles. The page has no renderer of its own. A single line break stays visible and a typed web address is a link. The kit shows raw HTML as text, never loads images and keeps only the label of a link that is not https, http, mailto or a path on this site. What the user typed stays plain text. The sign-in, setup and sign-in settings screens use the kit's sign-in card, in this order: heading, error, form, full-width main button, other ways to sign in, links. Password reset and email verification replace the form in the same card and hide the other ways to sign in, including a QR code that is open. Pages never open the browser's own confirm, prompt or alert. They ask with BlastoUI.confirmDialog and BlastoUI.promptDialog before the button starts work, and a no changes nothing. Deleting, removing, revoking or rotating uses the red style with a button that names the action.",
       "severity": "must"
     },
     {
       "id": "static-file-caching",
-      "rule": "The shared UI kit (/blasto-ui.css, /blasto-ui.js) and the six app icons (/repo-icons/{id}.svg) are the only public files, and they hold no account data. A request with ?v= and the first 16 characters of the SHA-256 of the current content gets public, max-age=31536000, immutable. Any other address of these files gets public, max-age=300, stale-while-revalidate=86400. Both carry an ETag, and a matching If-None-Match gets 304. HTML, API answers and every other path are never publicly cached. Both runtimes write the current ?v= into the page when they serve it. The Worker answers these files after Core safety and before the Durable Object. Blasto access.blasto decides which files count and how long they stay; asset_cache in blasto_node/ui.py mirrors it.",
+      "rule": "The shared UI kit (/blasto-ui.css, /blasto-ui.js), the three brand fonts (/fonts/{name}.woff2) and the six app icons (/repo-icons/{id}.svg) are the only public files, and they hold no account data. A request with ?v= and the first 16 characters of the SHA-256 of the current content gets public, max-age=31536000, immutable. Any other address of these files gets public, max-age=300, stale-while-revalidate=86400. Both carry an ETag, and a matching If-None-Match gets 304. HTML, API answers and every other path are never publicly cached. Both runtimes write the current ?v= into the page when they serve it, and the stylesheet names each font the same way. The Worker answers these files before the Durable Object. Blasto access.blasto decides which files count and how long they stay; asset_cache in blasto_node/ui.py mirrors it.",
+      "severity": "must"
+    },
+    {
+      "id": "dashboard-machines",
+      "rule": "Core owns the machines of the whole stack and the only page that manages them. In both runtimes /#machines opens it, also after a password sign-in, and Blasto Vibe and Blasto Bots link to that address. Keep it stable. The page lists GET /api/nodes, so it shows only the nodes the user may see, with status, capacity and low disk space. With fleet:manage it offers the Blasto Node downloads, the address to sign in to, and Pause, Resume, Revoke and, for a revoked machine, Delete. Revoke and Delete ask first. Without fleet:manage the page is read-only. The server checks every action again. The node routes and their response shapes are unchanged for un-updated clients.",
       "severity": "must"
     },
     {
       "id": "dashboard-loading",
-      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Workers or Schedules page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
+      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Machines, Workers or Schedules page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
       "severity": "should"
     },
     {
@@ -141,14 +146,14 @@
       "severity": "must"
     },
     {
-      "id": "compiled-only-distribution",
-      "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
+      "id": "user-chat-send-mode",
+      "rule": "Keep chat_send_mode in user_preferences for the authenticated or authorized delegated user, next to the language and theme. queue sends a message after the current reply and steer interrupts the reply. Without a saved choice the answer is queue. Only the user's own setting applies, also in shared projects. The Messages in Blasto Vibe section of Settings changes it. Blasto Vibe reads it for each message that names no mode and carries it out.",
       "severity": "must"
     },
     {
-      "id": "core-safety",
-      "severity": "must",
-      "rule": "Route every Blasto Core deployment through core-safety. Both runtimes enforce Ed25519 attestations by default before dispatch, including fast paths. Reject requests without a configured public key. Only local development and tests may explicitly disable verification per spec/core-safety.blasto.json. Preserve Core authorization. Distinguish Core 403 safety_attestation_required from gateway 403 safety_blocked. Verify signed bundles before atomic activation per spec/core-safety.blasto.json. Python and Durable Object schedulers refresh BLASTO_CORE_SAFETY_HASH_FEED_URL and BLASTO_CORE_SAFETY_RULEPACK_FEED_URL with optional BLASTO_CORE_SAFETY_FEED_TOKEN every BLASTO_CORE_SAFETY_SYNC_INTERVAL_SECONDS (default 21600, minimum 60). Keep the last verified copy offline. BLASTO_CORE_SAFETY_BUNDLE_PUBLIC_KEY defaults to the gateway key. BLASTO_CORE_SAFETY_BUNDLE_DIR selects Python storage and BLASTO_CORE_SAFETY_GATEWAY_URL enables live status. All settings accept aliases without BLASTO_."
+      "id": "compiled-only-distribution",
+      "rule": "Customer packages and images contain only compiled or minified production output, never source code, source maps, tests or specs. Python images ship bytecode from a separate build stage. Worker bundles are minified without source maps. CI enforces both.",
+      "severity": "must"
     },
     {
       "id": "trust-guardrails",
@@ -177,7 +182,7 @@
     },
     {
       "id": "plain-dashboard",
-      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Rarely used controls sit in collapsed Advanced sections and keep their element IDs, including server AI, voice models, memory and source control in General. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once and shows no pull request or pipeline controls; the /api/vcs routes are unchanged. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
+      "rule": "The dashboard uses plain labels in English and Spanish and never shows RBAC, RPC or HMAC. Connections & Secrets is one view with one service list. Saved Keys for coding jobs, custom connections and custom secrets sit below it and stay in their own store. Coding jobs receive Saved Keys. A job that names a repository, runs outside a bot chat, requests no specific keys and has no GitHub key of its own also receives its owner's connected GitHub account as GITHUB_TOKEN. No other connected service reaches a job. Rarely used controls sit in collapsed Advanced sections and keep their element IDs, including server AI, voice models, memory and source control in General. Code changes always open a pull request, and merging stays a human approval. Intake defaults to pull requests. Routing is automatic. The Advanced JSON editor is gone. Worker updates stay on the stable channel with automatic rollback; the dashboard offers Check for updates, Pause updates and Resume updates. Storage and license status are read-only. License keys and redemption stay in Blasto Admin. Recovery controls stay in the operator app. Schedules offer Daily and Weekly in the device time zone. Single sign-on keeps Google, Microsoft and GitHub and matches verified email. Voice models keep one default. Blasto Remote offers Take control and reconnects an existing session after reload. Source control binds GitHub once and shows no pull request or pipeline controls; the /api/vcs routes are unchanged. System context keeps automatic learning. Apps connect through Blasto sign-in. Setup walkthrough stays in Core.",
       "severity": "should"
     },
     {
@@ -222,12 +227,12 @@
     },
     {
       "id": "isolated-cli-home",
-      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. Other tenants and unrelated providers receive neither. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. When an owner-owned job refreshes those login files, the worker writes the changed files back to the host with mode 0600, using a lock and an atomic replace, before it deletes the job home. The saved file keeps the time the login was refreshed, so the newest refresh wins whichever job finishes first. A job replaces only the login it started with or one saved by another job. If the owner signs out, signs in or switches accounts on the host during a job, the host keeps that choice. Each job gets its own home, and the worker deletes that home when the job ends, including after an error.",
+      "rule": "Jobs with a bot, intake or non-owner tenant run CLI providers with a per-job HOME outside the system temporary directory, mode 0700. CODEX_HOME and CLAUDE_CONFIG_DIR resolve inside that home. Only an owner-owned lease may receive host CLI subscription logins, and only for the provider being executed: Codex jobs get ~/.codex/auth.json, Claude jobs get ~/.claude/.credentials.json and the minimal Claude account entry, both with mode 0600. On macOS Claude Code keeps its login in the Keychain, so those Claude jobs receive CLAUDE_CODE_OAUTH_TOKEN: the worker's own value when it is set, otherwise the access token of the host login in the Keychain. The refresh token never leaves the Keychain. When the access token has expired, the worker runs Claude Code once with the host HOME, without tools and outside the job, so that Claude Code renews the login. The token is redacted from everything the job reports. Other tenants and unrelated providers receive none of these. Isolated jobs never receive the host HOME, SSH keys, other host secrets or arbitrary host environment variables. When an owner-owned job refreshes those login files, the worker writes the changed files back to the host with mode 0600, using a lock and an atomic replace, before it deletes the job home. The saved file keeps the time the login was refreshed, so the newest refresh wins whichever job finishes first. A job replaces only the login it started with or one saved by another job. If the owner signs out, signs in or switches accounts on the host during a job, the host keeps that choice. Each job gets its own home, and the worker deletes that home when the job ends, including after an error.",
       "severity": "must"
     },
     {
       "id": "degraded-worker-dispatch",
-      "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. Among workers of equal health, one whose repo is the job's repo comes before one without a repo. A degraded worker, or one without a repo for a job that has one, leaves a job to an online worker that comes first, can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
+      "rule": "In both runtimes healthy and degraded workers may claim jobs. Unhealthy, offline, recovering, revoked and draining or updating workers may not. Memory use of 85% or more makes a worker degraded and 95% or more unhealthy, except on macOS, where it never goes past degraded because reclaimable cache can count as used. A healthy worker comes before every degraded one, including a preferred or workspace affinity worker. Among workers of equal health, one whose repo is the job's repo comes before one without a repo. A degraded worker, or one without a repo for a job that has one, leaves a job to an online worker that comes first, can run it and has a free slot, for at most 30 seconds from the job's first deferral. Pause, concurrency, project, tenant, credential and trust checks apply to every claim.",
       "severity": "must"
     },
     {
@@ -237,7 +242,12 @@
     },
     {
       "id": "worker-heartbeat-resilience",
-      "rule": "A blasto-node worker retries HTTP 403 safety_blocked, HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and a 403 that is not safety_blocked remain a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop. A failed job completion is retried with bounded backoff without blocking the poll loop or new claims. The worker reports finished results before each heartbeat and keeps offering them while Core lists the lease and for 15 minutes after. HTTP 402, 408, 429, 5xx and network errors never shrink or drop a result. Other refusals shrink it once, and it is dropped after eight more. Both runtimes expire stale running jobs on the scheduler alarm, ahead of other alarm work. For 24 hours after a lease expired, Core still accepts the result from the same worker and lease while the job waits unchanged. A claim, stop, new instructions, deletion or manual recovery ends that, and the worker gets 409. While Core is busy, a worker waits for secrets and checkpoints instead of failing the job. A failed run reports its cause as an HTTP status or error type only.",
+      "rule": "A blasto-node worker retries HTTP 503 and other transient 5xx or network errors with bounded exponential backoff and jitter. HTTP 401 and 403 are a node token rejection and stop the worker. Heartbeat and complete payloads trim oversized stream events and keep status, patch or artifact metadata, and a recent output tail. Checkpoint retries stay short so a failed checkpoint cannot starve the heartbeat loop. A failed job completion is retried with bounded backoff without blocking the poll loop or new claims. The worker reports finished results before each heartbeat and keeps offering them while Core lists the lease and for 15 minutes after. HTTP 402, 408, 429, 5xx and network errors never shrink or drop a result. Other refusals shrink it once, and it is dropped after eight more. Both runtimes expire stale running jobs on the scheduler alarm, ahead of other alarm work. For 24 hours after a lease expired, Core still accepts the result from the same worker and lease while the job waits unchanged. A claim, stop, new instructions, deletion or manual recovery ends that, and the worker gets 409. While Core is busy, a worker waits for secrets and checkpoints instead of failing the job. A failed run reports its cause as an HTTP status or error type only.",
+      "severity": "must"
+    },
+    {
+      "id": "worker-platforms",
+      "rule": "The worker runs jobs on Linux, macOS and Windows 10 or later. On Windows it starts each coding CLI inside a job object, so a timeout, a cancel or the end of the worker ends every process of the run. It never passes a prompt through a command shell: it starts the program behind an npm batch file directly, does not offer a CLI whose batch file it cannot read, and sends the prompt to Claude Code and Codex on stdin. It never starts a program from the current directory. Isolated jobs also get USERPROFILE, APPDATA and LOCALAPPDATA inside the job home, and of the host environment only system locations are added. Codex runs in its unelevated Windows sandbox unless the provider arguments or the Codex configuration choose another one, because nobody can answer an administrator prompt. blasto-node worker --supervised stops when its stdin closes and ends within 15 seconds.",
       "severity": "must"
     },
     {
@@ -427,13 +437,19 @@
           "method": "GET",
           "path": "/blasto-ui.css",
           "auth": "none",
-          "notes": "Public Blasto UI stylesheet behind Core safety. Returns text/css with the caching of rule static-file-caching."
+          "notes": "Public Blasto UI stylesheet. Returns text/css with the caching of rule static-file-caching."
         },
         {
           "method": "GET",
           "path": "/blasto-ui.js",
           "auth": "none",
-          "notes": "Public Blasto UI browser script behind Core safety. Returns text/javascript with the caching of rule static-file-caching."
+          "notes": "Public Blasto UI browser script. Returns text/javascript with the caching of rule static-file-caching."
+        },
+        {
+          "method": "GET",
+          "path": "/fonts/{name}.woff2",
+          "auth": "none",
+          "notes": "Public brand fonts geist, geist-mono and outfit. Returns font/woff2 with the caching of rule static-file-caching. Any other name is 404."
         },
         {
           "method": "GET",
@@ -482,22 +498,37 @@
           "notes": "Only the authenticated principal’s private provider can receive the question. Never use a delegated user header, fleet credentials or another account. Return localized excerpts with ai_configured false if unavailable. The provider's copy of the conversation follows the prompt-compression rule."
         },
         {
-          "method": "GET",
-          "path": "/api/v1/core-safety/bundles/status",
-          "auth": "bearer_or_session",
-          "notes": "Requires fleet:manage. Returns ok, api_version v1, hash_index, rulepack, offline_ready, schedule with next_sync_at, last_sync_error and optional gateway status."
-        },
-        {
           "method": "POST",
-          "path": "/api/v1/core-safety/bundles/sync",
-          "auth": "bearer_or_session",
-          "notes": "Requires fleet:manage. Refresh configured feeds immediately and return bundle status, including per-feed failures."
-        },
-        {
-          "method": "POST",
-          "path": "/api/v1/core-safety/bundles/import",
-          "auth": "bearer_or_session",
-          "notes": "Requires fleet:manage. Import a signed hash-index or rulepack envelope per spec/core-safety.blasto.json and return bundle status. Invalid signatures or schema return 400."
+          "path": "/api/v1/ai/route",
+          "auth": "bearer",
+          "request_fields": {
+            "api_version": { "type": "string", "required": true, "description": "1" },
+            "task": { "type": "string", "required": true, "description": "pulse.research or command_center.turn." },
+            "locale": { "type": "string", "required": true, "description": "en or es. The language of the answer." },
+            "model": { "type": "string", "required": false, "description": "Research only: fast, auto or reasoning. Never a model ID." },
+            "input": { "type": "object", "required": false, "description": "Research only: the brief." },
+            "public_evidence": { "type": "array", "required": false, "description": "Research only: untrusted public posts." },
+            "model_id": { "type": "string", "required": false, "description": "Turn only: astra-6.3-ultra, returned unchanged." },
+            "prefix": { "type": "object", "required": false, "description": "Turn only." },
+            "context": { "type": "object", "required": false, "description": "Turn only." },
+            "prompt": { "type": "string", "required": false, "description": "Turn only." },
+            "max_output_tokens": { "type": "number", "required": false, "description": "Turn only: 1 to 4096." }
+          },
+          "response_fields": {
+            "ok": { "type": "boolean" },
+            "api_version": { "type": "string" },
+            "task": { "type": "string" },
+            "provider": { "type": "string" },
+            "model": { "type": "string", "description": "The provider's model that answered." },
+            "model_id": { "type": "string", "description": "Turn only." },
+            "opportunities": { "type": "array", "description": "Research only: 1 to 5 checked software ideas without citations. kind (feature or system) and solution (what the software does) are optional." },
+            "text": { "type": "string", "description": "Turn only." },
+            "tool": { "type": "object", "description": "Turn only: at most one proposed tool with kind, action, id and input. Command Center authorizes it." },
+            "input_tokens": { "type": "number" },
+            "cached_tokens": { "type": "number" },
+            "output_tokens": { "type": "number" }
+          },
+          "notes": "Implemented. Reserve usage before each provider attempt and stop with cap_exceeded when a limit is reached. Answers Blasto Pulse and Blasto Command Center in both runtimes. A service bearer acts as its user. Otherwise an app proves its confidential client secret with HTTP Basic and names a live Core session in X-Blasto-Session; Core checks the user, their role in that app and MFA as introspection does, and the app may ask only for its own task. Core selects the provider, model and destination: research uses OpenAI, then Anthropic; a turn uses OpenAI's Astra tier only. The user's own AI key applies before the installation's key. Trust caps, audit, redaction, prompt compression and the context ceiling apply. Errors are ok false, api_version, code and a localized error: 400 or 413 INVALID_REQUEST, 403 FORBIDDEN, 429 AI_BUSY, 502 AI_UNAVAILABLE, 503 AI_NOT_CONFIGURED."
         },
         {
           "method": "GET",
@@ -643,6 +674,21 @@
           "request_fields": { "theme_preference": { "type": "string", "required": true } },
           "response_fields": { "theme_preference": { "type": "string" } },
           "notes": "Alias of PUT /api/profile/theme with identical validation and cookie behavior."
+        },
+        {
+          "method": "GET",
+          "path": "/api/profile/chat",
+          "auth": "bearer_or_session",
+          "response_fields": { "chat_send_mode": { "type": "string" } },
+          "notes": "Implemented in both runtimes. Returns what a message to a running Blasto Vibe task does by default for the selected user: queue (default) or steer. Open to every signed-in user, whatever their role."
+        },
+        {
+          "method": "PUT",
+          "path": "/api/profile/chat",
+          "auth": "bearer_or_session",
+          "request_fields": { "chat_send_mode": { "type": "string", "required": true, "description": "queue or steer." } },
+          "response_fields": { "chat_send_mode": { "type": "string" } },
+          "notes": "Implemented in both runtimes. Saves the default of the selected user. Any other value returns 400 and changes nothing."
         },
         {
           "method": "POST",
@@ -1113,6 +1159,18 @@
               "type": "string",
               "required": false,
               "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "text": {
+              "type": "string",
+              "required": false,
+              "description": "Added instructions. Core adds them in the same step, so no worker starts the job without them. Blank text is refused with 400."
+            }
+          },
+          "response_fields": {
+            "appended": {
+              "type": "boolean",
+              "required": false,
+              "description": "true when Core added text. Absent on an older Core and for jobs of a synced local worker, which ignore text. Send it to /append then."
             }
           },
           "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe. On a Blasto Free license, resume that would pass the concurrent cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and leaves the job unchanged."
@@ -1383,7 +1441,7 @@
           "method": "POST",
           "path": "/api/users",
           "auth": "bearer_or_session",
-          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Responses report has_password and never include a password or salt. Requires users:manage."
+          "notes": "Implemented. Creates a user with core_role, vibe_role, projects, optional apps (role, allow, deny and scopes by app) and optional password. Optional node_access is all (default), none or an array of 1 to 256 node IDs. It limits the node list, eligible workers and model servers without granting fleet administration. Responses report has_password and never include a password or salt. Requires users:manage."
         },
         {
           "method": "GET",
@@ -1401,7 +1459,7 @@
           "method": "GET",
           "path": "/api/app-switcher",
           "auth": "bearer_or_session",
-          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every licensed app, including command-center, vibe, pulse, bots and admin. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The kit draws the 9-dot menu and the phone sheet from the same rows in canonical order, adds a plain English or Spanish description to each app, describes Blasto Core as Settings and connections, marks Blasto Core with a check and aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Signed out, on 401 and on an empty list, both show all six apps for the environment of the page (*.blasto.dev or *.dev.blasto.dev) through BlastoUI.getDefaultApps. Another failed request keeps the last list, or all six apps before the first answer. A signed-in user with Core alone and a suspended license hide the button and the lists. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets behind Core safety, with the caching of rule static-file-caching."
+          "notes": "Implemented in both runtimes. Cross-App Switcher v1 returns api_version 1 (string) and only current_app (core), revision (non-negative FNV-1a hash of the serialized rows) and entitled_apps inside switcher. Cookie browser sessions and bearer tokens use the same caller. A signed-in Core owner receives every licensed app, including command-center, vibe, pulse, bots and admin. Rows contain only id, name, icon_key, web_url, uri_scheme and boolean sso_handoff. Filter verified license products by Core and Command Center product_scopes. Evaluate admin independently for operators. Order command-center, core, vibe, pulse, bots, admin. Prefer entitlements.instance_urls, then configured HTTPS origins or local-mode HTTP loopback. When the request host is *.blasto.dev or *.dev.blasto.dev and no explicit URL is set, fall back to the sibling origin on that environment, using command.blasto.dev for command-center. The Cloudflare Worker keeps catalog order, origin checks, sibling hosts, entitlement filtering, revision and menu decisions in cloudflare/blasto/switcher.blasto. Return 402 LICENSE_SUSPENDED on invalid licenses. The kit draws the 9-dot menu and the phone sheet from the same rows in canonical order, adds a plain English or Spanish description to each app, describes Blasto Core as Settings and connections, marks Blasto Core with a check and aria-current=page, and supports Escape, outside click, aria-expanded and aria-haspopup=menu. Signed out, on 401 and on an empty list, both show all six apps for the environment of the page (*.blasto.dev or *.dev.blasto.dev) through BlastoUI.getDefaultApps. Another failed request keeps the last list, or all six apps before the first answer. A signed-in user with Core alone and a suspended license hide the button and the lists. Keyboard quick jump appears when two or more rows are present. GET /repo-icons/{id}.svg serves the six public branding assets, with the caching of rule static-file-caching."
         },
         {
           "method": "GET",
@@ -1431,7 +1489,7 @@
           "method": "PUT",
           "path": "/api/users/{id}",
           "auth": "bearer_or_session",
-          "notes": "Implemented, also as PATCH. Changes the given fields, including apps and password. Setting a password or deactivating the user ends their sessions. Demoting a secondary Core owner withdraws derived owner app grants, including admin, command_center and bots, unless that app was granted explicitly."
+          "notes": "Implemented, also as PATCH. Changes the given fields, including apps, password and node_access. Changes affect new leases and model reservations. Setting a password or deactivating the user ends their sessions. Demoting a secondary Core owner withdraws derived owner app grants, including admin, command_center and bots, unless that app was granted explicitly."
         },
         {
           "method": "POST",
@@ -1865,7 +1923,7 @@
           "method": "POST",
           "path": "/api/nodes/{id}/heartbeat",
           "auth": "worker_token",
-          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys. The paused field is true when the fleet is paused or this node is paused, so the worker stops claiming new jobs without losing registration. Workers retry gateway 403 safety_blocked and transient 5xx responses, and they trim oversized stream events before sending."
+          "notes": "Implemented. Refresh node status. Model servers may update models and active_requests and never receive task leases. Workers that are not updating may receive an optional check_in with interval_seconds and jitter_seconds. It is a hint: workers honor it only while idle, never wait longer than a third of the lease TTL, and may ignore it. File servers never receive task leases. A returning file server catches up missed object keys. The paused field is true when the fleet is paused or this node is paused, so the worker stops claiming new jobs without losing registration. Workers retry transient 5xx responses, and they trim oversized stream events before sending."
         },
         {
           "method": "POST",
@@ -2034,6 +2092,30 @@
             }
           },
           "notes": "Implemented in both runtimes. Sends an action to the page. Used by Blasto Vibe."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/shares",
+          "auth": "bearer_or_session",
+          "notes": "Core owners list their own shareable accounts, supported actions, grants and last 200 activity records."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/shares",
+          "auth": "bearer_or_session",
+          "notes": "Core owners grant one supported action by user_id, account_id, action and scope, or revoke by grant ID. GitHub requires one exact repository. Credentials stay in the owner vault."
+        },
+        {
+          "method": "GET",
+          "path": "/api/connectors/shared",
+          "auth": "bearer_or_session",
+          "notes": "Lists live grants to this user from owner (default owner). Requires tasks:read."
+        },
+        {
+          "method": "POST",
+          "path": "/api/connectors/shared",
+          "auth": "bearer_or_session",
+          "notes": "Invoke a live grant by id and optional input and owner. Requires tasks:write. Only the stored grant determines the account, action and scope."
         },
         {
           "method": "GET",
@@ -3130,7 +3212,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Public trust_guardrails discovery uses the signed core-safety fast path. Clients need no new credentials."
+          "notes": "Public trust_guardrails discovery. Clients need no new credentials."
         },
         {
           "method": "POST",

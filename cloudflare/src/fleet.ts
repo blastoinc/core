@@ -5,6 +5,7 @@ import { Trust, Reject, context, surface, control, prepare } from "./trust"
 import { scrub } from "./redaction"
 import { isBlastoRuntimeError } from "./blasto-runtime"
 import { boundAttachments, contextOptions, enforceContext, jobAttachments } from "./context_limit"
+import { aiFailure, aiMessages, aiReply, type Plan } from "./ai_route"
 import { compressMessages, expandMessage } from "./prompt_compression"
 import { seal, unseal } from "./vault"
 import type { Language } from "./languages"
@@ -37,7 +38,7 @@ import { Connections, definition, githubAppId, oauthClient, options, publicCatal
 import { AIKeys, keyId, keyProvider } from "./ai_keys"
 import { authorize, continueWithPost, exchange, exchangeGrant } from "./oauth"
 import { sessionLoads, versioned } from "./browser"
-import { WORK_TYPES, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, wantsRepo, workerReport,
+import { WORK_TYPES, defaultTiers, effective, candidates, resolveRoute, isPaid, isRouted, meets, nodeStatus, requirements, selectWorker, wantsRepo, workerReport,
   automatic, inferProvider, modelCatalog, offered, smartRouting, canonicalModel, migrateConfig,
   canonicalPick, speedMode, SPEED_MODES, MODEL_ALIASES } from "./routing"
 import { taskTitle } from "./titles"
@@ -331,7 +332,11 @@ function status(n: Data, now: number, ttl: number) {
 }
 
 // Reserve before a worker contacts the server. The heartbeat may already count these requests.
-function modelPool(s: Data, now: number, ttl: number) {
+function nodeAllowed(user: Data | undefined, node: string) {
+  return allows("nodeAccess", { grant: user?.node_access, active: user?.active, node })
+}
+
+function modelPool(s: Data, now: number, ttl: number, user?: Data) {
   const counts = new Map<string, number>()
   const sinceHeartbeat = new Map<string, number>()
   for (const [id, r] of Object.entries<Data>(s.reservations ?? {})) {
@@ -345,7 +350,7 @@ function modelPool(s: Data, now: number, ttl: number) {
   const active = (n: Data) => Math.max(n.active_requests + (sinceHeartbeat.get(n.node_id) ?? 0), counts.get(n.node_id) ?? 0)
   const load = (n: Data) => active(n) / n.max_concurrency
   const available = Object.values<Data>(s.nodes)
-    .filter(n => n.role === "model_server" && status(n, now, ttl) === "online" && load(n) < 1)
+    .filter(n => n.role === "model_server" && nodeAllowed(user, n.node_id) && status(n, now, ttl) === "online" && load(n) < 1)
     .sort((a, b) => load(a) - load(b) || (a.node_id < b.node_id ? -1 : 1))
   return { active, select: (model: string, exclude: string[] = []) =>
     available.find(n => n.models.includes(model) && !exclude.includes(n.node_id)) }
@@ -360,7 +365,7 @@ function liveClaim(s: Data, node: string, d: Data, now: number) {
   return jobs.length === 1 ? jobs[0] : undefined
 }
 
-function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string) {
+function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string, user?: Data) {
   const fail = reject(lang)
   const { nodes } = s
   const c = userConfig(s, current)
@@ -382,7 +387,7 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
     return json({ ok: true })
   }
   valid(strings(d.exclude ?? []))
-  const n = modelPool(s, now, ttl).select(d.model, d.exclude ?? [])
+  const n = modelPool(s, now, ttl, user).select(d.model, d.exclude ?? [])
   if (!n) return json({ server: null })
   const timeout = d.timeout ?? Math.max(...eligible.map(([, p]) => p.options?.timeout ?? 120))
   valid(Number.isFinite(timeout) && timeout > 0)
@@ -444,6 +449,8 @@ export class Fleet {
   private refreshing = new Map<string, Promise<void>>()
 
   private aiTokens = new Map<string, string>()
+  // Connected GitHub credentials. Tasks can receive them, so worker reports are redacted with them.
+  private githubTokens = new Set<string>()
   private aiKeys: AIKeys
   license: Data | undefined
 
@@ -457,8 +464,19 @@ export class Fleet {
     return unseal(saved, saved.local ? this.get("local_key") : this.env.BLASTO_CONNECTOR_KEY)
   }
 
+  rememberGithub(accounts: Data[]) {
+    for (const { provider, credentials } of accounts) if (provider === "github")
+      for (const key of ["access_token", "token", "api_key", "GITHUB_TOKEN", "refresh_token"])
+        if (typeof credentials[key] === "string" && credentials[key]) this.githubTokens.add(credentials[key])
+  }
+
   async loadConnections() {
     if (this.ready) {
+      for (const row of this.sql.exec("SELECT data FROM credentials WHERE id GLOB 'connectors:*' OR id='connectors'").toArray())
+        try {
+          const { accounts } = await unseal(JSON.parse(String(row.data)), this.env.BLASTO_CONNECTOR_KEY)
+          this.rememberGithub(Object.values(accounts))
+        } catch { /* Tasks cannot receive accounts that this key does not open. */ }
       this.aiKeys.saved.clear()
       for (const row of this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()) {
         const id = String(row.id)
@@ -633,29 +651,68 @@ export class Fleet {
 
   private async postChat(url: string, token: string, payload: Data, metering: Data, lang: Language,
     current: string, mode = "standard") {
-    const fail = reject(lang)
+    const result = await this.exchangeChat(url, token, payload, metering, current, mode)
+    return typeof result === "number" ? reject(lang)(result) : json({ choices: [{ message: result.message }] })
+  }
+
+  /** Answer an app's AI request with the first provider that has a key and replies in the expected shape. */
+  async routeAI(body: Data, plan: Plan, current: string, source: string, lang: Language) {
+    const accounts = this.connections("", current).selected("default") ?? []
+    const targets = plan.providers.flatMap(id => {
+      const { base_url } = keyProvider(id)!
+      const target = this.aiKeys.proxy(id, { type: "openai_compatible", options: { base_url } }, current, accounts)
+      return target ? [{ ...target, id, model: defaultTiers[new URL(base_url).hostname][plan.tier] }] : []
+    })
+    if (!targets.length) return aiFailure(undefined, lang)
+    const messages = aiMessages(body), signal = AbortSignal.timeout(plan.timeout_ms)
+    for (const { id, model } of targets) enforceContext(messages.map(m => m.content).join("\n"), model, id)
+    let status = 502
+    for (const { id, model, url, key } of targets) {
+      // Every attempt can be billed, so each one needs its own reservation.
+      const reserved = this.trust(current, source, policy =>
+        policy.reserveRun({}, "model.infer", { task: body.task }, this.env as unknown as Data))
+      const payload = { model, messages, max_completion_tokens: plan.max_tokens,
+        ...(id === "openai" && { reasoning_effort: plan.effort, response_format: { type: "json_object" } }) }
+      const result = await this.exchangeChat(url, key, payload, { job: {}, reserved }, current, "standard", signal)
+      const reply = typeof result === "number" ? null : aiReply(body.task, String(result.message.content))
+      if (reply && typeof result !== "number") {
+        const { prompt_tokens = 0, completion_tokens = 0, prompt_tokens_details } = result.usage ?? {}
+        return json({ ok: true, api_version: "1", task: body.task, provider: id, model,
+          ...(body.model_id && { model_id: body.model_id }), ...reply, input_tokens: prompt_tokens,
+          cached_tokens: prompt_tokens_details?.cached_tokens ?? 0, output_tokens: completion_tokens })
+      }
+      // The log names the provider and status only, never the request, the reply or the key.
+      status = typeof result === "number" ? result : 502
+      console.warn("ai route failed", body.task, id, status)
+      if (signal.aborted) break
+    }
+    return aiFailure(status, lang)
+  }
+
+  private async exchangeChat(url: string, token: string, payload: Data, metering: Data, current: string, mode: string,
+    signal?: AbortSignal): Promise<{ message: Data; usage?: Data } | number> {
     try {
       const headers = new Headers({ "Content-Type": "application/json", Authorization: "Bearer " + token })
       if (mode === "fast" || mode === "speed") headers.set("X-Blasto-Speed-Mode", mode)
       // Only the provider's copy is shorter. Usage, audit and limits see the original messages.
       const { messages, aliases } = compressMessages(payload.messages as Data[])
       const response = await fetch(url, {
-        method: "POST", redirect: "manual", headers,
+        method: "POST", redirect: "manual", headers, signal,
         body: JSON.stringify({ ...payload, messages }),
       })
-      if (!response.ok) return fail(response.status < 400 ? 502 : response.status)
+      if (!response.ok) return response.status < 400 ? 502 : response.status
       const result = await response.json<Data>()
       const reply = result.choices?.[0]?.message
-      if (typeof reply?.content !== "string") return fail(502)
+      if (typeof reply?.content !== "string") return 502
       const message = expandMessage<Data>(reply, aliases)
-      if (JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return fail(502)
+      if (JSON.stringify(message).includes(JSON.stringify(token).slice(1, -1))) return 502
       const output = scrub(this.connections("", current).redact(message))
       this.trust(current, "worker", policy => policy.modelResult(metering.job, metering.reserved, result.usage, output))
-      return json({ choices: [{ message: output }] })
+      return { message: output, usage: result.usage }
     } catch (e) {
       // A policy runtime failure is a service failure, not an upstream AI failure.
       if (isBlastoRuntimeError(e)) throw e
-      return fail(502)
+      return 502
     }
   }
 
@@ -668,7 +725,7 @@ export class Fleet {
     // Worker reports can contain output from concurrent leases across users.
     if (nodeToken) {
       for (const account of this.cached) values.push(...secretValues(account))
-      values.push(...this.aiTokens.values(), this.env.CLOUDFLARE_API_TOKEN ?? "")
+      values.push(...this.githubTokens, ...this.aiTokens.values(), this.env.CLOUDFLARE_API_TOKEN ?? "")
     }
     return new Connections(this.cached,
       [nodeToken, ...values, ...this.aiKeys.redactions(current, !!nodeToken),
@@ -1343,11 +1400,12 @@ export class Fleet {
   }
 
   // Online workers, and the worker that last ran each workspace.
-  placement() {
+  placement(current = "owner") {
     const { s } = this.read()
     this.restore(s)
     const now = Date.now() / 1000
-    const nodes = Object.values<Data>(s.nodes).filter((n) => !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, this.ttl()) === "online")
+    const user = this.get("users")?.[current]
+    const nodes = Object.values<Data>(s.nodes).filter((n) => nodeAllowed(user, n.node_id) && !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, this.ttl()) === "online")
     return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
   }
 
@@ -1379,7 +1437,7 @@ export class Fleet {
 
   run(url: URL, method: string, d: Data, admin: boolean, token: string, digest: string, legacy: Data,
     readable: (project: string) => boolean = () => true, current = "owner", ownerName?: string, lang: Language = "en",
-    origin = "", readSettings = false) {
+    origin = "", readSettings = false, github?: { owner: string; accounts: Data[] }) {
     const { before, s } = this.read()
     this.restore(s)
     const heartbeat = method === "POST" && /^\/api\/nodes\/[\w.-]+\/heartbeat$/.test(url.pathname)
@@ -1392,7 +1450,7 @@ export class Fleet {
     const previous = heartbeat && updateSnapshot()
     const recovery = s.recoveries?.at(-1)
     const tenant = admin ? tenantRoute(s, method, url.pathname, d, current, ownerName) : undefined
-    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings)
+    const response = tenant ?? this.dispatch(s, url, method, d, admin, token, digest, legacy, readable, lang, current, origin, readSettings, github)
     if ((method === "GET" && url.pathname !== "/api/updates/status") || url.pathname === "/api/nodes/secrets") return response
     const changed = heartbeat && previous !== updateSnapshot()
     if (heartbeat && response?.ok && recovery === s.recoveries?.at(-1)) {
@@ -1462,9 +1520,10 @@ export class Fleet {
   private servedProviders(s: Data, c: Data, current: string, pid: string, now: number, ttl: number) {
     const issuers = new Map(Object.values<Data>(s.tokens).filter(token => token.node_id)
       .map(token => [token.node_id, token.owner_user_id ?? "owner"]))
-    const live = Object.values<Data>(s.nodes).filter(n => !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, ttl) !== "offline" &&
+    const viewer = this.get("users")?.[current]
+    const live = Object.values<Data>(s.nodes).filter(n => nodeAllowed(viewer, n.node_id) && !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, ttl) !== "offline" &&
       ["owner", current].includes(issuers.get(n.node_id) ?? "owner"))
-    const models = modelPool(s, now, ttl), accounts = this.connections("", current).selected(pid) ?? []
+    const models = modelPool(s, now, ttl, viewer), accounts = this.connections("", current).selected(pid) ?? []
     return (name: string, model?: string) => {
       const p = c.providers[name], type = p.type ?? name
       if (type === "workers_ai" && !this.aiCredentials(current)) return false
@@ -1540,6 +1599,7 @@ export class Fleet {
     current: string,
     origin: string,
     readSettings = false,
+    github?: { owner: string; accounts: Data[] },
   ) {
     const fail = reject(lang)
     const path = url.pathname,
@@ -1589,7 +1649,7 @@ export class Fleet {
         }
         d.owner_user_id = uid
         if (chat) return json({ ok: true })
-        return serveModel(s, node, path, d, now, ttl, lang, uid)
+        return serveModel(s, node, path, d, now, ttl, lang, uid, this.get("users")?.[uid])
       }
       if (fetchSecrets) {
         const node = nodes[entry.node_id]
@@ -1610,7 +1670,11 @@ export class Fleet {
         const vault = this.connections("", uid)
         const selected = vault.selected(claim.project, requested.length ? requested.flat() : undefined)
         if (!selected) return fail(403)
-        return json({ env: Object.assign({}, ...selected.map(a => a.env)), ...proxy })
+        const env: Data = Object.assign({}, ...selected.map(a => a.env))
+        if (github && github.owner === uid && allows("taskGithub", { repo: claim.job.repo, bot: !!claim.job.bot_id,
+          requested: requested.length > 0, saved: !!(env.GITHUB_TOKEN || env.GH_TOKEN) }))
+          Object.assign(env, vault.link(github.accounts).github(claim.project)?.env)
+        return json({ env, ...proxy })
       }
       if (
         (worker || register) &&
@@ -1732,7 +1796,8 @@ export class Fleet {
       const models = modelPool(s, now, ttl)
       const sessions = sessionLoads(this.get("browser"), current)
       const pausedFlags = heldFlags(nodes)
-      const listing: Data[] = Object.values<Data>(nodes).map((n) => {
+      const viewer = this.get("users")?.[current]
+      const listing: Data[] = Object.values<Data>(nodes).filter(n => nodeAllowed(viewer, n.node_id)).map((n) => {
         const age = now - n.last_heartbeat
         for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
           provider_metrics[n.node_id + "/" + p] = {
@@ -1763,7 +1828,7 @@ export class Fleet {
       }
       if (path === "/api/nodes") return visible({ nodes: listing })
       if (path === "/api/workers") {
-        const synced = legacy.workers.map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
+        const synced = legacy.workers.filter((w: Data) => nodeAllowed(viewer, w.worker_id)).map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
         return visible(versioned({ workers: [...listing.map((n) => ({ ...n, worker_id: n.node_id })), ...synced] }))
       }
       const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
@@ -1807,6 +1872,9 @@ export class Fleet {
       }
       valid(method === "POST" && match[2])
       if (match[2] !== "answer") {
+        const note = typeof d.text === "string" ? d.text.trim() : ""
+        const adds = decide("controlText", { action: match[2], ...((d.text ?? null) !== null && { text: note.length }) })
+        valid(adds !== "invalid")
         const status = transition(match[2], j.status)
         if (status === "deleted") {
           this.bury(s, pid, j, match[1])
@@ -1820,7 +1888,9 @@ export class Fleet {
         }
         release(j) // the worker sees its lease is gone and kills the agent
         Object.assign(j, { status, error: null })
-        return json({ ok: true })
+        if (adds !== "add") return json({ ok: true })
+        j.additions = [...(j.additions ?? []), { text: note, added_at: new Date().toISOString() }]
+        return json({ ok: true, appended: true })
       }
       valid(j.status === "needs_human" && d.answer.trim())
       const blocked = this.freeLimit(s, 1, lang, true)
@@ -2114,7 +2184,8 @@ export class Fleet {
       })
     }
     if (worker[2] === "claim") {
-      const models = modelPool(s, now, ttl)
+      const users = this.get("users") ?? {}
+      const models = new Map<string, ReturnType<typeof modelPool>>()
       if (updates.blocked(s, name)) return json({ task: null })
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
@@ -2134,6 +2205,8 @@ export class Fleet {
             Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
           return false
         const user = j.owner_user_id ?? "owner"
+        const access = users[user]
+        if (!nodeAllowed(access, n.node_id)) return false
         if (!configs.has(user)) configs.set(user, userConfig(s, user))
         const c = configs.get(user)!
         const voice = voiceSettings(c)
@@ -2150,7 +2223,8 @@ export class Fleet {
           } else if (needsModel && !(j.provider === name && j.model)) return false
           if ((p.type ?? name) === "model_server") {
             const { model } = effective(name, p, j, auto, voice)
-            if (!model || !models.select(model)) return false
+            if (!models.has(user)) models.set(user, modelPool(s, now, ttl, access))
+            if (!model || !models.get(user)!.select(model)) return false
           }
           if (n.requires_env?.[name] || ["openai_compatible", "openrouter"].includes(p.type ?? name)) {
             accounts ??= this.connections("", user).selected(j.project ?? "default") ?? []

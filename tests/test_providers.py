@@ -129,10 +129,10 @@ class EnvironmentTests(unittest.TestCase):
                 for key, value in (("HTTP_PROXY", "http://a"), ("HTTPS_PROXY", "http://b"),
                                    ("NO_PROXY", "localhost")):
                     self.assertEqual(env[key], value)
-                    self.assertEqual(env[key.lower()], value)
+                    self.assertEqual(env[key if os.name == "nt" else key.lower()], value)
 
             env = make("claude", env={"http_proxy": "http://c"}).build_env()
-            self.assertEqual((env["HTTP_PROXY"], env["http_proxy"]), ("http://c", "http://c"))
+            self.assertEqual({env[key] for key in env if key.upper() == "HTTP_PROXY"}, {"http://c"})
 
             env = make("claude", proxy_passthrough=False, env={"HTTPS_PROXY": "http://d"}).build_env()
             self.assertEqual(env["HTTPS_PROXY"], "http://d")

@@ -2,13 +2,23 @@
 
 Open **Connections & Secrets**. Search for a service, choose **Connect** to sign in or **Connect with Key** to paste a key, token or app password, give the account a distinct label, and select **Test Connection**. **Connect** appears only when OAuth is configured for that service. The dialog asks for the details that service needs and says where to find them. **Edit** changes the label, the key or any other detail. **Disconnect** removes the local account. Use the revoke endpoint first if remote revocation is needed. The [v5 contract](../spec/connectors.blasto.blastospec) describes the JSON routes.
 
-Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it.
+Each Core owner workspace has one hub vault. Administrator bearers share that workspace. Use separate deployments for isolated tenants. **Saved Keys**, at the bottom of the same page, are stored separately so adding a mailbox never grants a coding worker access to it. GitHub is the one exception: a job that names a repository also receives the owner's connected GitHub account when it has no saved GitHub key.
 
-A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it.
+A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it, except that a job that names a repository, runs outside a bot chat, requests no specific keys and has no saved GitHub key receives its owner's account as `GITHUB_TOKEN`. No other connected service reaches a job.
 
-## Safety checks
+## Share one action
 
-Every Blasto Core deployment routes connector requests through [core-safety](self-hosting.md#core-safety-front-door). Core verifies gateway attestations by default before dispatch. A `safety_blocked` request stops before dispatch. Keep OAuth exchange, scoped leases and send confirmation in Core. Never forward attestation headers to providers.
+1. In **Team & Permissions**, create the recipient as an individual Core user. Use their own Core identity for Vibe. Sharing a Core token between people gives everyone the same permissions.
+2. In **Connections & Secrets → Share a connection**, choose the team member, connection and action. Review the action carefully. Reading account details can return business data such as a Stripe balance. Mail, calendar, file and task actions cover the connected account.
+3. For GitHub, enter a single repository such as `company/site`. Grant each action separately. **Read repository contents** lists a directory or reads one file on the default branch. **Create a branch** needs a branch name and a commit SHA. **Open a pull request** needs a title and two branches in that repository. Merge, push, administration and account-wide repository listing are unavailable through a share.
+4. For REST or MCP, enter the exact configured operation or tool name. The recipient can supply its inputs. A webhook grant allows sending a payload to the configured destination. Give these permissions only for operations whose inputs you trust the recipient to control.
+5. The recipient opens **Connections & Secrets → Shared with me**, enters the sharing owner's Core ID if different from `owner`, and loads the connections. Listing requires `tasks:read` and invoking requires `tasks:write`. Sending email requires confirmation.
+
+Use **Revoke access** to stop future calls. **Recent activity** shows the last 200 events in the owner's encrypted connector store. Calls already dispatched can finish. Account edits can invalidate a grant. Remove it and grant access again after checking the updated connection.
+
+Core brokers these actions. A grant never adds the connection to the recipient's personal vault, GitHub picker or job environment. Built-in providers use the actions in [the action registry](../blasto_node/share_actions.json). Availability depends on the provider's API permissions and sign-in method. For Saved Keys, only compatible accounts that apply to all projects are candidates. Core uses the [field mapping](../blasto_node/share_fields.json) for multi-field accounts. Use the provider connection form when additional settings such as a mail server are required. Project-specific secrets, raw custom secrets and password vault entries stay private.
+
+The dashboard embeds the [provider artwork](../blasto_node/provider_logos.json) locally. Brand marks come from [SVG Logos](https://github.com/gilbarbara/logos) and [Simple Icons](https://simpleicons.org/) via Iconify (`@iconify-json/logos` 1.2.21 and `@iconify-json/simple-icons` 1.2.107, CC0). Trademarks belong to their respective owners. Generic connection types and Origin use local symbols.
 
 ## Configure Core
 

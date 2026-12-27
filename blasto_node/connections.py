@@ -2,7 +2,6 @@
 
 import base64
 import contextlib
-import fcntl
 import threading
 import hmac
 import json
@@ -17,7 +16,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 _held = threading.local()
 
-from . import ai_keys, connector_rules, environment
+from . import ai_keys, connector_rules, environment, host
 from .human import now
 from .i18n import t
 from .models import _check_name
@@ -256,7 +255,7 @@ class SecretStore:
             elif "encrypted" in document:
                 document = _open(document, self._key)
         self._items = document["connections"]
-        # GitHub accounts from Connectors. They are never saved here or sent to workers.
+        # GitHub accounts from Connectors. They are never saved here. A task gets one only in node_secrets.
         self._linked = []
         # Server-only OAuth application credentials never participate in worker resolution.
         self.app = document.get("github_app")
@@ -309,15 +308,16 @@ class SecretStore:
                     f.write(Fernet.generate_key())
             cipher = Fernet(key_file.read_bytes())
             document = {"fernet": cipher.encrypt(json.dumps(document).encode()).decode()}
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
-            try:
-                os.fchmod(tmp.fileno(), 0o600)
+        tmp = tempfile.NamedTemporaryFile(dir=root, delete=False)
+        try:
+            with tmp:
+                host.private(tmp.fileno())
                 tmp.write(json.dumps(document).encode())
                 tmp.flush()
                 os.fsync(tmp.fileno())
-                os.replace(tmp.name, self.path)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
+            host.replace(tmp.name, self.path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def set_ai_key(self, provider, key, uid=None):
         """Only an explicit deployment default uses the global namespace."""
@@ -360,8 +360,7 @@ class SecretStore:
                 _held.depth -= 1
             return
         root.mkdir(parents=True, exist_ok=True)
-        with (root / "fleet.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with (root / "fleet.lock").open("a") as lock, host.exclusive(lock):
             _held.depth = 1
             try:
                 yield
@@ -430,15 +429,17 @@ class SecretStore:
 
     def redaction_values(self):
         """Worker reports can include output from concurrent leases for different users."""
+        from .connectors import github_credentials
+
         return self._values(self._items, [self.workers_ai, *self.user_workers_ai.values()]) + [
-            key for keys in self.user_ai_keys.values() for key in keys.values()]
+            key for keys in self.user_ai_keys.values() for key in keys.values()] + github_credentials(self.path.parent)
 
     def _values(self, items, credentials):
         values = [v for item in items for k, v in item["env"].items() if k not in NON_SECRET_FIELDS]
         values += [i["oauth"]["refresh_token"] for i in items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(self.ai_defaults.values())
         values.extend(os.environ[k].strip() for k in ai_keys.ENV if k in os.environ)
-        values.extend(v for k, v in os.environ.items() if k in environment.CREDENTIAL_NAMES or k in (
+        values.extend(v for k, v in os.environ.items() if environment.is_credential(k) or k in (
             "BLASTO_CONNECTOR_KEY",
             "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET",
             "GOOGLE_TOKEN", "GMAIL_TOKEN", "MICROSOFT_TOKEN", "APP_PASSWORD", "SMTP_PASSWORD"

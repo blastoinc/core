@@ -28,8 +28,7 @@ LIST = "import os; print('cwd', os.getcwd(), sorted(os.listdir()))"
 class WorkerWithoutGitTests(RepoTestCase):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="admin", BLASTO_CORE_SAFETY_REQUIRED="false",
-                                     GH_TOKEN="", GITHUB_TOKEN=""))
+        self.enterContext(patch.dict(os.environ, CORE_API_TOKEN="admin", GH_TOKEN="", GITHUB_TOKEN=""))
         self.base = serve(self, server(self.runner({"fake": agent("pass")}, state_dir=str(self.tmp / "core")),
                                        port=0)) + "/api/"
         self.token = self.api("nodes/tokens", {})["token"]

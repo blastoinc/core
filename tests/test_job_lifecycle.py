@@ -120,6 +120,22 @@ class LifecycleTests(unittest.TestCase):
             change()
             self.finish(lease, 409)
 
+    def test_resume_adds_instructions_before_a_worker_can_take_the_job(self):
+        lease = self.running()
+        self.api("jobs/job/stop", {})
+        for text in (" ", "", 4):
+            with self.assertRaises((ValueError, AttributeError)):
+                self.api("jobs/job/resume", dict(text=text))
+        self.assertEqual(self.api("jobs/job")["status"], "stopped")
+        self.assertEqual(self.api("jobs/job/resume", dict(text=" use blue ")), dict(ok=True, appended=True))
+        claimed = self.api("nodes/one/claim", {}, self.token)
+        self.assertEqual([item["text"] for item in claimed["task"]["additions"]], ["use blue"])
+        self.assertEqual([item["text"] for item in self.api("jobs/job")["additions"]], ["use blue"])
+        self.finish(lease, 409)
+        self.assertEqual(self.api("jobs/job/stop", dict(text="ignored")), dict(ok=True))
+        self.assertEqual(self.api("jobs/job/resume", {}), dict(ok=True))
+        self.assertEqual(len(self.api("jobs/job")["additions"]), 1)
+
     def test_an_automatic_recovery_of_an_offline_worker_still_accepts_its_late_result(self):
         lease = self.running()
         self.clock.return_value += 121

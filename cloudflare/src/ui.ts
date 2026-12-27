@@ -1,11 +1,15 @@
+import logos from "../../blasto_node/provider_logos.json"
+
 export const html = String.raw`<!doctype html>
 <html lang="__LANG__" dir="ltr" data-module="core" data-blasto-module="core"><head>
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
-<link rel="stylesheet" href="/blasto-ui.css?v=2.1.0">
+<link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
-strong{font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
+body{margin:0}
+strong:not(.blasto-md strong){font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
 h2{font:600 var(--blasto-text-card-title)/1.25 var(--blasto-font-heading);margin:0 0 12px}h3{font:600 16px/1.3 var(--blasto-font-heading)}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 article,dialog,.layout>div>nav{background:var(--blasto-surface-glass);color:inherit;border:1px solid var(--blasto-card-line);padding:var(--blasto-card-pad);border-radius:var(--blasto-radius-card);box-shadow:var(--blasto-shadow-card)}
@@ -57,19 +61,10 @@ pre{max-height:52vh;overflow:auto}details{padding:7px 0;border-bottom:1px solid 
 #helpList,#helpLog{max-height:36vh;overflow:auto;margin:12px 0}
 #helpList .btn{display:block;width:100%;padding:10px 14px;text-align:left;margin-bottom:6px}
 #helpList small{display:block;font-weight:400}
-#helpPanel p{white-space:pre-wrap;margin:8px 0}
+#helpPanel p:not(.blasto-md p){white-space:pre-wrap;margin:8px 0}
+.blasto-md :is(p,li){white-space:pre-line}
 #helpLog article{padding:10px 14px;margin:6px 0}
 #helpLog .question{margin-left:12%;border-left:3px solid var(--accent)}
-.blasto-md{line-height:1.55;overflow-wrap:anywhere}#helpLog .blasto-md p{white-space:normal}
-.blasto-md>:first-child{margin-top:0}.blasto-md>:last-child{margin-bottom:0}
-.blasto-md :is(h3,h4,h5,h6){margin:14px 0 6px;font:600 15px/1.35 var(--blasto-font-heading)}.blasto-md h3{font-size:17px}
-.blasto-md :is(ul,ol){margin:8px 0;padding-left:24px}.blasto-md li{margin:4px 0}
-.blasto-md blockquote{margin:8px 0;padding:2px 14px;border-left:3px solid var(--blasto-line-strong);color:var(--muted)}
-.blasto-md code{padding:2px 6px;border-radius:6px}.blasto-md pre{margin:8px 0;border:1px solid var(--line)}.blasto-md pre code{padding:0;background:none}
-.blasto-md hr{margin:12px 0;border:0;border-top:1px solid var(--line)}
-.blasto-md-table{margin:8px 0;overflow-x:auto}.blasto-md table{border-collapse:collapse;font-size:14px}
-.blasto-md :is(th,td){padding:6px 10px;border:1px solid var(--line);text-align:left;vertical-align:top}.blasto-md th{background:var(--blasto-bg-sunken);font-weight:600}
-.blasto-md .center{text-align:center}.blasto-md .right{text-align:right}
 .repoPick{position:relative;display:block;width:100%}
 #vRepoList{position:absolute;z-index:6;left:0;right:0;top:100%;max-height:240px;overflow:auto;background:var(--blasto-surface-raised);border:1px solid var(--blasto-line-strong);border-radius:9px;padding:6px}
 #vRepoList .btn{display:block;width:100%;text-align:left;margin:2px 0}
@@ -155,10 +150,10 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="error" role="alert"></div>
 <div class="layout"><div id="sidebar"><nav id="nav" aria-label="[[settings]]">
 <button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[team_permissions]]</button>
-<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button></nav></div>
+<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="machines">[[machines]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
-<p><a class="btn btn-secondary" href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[get_blasto_node]]</a></p>
+<p><a class="btn btn-secondary" id="machinesLink" href="#machines">[[get_blasto_node]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
@@ -174,6 +169,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article id="appearance"><h2>[[appearance]]</h2>
 <h3 id="themeLabel">[[theme]]</h3><div data-blasto-theme-control aria-labelledby="themeLabel"></div>
 <p><small>[[theme_help]]</small></p></article>
+<article id="vibeMessages"><h2>[[vibe_messages]]</h2>
+<label>[[chat_send_mode]] <select id="chatSendMode" aria-describedby="chatSendModeHelp" disabled><option value="queue">[[chat_queue]]</option><option value="steer">[[chat_steer]]</option></select></label>
+<p><small id="chatSendModeHelp">[[chat_send_mode_help]]</small></p></article>
 <article id="aiConfig"><h2>[[global_ai_config]]</h2><div class="row">
 <label><input type="checkbox" id="included"> [[subscription_cli_only]]</label>
 <label><input type="checkbox" id="paid"> [[allow_paid_fallback]]</label>
@@ -354,6 +352,11 @@ dialog form>.row:last-child{justify-content:flex-end}
 <article id="blastoHub">
 <h2>[[connections_secrets]]</h2>
 <small>[[hub_intro]]</small>
+<details id="receivedPanel"><summary>[[share_received]]</summary>
+<label>[[share_owner]]<input id="shareOwner" value="owner"></label>
+<button id="shareRefresh" class="btn btn-secondary">[[share_refresh]]</button><div id="sharedList"></div></details>
+<details id="sharingPanel"><summary>[[share_title]]</summary><small>[[share_hint]]</small>
+<div id="manageSharing" class="fields"></div></details>
 <div id="hubAccounts"></div><p id="hubStatus" role="status"></p>
 <input id="hubFilter" type="search" aria-label="[[hub_search]]" placeholder="[[hub_search]]">
 <div id="hubProviders"></div>
@@ -394,7 +397,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <label hidden id="coreValue">[[key_or_note]]<input type="password" name="value"></label>
 <button class="btn btn-primary">[[save_secret]]</button></form>
 <div id="coreEntries"></div></article>
-<article><h2>[[1password_connector]]</h2>
+<article><h2 id="opBrand">[[1password_connector]]</h2>
 <p id="opStatus"></p>
 <form class="row" id="opSetup" autocomplete="off">
 <label>[[mode]]<select name="mode"><option value="connect">[[connect_server]]</option><option value="service_account">[[service_account]]</option></select></label>
@@ -417,6 +420,23 @@ dialog form>.row:last-child{justify-content:flex-end}
 <form id="remoteType" class="row"><input name="text" required aria-label="[[type_on_remote_computer]]" placeholder="[[type_on_remote_computer]]"><button class="btn btn-secondary">[[send_text]]</button></form>
 <select hidden id="remoteLogin" aria-label="[[saved_login]]"></select>
 </div></article></details></section>
+<section data-page="machines" hidden>
+<article><h2>[[machines]]</h2><small>[[machines_help]]</small>
+<p id="machinesReadOnly" hidden><small>[[machines_read_only]]</small></p>
+<div id="machineList" class="rows" aria-live="polite"></div></article>
+<article id="addMachine"><h2>[[machine_add]]</h2>
+<p>[[machine_download]]</p>
+<div class="row">
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-mac-arm64.dmg">[[machine_mac_arm]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-mac-x64.dmg">[[machine_mac_intel]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-windows-x64.exe">[[machine_windows]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-linux-x64.AppImage">[[machine_linux_appimage]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-linux-x64.deb">[[machine_linux_deb]]</a>
+</div>
+<p>[[machine_connect]]</p>
+<div class="row"><code id="coreAddress"></code><button class="btn btn-secondary" id="copyAddress">[[machine_copy_address]]</button></div>
+<p>[[machine_run]]</p>
+<a href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[machine_guide]]</a></article></section>
 <section data-page="system" hidden>
 <article id="stackCard" hidden><h2>[[stack_title]] <span hidden class="badge" id="stackBadge">[[update_available]]</span></h2>
 <p id="stackInfo"></p><p id="stackStatus" role="status"></p>
@@ -493,6 +513,9 @@ dialog form>.row:last-child{justify-content:flex-end}
 <label>[[password]]<input id="userPassword" type="password" minlength="8" maxlength="1024" autocomplete="new-password"></label>
 <label class="row" id="userClearRow"><input type="checkbox" id="userClearPassword"> [[idp_clear_password]]</label>
 <h3>[[idp_app_roles]]</h3><small>[[idp_app_roles_hint]]</small><div id="userApps"></div></div>
+<fieldset id="nodeGrant"><legend>[[node_access]]</legend>
+<select id="nodeMode" aria-label="[[node_access]]"><option value="all">[[node_all]]</option><option value="selected">[[node_selected]]</option><option value="none">[[node_none]]</option></select>
+<div id="nodeChoices" hidden></div><small>[[node_hint]]</small></fieldset>
 <div><h3>[[project_roles]]</h3><small>[[core_owners_and_admins_can_open]]</small><div id="userProjects"></div></div>
 <label class="row"><input type="checkbox" id="userActive"> [[active_label]]</label>
 <p class="minus" role="alert"></p>
@@ -512,7 +535,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
-<script src="/blasto-ui.js?v=2.1.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -583,19 +606,19 @@ async function act(button,task,opts){
 }
 // The top bar has no room for an inline error.
 const toastErrors=()=>({errorBox:document.createElement('div'),onError:notify})
-// Work that returns nothing, such as a declined confirmation, shows no feedback.
-function onAction(button,work,opts){
-  button.onclick=()=>{
-    const start=()=>{try{return work()}catch(error){return Promise.reject(error)}}
-    let first=start()
-    if(!first)return
-    return act(button,()=>{
-      const run=first||start()||Promise.reject(Error(t('action_canceled')))
-      first=null
-      return run
-    },opts)
-  }
+// Work that returns nothing shows no feedback. The question in ask comes before the button looks busy, a retry asks
+// again, and work gets the answer. Saying no does nothing.
+function onAction(button,work,{ask,...opts}={}){
+  const start=answer=>{try{return work(answer)}catch(error){return Promise.reject(error)}}
+  const begin=()=>ask?ask().then(answer=>answer&&start(answer)):start()
+  const run=first=>first&&act(button,()=>{
+    const result=first||Promise.resolve(begin()).then(value=>value||Promise.reject(Error(t('action_canceled'))))
+    first=null
+    return result
+  },opts)
+  button.onclick=()=>ask?ask().then(answer=>answer&&run(start(answer))):run(start())
 }
+const confirmDanger=(message,confirmLabel)=>BlastoUI.confirmDialog(message,{danger:true,confirmLabel})
 function onSave(form,task,{button=form.querySelector('[type=submit],button:not([type])'),track=true,...opts}={}){
   const mark=state=>{if(track)BlastoUI.setFormDirty(form,state)}
   form.oninput=()=>mark('dirty')
@@ -619,6 +642,17 @@ async function saveTheme(theme_preference){
   }
 }
 BlastoUI.initTheme({onChange:saveTheme})
+const profileChat='profile/chat',sendMode=$('chatSendMode')
+let savedSendMode='queue'
+function showSendMode({chat_send_mode}){
+  sendMode.value=savedSendMode=chat_send_mode
+  sendMode.disabled=false
+}
+sendMode.onchange=async()=>{
+  sendMode.disabled=true
+  try{showSendMode(await api(profileChat,{chat_send_mode:sendMode.value},'PUT'));notice(t('saved'))}
+  catch(error){showSendMode({chat_send_mode:savedSendMode});notify(error)}
+}
 $('theme').onclick=()=>BlastoUI.setPreference(BlastoUI.resolveTheme()==='dark'?'light':'dark')
 // The page list and utilities move from the sidebar and top bar into the sheet on phones.
 const phone=matchMedia('(max-width:767px)')
@@ -658,176 +692,6 @@ async function api(path,data,method=data?'POST':'GET',download=false){
   }
   $('error').textContent=''
   return download?r.blob():r.json()
-}
-// Render GitHub Flavored Markdown as safe HTML. All source text is escaped, only the tags below are added, and links
-// keep only web, email and relative addresses. \x60 is a backtick, which cannot appear in this page.
-function markdown(source){
-  const word=/[\p{L}\p{N}_]/u, marker=/^( *)([-*+]|\d{1,9}[.)])(?: +(.*)|$)/
-  const address=/^(?:https?:\/\/[^\/]|mailto:|#|\/(?![\/\\])|\.{1,2}\/|[\w-][\w.-]*(?:\/|$))/i
-  const escape=text=>text.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
-  const wrap=(tag,html)=>'<'+tag+'>'+html+'</'+tag+'>'
-  const link=(url,label)=>address.test(url)?'<a href="'+escape(url)+'"'+
-    (/^http/i.test(url)?' target="_blank" rel="noopener noreferrer"':'')+'>'+label+'</a>':label
-  const at=(pattern,text,index)=>{pattern.lastIndex=index;return pattern.exec(text)}
-  const run=(text,index)=>{let end=index;while(text[end]===text[index]&&end<text.length)end++;return end-index}
-  // The end of a code span, or -1 when it is not closed.
-  function codeEnd(text,index){
-    const size=run(text,index)
-    for(let i=text.indexOf('\x60',index+size);i>=0;i=text.indexOf('\x60',i)){
-      const found=run(text,i)
-      if(found===size)return i
-      i+=found
-    }
-    return -1
-  }
-  // Skip escaped characters and code spans while looking for a closing mark.
-  function skip(text,i){
-    if(text[i]==='\\')return i+2
-    const end=text[i]==='\x60'?codeEnd(text,i):-1
-    return end<0?i+(text[i]==='\x60'?run(text,i):1):end+run(text,i)
-  }
-  function closing(text,start,char,size){
-    if(!text[start]||/\s/.test(text[start]))return -1
-    for(let i=start;i<text.length;){
-      if(text[i]!==char){i=skip(text,i);continue}
-      const found=run(text,i), end=i+found-size
-      if((size===1?found!==2:found>=2)&&end>start&&!/\s/.test(text[i-1]||' ')&&
-        (char!=='_'||!word.test(text[end+size]||' ')))return end
-      i+=found
-    }
-    return -1
-  }
-  function labelEnd(text,start){
-    for(let i=start,open=1;i<text.length;){
-      if(text[i]==='[')open++
-      else if(text[i]===']'&&!--open)return i
-      i=skip(text,i)
-    }
-    return -1
-  }
-  function inline(text,depth,linked){
-    let html='', plain=''
-    const flush=()=>{html+=escape(plain).replace(/ *\n */g,'<br>');plain=''}
-    const put=(part,next)=>{flush();html+=part;return next}
-    if(depth>8)return escape(text)
-    for(let i=0;i<text.length;){
-      const char=text[i], before=text[i-1]||' '
-      let found
-      if(char==='\\'&&/[!-\/:-@[-\x60{-~]/.test(text[i+1]||'')){plain+=text[i+1];i+=2;continue}
-      if(char==='\x60'){
-        const size=run(text,i), end=codeEnd(text,i)
-        if(end<0){plain+=text.slice(i,i+size);i+=size;continue}
-        const code=text.slice(i+size,end).replace(/\n/g,' ')
-        i=put(wrap('code',escape(/^ .*[^ ].* $/.test(code)?code.slice(1,-1):code)),end+size)
-        continue
-      }
-      if(char==='['||char==='!'&&text[i+1]==='['){
-        const start=i+(char==='!'?2:1), end=labelEnd(text,start)
-        found=end>=0&&at(/\(\s*([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/y,text,end+1)
-        if(found){
-          const label=inline(text.slice(start,end),depth+1,true)
-          i=put(linked?label:link(found[1],label),end+1+found[0].length)
-          continue
-        }
-      }
-      if(char==='<'&&!linked&&(found=at(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/iy,text,i))){
-        i=put(link(found[1],escape(found[1])),i+found[0].length)
-        continue
-      }
-      if(char==='h'&&!linked&&!word.test(before)&&(found=at(/https?:\/\/[^\s<>\x60]+/y,text,i))){
-        let url=found[0].replace(/[.,;:!?'"*_~]+$/,'')
-        if(url.endsWith(')')&&!url.includes('('))url=url.slice(0,-1)
-        i=put(link(url,escape(url)),i+url.length)
-        continue
-      }
-      if('*_~'.includes(char)){
-        const size=run(text,i)
-        for(const count of char==='~'?[2]:[2,1]){
-          if(size<count||char==='_'&&word.test(before))continue
-          const end=closing(text,i+count,char,count)
-          if(end<0)continue
-          found=wrap(char==='~'?'del':count===2?'strong':'em',inline(text.slice(i+count,end),depth+1,linked))
-          i=put(found,end+count)
-          break
-        }
-        if(!found){plain+=text.slice(i,i+size);i+=size}
-        continue
-      }
-      plain+=char
-      i++
-    }
-    flush()
-    return html
-  }
-  const cells=line=>line.trim().replace(/\\\|/g,'\0').replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim().replace(/\0/g,'|'))
-  const table=(lines,i)=>{
-    if(!lines[i].includes('|')||!/^[\s|:-]*-[\s|:-]*$/.test(lines[i+1]||''))return
-    const align=cells(lines[i+1])
-    return align.length===cells(lines[i]).length&&align.every(cell=>/^:?-+:?$/.test(cell))&&align
-  }
-  const fence=line=>/^ {0,3}(\x60{3,}|~{3,})([^\x60]*)$/.exec(line)
-  const rule=line=>/^ {0,3}([-*_])(?: *\1){2,} *$/.test(line)
-  const heading=line=>/^ {0,3}(#{1,6}) +(\S.*)$/.exec(line)
-  const starts=(lines,i)=>fence(lines[i])||rule(lines[i])||heading(lines[i])||/^ {0,3}>/.test(lines[i])||
-    /^ *(?:[-*+]|1[.)]) +\S/.test(lines[i])||table(lines,i)
-  function blocks(lines,depth,tight){
-    let html=''
-    for(let i=0;i<lines.length;){
-      const line=lines[i], open=fence(line), title=heading(line), item=marker.exec(line), align=table(lines,i)
-      if(!line.trim())i++
-      else if(open){
-        const body=[]
-        const closed=text=>{const end=fence(text);return end&&!end[2].trim()&&end[1].startsWith(open[1])}
-        for(i++;i<lines.length&&!closed(lines[i]);i++)body.push(lines[i])
-        i++
-        html+=wrap('pre',wrap('code',escape(body.join('\n'))))
-      }else if(title){
-        // The panel already has a heading, so answers start two levels down.
-        html+=wrap('h'+Math.min(6,title[1].length+2),inline(title[2].replace(/ +#+ *$/,'').trim(),0))
-        i++
-      }else if(rule(line)){html+='<hr>';i++}
-      else if(/^ {0,3}>/.test(line)&&depth<8){
-        const body=[]
-        for(;i<lines.length&&/^ {0,3}>/.test(lines[i]);i++)body.push(lines[i].replace(/^ {0,3}> ?/,''))
-        html+=wrap('blockquote',blocks(body,depth+1))
-      }else if(align){
-        const row=(line,tag)=>{
-          const values=cells(line)
-          return wrap('tr',align.map((side,n)=>'<'+tag+(side.endsWith(':')?' class="'+(side[0]===':'?'center':'right')+'"':'')+
-            '>'+inline(values[n]||'',0)+'</'+tag+'>').join(''))
-        }
-        let body=''
-        const head=wrap('thead',row(line,'th'))
-        for(i+=2;i<lines.length&&lines[i].includes('|');i++)body+=row(lines[i],'td')
-        html+='<div class="blasto-md-table">'+wrap('table',head+(body&&wrap('tbody',body)))+'</div>'
-      }else if(item&&depth<8){
-        const indent=item[1].length, ordered=/\d/.test(item[2]), type=item[2].slice(-1), items=[]
-        let loose=false, blank=false
-        for(;i<lines.length;i++){
-          const text=lines[i], next=marker.exec(text), spaces=run(' '+text,0)-1
-          if(!text.trim()){blank=true;items.at(-1).push('');continue}
-          if(next&&spaces<indent+2&&!rule(text)){
-            if(spaces<indent||next[2].slice(-1)!==type)break
-            items.push([next[3]||''])
-          }else if(spaces>=indent+2)items.at(-1).push(text.slice(Math.min(spaces,indent+item[2].length+1)))
-          else if(blank||starts(lines,i))break
-          else items.at(-1).push(text.trim())
-          loose=loose||blank
-          blank=false
-        }
-        const start=ordered&&parseInt(item[2],10)
-        html+=(ordered?'<ol'+(start===1?'':' start="'+start+'"')+'>':'<ul>')+
-          items.map(body=>wrap('li',blocks(body,depth+1,!loose))).join('')+(ordered?'</ol>':'</ul>')
-      }else{
-        const body=[line.trim()]
-        for(i++;i<lines.length&&lines[i].trim()&&!starts(lines,i);i++)body.push(lines[i].trim())
-        const text=inline(body.join('\n'),0)
-        html+=tight?text:wrap('p',text)
-      }
-    }
-    return html
-  }
-  return blocks(String(source??'').replace(/\r\n?/g,'\n').replace(/\0/g,'\uFFFD').replace(/\t/g,'    ').split('\n'),0)
 }
 {
   const panel=$('helpPanel'), list=$('helpList'), reader=$('helpArticle'), log=$('helpLog')
@@ -871,9 +735,8 @@ function markdown(source){
     for(const message of history){
       const box=add(log,'article','')
       if(message.role==='assistant'){
-        const answer=add(box,'div','')
-        answer.className='blasto-md'
-        answer.innerHTML=markdown(message.content)
+        // The kit escapes everything the model wrote and drops unsafe links, so its HTML is safe here.
+        add(box,'div','').innerHTML=BlastoUI.renderMarkdown(message.content)
       }else{
         box.className='question'
         add(box,'p',message.content)
@@ -1025,7 +888,7 @@ function appSwitcher(){
     switcher.update({apps:described(apps)})
     const vibe=switcher.apps.find(app=>app.id==='vibe'),link=$('vibeLink')
     link.hidden=!vibe
-    if(vibe)link.href=new URL('/vibe/settings.html#machines',vibe.web_url).href
+    if(vibe)link.href=new URL('/vibe/',vibe.web_url).href
   }
   const clear=()=>show([])
   function suspend(){
@@ -1143,7 +1006,7 @@ async function loadSchedules(){
       notice(t('deleted')+s.name)
       await loadSchedules()
     }
-    rowAction(row,t('delete_alt'),()=>confirm(t('schedule_delete',{name:s.name}))&&remove(),'btn-danger')
+    rowAction(row,t('delete_alt'),remove,'btn-danger',{ask:()=>confirmDanger(t('schedule_delete',{name:s.name}),t('delete_alt'))})
   }
 }
 function rowAction(row,label,action,style,opts){
@@ -1251,8 +1114,10 @@ async function stackPanel(){
 }
 const stackAsk=action=>api('update/stack',{action}).then(showStack)
 onAction($('stackCheck'),()=>stackAsk('check'),{pendingLabel:t('checking')})
-onAction($('stackUpdate'),()=>confirm(t('stack_confirm_update',{version:stack.offered}))&&stackAsk('update'),{pendingLabel:t('working_label')})
-onAction($('stackUndo'),()=>confirm(t('stack_confirm_undo',{version:stack.undo}))&&stackAsk('undo'),{pendingLabel:t('working_label')})
+onAction($('stackUpdate'),()=>stackAsk('update'),{pendingLabel:t('working_label'),
+  ask:()=>BlastoUI.confirmDialog(t('stack_confirm_update',{version:stack.offered}),{confirmLabel:t('stack_update')})})
+onAction($('stackUndo'),()=>stackAsk('undo'),{pendingLabel:t('working_label'),
+  ask:()=>BlastoUI.confirmDialog(t('stack_confirm_undo',{version:stack.undo}),{confirmLabel:t('stack_undo',{version:stack.undo})})})
 $('stackAutomatic').onchange=event=>api('update/stack/settings',{automatic:event.target.checked},'PUT').then(showStack,error=>{
   event.target.checked=stack.automatic
   notify(error)
@@ -1264,8 +1129,8 @@ async function updatePanel(){
 }
 $('updateHint').onclick=e=>{e.preventDefault();openPage('system')}
 onAction($('updateCheck'),()=>checkUpdate(true),{pendingLabel:t('checking'),successLabel:t('checked')})
-onAction($('updateStart'),()=>confirm(t('confirm_update',{version:release.latest_version}))&&api('update',{}).then(showUpdate),
-  {pendingLabel:t('working_label'),onSuccess:watchUpdate})
+onAction($('updateStart'),()=>api('update',{}).then(showUpdate),{pendingLabel:t('working_label'),onSuccess:watchUpdate,
+  ask:()=>BlastoUI.confirmDialog(t('confirm_update',{version:release.latest_version}),{confirmLabel:t('update_control_plane')})})
 setInterval(()=>checkUpdate().catch(()=>{}),3600000)
 const workerStrip=BlastoUI.statusStrip.create($('workerStrip'),{})
 let workerCheck=null, workerRows=''
@@ -1343,8 +1208,62 @@ async function storagePanel(){
 }
 // Set while something on the open page is changing. The page then reads again sooner.
 let quick=false
+let machineRows='', machineManager
+const machineStatus={online:'machine_online',offline:'machine_offline',stale:'machine_stale'}
+const machineKinds={online:'success',offline:'neutral',stale:'warning'}
+async function machineAction(id,verb){
+  await api('nodes/'+encodeURIComponent(id)+'/'+verb,{})
+  await loadMachines()
+}
+async function loadMachines(){
+  const [{nodes},manager]=await Promise.all([api('nodes'),machineManager??api('auth/me').then(({user})=>user.permissions.includes('fleet:manage'))])
+  machineManager=manager
+  $('machinesReadOnly').hidden=manager
+  $('addMachine').hidden=!manager
+  const number=value=>new Intl.NumberFormat(locale,{maximumFractionDigits:1}).format(value)
+  const join=(...parts)=>parts.flat().filter(Boolean).join(' · ')
+  const machines=nodes.map(n=>{
+    const server=n.role==='model_server', {disk_free_pct,disk_free_bytes,disk_total_bytes}=n.telemetry||{}
+    return {id:n.node_id,status:n.status,paused:n.paused===true,revoked:!!n.revoked,details:[
+      server?join(t('machine_model_server'),n.backend,n.endpoint_url,n.models)
+        :join(n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,n.labels,n.providers),
+      n.max_concurrency&&t('machine_active_of',{active:number(server?n.active_requests??0:n.active_leases.length),max:number(n.max_concurrency)}),
+      disk_free_pct!=null&&disk_free_bytes!=null&&disk_total_bytes!=null&&disk_free_pct<10&&t('machine_low_disk',{free:number(disk_free_bytes/2**30),total:number(disk_total_bytes/2**30)}),
+    ].filter(Boolean)}
+  })
+  // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
+  const rows=JSON.stringify([manager,machines])
+  if(rows===machineRows&&$('machineList').childElementCount)return
+  machineRows=rows
+  $('machineList').replaceChildren()
+  if(!machines.length)add($('machineList'),'p',t('machine_none'))
+  for(const {id,status,paused,revoked,details} of machines){
+    const row=add($('machineList'),'div','')
+    row.className='row'
+    const identity=add(row,'div','')
+    identity.className='identity'
+    add(identity,'strong',id)
+    for(const text of details)add(identity,'small',text)
+    add(row,'span',machineStatus[status]?t(machineStatus[status]):status).className='pill pill-'+(machineKinds[status]||'neutral')
+    if(paused)add(row,'span',t('paused')).className='badge'
+    if(revoked)add(row,'span',t('revoked')).className='badge'
+    if(!manager)continue
+    const actions=add(row,'div','')
+    actions.className='action-group'
+    const button=(label,verb,question)=>rowAction(actions,t(label),()=>machineAction(id,verb),question?'btn-danger':undefined,
+      question?{ask:()=>confirmDanger(t(question,{id}),t(label))}:{})
+    if(revoked){button('machine_delete','delete','machine_confirm_delete');continue}
+    if(paused)button('machine_resume','resume')
+    else button('pause','pause')
+    button('machine_revoke','revoke','machine_confirm_revoke')
+  }
+}
+$('coreAddress').textContent=location.origin
+onAction($('copyAddress'),()=>navigator.clipboard.writeText(location.origin),{toast:t('machine_address_copied')})
+$('machinesLink').onclick=e=>{e.preventDefault();openPage('machines')}
 async function refresh(){
   quick=false
+  if(page==='machines')return firstLoad(['machineList'],loadMachines)
   if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
   if(page!=='system')return
   // The computer that updates the stack can come back at any time.
@@ -1371,10 +1290,8 @@ async function resumeAll(reason){
   notice(t('trust_resumed'))
   refresh()
 }
-onAction($('resumeTrust'),()=>{
-  const reason=prompt(t('trust_reason'))
-  return reason?.trim()&&resumeAll(reason)
-},{...toastErrors(),pendingLabel:t('rollout_resuming')})
+onAction($('resumeTrust'),reason=>reason.trim()&&resumeAll(reason),{...toastErrors(),pendingLabel:t('rollout_resuming'),
+  ask:()=>BlastoUI.promptDialog(t('trust_reason'),{required:true,confirmLabel:t('trust_resume')})})
 api('trust/kill-switch').then(result=>{$('resumeTrust').hidden=!result.stops.some(s=>s.scope==='tenant')}).catch(()=>{})
 async function aiStatus(){
   const status=await api('workers-ai/status')
@@ -1494,6 +1411,100 @@ $('autoPick').onchange=()=>{
 let connections=[], catalog=[], editing=null
 const serviceFor=id=>catalog.find(c=>c.provider===id)
 const keyLabel=key=>messages['key_'+key]||(key.endsWith('_TOKEN')?t('field_token'):key.endsWith('_KEY')?t('field_api_key'):key)
+const actionLabel=key=>messages['share_'+key.replaceAll('/','_')]||key
+const grantLabel=g=>[g.label,actionLabel(g.action),g.scope].filter(Boolean).join(' · ')
+async function manageSharing(){
+  const [data,team,profile]=await Promise.all([api('connectors/shares'),api('users'),api('auth/me')])
+  const parent=$('manageSharing')
+  const previous=Array.from(parent.querySelectorAll('select'),s=>s.value)
+  const lastScope=parent.querySelector('input')?.value||''
+  parent.replaceChildren()
+  const options=(label,items)=>{
+    const select=add(add(parent,'label',t(label)),'select','')
+    select.append(...items.map(([key,name])=>new Option(name,key)))
+    return select
+  }
+  const people=team.users.filter(u=>u.active&&u.id!==(profile.id||profile.user_id))
+  if(people.length&&data.accounts.length){
+    const member=options('share_member',people.map(u=>[u.id,userTitle(u)]))
+    const connection=options('share_account',data.accounts.map(a=>[a.id,a.label+' · '+a.provider]))
+    const action=options('share_permission',[])
+    const label=add(parent,'label',''),caption=add(label,'span',''),scope=add(label,'input','')
+    const preview=add(parent,'small','')
+    connection.onchange=()=>{
+      const a=data.accounts[connection.selectedIndex]
+      action.replaceChildren(...a.actions.map(key=>new Option(actionLabel(key),key)))
+      label.hidden=!['github','mcp','rest'].includes(a.provider)
+      caption.textContent=t(a.provider==='github'?'share_repo':'share_operation')
+      scope.value=''
+      preview.replaceChildren(a.label);brand(preview,a.provider)
+    }
+    if(people.some(u=>u.id===previous[0]))member.value=previous[0]
+    if(data.accounts.some(a=>a.id===previous[1]))connection.value=previous[1]
+    connection.onchange()
+    if(connection.value===previous[1]){
+      if(Array.from(action.options).some(o=>o.value===previous[2]))action.value=previous[2]
+      scope.value=lastScope
+    }
+    rowAction(parent,t('share_grant'),async()=>{
+      if(!label.hidden&&!scope.value.trim())throw Error(t('share_scope'))
+      await api('connectors/shares',{user_id:member.value,account_id:connection.value,action:action.value,scope:scope.value.trim()})
+      await manageSharing()
+    },'btn-primary')
+  }else add(parent,'p',t('share_empty'))
+  for(const g of data.grants){
+    const row=add(parent,'div','');row.className='row'
+    brand(add(row,'span',g.user_id+' · '+grantLabel(g)),g.provider)
+    rowAction(row,t('share_revoke'),async()=>{
+      await api('connectors/shares',{revoke:g.id})
+      await manageSharing()
+    },'btn-danger')
+  }
+  const log=add(parent,'details',''),when=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'})
+  add(log,'summary',t('share_history'))
+  for(const e of data.history.reverse())add(log,'p',[when.format(new Date(e.time)),e.actor,t('share_'+e.event),e.user_id,grantLabel(e)].join(' · '))
+}
+async function loadShared(){
+  const parent=$('sharedList'),owner=$('shareOwner').value.trim()||'owner'
+  parent.replaceChildren()
+  const {grants}=await api('connectors/shared?owner='+encodeURIComponent(owner))
+  if(!grants.length)add(parent,'small',t('share_none'))
+  for(const g of grants){
+    const row=add(parent,'details','')
+    brand(add(row,'summary',grantLabel(g)),g.provider)
+    const fields={read:['path'],branch:['branch','sha'],pull:['branch','base','title'], 'tasks/create':['title','project_id','list_id'],
+      'mail/drafts':['to','subject','body'],'mail/send':['to','subject','body'],tasks:['project_id','list_id'],'calendar/events':['calendar_id']}
+    const inputs={}
+    for(const key of fields[g.action]||[])inputs[key]=add(add(row,'label',t('share_field_'+key)),key==='body'?'textarea':'input','')
+    const custom=['send','request','tool'].includes(g.action)
+    const payload=custom?add(add(row,'label',t('share_payload')),'textarea','{}'):null
+    const out=add(row,'pre','');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto'
+    rowAction(row,actionLabel(g.action),async()=>{
+      const input=payload?JSON.parse(payload.value):Object.fromEntries(Object.entries(inputs).filter(([,v])=>v.value).map(([k,v])=>[k,v.value]))
+      if(g.action==='mail/send')input.confirm_send=true
+      out.textContent=''
+      const result=await api('connectors/shared',{id:g.id,owner,input})
+      out.textContent=JSON.stringify(result.result??result.items??result,null,2)
+    },undefined,g.action==='mail/send'?{ask:()=>BlastoUI.confirmDialog(t('share_confirm'),{confirmLabel:actionLabel(g.action)})}:{})
+  }
+}
+onAction($('shareRefresh'),loadShared)
+$('sharingPanel').ontoggle=()=>{
+  if($('sharingPanel').open)manageSharing().catch(notify)
+}
+$('receivedPanel').ontoggle=()=>{
+  if($('receivedPanel').open)loadShared().catch(notify)
+}
+const providerLogos=/*__LOGOS__*/{}
+function brand(parent,provider){
+  const src=providerLogos[provider]
+  if(typeof src!=='string')return
+  const image=document.createElement('img')
+  image.src=src;image.alt='';image.width=image.height=24
+  image.style.cssText='object-fit:contain;padding:3px;background:white;border-radius:6px;vertical-align:middle;margin-inline-end:8px'
+  parent.insertBefore(image,parent.firstChild)
+}
+brand($('opBrand'),'1password')
 function renderConnections(){
   $('vaultFilters').hidden=connections.length<2
   if($('vaultFilters').hidden)$('connectionSearch').value=$('category').value=''
@@ -1505,7 +1516,7 @@ function renderConnections(){
     if(![service.display_name,c.provider,c.account_label,...c.env_vars,...c.projects].join(' ').toLowerCase().includes(query))continue
     const row=add(rows,'div',''), info=add(row,'div',''), name=add(info,'div','')
     row.className=name.className='row';info.className='identity'
-    add(name,'b',c.account_label)
+    brand(add(name,'b',c.account_label),c.provider)
     if(c.is_default)add(name,'span',t('default')).className='badge plus'
     const scope=c.projects.includes('*')?t('all_projects'):t('projects')+c.projects.join(', ')
     const mode=c.provider==='custom'?'':c.auth_mode==='oauth'?t('signed_in'):t('api_key_token')
@@ -1515,7 +1526,8 @@ function renderConnections(){
     if(!c.is_default)
       rowAction(row,t('set_default'),()=>changeConnection(c,{is_default:true}))
     add(row,'button',t('edit')).onclick=()=>openConnection(c.provider,c)
-    rowAction(row,t('delete_alt'),()=>confirm(t('confirm_credentials',{account:c.account_label}))&&changeConnection(c),'btn-danger')
+    rowAction(row,t('delete_alt'),()=>changeConnection(c),'btn-danger',
+      {ask:()=>confirmDanger(t('confirm_credentials',{account:c.account_label}),t('delete_alt'))})
   }
   if(!rows.childElementCount)add(rows,'p',connections.length?t('no_matches_try_another_search'):
     t('add_a_service_account_or'))
@@ -1743,10 +1755,10 @@ async function loadHub(){
  }
  $('hubNew').onclick=()=>manual()
  // One bordered card per service. Its buttons wrap inside the card, never next to another service.
- function card(parent,name,note){
+ function card(parent,name,note,provider){
   const row=add(parent,'div','');row.className='provider'
   const info=add(row,'div','');info.className='identity'
-  add(info,'b',name)
+  brand(add(info,'b',name),provider)
   if(note)add(info,'small',note)
   const actions=add(row,'div','');actions.className='action-group'
   return actions
@@ -1756,7 +1768,7 @@ async function loadHub(){
   for(const kind of ['accounts','custom']){
    for(const a of (await request(kind))[kind]){
     const p=a.type?null:providers.find(p=>p.provider===a.provider)
-    const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health))
+    const row=card(parent,a.account_label,(a.type?t('hub_'+a.type):p?.display_name||a.provider)+' · '+t('hub_'+a.health),a.type||a.provider)
     const path=kind+'/'+a.id
     button(row,t('hub_test'),async()=>{const {note}=await request(path+'/test',{});notice(note||t('hub_success'));await accounts()},undefined,{pendingLabel:t('testing')})
     if(p&&a.auth_mode==='api_key')button(row,t('edit'),()=>manual(p,a))
@@ -1775,7 +1787,7 @@ async function loadHub(){
    const section=add(parent,'details','');section.open=!!term||first
    add(section,'summary',label+' · '+matches.length.toLocaleString(locale))
    for(const p of matches){
-    const actions=card(section,p.display_name)
+    const actions=card(section,p.display_name,null,p.provider)
     if(p.oauth_available)button(actions,t('hub_oauth'),async()=>{location.assign((await request('oauth/'+p.provider+'/start',{})).authorize_url)},'btn-primary',{pendingLabel:t('connecting')})
     button(actions,t('hub_manual'),()=>manual(p))
    }
@@ -2417,8 +2429,8 @@ function showVoice(settings){
     add(row,'button',t('edit')).onclick=()=>openVoice(m)
     allow(rowAction(row,t('remove'),()=>{
       const models=voice.models.filter(x=>x!==m)
-      return confirm(t('remove_alt')+m.label+'?')&&saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
-    },'btn-danger'),voice.models.length>1)
+      return saveVoice({models,default_model:m.id===voice.default_model?models[0].id:voice.default_model})
+    },'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+m.label+'?',t('remove'))}),voice.models.length>1)
   }
 }
 async function saveVoice(update){
@@ -2516,7 +2528,7 @@ async function loadSessions(message=''){
       notice(t('revoked'))
       await loadSessions(t('revoked'))
     }
-    rowAction(row,t('idp_revoke'),()=>confirm(t('idp_revoke_confirm'))&&revoke(),'btn-danger')
+    rowAction(row,t('idp_revoke'),revoke,'btn-danger',{ask:()=>confirmDanger(t('idp_revoke_confirm'),t('idp_revoke'))})
   }
 }
 function userRow(u){
@@ -2540,14 +2552,28 @@ function userRow(u){
     await loadAccess(t('copy_now_shown_only_once')+token)
     $('userStatus').scrollIntoView({block:'center'})
   }
-  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),()=>(!u.has_token||confirm(t('rotate_the_api_token_the_current')))&&issue())
+  rowAction(row,u.has_token?t('rotate_token'):t('issue_token'),issue,undefined,
+    u.has_token?{ask:()=>confirmDanger(t('rotate_the_api_token_the_current'),t('rotate_token'))}:{})
   const revoke=async()=>{await api(path+'/token',{revoke:true});await finish(t('token_revoked'))}
-  if(u.has_token)rowAction(row,t('revoke_token'),()=>confirm(t('revoke_the_api_token_of')+userTitle(u)+'?')&&revoke(),'btn-danger')
+  if(u.has_token)rowAction(row,t('revoke_token'),revoke,'btn-danger',
+    {ask:()=>confirmDanger(t('revoke_the_api_token_of')+userTitle(u)+'?',t('revoke_token'))})
   const remove=async()=>{await api(path,undefined,'DELETE');await finish(t('user_removed'))}
-  rowAction(row,t('remove'),()=>confirm(t('remove_alt')+userTitle(u)+'?')&&remove(),'btn-danger')
+  rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+userTitle(u)+'?',t('remove'))})
 }
 function openUser(u=null){
   editingUser=u
+  const mode=$('nodeMode'), choices=$('nodeChoices'), grant=u?.node_access??'all'
+  $('nodeGrant').hidden=u?.id==='owner'
+  const selected=Array.isArray(grant)?grant:[]
+  mode.value=Array.isArray(grant)?'selected':grant
+  mode.onchange=()=>choices.hidden=mode.value!=='selected'
+  mode.onchange()
+  checkboxes('nodeChoices',Object.fromEntries(selected.map(id=>[id,id])),selected)
+  api('nodes').then(({nodes})=>{
+    if(editingUser!==u)return
+    const checked=chosen('nodeChoices')
+    checkboxes('nodeChoices',Object.fromEntries([...selected,...nodes.map(n=>n.node_id)].map(id=>[id,id])),checked)
+  }).catch(notify)
   $('userTitle').textContent=u?t('edit_user'):t('add_user')
   $('userEmail').value=u?.email||'';$('userName').value=u?.username||'';$('userDisplay').value=u?.display_name||''
   $('userCore').replaceChildren(...Object.keys(roles.core).map(r=>new Option(r,r)))
@@ -2606,6 +2632,11 @@ onSave($('userForm'),async()=>{
   if(editingUser?.id!=='owner')Object.assign(data,{username:$('userName').value.trim()||null,
     core_role:$('userCore').value,vibe_role:$('userVibe').value,active:$('userActive').checked,apps:appGrants(),
     ...($('userClearPassword').checked?{password:null}:$('userPassword').value?{password:$('userPassword').value}:{})})
+  if(editingUser?.id!=='owner'){
+    const mode=$('nodeMode').value
+    data.node_access=mode==='selected'?chosen('nodeChoices'):mode
+    if(!data.node_access.length)throw Error(t('node_choose'))
+  }
   if(data.username===null&&!data.email)throw Error(t('enter_an_email_or_a_username'))
   await api(editingUser?'users/'+editingUser.id:'users',data,editingUser?'PUT':'POST')
   $('userDialog').close()
@@ -2631,20 +2662,18 @@ async function openMethods(id){
     add(info,'b',m.label)
     add(info,'small',mfaNames[m.type]+' · '+(m.last_used_at?t('last_used')+new Date(m.last_used_at).toLocaleString(locale):t('not_used_yet')))
     const rename=async label=>{await api(path+'/'+m.id,{label},'PATCH');await reload()}
-    rowAction(row,t('rename'),()=>{
-      const label=prompt(t('name'),m.label)?.trim()
-      return label&&rename(label)
-    })
+    rowAction(row,t('rename'),label=>label.trim()&&rename(label.trim()),undefined,
+      {ask:()=>BlastoUI.promptDialog(t('name'),{value:m.label,required:true,confirmLabel:t('rename')})})
     const remove=async()=>{
       try{await api(path+'/'+m.id,undefined,'DELETE')}
       catch(error){
         if(error.status!==409)throw error
-        if(!confirm(error.message+t('remove_it_anyway')))return
+        if(!await confirmDanger(error.message+t('remove_it_anyway'),t('remove')))return
         await api(path+'/'+m.id,{override:true},'DELETE')
       }
       await reload()
     }
-    rowAction(row,t('remove'),()=>confirm(t('remove_alt')+m.label+'?')&&remove(),'btn-danger')
+    rowAction(row,t('remove'),remove,'btn-danger',{ask:()=>confirmDanger(t('remove_alt')+m.label+'?',t('remove'))})
   }
   if(!methods.length)add($('methodList'),'p',t('no_methods_yet'))
   $('addMethod').onclick=async()=>{await openMfa({user:id,methods,enroll:mfaPolicy.allowed_methods});await reload()}
@@ -2744,6 +2773,7 @@ function unlock({user_id}){
   })()
 }
 async function settings(){
+  api(profileChat).then(showSendMode).catch(notify)
   api(profileTheme).then(({theme_preference})=>BlastoUI.initTheme({profilePreference:theme_preference})).catch(()=>{})
   firstLoad(['hubProviders'],loadHub).catch(e=>$('hubStatus').textContent=e.message)
   Promise.all([refreshRemote(remoteId),coreEntries(),opStatus()]).catch(remoteError)
@@ -2943,6 +2973,10 @@ if(new URLSearchParams(location.search).get('oauth')==='connected'){
   // A reload must not say it again.
   history.replaceState(null,'','/#settings')
 }
+// Blasto Vibe and Blasto Bots link here with #machines.
+function openHash(){if(location.hash==='#machines')openPage('machines')}
+window.addEventListener('hashchange',openHash)
+openHash()
 // Read every 5 seconds while something is changing and every 15 seconds otherwise, one read at a time.
 // Pause while hidden, and leave rows alone while one of their buttons reports its state.
 let waited=0, polling=false
@@ -2955,24 +2989,28 @@ async function poll(){
 setInterval(()=>{if(++waited>2||quick)poll()},5000)
 document.addEventListener('visibilitychange',()=>poll())
 </script></body></html>
-`
+`.replace("/*__LOGOS__*/{}", JSON.stringify(logos))
 
 export const loginPage = String.raw`<!doctype html><html lang="__LANG__" dir="ltr" data-mode="__MODE__" data-turnstile="__TURNSTILE__" data-module="core" data-blasto-module="core"><head>
 __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
-<link rel="stylesheet" href="/blasto-ui.css?v=2.1.0">
+<link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
-main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
-h1{margin:.25em 0}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
-label,output,main code{display:block;margin:.8em 0}
+body{margin:0}
+main{font-size:var(--blasto-text-md)}
+small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
+label,output,main code{display:block}
 input:not([type=checkbox]),textarea,#account select,#security select{display:block;width:100%;margin-top:6px}
 input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:16px}
 input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}fieldset{min-width:0;border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
-main .btn{width:100%;margin:8px 0}
-#forgotToggle,#verifyToggle,#haveResetCode,#resendReset,#resetRequestBack,#resetConfirmBack,#verifyBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
-#authLinks{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
-section{margin:1.5em 0;border-top:1px solid var(--line)}
+.blasto-signin-card :is(form,section,#options,#github,#access,#security,#qrBox){display:grid;gap:16px;min-width:0}
+.blasto-signin-card .btn{width:100%}
+.blasto-signin-card :is(p,h2),.blasto-signin-card>.login-error{margin:0}
+.blasto-signin-card .blasto-signin-links .btn{width:auto;padding-inline:0}
+:is(#options,#security) section{padding-top:16px;border-top:1px solid var(--line)}
+p[role=status]:empty{position:absolute}
 #message:not(:empty){position:sticky;top:calc(var(--blasto-topbar-h) + 8px);z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
 .login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:var(--blasto-danger-solid);color:var(--blasto-on-danger);display:inline-flex;align-items:center;justify-content:center;font-weight:800}
@@ -2990,12 +3028,11 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
 <div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
 <div data-blasto-app-list></div></div>
-<main>
+<main class="blasto-signin"><section class="blasto-signin-card" aria-labelledby="title">
 <h1 id="title"></h1>
 <div id="loginError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="loginErrorText"></strong></div>
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
-<a hidden id="ssoSign">[[sso_sign]]</a>
 <form id="account" method="post" action="/auth/login">
 <label>[[username]]<input id="username" name="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
@@ -3015,44 +3052,42 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 </div>
 <div class="cf-turnstile" data-action="login"></div>
 <button class="btn btn-primary" id="submit" type="submit"></button></form>
+<a hidden class="btn btn-secondary" id="ssoSign">[[sso_sign]]</a>
+<a hidden class="btn btn-secondary" id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="qrBox" hidden>
 <p id="qrHint"></p>
 <div id="qrImage"></div>
 <p id="qrCountdown" role="status"></p>
 <button type="button" class="btn btn-secondary" id="qrRefresh">[[qr_refresh]]</button>
 </div>
-<p id="qrActions"><button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
-<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button></p>
-<p hidden id="needInvite"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></p>
-<p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
-<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
+<button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
+<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button>
+<div hidden id="needInvite" class="blasto-signin-links"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></div>
+<div id="authLinks" class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
+<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></div>
 <section id="resetRequest" hidden>
-<h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
-<button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
-<p><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button></p>
-<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button>
-<p role="status" id="resetRequestStatus"></p></section>
+<button type="button" class="btn btn-primary" id="forgot">[[send_reset_code]]</button>
+<p role="status" id="resetRequestStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button>
+<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button></div></section>
 <section id="resetConfirm" hidden>
-<h2>[[reset_password]]</h2>
 <p id="resetSentNote"></p>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button type="button" class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
-<p><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button></p>
-<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button>
-<p role="status" id="resetConfirmStatus"></p></section>
+<button type="button" class="btn btn-primary" id="resetPassword">[[reset_password]]</button>
+<p role="status" id="resetConfirmStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button>
+<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button></div></section>
 <section id="verifyEmail" hidden>
-<h2>[[verify_email]]</h2>
 <label>[[email]]<input id="verifyEmailAddress" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
 <button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
 <label>[[one_time_code]]<input id="verifyCode" autocomplete="one-time-code"></label>
-<button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
-<button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button>
-<p role="status" id="verifyStatus"></p></section>
-<a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
+<button type="button" class="btn btn-primary" id="confirmEmail">[[verify_email]]</button>
+<p role="status" id="verifyStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button></div></section>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
 <button class="btn btn-secondary" hidden id="linkSso">[[sso_link]]</button> <button class="btn btn-secondary" hidden id="logoutSso">[[sso_logout]]</button>
@@ -3067,8 +3102,8 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[sso_domains]]<input id="domains"></label>
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
-</main>
-<script src="/blasto-ui.js?v=2.1.0"></script>
+</section></main>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -3299,6 +3334,8 @@ function showAuthView(view,quiet){
   $('verifyEmail').hidden=view!=='verify'
   $('ssoSign').hidden=!ssoReady||!signin
   $('signin').hidden=mode!=='github'||!signin
+  $('qrSignIn').hidden=!signin
+  if(!signin){qrStop();$('qrBox').hidden=true}
   $('title').textContent=signin?t('sign_in'):view==='verify'?t('verify_email'):t('reset_password')
   if(!quiet){
     clearLoginError()

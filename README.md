@@ -6,13 +6,21 @@ To install Blasto, use the [Blasto stack installer](https://github.com/blastoinc
 
 **Overall system configuration for Blasto, plus the job engine and worker fleet that run coding agents across your repositories.**
 
-Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. Coding work is in the **Coding** area of Blasto Vibe. Projects and coding machines are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
+Use the Core dashboard to configure sign-in, users and access, connections and secrets, storage, email, licensing, updates, schedules and guardrails. **Machines** lists the computers that run jobs for Blasto Vibe and Blasto Bots. Coding work is in the **Coding** area of Blasto Vibe and projects are in its **Settings**. Core still runs the jobs and keeps every API, the worker protocol and the CLI.
 
 **[Start here · Setup walkthrough, architecture, email and mobile pairing](docs/SETUP.md)**
 
 **[Website & Live Demo](https://core.blasto.dev)** · **[Watch 38s Demo Video (MP4)](https://core.blasto.dev/blasto-core-demo.mp4)**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blastoinc/core/tree/main/cloudflare)
+
+## Give a teammate access to nodes
+
+In **Team & Permissions**, edit the person and choose **Node permissions**. **All nodes** includes future registrations and is the default for existing users. **Selected nodes** uses an explicit list of machine IDs. Include a model server as well as a worker if the job requires both. **No nodes** hides the list and prevents new worker assignments. Waiting jobs can run later if access is restored. Existing leases can finish. Browser placement and actions check the user's current permissions.
+
+Project roles, pairing ownership and worker capabilities still apply. Managing machines requires `fleet:manage`, which owners and admins have. Open **Machines** in the Core dashboard (`/#machines`). Blasto Vibe and Blasto Bots link to it. In Vibe, map each account to its individual Core token in `VIBE_CORE_USER_TOKENS` for coding work. A member using the same Core does not need a second pairing.
+
+[Share a specific connection action](docs/CONNECTORS.md#share-one-action) independently of machine access.
 
 ## Why Blasto Core?
 
@@ -37,10 +45,6 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 *Settings in Dark mode, with example data. Taken before the project and coding screens moved to Blasto Vibe.*
 
 ![Settings in Dark mode](docs/screenshots/settings-dark.png)
-
-## Core safety front door
-
-Every Blasto Core deployment runs behind [core-safety](https://github.com/blastoinc/core-safety). Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
 
 ## 60-Second Setup
 
@@ -124,7 +128,7 @@ Workers honor the check-in interval only while idle and never wait longer than a
 
 ### Model Server Nodes
 
-In Blasto Vibe, open **Coding → Machines → Add Model Server** and choose CLI or Docker to run a reporting agent alongside an existing backend. Copy the command, run it in Bash and paste the separate node token at the hidden prompt. With `BLASTO_NODE_TOKEN` already set, an example is
+Run a reporting agent alongside an existing backend. Create its separate node token with `POST /api/nodes/tokens` and `{"role":"model_server"}`. It then appears under **Machines** in Core. With `BLASTO_NODE_TOKEN` already set, an example is
 
 ```sh
 blasto-node model-server --control-plane https://core.example.org \
@@ -294,7 +298,7 @@ Security keys and passkeys need HTTPS or `localhost`, not an IP address, and bel
 
 ### Connections & Secrets
 
-Open **Settings → Connections & Secrets** as an administrator. Connect services at the top of the page. Under **Saved Keys** at the bottom, **Add Key for Jobs** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Add Custom Secret** for any other environment variable. Coding jobs receive only Saved Keys, never the services connected above. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
+Open **Settings → Connections & Secrets** as an administrator. Connect services at the top of the page. Under **Saved Keys** at the bottom, **Add Key for Jobs** offers named accounts for GitHub, cloud services, development tools and AI providers. Use **Add Custom Secret** for any other environment variable. Coding jobs receive Saved Keys. A job that names a repository also receives the owner's connected GitHub account when it has no saved GitHub key. They never receive other connected services. Keep labels and project IDs free of sensitive data. Use the official CLIs for subscription sign-in with `codex login`, `claude auth login` or `gemini`.
 
 **Upgrading** - Upgrade the control plane and workers together. Reconnect previous GitHub and OpenRouter credentials here and explicitly choose their scope. The old shared tokens are unused and removed on the first successful vault change. Existing browser sign-in stays linked.
 
@@ -324,7 +328,7 @@ Only run trusted tasks and nodes. Agents can use the credentials in their enviro
 
 > Cloudflare Containers are ephemeral and spin down when idle. They work best with API keys or OpenRouter. If you're using subscription logins without an API key (like ChatGPT Codex or Claude CLI) or need persistent local files/caches, connect a persistent Mac or Linux machine instead.
 
-Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. In Blasto Vibe, use **Coding → Machines** to add a container worker with a name, parallel job count, provider names and labels without a terminal. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
+Enable the [optional container binding](cloudflare/container/README.md) once, then save your API provider presets in Settings. Add a container worker with `POST /api/nodes/container` and a name, parallel job count, provider names and labels. It then appears under **Machines** in Core. The template clones the primary public repository. Without a binding, `POST /api/nodes/container` records an offline managed node and returns a setup hint.
 
 ### Quota countdown
 
@@ -358,7 +362,7 @@ Set `ORIGIN_API_URL` on the server or Worker to override `https://api.origin.cur
 
 ### GitHub and the dashboard
 
-Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Repository lists, repository creation and pull requests work with accounts under **Saved Keys** and with GitHub connected at the top of the page. A Saved Keys account comes first when both exist. Coding jobs use Saved Keys only. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `POST /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. `GET /api/github/repos` also accepts optional `q` to filter `full_name`. `POST /api/github/repos` creates a repository with `name` and optional `org`, `description`, `private` and `auto_init`. Without `account_id`, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches, then machines without a GitHub checkout, which clone it. Workers prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
+Connect each GitHub account in **Connections & Secrets** with a personal access token or OAuth. Repository lists, repository creation and pull requests work with accounts under **Saved Keys** and with GitHub connected at the top of the page. A Saved Keys account comes first when both exist. Coding jobs follow the same order when they name a repository. The coding agent can use that credential while the job runs, so save a GitHub key with less access under **Saved Keys** to limit it. Choose the account used to browse repositories, list PRs and confirm merges in Blasto Vibe. The API accepts an optional `account_id` on `GET /api/github/repos`, `POST /api/github/repos`, `GET /api/github/pulls` and `POST /api/github/pulls/merge`. `GET /api/github/repos` also accepts optional `q` to filter `full_name`. `POST /api/github/repos` creates a repository with `name` and optional `org`, `description`, `private` and `auto_init`. Without `account_id`, the server chooses the project's eligible default. Selecting a repository targets machines whose GitHub `origin` matches, then machines without a GitHub checkout, which clone it. Workers prefer the leased GitHub credential for private GitHub spec URLs. Review open PRs and confirm a merge against the displayed PR head.
 
 ### Automatic pull requests for fleet workers
 
@@ -368,7 +372,7 @@ For a coding job in `review` with a nonempty patch, the worker applies the patch
 
 For automatic PRs the worker uses its leased GitHub credential, falling back to a machine-local `GH_TOKEN` or `GITHUB_TOKEN`. Grant permission to push branches and open PRs. No GitHub CLI is required. Revoking a node stops future requests. Rotate any credentials a compromised machine may have received.
 
-Both Core dashboards follow your system theme and remember a Light/Dark override. The sidebar folds into a menu on small screens. Job output, AI usage and machines are in Blasto Vibe.
+Both Core dashboards follow your system theme and remember a Light/Dark override. The sidebar folds into a menu on small screens. Machines are in Core. Job output is in Blasto Vibe.
 
 ### Link a pull request to a task
 
@@ -617,7 +621,7 @@ Add this section to a config with a configured `claude` provider.
 blasto-node ui -c queue.json --host 127.0.0.1 --port 8765
 ```
 
-Point core-safety at `http://127.0.0.1:8765` and open the dashboard through the gateway at `http://127.0.0.1:8787`. Run the queue in a separate
+Open the local dashboard at `http://127.0.0.1:8765`. Run the queue in a separate
 terminal using the same state directory. Create the owner at `/` before using the dashboard. Keep it on loopback. The dashboard holds system settings. Follow local jobs with `blasto-node status`,
 the job files or the API. Pausing the queue creates `STOP` with a `PAUSED` marker so watch can finish active work and remain
 available for Resume. A manually created `STOP` alone still shuts down watch.
@@ -921,8 +925,8 @@ to every task. These combine with each task's own dependencies and any serial or
 
 ### Choosing a worker
 
-Fleet workers report their OS, architecture, tools, features, disk, memory and load. See them under
-**Coding → Machines** in Blasto Vibe or with `GET /api/workers`. A submitted task can say what it needs from a worker:
+Fleet workers report their OS, architecture, tools, features, disk, memory and load. See the full
+report with `GET /api/workers`, or status and capacity under **Machines** in Core. A submitted task can say what it needs from a worker:
 
 ```json
 {

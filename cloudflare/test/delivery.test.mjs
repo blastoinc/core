@@ -23,6 +23,7 @@ const script = buildSync({
 const kit = JSON.parse(readFileSync("../blasto_node/blasto_ui.json", "utf8"))
 const icons = JSON.parse(readFileSync("src/icons.json", "utf8"))
 const files = { "/blasto-ui.css": [kit.css, "text/css; charset=utf-8"], "/blasto-ui.js": [kit.js, "text/javascript; charset=utf-8"],
+  ...Object.fromEntries(Object.entries(kit.fonts).map(([name, font]) => ["/fonts/" + name, [Buffer.from(font, "base64"), "font/woff2"]])),
   ...Object.fromEntries(Object.entries(icons).map(([id, body]) => ["/repo-icons/" + id + ".svg", [body, "image/svg+xml"]])) }
 const version = body => createHash("sha256").update(body).digest("hex").slice(0, 16)
 const forever = "public, max-age=31536000, immutable", brief = "public, max-age=300, stale-while-revalidate=86400"
@@ -39,14 +40,14 @@ test("the current version of a public file stays in the browser, any other addre
   const get = server(t)
   for (const [path, [body, type]] of Object.entries(files)) {
     const etag = '"' + version(body) + '"'
-    for (const [query, cache] of [["?v=" + version(body), forever], ["", brief], ["?v=2.1.0", brief], ["?v=", brief]]) {
+    for (const [query, cache] of [["?v=" + version(body), forever], ["", brief], ["?v=2.2.0", brief], ["?v=", brief]]) {
       const response = await get(path + query)
       assert.equal(response.status, 200)
       assert.equal(response.headers.get("Cache-Control"), cache, path + query)
       assert.equal(response.headers.get("Content-Type"), type)
       assert.equal(response.headers.get("ETag"), etag)
       assert.equal(response.headers.get("X-From-State"), null, "a public file needs no Durable Object")
-      assert.equal(await response.text(), body)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(body))
     }
     for (const seen of [etag, "W/" + etag, '"old", ' + etag]) {
       const response = await get(path, { "If-None-Match": seen })
@@ -55,6 +56,13 @@ test("the current version of a public file stays in the browser, any other addre
     }
     assert.equal((await get(path, { "If-None-Match": '"old"' })).status, 200)
   }
+})
+
+test("the stylesheet names every brand font by its content, next to itself", () => {
+  const named = [...kit.css.matchAll(/font-family: "([^"]+)"; src: url\("(fonts\/[\w-]+\.woff2)\?v=(\w+)"\)/g)]
+  assert.deepEqual(named.map(([, family, path, hash]) => [family, path, hash]), [["Outfit", "outfit"], ["Geist", "geist"], ["Geist Mono", "geist-mono"]]
+    .map(([family, name]) => [family, `fonts/${name}.woff2`, version(files[`/fonts/${name}.woff2`][0])]))
+  assert.deepEqual(Object.keys(files).filter(path => path.startsWith("/fonts/")).length, 3)
 })
 
 test("pages name their files by content and stay out of every cache with the API", async t => {
@@ -77,13 +85,6 @@ test("pages name their files by content and stay out of every cache with the API
       assert.doesNotMatch(cache, /public|immutable|max-age/, path)
     }
   assert.doesNotMatch((await get("/blasto-ui.css" + current, {}, "POST")).headers.get("Cache-Control") ?? "", /public/)
-})
-
-test("Core safety still checks public files", async t => {
-  const get = server(t, { verifySafety: true })
-  const response = await get("/blasto-ui.css?v=" + version(kit.css))
-  assert.equal(response.status, 403)
-  assert.equal(response.headers.get("Cache-Control"), "no-store")
 })
 
 test("the Python server follows the same caching rule", () => {
