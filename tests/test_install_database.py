@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,33 @@ COMPANIONS = {
 }
 CORE_ONLY = {"BLASTO_DATABASE", "MYSQL_URL", "D1_DATABASE_ID", "CF_ACCOUNT_ID", "CF_API_TOKEN"}
 D1 = "CF_ACCOUNT_ID=account\nCORE_D1_DATABASE_ID=database\nCF_API_TOKEN=placeholder\n"
+
+
+class InstallHostWorkerTests(unittest.TestCase):
+    def test_host_worker_ignores_the_compiler(self):
+        """The Blasto compiler is also named blasto, so the installer must start blasto-node."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("install.sh", "docker-compose.yml"):
+                shutil.copy(ROOT / name, root)
+            shutil.copytree(ROOT / "docker", root / "docker")
+            shutil.copytree(ROOT / "blasto_node/locales", root / "blasto_node/locales")
+            (root / ".env").touch()
+            fakes = root / "fakes"
+            fakes.mkdir()
+            for name in ("docker", "curl", "xdg-open", "blasto", "blasto-node"):
+                (fakes / name).write_text(f'#!/bin/sh\necho "$@" >> "{root}/{name}.calls"\n')
+                (fakes / name).chmod(0o755)
+            subprocess.run(["./install.sh", "--local", "--host-worker"], cwd=root, check=True,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           env={"HOME": temp, "PATH": f"{fakes}:{os.environ['PATH']}"})
+            calls = root / "blasto-node.calls"
+            for _ in range(50):
+                if calls.is_file() and calls.read_text():
+                    break
+                time.sleep(0.1)
+            self.assertRegex(calls.read_text(), r"^worker --control-plane \S+ --node-id local --execute\n$")
+            self.assertFalse((root / "blasto.calls").exists())
 
 
 @unittest.skipUnless(shutil.which("docker"), "needs Docker Compose")

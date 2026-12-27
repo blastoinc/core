@@ -217,13 +217,14 @@ docker compose --profile worker --profile public stop worker caddy
 docker compose up -d
 if [[ -f .blasto-worker.pid ]]; then
   pid=$(cat .blasto-worker.pid)
-  if [[ $pid =~ ^[0-9]+$ ]] && ps -p "$pid" -o args= | grep -q 'blasto worker .*--node-id local'; then
+  if [[ $pid =~ ^[0-9]+$ ]] && ps -p "$pid" -o args= | grep -Eq 'blasto(-node)? worker .*--node-id local'; then
     kill "$pid"
   fi
   rm -f .blasto-worker.pid
 fi
 if [[ $worker == host ]]; then
-  if ! command -v blasto >/dev/null; then
+  # `blasto` can be the Blasto compiler, which has no worker.
+  if ! command -v blasto-node >/dev/null; then
     python3 -m venv .venv
     .venv/bin/python -m pip install .
     export PATH="$PWD/.venv/bin:$PATH"
@@ -240,7 +241,7 @@ if [[ $worker == host ]]; then
     cd "$checkout"
     # A previously installed host CLI may still read only the old name.
     export FOREMAN_NODE_TOKEN="$BLASTO_NODE_TOKEN"
-    BLASTO_LOCAL_MODE=true exec nohup blasto worker --control-plane "http://127.0.0.1:$port" --node-id local --execute
+    BLASTO_LOCAL_MODE=true exec nohup blasto-node worker --control-plane "http://127.0.0.1:$port" --node-id local --execute
   ) </dev/null >>.blasto-worker.log 2>&1 &
   echo "$!" >.blasto-worker.pid
 fi
