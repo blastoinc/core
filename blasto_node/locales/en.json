@@ -214,6 +214,7 @@
   "queue_config_help": "queue config file or URL (queue.json, blasto-node.json or agent-foreman.json)",
   "secret_store_key_error": "Unsupported secret store or missing CORE_SECRET_KEY",
   "display_token_required": "CORE_API_TOKEN is required",
+  "worker_supervised_help": "stop when stdin closes, for the app that started this worker",
   "server_cli_help": "advertise a model backend to fleet workers",
   "file_server_cli_help": "store objects for the optional node backend",
   "file_server_url_help": "file server URL reachable from Core",

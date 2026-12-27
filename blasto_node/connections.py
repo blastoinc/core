@@ -2,7 +2,6 @@
 
 import base64
 import contextlib
-import fcntl
 import threading
 import hmac
 import json
@@ -17,7 +16,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 _held = threading.local()
 
-from . import ai_keys, connector_rules, environment
+from . import ai_keys, connector_rules, environment, host
 from .human import now
 from .i18n import t
 from .models import _check_name
@@ -309,15 +308,16 @@ class SecretStore:
                     f.write(Fernet.generate_key())
             cipher = Fernet(key_file.read_bytes())
             document = {"fernet": cipher.encrypt(json.dumps(document).encode()).decode()}
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
-            try:
-                os.fchmod(tmp.fileno(), 0o600)
+        tmp = tempfile.NamedTemporaryFile(dir=root, delete=False)
+        try:
+            with tmp:
+                host.private(tmp.fileno())
                 tmp.write(json.dumps(document).encode())
                 tmp.flush()
                 os.fsync(tmp.fileno())
-                os.replace(tmp.name, self.path)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
+            host.replace(tmp.name, self.path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def set_ai_key(self, provider, key, uid=None):
         """Only an explicit deployment default uses the global namespace."""
@@ -360,8 +360,7 @@ class SecretStore:
                 _held.depth -= 1
             return
         root.mkdir(parents=True, exist_ok=True)
-        with (root / "fleet.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with (root / "fleet.lock").open("a") as lock, host.exclusive(lock):
             _held.depth = 1
             try:
                 yield

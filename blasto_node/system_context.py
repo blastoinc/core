@@ -1,6 +1,5 @@
 """Personal and organization context, with independent revisions and clear barriers."""
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -20,7 +19,7 @@ from uuid import uuid4
 
 from cryptography.exceptions import InvalidTag
 
-from . import environment, tenants
+from . import environment, host, tenants
 from .cleanup import clean_context
 from .context_prompt import build_context_prompt
 from .i18n import t
@@ -309,8 +308,7 @@ def snapshot(path, defaults, read_only):
     ignore = path.parent / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n")
-    with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with path.with_suffix(".lock").open("a") as lock, host.exclusive(lock):
         state = deepcopy(defaults) | (json.loads(path.read_text()) if path.exists() else {})
         before = deepcopy(state)
         clean(state)
@@ -320,7 +318,7 @@ def snapshot(path, defaults, read_only):
                 tmp.write(json.dumps(state, allow_nan=False).encode())
                 tmp.flush()
                 os.fsync(tmp.fileno())
-            os.replace(tmp.name, path)
+            host.replace(tmp.name, path)
 
 
 class SystemContextStore:

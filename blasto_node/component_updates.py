@@ -1,7 +1,6 @@
 """Durable Blasto rollout journal. Adapters own service binaries and DB backups."""
 
 import copy
-import fcntl
 import hashlib
 import json
 import os
@@ -12,7 +11,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from . import __version__
+from . import __version__, host
 
 ORDER = ("core", "admin", "bots", "vibe", "pulse", "worker_regular", "worker_ai")
 API = dict(api_version="2026-12-22", capabilities=[
@@ -88,8 +87,7 @@ class ComponentUpdates:
     def save(self, s, previous):
         # Compare and replace under a short cross-process lock. Never hold it during IO to services.
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with self.path.with_suffix(".lock").open("a") as lock, host.exclusive(lock):
             if self.load().get("revision") != previous:
                 raise Busy()
             s["revision"] = uuid.uuid4().hex
@@ -98,7 +96,7 @@ class ComponentUpdates:
                 json.dump(s, out)
                 out.flush()
                 os.fsync(out.fileno())
-            tmp.replace(self.path)
+            host.replace(tmp, self.path)
             if not s["active"] and self.timer:
                 self.timer.cancel()
 

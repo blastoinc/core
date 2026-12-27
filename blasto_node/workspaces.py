@@ -5,7 +5,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -14,10 +13,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
+from . import host
 from .models import _check_name
 from .toolchains import registry
 
-BASE_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR", "SYSTEMROOT"}
+BASE_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR", "SYSTEMROOT"} | host.SYSTEM_ENV
 
 
 def sanitize_env(env, allowlist=()):
@@ -282,14 +282,14 @@ class WorkspaceManager:
 
 def run(args, cwd, env, timeout, container):
     start = time.monotonic()
-    process = subprocess.Popen(args, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+    process = host.start(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
     timed_out = False
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        os.killpg(process.pid, signal.SIGKILL)
+        host.kill(process)
         if container:
             subprocess.run(["docker", "rm", "-f", container], env=env, capture_output=True, timeout=10)
         stdout, stderr = process.communicate()
