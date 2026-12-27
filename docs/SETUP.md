@@ -124,12 +124,12 @@ For real signup mail, complete this section before creating the owner. Otherwise
 
 ## 4. Connect an execution machine
 
-For guided graphical setup, open [Add a machine](https://blasto.dev/node/#add-machine), follow the available installation instructions, sign in in your browser, and use your own Core address. If a packaged build is not available, use the CLI path below.
+For guided graphical setup, open **Settings → Machines → Add machine** in Blasto Vibe, download Blasto Node and sign in to your own Core address in your browser. Select **Run jobs on this computer**. The app brings its own worker, so the computer only needs Git and a provider signed in with `codex login` or `claude auth login`. Then continue with step 3. On a computer without a desktop, follow all the steps.
 
 1. On the machine install the Blasto Node CLI as above, sign in to a provider with `codex login` or `claude auth login`, and open the target repository. Verify the machine has access to the repository.
 
    On a Mac, `claude auth login` saves the login in the Keychain. The worker reads it there for chats from Blasto Bots and passes only the short-lived access token to the owner's own Claude jobs. When that token has expired, the worker first sends one very short request with Claude Code, which renews the login. If the worker cannot open the Keychain, or runs with `CLAUDE_CONFIG_DIR` set, run `claude setup-token`, set the token it prints as `CLAUDE_CODE_OAUTH_TOKEN` in the environment that starts the worker, and restart the worker. That token lasts one year and takes priority over the Keychain.
-2. Call `POST /api/nodes/tokens` and copy `join_command` from the answer. Run it on that machine only. The machine then appears under **Machines** in Core. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
+2. Create a token with `POST /api/nodes/tokens` and copy the returned `join_command`. Run it on that machine only. It uses a node token and the control plane URL. The execute flag permits actual agent work, so use a trusted checkout and inspect queued tasks first.
 3. Refresh the walkthrough in Core. A recent heartbeat from a non-revoked node completes the worker step. Submit a small research task such as “Describe the test commands” in Blasto Vibe's **Coding** area, answer any prompts in Needs Your Input and inspect the result in Ready for Review.
 
 ## 5. Link services and pair mobile clients
