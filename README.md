@@ -40,7 +40,7 @@ Try the live demo at [core.blasto.dev](https://core.blasto.dev).
 
 ## Core safety front door
 
-Every Blasto Core deployment runs behind [core-safety](https://github.com/blastoinc/core-safety). Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
+Every Blasto Core deployment includes a required safety gateway, implemented in the [core-safety infrastructure repository](https://github.com/blastoinc/core-safety). The gateway is part of Core deployment, not a separate Blasto product. Python and Cloudflare enforce Ed25519 attestations by default on every request, including sign-in and health checks. [Configure the gateway](docs/self-hosting.md#core-safety-front-door) and set `BLASTO_CORE_SAFETY_PUBLIC_KEY` before starting Core. Without a trusted key or valid signature, Core returns HTTP 403 with `safety_attestation_required`. Only isolated local development and tests may set `BLASTO_CORE_SAFETY_REQUIRED=false` or `0`.
 
 ## 60-Second Setup
 
