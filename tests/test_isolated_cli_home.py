@@ -3,12 +3,14 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from blasto_node.job_home import is_temporary_path, persist_cli_logins
@@ -168,6 +170,81 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         self.assertIn("token", result.stdout)
         self.assertNotIn("host-claude-token", result.stdout)
+
+    def _keychain(self, *logins):
+        """Act as a Mac whose Keychain holds each login in turn, keeping the last. Records every command."""
+        left, calls, real = list(logins), [], subprocess.run
+
+        def run(args, **options):
+            if args[0] not in ("claude", "/usr/bin/security"):
+                return real(args, **options)
+            calls.append((args, options))
+            if args[0] == "claude":
+                return subprocess.CompletedProcess(args, 0)
+            login = left.pop(0) if len(left) > 1 else left[0]
+            return subprocess.CompletedProcess(args, 0 if login else 44, json.dumps(login).encode() if login else b"")
+
+        self.enterContext(patch("blasto_node.job_home.sys", SimpleNamespace(platform="darwin")))
+        self.enterContext(patch("subprocess.run", run))
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        return calls
+
+    @staticmethod
+    def _login(token, seconds):
+        return {"claudeAiOauth": {
+            "accessToken": token, "refreshToken": "keychain-refresh", "expiresAt": int((time.time() + seconds) * 1000)}}
+
+    SHOW = "import os; t = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', ''); print(t[::-1], t, 'keychain-refresh' in str(os.environ))"
+
+    def test_keychain_login_reaches_only_the_owners_claude_jobs(self):
+        calls = self._keychain(self._login("keychain-access", 3600))
+        for provider, owner, login, expected in (
+            (ClaudeProvider(ProviderConfig("claude")), "alice", True, False),
+            (ClaudeProvider(ProviderConfig("claude")), "owner", False, False),
+            (CodexProvider(ProviderConfig("codex")), "owner", True, False),
+            (ClaudeProvider(ProviderConfig("claude")), "owner", True, True),
+        ):
+            with self.subTest(provider=provider.config.type, owner=owner, login=login):
+                payload, _ = self._run(provider, owner, login)
+                self.assertEqual(payload["claude_env_login"], expected)
+                self.assertEqual(len(calls), int(expected))  # nobody else's job even opens the Keychain
+
+    def test_keychain_access_token_is_passed_and_redacted_without_the_refresh_token(self):
+        self._keychain(self._login("keychain-access", 3600))
+        result = self._run_script(ClaudeProvider(ProviderConfig("claude")), self.SHOW)
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("keychain-access"[::-1], result.stdout)
+        self.assertNotIn("keychain-access", result.stdout)
+        self.assertIn("False", result.stdout)
+
+    def test_expired_keychain_login_is_renewed_by_claude_with_the_host_home(self):
+        old, new = self._login("old-access", -5), self._login("new-access", 3600)
+        calls = self._keychain(old, old, new)
+        result = self._run_script(ClaudeProvider(ProviderConfig("claude")), self.SHOW)
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("new-access"[::-1], result.stdout)
+        renewals = [(args, options) for args, options in calls if args[0] == "claude"]
+        self.assertEqual(len(renewals), 1)
+        args, options = renewals[0]
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        self.assertEqual(options["env"]["HOME"], str(self.host))
+        self.assertNotIn("CLAUDE_CONFIG_DIR", options["env"])
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", options["env"])
+
+    def test_login_that_cannot_be_used_is_not_passed_on(self):
+        for login in (None, {}, {"claudeAiOauth": None}, {"mcpOAuth": {}}, self._login("old-access", -5)):
+            with self.subTest(login=login):
+                self._keychain(login)
+                payload, _ = self._run(ClaudeProvider(ProviderConfig("claude")))
+                self.assertFalse(payload["claude_env_login"])
+
+    def test_token_of_the_worker_wins_over_the_keychain(self):
+        calls = self._keychain(self._login("keychain-access", 3600))
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "host-claude-token"}):
+            payload, _ = self._run(ClaudeProvider(ProviderConfig("claude")))
+        self.assertTrue(payload["claude_env_login"])
+        self.assertEqual(calls, [])
 
     def test_missing_host_login_leaves_job_home_empty_of_credentials(self):
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))

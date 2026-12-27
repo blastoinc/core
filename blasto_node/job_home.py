@@ -5,7 +5,11 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -17,6 +21,10 @@ _LOG = logging.getLogger(__name__)
 _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,80}")
 _WINDOWS_DIRS = ("AppData", "AppData/Roaming", "AppData/Local") if host.WINDOWS else ()
 _CLAUDE_ACCOUNT_KEYS = ("oauthAccount", "userID")
+_KEYCHAIN_ITEM = "Claude Code-credentials"
+_KEYCHAIN_S = 10  # a locked Keychain may wait for a password that nobody is there to type
+REFRESH_S = 60
+_REFRESH = threading.Lock()
 
 
 def _resolved(path):
@@ -283,6 +291,51 @@ def persist_cli_logins(home, provider=None, allow_host_login=False, copied=None)
                 _atomic_write_secret(dest, data, refreshed)
         except OSError:
             _LOG.warning("Could not save refreshed %s login files", provider)
+
+
+def _keychain_login():
+    """Return (access token, expiry in seconds or None) of the host's Claude login, or None."""
+    try:
+        found = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", _KEYCHAIN_ITEM, "-w"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=_KEYCHAIN_S,
+        )
+        login = json.loads(found.stdout)["claudeAiOauth"] if found.returncode == 0 else {}
+        token, expires = login.get("accessToken"), login.get("expiresAt")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(token, str) or not token:
+        return None
+    return token, expires / 1000 if type(expires) in (int, float) else None
+
+
+def keychain_claude_token(refresh):
+    """Return the access token that macOS keeps in the Keychain for the host's Claude login, or None.
+
+    A job home cannot read that entry, because Claude Code keys it to its configuration directory.
+    Only the short-lived access token leaves the Keychain. Claude Code itself renews an expired login
+    when refresh() runs it with the host's own home, so the host never loses its refresh token.
+    """
+    if sys.platform != "darwin" or os.environ.get("CLAUDE_CONFIG_DIR"):
+        return None
+
+    def usable(login):
+        return login and (login[1] is None or login[1] > time.time() + 60)
+
+    login = _keychain_login()
+    if login and not usable(login):
+        with _REFRESH:  # one renewal serves every waiting job
+            login = _keychain_login()
+            if login and not usable(login):
+                try:
+                    refresh()
+                except (OSError, subprocess.SubprocessError):
+                    _LOG.warning("Could not renew the Claude login of this Mac")
+                login = _keychain_login()
+    if not usable(login):
+        _LOG.warning("Found no usable Claude login in the Keychain of this Mac")
+        return None
+    return login[0]
 
 
 def isolated_cli_env(home):
