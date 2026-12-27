@@ -19,6 +19,8 @@ from blasto_node.providers.codex import CodexProvider
 from blasto_node.providers.command import CommandProvider
 
 
+# Windows keeps these private with access lists, which file modes do not show.
+PRIVATE_FILE, PRIVATE_DIR = (0o666, 0o777) if os.name == "nt" else (0o600, 0o700)
 INSPECT = r"""
 import json, os, stat
 from pathlib import Path
@@ -105,14 +107,14 @@ class IsolatedCliHomeTests(unittest.TestCase):
         home = Path(payload["home"])
         self.assertTrue(Path(payload["codex_home"]).is_relative_to(home))
         self.assertTrue(Path(payload["claude_config_dir"]).is_relative_to(home))
-        self.assertEqual(payload["home_mode"], 0o700)
+        self.assertEqual(payload["home_mode"], PRIVATE_DIR)
         self.assertFalse(home.exists())
 
     def test_codex_job_copies_only_login_file(self):
         self._write_host_login()
         payload, home = self._run(CodexProvider(ProviderConfig("codex")))
         self.assertEqual(payload["codex_login"], '{"tokens":{"access":"codex-login"}}')
-        self.assertEqual(payload["codex_login_mode"], 0o600)
+        self.assertEqual(payload["codex_login_mode"], PRIVATE_FILE)
         self.assertIsNone(payload["claude_login"])
         self.assertIsNone(payload["claude_user"])
         self.assertFalse(payload["ssh"])
@@ -128,7 +130,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self._write_host_login()
         payload, home = self._run(ClaudeProvider(ProviderConfig("claude")))
         self.assertEqual(payload["claude_login"], '{"claudeAiOauth":{"accessToken":"claude-login"}}')
-        self.assertEqual(payload["claude_login_mode"], 0o600)
+        self.assertEqual(payload["claude_login_mode"], PRIVATE_FILE)
         self.assertIsNone(payload["codex_login"])
         self.assertEqual(payload["claude_user"], {
             "oauthAccount": {"emailAddress": "worker@example.com"},
@@ -194,7 +196,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         host = self.host / ".claude" / ".credentials.json"
         self.assertEqual(host.read_text(), refreshed)
-        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), PRIVATE_FILE)
 
     def test_codex_job_writes_refreshed_auth_back(self):
         self._write_host_login()
@@ -209,7 +211,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         host = self.host / ".codex" / "auth.json"
         self.assertEqual(host.read_text(), refreshed)
-        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), PRIVATE_FILE)
 
     def test_refreshed_credentials_are_saved_when_the_job_fails(self):
         self._write_host_login()
@@ -271,7 +273,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
             thread.join()
         payload = json.loads(dest.read_text())
         self.assertIn(payload["claudeAiOauth"]["accessToken"], {"one", "two", "claude-login"})
-        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), PRIVATE_FILE)
 
     def test_newest_refresh_wins_in_any_finishing_order(self):
         self._write_host_login()
@@ -296,7 +298,7 @@ class IsolatedCliHomeTests(unittest.TestCase):
                             os.utime(job_file, (refreshed, refreshed))
                             persist_cli_logins(home, provider=provider, allow_host_login=True, copied=copied)
                         self.assertEqual(json.loads(dest.read_text()), {"token": "newer"})
-                        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+                        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), PRIVATE_FILE)
 
     def test_owner_choice_on_the_host_during_a_job_is_kept(self):
         self._write_host_login()

@@ -2,7 +2,6 @@
 
 import contextlib
 import copy
-import fcntl
 import functools
 import hashlib
 import hmac
@@ -49,7 +48,7 @@ from .storage import check_key, file_scope
 from .providers.http import workers_ai_url
 from .i18n import normalize_language, t
 from .free_premium import (concurrent_jobs, free_premium_limit, machine_hash_ok, usage_window)
-from . import ai_keys, cleanup, context_limit, environment, intake, prompt_compression, remote_desktop, schedules, trust
+from . import ai_keys, cleanup, context_limit, environment, host, intake, prompt_compression, remote_desktop, schedules, trust
 from .redaction import scrub
 from .models import (
     REQUIREMENTS, Project, QueueConfig, Task, _check_name, apply_dependencies, check_pick, check_repo, task_title,
@@ -1145,8 +1144,7 @@ class Fleet:
             finally:
                 _held.depth -= 1
             return
-        with (self.root / "fleet.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with (self.root / "fleet.lock").open("a") as lock, host.exclusive(lock):
             _held.depth = 1
             try:
                 yield
@@ -1205,7 +1203,7 @@ class Fleet:
             tmp.write(after.encode())
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.replace(tmp.name, path)
+        host.replace(tmp.name, path)
         if not (self.root / ".gitignore").exists():
             (self.root / ".gitignore").write_text("*\n")
 
@@ -2727,6 +2725,29 @@ class NodeClient:
         self.failures = 0
         self.transport_failures = 0
         self.pool = None
+        self.stopping = threading.Event()
+
+    def follow_stdin(self, grace=15):
+        """Stop with the app that started this worker. Its end of stdin closes even when the app crashes."""
+        source = host.take_stdin()
+
+        def watch():
+            with contextlib.suppress(OSError):
+                while os.read(source, 4096):
+                    pass
+            self.stopping.set()
+            for _, _, cancel in list(self.active.values()):
+                cancel.set()
+            time.sleep(grace)
+            os._exit(1)
+
+        threading.Thread(target=watch, daemon=True).start()
+
+    def pause(self, delay):
+        if getattr(self.args, "supervised", False):
+            self.stopping.wait(delay)
+        else:
+            time.sleep(delay)
 
     def api(self, path, data=None, *, timeout=15):
         query = self.query.replace("?", "&", 1) if "?" in path else self.query
@@ -2771,7 +2792,7 @@ class NodeClient:
 
     def run(self):
         try:
-            while True:
+            while not self.stopping.is_set():
                 delay = self.args.poll_interval
                 try:
                     delay = self.next_delay(self.tick())
@@ -2799,7 +2820,7 @@ class NodeClient:
                     delay = max(delay, retry_wait(
                         self.transport_failures, base=self.args.poll_interval,
                         cap=max(self.args.poll_interval, 30)))
-                time.sleep(delay)
+                self.pause(delay)
         finally:
             for _, _, cancel in self.active.values():
                 cancel.set()
@@ -2963,7 +2984,7 @@ class Worker(NodeClient):
             logging.warning("Task %s failed on this worker: %s", job.get("id"), reason)
             return {"status": "blocked", "error": t("worker_run_failed", reason=reason)}
         finally:
-            shutil.rmtree(runner.state.root / "repos", ignore_errors=True)  # the lease's own clone, see clone()
+            host.remove_tree(runner.state.root / "repos")  # the lease's own clone, see clone()
 
     def patient(self, call, cancel):
         """Read from Core while it is busy. The lease stays valid, so wait instead of failing the task."""
@@ -3131,12 +3152,12 @@ class Worker(NodeClient):
                     continue
                 age = max(0, time.time() - path.stat().st_mtime)
                 if check_worker_storage_policy("scratch_tmp", age_seconds=age)["evict"]:
-                    shutil.rmtree(path, ignore_errors=True)
+                    host.remove_tree(path)
         if not self.active:
             for path in (root / "repos").glob("*/*/*"):
                 age = max(0, time.time() - path.stat().st_mtime)
                 if check_worker_storage_policy("git_checkout", age_seconds=age)["evict"]:
-                    shutil.rmtree(path, ignore_errors=True)
+                    host.remove_tree(path)
         payload = {
             **self.capabilities, **self.report(self.runner), "active_workspaces": len(self.active),
             "health": health, "lease_ids": held, "streams": streams, "provider_metrics": metrics,
