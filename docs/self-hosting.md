@@ -295,3 +295,12 @@ destination handles sign-in through SSO. Sign out stays at the far right of the
 When Blasto was installed with the Blasto Stack installer, **System** shows the version of the whole stack with **Update now**, **Go back to version** and **Install updates automatically**. The buttons work after **Allow updates from Core** was chosen in the installer, on the computer that installed the stack.
 
 Core never connects to that computer. A small program there sends `POST /api/update/stack/report` every 30 seconds with the installation token. The answer holds the last request, which is only the word `update`, `undo` or `check`, and the automatic switch. An emergency stop drops a waiting request and holds automatic updates back. The installer decides what it may install and only accepts releases that Blasto signed. A request that nobody picks up expires after an hour. Automatic updates are off until somebody turns them on.
+
+## AI for Pulse and Command Center
+
+Blasto Pulse research and Command Center's Chief of Staff call `POST /api/v1/ai/route` on Core. They hold no AI key. Set `OPENAI_API_KEY` on Core or save an OpenAI key under Connections & Secrets. Research falls back to Anthropic when an Anthropic key is present. Command Center requires OpenAI.
+
+- Pulse sends its existing `CORE_API_TOKEN`. Usage counts against the installation owner.
+- Command Center sends its existing `CORE_SSO_CLIENT_ID` and `CORE_SSO_CLIENT_SECRET` with the signed-in person's Core session. Usage counts against that person, and their own AI key applies first.
+
+Core chooses the provider, model and address. Daily and monthly Trust caps apply. Without a key, Core returns 503 `AI_NOT_CONFIGURED`.

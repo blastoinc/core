@@ -434,6 +434,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     lang=lang, surface=self.headers.get("X-Blasto-Surface", ""),
                     ip=self.client_address[0], license=license_snapshot,
                     poll_token=self.headers.get("X-QR-Poll-Token", ""),
+                    app_session=self.headers.get("X-Blasto-Session", ""),
                 )
                 if path in ("/", "/security"):
                     page = DASHBOARD_TEMPLATE if result == "dashboard" else LOGIN_TEMPLATE.replace("__MODE__", result)

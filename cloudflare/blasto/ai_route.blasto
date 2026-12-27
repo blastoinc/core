@@ -1,0 +1,74 @@
+// Which AI requests from Blasto Pulse and Blasto Command Center Core answers, and which
+// parts of a model's reply it returns. Keep in sync with blasto_node/ai_route.py.
+import {
+    parsed, text, yes, unset, isText, isList, isRecord, choice, units, within, whole, filled, trimmedSize, textList
+} from "./facts.blasto";
+
+/// The name Command Center gives the model it requires. Core answers it with OpenAI's Astra tier only.
+export function pinned(): string { return "astra-6.3-ultra"; }
+
+export function plan(tier: string, providers: string, tokens: string, effort: string, timeout: string): string {
+    return "{\"status\":200,\"tier\":" + tier + ",\"providers\":[" + providers + "],\"max_tokens\":" + tokens +
+        ",\"effort\":\"" + effort + "\",\"timeout_ms\":" + timeout + "}";
+}
+
+/// How to answer a request, or the status that refuses it. An app may only ask for its own task.
+export function aiRoute(value: string): string {
+    const m = parsed(value);
+    const task = text(m, "/task");
+    const app = text(m, "/app");
+    if (task !== "pulse.research" && task !== "command_center.turn") { return "{\"status\":400}"; }
+    if (!yes(m, "/service") && !task.startsWith(app + ".")) { return "{\"status\":403}"; }
+    if (text(m, "/api_version") !== "1" || !choice(m, "/locale", "en es")) { return "{\"status\":400}"; }
+    if (whole(m, "/size", 0) > 400000) { return "{\"status\":413}"; }
+    if (task === "pulse.research") {
+        if (!yes(m, "/input") || !choice(m, "/model", "auto fast reasoning")) { return "{\"status\":400}"; }
+        const model = text(m, "/model");
+        const tier = model === "fast" ? "0" : model === "auto" ? "1" : "2";
+        return plan(tier, "\"openai\",\"anthropic\"", "16000", model === "fast" ? "low" : "medium", "90000");
+    }
+    if (text(m, "/model_id") !== pinned() || !yes(m, "/prompt") || !within(m, "/max_output_tokens", 1, 4096)) {
+        return "{\"status\":400}";
+    }
+    // Reasoning tokens count toward the provider's limit, so they get room of their own.
+    return plan("2", "\"openai\"", (whole(m, "/max_output_tokens", 0) + 1024).toString(), "low", "15000");
+}
+
+/// The status to return when no provider answered. Only a busy provider is worth an immediate retry.
+export function aiFailure(value: string): string {
+    return value === "429" ? "429" : value === "" ? "503" : "502";
+}
+
+export function listed(m: Map<string,string>, key: string): boolean {
+    return unset(m, key) || (textList(m, key) && units(m, key) <= 40);
+}
+
+/// An opportunity that Pulse can save. The host copies only the known fields.
+export function aiOpportunity(value: string): boolean {
+    const m = parsed(value);
+    if (!filled(m, "/title") || trimmedSize(m, "/title") > 300 || !filled(m, "/problem") || trimmedSize(m, "/problem") > 8000) {
+        return false;
+    }
+    for (const key of ["/target_customer", "/architecture"]) {
+        if (!unset(m, key) && (!filled(m, key) || trimmedSize(m, key) > 8000)) { return false; }
+    }
+    if (!listed(m, "/tags") || !listed(m, "/evidence") || !listed(m, "/mvp_scope")) { return false; }
+    if (isList(m, "/mvp_scope") && units(m, "/mvp_scope") < 1) { return false; }
+    if (unset(m, "/score")) { return true; }
+    if (!isRecord(m, "/score")) { return false; }
+    for (const key of ["pain_severity", "frequency", "willingness_to_pay", "market_gap", "build_feasibility"]) {
+        if (!within(m, "/score/" + key, 0, 100)) { return false; }
+    }
+    return true;
+}
+
+/// What a Command Center reply holds: "text", "tool" or "" when it cannot be used.
+export function aiTurn(value: string): string {
+    const m = parsed(value);
+    if (!filled(m, "/text") || trimmedSize(m, "/text") > 8000) { return ""; }
+    if (unset(m, "/tool")) { return "text"; }
+    if (!isRecord(m, "/tool") || !filled(m, "/tool/kind") || !filled(m, "/tool/action")) { return ""; }
+    if (!unset(m, "/tool/id") && !isText(m, "/tool/id")) { return ""; }
+    if (!unset(m, "/tool/input") && !isRecord(m, "/tool/input")) { return ""; }
+    return "tool";
+}

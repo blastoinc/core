@@ -498,6 +498,39 @@
           "notes": "Only the authenticated principal’s private provider can receive the question. Never use a delegated user header, fleet credentials or another account. Return localized excerpts with ai_configured false if unavailable. The provider's copy of the conversation follows the prompt-compression rule."
         },
         {
+          "method": "POST",
+          "path": "/api/v1/ai/route",
+          "auth": "bearer",
+          "request_fields": {
+            "api_version": { "type": "string", "required": true, "description": "1" },
+            "task": { "type": "string", "required": true, "description": "pulse.research or command_center.turn." },
+            "locale": { "type": "string", "required": true, "description": "en or es. The language of the answer." },
+            "model": { "type": "string", "required": false, "description": "Research only: fast, auto or reasoning. Never a model ID." },
+            "input": { "type": "object", "required": false, "description": "Research only: the brief." },
+            "public_evidence": { "type": "array", "required": false, "description": "Research only: untrusted public posts." },
+            "model_id": { "type": "string", "required": false, "description": "Turn only: astra-6.3-ultra, returned unchanged." },
+            "prefix": { "type": "object", "required": false, "description": "Turn only." },
+            "context": { "type": "object", "required": false, "description": "Turn only." },
+            "prompt": { "type": "string", "required": false, "description": "Turn only." },
+            "max_output_tokens": { "type": "number", "required": false, "description": "Turn only: 1 to 4096." }
+          },
+          "response_fields": {
+            "ok": { "type": "boolean" },
+            "api_version": { "type": "string" },
+            "task": { "type": "string" },
+            "provider": { "type": "string" },
+            "model": { "type": "string", "description": "The provider's model that answered." },
+            "model_id": { "type": "string", "description": "Turn only." },
+            "opportunities": { "type": "array", "description": "Research only: 1 to 5 checked opportunities without citations." },
+            "text": { "type": "string", "description": "Turn only." },
+            "tool": { "type": "object", "description": "Turn only: at most one proposed tool with kind, action, id and input. Command Center authorizes it." },
+            "input_tokens": { "type": "number" },
+            "cached_tokens": { "type": "number" },
+            "output_tokens": { "type": "number" }
+          },
+          "notes": "Implemented. Answers Blasto Pulse and Blasto Command Center in both runtimes. A service bearer acts as its user. Otherwise an app proves its confidential client secret with HTTP Basic and names a live Core session in X-Blasto-Session; Core checks the user, their role in that app and MFA as introspection does, and the app may ask only for its own task. Core selects the provider, model and destination: research uses OpenAI, then Anthropic; a turn uses OpenAI's Astra tier only. The user's own AI key applies before the installation's key. Trust caps, audit, redaction, prompt compression and the context ceiling apply. Errors are ok false, api_version, code and a localized error: 400 or 413 INVALID_REQUEST, 403 FORBIDDEN, 429 AI_BUSY, 502 AI_UNAVAILABLE, 503 AI_NOT_CONFIGURED."
+        },
+        {
           "method": "GET",
           "path": "/api/health",
           "auth": "bearer_or_session",

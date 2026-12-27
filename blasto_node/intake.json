@@ -155,6 +155,7 @@
         "/api/review",
         "/api/state",
         "/api/tasks/submit",
+        "/api/v1/ai/route",
         "/blasto-ui.css",
         "/blasto-ui.js",
         "/fonts/{name}.woff2"
