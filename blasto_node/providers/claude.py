@@ -6,6 +6,7 @@ class ClaudeProvider(CodingProvider):
 
     api_key_vars = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
     option_names = frozenset({"stream_json", "effort", "permission_mode"})
+    stdin_prompt = ()
 
     def build_command(self, prompt: str) -> list[str]:
         config, options = self.config, self.config.options

@@ -1,10 +1,9 @@
 """Provider interface and the shared subprocess runner."""
 
+import contextlib
 import logging
 import os
 import re
-import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -13,6 +12,7 @@ from copy import copy
 from pathlib import Path
 from typing import ClassVar
 
+from .. import host
 from ..connections import make_redactor
 from ..context_limit import OPTIONS
 from ..environment import is_credential
@@ -127,6 +127,7 @@ class CodingProvider(ABC):
     control_token_env = "BLASTO_NODE_TOKEN"
     api_key_vars: ClassVar[tuple[str, ...]] = ()  # removed when included_only is set
     option_names: ClassVar[frozenset[str] | None] = None  # None accepts any option
+    stdin_prompt: ClassVar[tuple[str, ...] | None] = None  # replaces "-- prompt" when the CLI reads it from stdin
     secrets: TaskSecrets | None = None
     git_workspace = True  # False when the task runs in a plain directory
 
@@ -166,7 +167,7 @@ class CodingProvider(ABC):
             value = next((src[k] for src in sources for k in keys if k in src), None)
             for key in keys:
                 env.pop(key, None)
-                if value is not None:
+                if value is not None and (key == name or not host.WINDOWS):  # Windows names have no case
                     env[key] = value
 
         if config.included_only:
@@ -177,7 +178,23 @@ class CodingProvider(ABC):
         return execution_env(env, self.control_token_env)
 
     def check_available(self) -> bool:
-        return shutil.which(self.build_command("")[0], path=self.build_env().get("PATH")) is not None
+        return host.resolve(self.build_command("")[0], self.build_env().get("PATH")) is not None
+
+    def invocation(self, prompt, env):
+        """Return the argv and the text for stdin.
+
+        Windows caps a command line at 32,767 characters and any program may read it, so a CLI that can
+        read the prompt from stdin gets it there.
+        """
+        argv = self.build_command(prompt)
+        if not host.WINDOWS:
+            return argv, None
+        program = host.resolve(argv[0], env.get("PATH"))
+        if program is None:
+            raise FileNotFoundError(f"{argv[0]} is not installed or cannot start without a command shell")
+        if self.stdin_prompt is None or argv[-2:] != ["--", prompt]:
+            return [*program, *argv[1:]], None
+        return [*program, *argv[1:-2], *self.stdin_prompt], prompt
 
     def run_task(self, kind, prompt, cwd, **kwargs):
         return self.run(prompt, cwd, **kwargs)
@@ -217,16 +234,16 @@ class CodingProvider(ABC):
     def _run(self, prompt, cwd, timeout, cancel, event_sink, env):
         start = time.monotonic()
         try:
-            proc = subprocess.Popen(
-                self.build_command(prompt),
+            argv, text = self.invocation(prompt, env)
+            proc = host.start(  # so that kill() reaches the agent's children too
+                argv,
                 cwd=cwd,
                 env={**env, "PWD": str(cwd)},
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 encoding="utf-8",
                 errors="replace",
-                start_new_session=True,  # lets us kill the agent's children too
             )
         except OSError as exc:
             return ProviderResult(ok=False, error=f"could not start: {exc}")
@@ -252,6 +269,12 @@ class CodingProvider(ABC):
         readers = [threading.Thread(target=drain, args=(key,)) for key in output]
         for reader in readers:
             reader.start()
+        if text is not None:
+            def feed():
+                with contextlib.suppress(OSError), proc.stdin.buffer as pipe:  # the CLI may exit without reading it
+                    pipe.write(text.encode("utf-8", "replace"))
+
+            threading.Thread(target=feed, daemon=True).start()
         error = None
         while proc.poll() is None or any(r.is_alive() for r in readers):
             if cancel is not None and cancel.is_set():
@@ -259,10 +282,7 @@ class CodingProvider(ABC):
             elif timeout is not None and time.monotonic() - start >= timeout:
                 error = f"timed out after {timeout:g}s"
             if error:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                host.kill(proc)
                 proc.wait()
                 for reader in readers:
                     reader.join()
@@ -271,6 +291,7 @@ class CodingProvider(ABC):
                 reader.join(0.05)
             if proc.poll() is None and not any(r.is_alive() for r in readers):
                 time.sleep(0.01)
+        host.finish(proc)
         stdout, stderr = ("".join(lines) for lines in output.values())
 
         ok = error is None and proc.returncode == 0
