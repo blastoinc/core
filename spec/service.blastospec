@@ -22,7 +22,7 @@
   "architecture": {
     "boundaries": [
       "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
-      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites and waitlist, updates and rollouts, VCS, workspaces, remote desktop, safety attestations and bundles, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
+      "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, safety attestations and bundles, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
       "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
@@ -132,7 +132,7 @@
     },
     {
       "id": "dashboard-loading",
-      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Workers, Schedules or Waitlist page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
+      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Workers or Schedules page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
       "severity": "should"
     },
     {
@@ -158,7 +158,7 @@
     {
       "id": "optional-turnstile",
       "severity": "must",
-      "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, forgot-password, verify-email request, waitlist, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh, authenticated API calls, reset-password or verify-email confirm. The Core sign-in page mounts at most one Turnstile widget at a time."
+      "rule": "Turnstile stays optional for stack deployments. Disabled when both keys are unset and TURNSTILE_REQUIRED is not true. Enabled fail-closed when both keys are set. Partial keys or TURNSTILE_REQUIRED=true without both keys reject requests. Verify success, hostname and action at siteverify before login, setup, forgot-password, verify-email request, authorize password and SSO email posts. Rate limit /auth/login, /authorize password posts, forgot-password, reset-password and verify-email even when Turnstile is off. Do not require Turnstile on PKCE token exchange, refresh, authenticated API calls, reset-password or verify-email confirm. The Core sign-in page mounts at most one Turnstile widget at a time."
     },
     {
       "id": "invite-only-signup",
@@ -504,7 +504,7 @@
           "method": "GET",
           "path": "/api/capabilities",
           "auth": "none",
-          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup, invite_codes, waitlist and waitlist_enabled set to true."
+          "notes": "Implemented. Public discovery returns ok, service, api_version and capabilities, including storage, worker, browser and tenant features, schedules, schedules_api_version, the trust_guardrails v1 block, and ai_model_catalog, model_migration, speed_modes, ai_key_overrides, invite_only_signup and invite_codes set to true."
         },
         {
           "method": "GET",
@@ -2829,9 +2829,7 @@
         "architecture_walkthrough",
         "guided_setup",
         "invite_only_signup",
-        "invite_codes",
-        "waitlist",
-        "waitlist_enabled"
+        "invite_codes"
       ],
       "envelope": {
         "success_fields": [
@@ -2871,58 +2869,6 @@
           "path": "/api/auth/password",
           "auth": "bearer_or_session",
           "notes": "Signed-in owner with current password. Only when no owner exists, uses the same public setup rules and fields as /auth/setup."
-        },
-        {
-          "method": "POST",
-          "path": "/api/v1/waitlist",
-          "auth": "none",
-          "request_fields": {
-            "name": { "type": "string", "required": true },
-            "email": { "type": "string", "required": true },
-            "company": { "type": "string", "required": false },
-            "use_case": { "type": "string", "required": false },
-            "language": { "type": "string", "required": false },
-            "source": { "type": "string", "required": false }
-          },
-          "notes": "Public POST and OPTIONS with wildcard CORS and no credentials. Admin v1 returns ok, api_version 1 and data.request with id and pending status, or error, message and locale. OPTIONS returns 204. Optional cf-turnstile-response is required when Turnstile is enabled."
-        },
-        {
-          "method": "POST",
-          "path": "/api/waitlist",
-          "auth": "none",
-          "notes": "Alias of /api/v1/waitlist including OPTIONS."
-        },
-        {
-          "method": "GET",
-          "path": "/api/waitlist",
-          "auth": "bearer_or_session",
-          "request_fields": {
-            "page": { "type": "integer", "required": false },
-            "limit": { "type": "integer", "required": false },
-            "status": { "type": "string", "required": false }
-          },
-          "notes": "Owner only. Lists locally recorded waitlist joins. Without page or limit, returns every matching request plus total, page, page_size, total_pages, has_next and has_prev. With page or limit, defaults are page 1 and limit 20, and limit is capped at 100."
-        },
-        {
-          "method": "POST",
-          "path": "/api/waitlist/{id}/approve",
-          "auth": "bearer_or_session",
-          "notes": "Owner only. Approves one pending request and emails the applicant when delivery is configured. Returns request and email status sent, skipped or error. Email failure does not undo approval. Already approved requests return already_approved true and email skipped."
-        },
-        {
-          "method": "POST",
-          "path": "/api/waitlist/bulk-approve",
-          "auth": "bearer_or_session",
-          "request_fields": {
-            "ids": { "type": "array", "required": true }
-          },
-          "notes": "Owner only. Approves each pending id, up to 100, and emails each newly approved applicant. Returns approved, already_approved, skipped, failed, emails_sent and email_errors."
-        },
-        {
-          "method": "DELETE",
-          "path": "/api/waitlist/{id}",
-          "auth": "bearer_or_session",
-          "notes": "Owner only. Permanently deletes one locally recorded waitlist request in any status and returns ok and id. Unknown ids return 404. The Admin copy is unchanged. The trust gate audits the call as data.delete."
         },
         {
           "method": "GET",

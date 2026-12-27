@@ -1305,16 +1305,6 @@ class Fleet:
         except (Refused, Denied, Conflict):
             raise trust.Reject("forbidden") from None
 
-    def record_waitlist(self, data, request_id):
-        from . import waitlist
-
-        path = self.root / "fleet.json"
-        with self._lock():
-            state = json.loads(path.read_text()) if path.exists() else {
-                "tokens": {}, "nodes": {}, "jobs": {}, "config": copy.deepcopy(DEFAULT), "config_version": 1}
-            waitlist.record(state, data, request_id)
-            self._write_state(path, json.dumps(state, allow_nan=False))
-
     def _clean_stored(self, path):
         if not path.exists():
             return
@@ -1590,14 +1580,6 @@ class Fleet:
                 return any(not n.get("revoked") and now - n["last_heartbeat"] < self.ttl for n in nodes.values())
 
             return handle(s, method, path, data, privileged, connected, (self.root / "fleet.json").is_file(), current)
-        if path == "/api/waitlist" or path.startswith("/api/waitlist/"):
-            from . import waitlist as waitlist_admin
-
-            if not privileged:
-                raise Denied()
-            if caller.user["core_role"] != "owner":
-                return 403, {}, ""
-            return waitlist_admin.route(s, method, path, query, data, base)
         if path == "/api/preferences" and method in ("GET", "POST"):
             if not privileged:
                 raise Denied()

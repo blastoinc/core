@@ -34,11 +34,7 @@ function worker(t, bindings, outboundService) {
 }
 
 test("Core verifies gateway attestations before public routes and consumes each nonce once", async t => {
-  const submissions = []
-  const request = worker(t, { BLASTO_CORE_SAFETY_PUBLIC_KEY: jwk.x }, async req => {
-    submissions.push(await req.json())
-    return Response.json({ ok: true, data: { request: { id: "1", status: "pending" } } })
-  })
+  const request = worker(t, { BLASTO_CORE_SAFETY_PUBLIC_KEY: jwk.x })
   const iat = Math.floor(Date.now() / 1000)
   const invalid = [undefined, "bad", token().split(".").slice(0, 2).join(".") + "." + Buffer.alloc(64).toString("base64url"),
     token({ path: path.slice(0, -1) }), token({ method: "POST" }), token({}, " "),
@@ -61,12 +57,10 @@ test("Core verifies gateway attestations before public routes and consumes each 
   const [status, result] = await request(token({ path: providers }), providers)
   assert.equal(status, 200)
   assert.deepEqual(result.providers, [])
-  const body = ' { "email": "test@example.org", "name": "Test" }\n'
-  const post = token({ method: "POST", path: "/api/waitlist", screened: true, path_type: "screened" }, body)
-  assert.equal((await request(post, "/api/waitlist", body.trim()))[0], 403)
-  assert.equal(submissions.length, 0)
-  assert.equal((await request(post, "/api/waitlist", body))[0], 200)
-  assert.deepEqual(submissions, [{ email: "test@example.org", name: "Test", language: "es" }])
+  const body = ' { "email": "test@example.org" }\n', forgot = "/api/auth/forgot-password"
+  const post = token({ method: "POST", path: forgot, screened: true, path_type: "screened" }, body)
+  assert.equal((await request(post, forgot, body.trim()))[0], 403)
+  assert.equal((await request(post, forgot, body))[0], 200)
 })
 
 test("Core supports public key formats, aliases and opt-out", async t => {

@@ -12,7 +12,6 @@ import { info, Remote } from "./remote_desktop"
 import { importBody, ImportError } from "./memory_import"
 import { contextFailure, contextError, contextPath, contextPeerName, systemContext } from "./system_context"
 import { mailRoute, notifier, publicMail, recipient, type MailState, type Notify } from "./email"
-import { record as recordWaitlist, route as waitlistRoute } from "./waitlist"
 import { versioned } from "./assets"
 import { switcher } from "./switcher"
 import { Licensing } from "./licensing"
@@ -119,10 +118,6 @@ export class ForemanState extends DurableObject<Env> {
     this.stack = new StackUpdates(this.fleet)
     this.access = new Access(this.fleet)
     this.ready = !!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").toArray().length
-  }
-
-  recordWaitlist(data: Record<string, unknown>, requestId: string) {
-    recordWaitlist(this.fleet, data, requestId)
   }
 
   private alarmWrite = Promise.resolve()
@@ -689,11 +684,6 @@ export class ForemanState extends DurableObject<Env> {
       }
       if (recovery || (admin && /^\/api\/(setup\/|email\/|notifications\/email\/)/.test(path)))
         return await mailRoute(this.fleet, this.env, owner, request.method, path, body, notify, current)
-      if (path === "/api/waitlist" || path.startsWith("/api/waitlist/")) {
-        if (!admin) return refuse(401)
-        if (caller!.user.core_role !== "owner") return refuse(403)
-        return await waitlistRoute(this.env, this.fleet, request.method, url, body)
-      }
       if (path === "/api/preferences" && (get || post)) {
         if (get) return Response.json({ preferred_language: lang, theme_preference: userTheme(this.fleet, current) })
         const theme = body?.theme_preference, themed = theme !== undefined

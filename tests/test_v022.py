@@ -364,23 +364,26 @@ class ProjectTests(RepoTestCase):
                                              dict(code="TEST", email="", username="sam", product="core"),
                                              headers={"X-Blasto-Service-Secret": "fixture"})
 
-    def test_waitlist(self):
-        data = dict(name=" Ana ", email="ANA@example.org", company="Example", use_case="Docs", language="es")
+    def test_core_has_no_waitlist_and_leaves_an_earlier_copy_alone(self):
+        self.project()
+        fleet, = self.tmp.rglob("fleet.json")
+        saved = [dict(id="a", status="pending", email="ana@example.org")]
+        fleet.write_text(json.dumps(dict(json.loads(fleet.read_text()), waitlist=saved)))
+        capabilities = json.loads(self.request("/api/capabilities")[1])["capabilities"]
+        self.assertTrue(capabilities["invite_codes"])
+        self.assertFalse({"waitlist", "waitlist_enabled"} & set(capabilities))
+        join = dict(name="Ana", email="ana@example.org")
         with patch("blasto_node.signup.exchange") as exchange:
             for path in ("/api/waitlist", "/api/v1/waitlist"):
-                headers, _ = self.request(path, method="OPTIONS", status=204)
-                self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
-                self.request(path, data=dict(data, name=" "), status=400)
-                self.request(path, data=dict(data, email="bad"), status=400)
+                self.request(path, method="OPTIONS", status=404)
+                self.request(path, data=join, status=401)
+                self.request(path, data=join, admin=True, status=404)
+                self.request(path, admin=True, status=404)
+            self.request("/api/waitlist/a", method="DELETE", admin=True, status=404)
+            self.request("/api/waitlist/bulk-approve", data=dict(ids=["a"]), admin=True, status=404)
             exchange.assert_not_called()
-            exchange.return_value = dict(ok=True, api_version="1", data=dict(request=dict(id="a", status="pending")))
-            headers, body = self.request("/api/waitlist", data=data, origin="https://blasto.dev")
-            self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
-            self.assertEqual(json.loads(body), exchange.return_value)
-            self.assertEqual(exchange.call_args.args[1], dict(data, name="Ana", email="ana@example.org"))
-            exchange.side_effect = OSError()
-            _, body = self.request("/api/v1/waitlist", data=data, status=502)
-            self.assertEqual(json.loads(body)["error"], "ADMIN_UNAVAILABLE")
+        self.api("projects/demo", dict(name="Site"), method="PUT")
+        self.assertEqual(json.loads(fleet.read_text())["waitlist"], saved)
 
     def test_https_proxy_origin(self):
         data = dict(username="owner", password=secrets.token_hex(), invite_code="TEST", setup_token="offline-test")

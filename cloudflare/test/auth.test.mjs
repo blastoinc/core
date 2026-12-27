@@ -247,36 +247,51 @@ test("owner creation requires Admin redemption and login does not", async t => {
     { code: "TEST", username: "owner", product: "core", email: "" }])
 })
 
-test("public waitlist validates fields and proxies only signup data", async t => {
-  const calls = []
-  const success = { ok: true, api_version: "1", data: { request: { id: "a", status: "pending" } } }
-  const error = { ok: false, api_version: "1", error: "Invalid input", message: "Rejected", locale: "en" }
-  const request = server(t, { BLASTO_ADMIN_URL: "https://admin.test" }, async req => {
-    calls.push([req.url, await req.json()])
-    return calls.length === 1 ? Response.json(success) : Response.json(error, { status: 400 })
-  })
-  const data = { name: "Ana", email: "ana@example.org", language: "es", source: "core", company: "Example", use_case: "Docs" }
-  await request("/api/waitlist", { ...data, name: " " }, {}, 400)
-  await request("/api/v1/waitlist", { ...data, email: "bad" }, {}, 400)
-  assert.equal(calls.length, 0)
-  const result = await request("/api/waitlist", { ...data, password: "omit" }, { Origin: "https://blasto.dev" })
-  assert.equal(result.headers.get("Access-Control-Allow-Origin"), "*")
-  assert.deepEqual(await result.json(), success)
-  assert.deepEqual(calls, [["https://admin.test/api/v1/waitlist", data]])
-  assert.deepEqual(await (await request("/api/v1/waitlist", data, {}, 400)).json(), error)
+test("Core has no waitlist and leaves an earlier copy alone", async t => {
+  const calls = [], saved = [{ id: "a", status: "pending", email: "ana@example.org" }]
+  const source = buildSync({ stdin: { resolveDir: import.meta.dirname, contents: `
+    import worker, { ForemanState } from "../src/index"
+    export default worker
+    export class Fixture extends ForemanState {
+      async fetch(request) {
+        const { pathname } = new URL(request.url)
+        if (pathname === "/fixture/seed") this.fleet.put("waitlist", await request.json())
+        return pathname.startsWith("/fixture/") ? Response.json(this.fleet.get("waitlist")) : super.fetch(request)
+      }
+    }` }, bundle: true, alias, external: ["cloudflare:workers"], format: "esm", write: false }).outputFiles[0].text
+  const mf = new Miniflare({ script: source, modules: true, compatibilityDate: "2026-01-01",
+    bindings: { CORE_API_TOKEN: "fixture", BLASTO_ADMIN_URL: "https://admin.test" },
+    outboundService: req => { calls.push(req.url); return Response.json({}) },
+    durableObjects: { CORE_STATE: { className: "Fixture", useSQLite: true } } })
+  t.after(() => mf.dispose())
+  const send = (path, method = "GET", data, headers) => mf.dispatchFetch(origin + path, { method,
+    headers: { Origin: origin, "Content-Type": "application/json", ...headers }, body: JSON.stringify(data) })
+  const { capabilities } = await (await send("/api/capabilities")).json()
+  assert.equal(capabilities.invite_codes, true)
+  assert.ok(!("waitlist" in capabilities) && !("waitlist_enabled" in capabilities))
+  const project = { id: "demo", name: "Demo", repos: ["org/api"] }
+  assert.equal((await send("/api/projects", "POST", project, bearer("fixture"))).status, 200)
+  assert.deepEqual(await (await send("/fixture/seed", "POST", saved)).json(), saved)
+  const join = { name: "Ana", email: "ana@example.org" }
+  for (const path of ["/api/waitlist", "/api/v1/waitlist"]) {
+    const preflight = await send(path, "OPTIONS")
+    assert.equal(preflight.ok, false)
+    assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), null)
+    assert.equal((await send(path, "POST", join)).status, 401)
+    assert.equal((await send(path, "POST", join, bearer("fixture"))).status, 404)
+    assert.equal((await send(path, "GET", undefined, bearer("fixture"))).status, 404)
+  }
+  assert.equal((await send("/api/waitlist/a", "DELETE", undefined, bearer("fixture"))).status, 404)
+  assert.equal((await send("/api/waitlist/bulk-approve", "POST", { ids: ["a"] }, bearer("fixture"))).status, 404)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(await (await send("/fixture/read")).json(), saved)
 })
 
-test("public waitlist preflight and URL-encoded setup", async t => {
+test("URL-encoded setup", async t => {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
     bindings: { BLASTO_INVITE_CODES: "FIRST, TEST" },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
-  for (const path of ["/api/waitlist", "/api/v1/waitlist"]) {
-    const response = await mf.dispatchFetch(origin + path, { method: "OPTIONS" })
-    assert.equal(response.status, 204)
-    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*")
-    assert.equal(response.headers.get("Access-Control-Allow-Credentials"), null)
-  }
   const response = await mf.dispatchFetch(origin + "/auth/setup", {
     method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ ...credentials, inviteCode: "test" }).toString(),

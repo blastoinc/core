@@ -2,9 +2,8 @@ import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-ru
 import { publicAsset } from "./assets"
 import { TelemetryEdge } from "./intake-bridge"
 import { safetyFailure, type SafetyEnv } from "./core_safety"
-import { waitlist, type SignupEnv } from "./signup"
-import { clientIp, guard, type TurnstileEnv } from "./turnstile"
-import { resolveLanguage } from "./languages"
+import type { SignupEnv } from "./signup"
+import type { TurnstileEnv } from "./turnstile"
 import type { MailEnv } from "./email"
 import { DurableObject } from "cloudflare:workers"
 import { ForemanState } from "./core_do"
@@ -92,34 +91,6 @@ const worker = {
     if (failure) return failure
     const url = new URL(request.url)
     const route = invoke("route", request.method + " " + url.pathname)
-    if (route === "join" || route === "preflight") {
-      const inbound = route === "join" ? request.clone() : null
-      if (route === "join") {
-        const data = await request.clone().json<Record<string, unknown>>().catch(() => null)
-        const lang = resolveLanguage(typeof data?.language === "string" ? data.language : null, request.headers.get("Accept-Language"))
-        const blocked = await guard(url.pathname, data, env, clientIp(request), url.hostname, lang, "waitlist")
-        if (blocked) {
-          const headers = new Headers(blocked.headers)
-          headers.set("Access-Control-Allow-Origin", "*")
-          headers.set("Access-Control-Allow-Methods", "POST, OPTIONS")
-          headers.set("Access-Control-Allow-Headers", "Content-Type")
-          return new Response(blocked.body, { status: blocked.status, headers })
-        }
-      }
-      const response = await waitlist(request, env)
-      if (route === "join" && response.ok && inbound) {
-        const payload = await response.clone().json<{ data?: { request?: { id?: string } } }>().catch(() => null)
-        const data = await inbound.json<Record<string, unknown>>().catch(() => null)
-        const requestId = payload?.data?.request?.id
-        if (requestId && data) {
-          const namespace = env.CORE_STATE ?? env.FOREMAN_STATE
-          try {
-            await namespace.get(namespace.idFromName("default")).recordWaitlist(data, requestId)
-          } catch { /* Keep the public Admin response even if local review storage fails. */ }
-        }
-      }
-      return response
-    }
     if (route === "capabilities" &&
         !request.headers.has("X-Blasto-User-Id"))
       return Response.json(metadata)

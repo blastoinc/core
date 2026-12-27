@@ -23,7 +23,6 @@ export function actionFor(path: string): string {
     if (path === "/auth/login") { return "login"; }
     if (path === "/auth/setup") { return "setup"; }
     if (path === "/api/auth/forgot-password" || path === "/api/auth/verify-email/request") { return "recovery"; }
-    if (path === "/api/v1/waitlist" || path === "/api/waitlist") { return "waitlist"; }
     if (path === "/authorize" || path === "/token") { return "authorize"; }
     return "";
 }
