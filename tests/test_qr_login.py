@@ -153,10 +153,19 @@ class QrLoginTests(unittest.TestCase):
             self.assertEqual(self.work(forge, "GET", "/api/github/repos")["repos"], [])
             self.assertEqual(self.work(forge, "POST", "/api/github/repos", {"name": "clock"})["repos"], [])
             self.assertEqual(github.call_count, 2)
+        start = "/api/connectors/oauth/github/start"
+        with patch.dict(os.environ, BLASTO_PUBLIC_URL="https://core.example.org", BLASTO_OAUTH_GITHUB_CLIENT_ID="github-app",
+                        BLASTO_OAUTH_GITHUB_CLIENT_SECRET=secrets.token_hex()):
+            started = self.work(forge, "POST", start)
+        self.assertTrue(started["authorize_url"].startswith("https://github.com/login/oauth/authorize?"))
+        self.assertIn("client_id=github-app", started["authorize_url"])
+        callback = "/api/connectors/oauth/github/callback"
+        self.assertEqual(self.work(forge, "GET", f"{callback}?state={started['state']}&code=x"), 401)
         for method, path in (
             ("GET", "/api/auth/me"), ("GET", "/api/users"), ("GET", "/api/state"), ("GET", "/api/config"), ("POST", "/api/config"),
             ("POST", "/api/ai/models"), ("POST", job), ("POST", job + "/delete"), ("POST", job + "/stop"), ("POST", job + "/answer"),
-            ("POST", "/api/connectors/oauth/github/start"), ("POST", "/api/github/pulls/merge"), ("POST", "/api/auth/token"),
+            ("GET", start), ("POST", callback), ("POST", "/api/connectors/oauth/github/revoke"),
+            ("POST", "/api/connectors/oauth/gitlab/start"), ("GET", "/api/connectors/accounts"), ("POST", "/api/github/pulls/merge"), ("POST", "/api/auth/token"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.work(forge, method, path), 401)
@@ -183,7 +192,8 @@ class QrLoginTests(unittest.TestCase):
         self.assertEqual(self.work(forge, "GET", "/api/jobs/" + shared)["prompt"], "Shared")
         with self.assertRaises(Refused):
             self.work(forge, "GET", f"/api/jobs/{shared}?project=other")
-        for method, path in (("POST", "/api/tasks/submit"), ("POST", "/api/github/repos"), ("POST", f"/api/jobs/{shared}/append")):
+        for method, path in (("POST", "/api/tasks/submit"), ("POST", "/api/github/repos"), ("POST", f"/api/jobs/{shared}/append"),
+                             ("POST", "/api/connectors/oauth/github/start")):
             with self.assertRaises(Refused):
                 self.work(forge, method, path, {"prompt": "No", "name": "no", "text": "No"})
         self.assertIn("providers", self.work(forge, "GET", "/api/ai/models"))
