@@ -209,6 +209,8 @@
         "/api/connectors/1password/items",
         "/api/connectors/1password/status",
         "/api/connectors/1password/vaults",
+        "/api/connectors/shared",
+        "/api/connectors/shares",
         "/api/health/fleet",
         "/api/nodes",
         "/api/nodes/ai-chat",
