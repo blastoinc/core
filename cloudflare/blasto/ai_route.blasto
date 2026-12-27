@@ -49,9 +49,10 @@ export function aiOpportunity(value: string): boolean {
     if (!filled(m, "/title") || trimmedSize(m, "/title") > 300 || !filled(m, "/problem") || trimmedSize(m, "/problem") > 8000) {
         return false;
     }
-    for (const key of ["/target_customer", "/architecture"]) {
+    for (const key of ["/target_customer", "/architecture", "/solution"]) {
         if (!unset(m, key) && (!filled(m, key) || trimmedSize(m, key) > 8000)) { return false; }
     }
+    if (!unset(m, "/kind") && !choice(m, "/kind", "feature system")) { return false; }
     if (!listed(m, "/tags") || !listed(m, "/evidence") || !listed(m, "/mvp_scope")) { return false; }
     if (isList(m, "/mvp_scope") && units(m, "/mvp_scope") < 1) { return false; }
     if (unset(m, "/score")) { return true; }

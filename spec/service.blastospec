@@ -521,7 +521,7 @@
             "provider": { "type": "string" },
             "model": { "type": "string", "description": "The provider's model that answered." },
             "model_id": { "type": "string", "description": "Turn only." },
-            "opportunities": { "type": "array", "description": "Research only: 1 to 5 checked opportunities without citations." },
+            "opportunities": { "type": "array", "description": "Research only: 1 to 5 checked software ideas without citations. kind (feature or system) and solution (what the software does) are optional." },
             "text": { "type": "string", "description": "Turn only." },
             "tool": { "type": "object", "description": "Turn only: at most one proposed tool with kind, action, id and input. Command Center authorizes it." },
             "input_tokens": { "type": "number" },

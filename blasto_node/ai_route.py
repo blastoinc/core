@@ -67,9 +67,11 @@ def _filled(value, limit=8000):
 def _opportunity(item):
     if not isinstance(item, dict) or not _filled(item.get("title"), 300) or not _filled(item.get("problem")):
         return None
-    names = ("title", "problem", "target_customer", "tags", "evidence", "mvp_scope", "architecture", "score")
+    names = ("title", "kind", "solution", "problem", "target_customer", "tags", "evidence", "mvp_scope", "architecture", "score")
     item = {name: item[name] for name in names if item.get(name) is not None}
-    if not all(_filled(item[name]) for name in ("target_customer", "architecture") if name in item):
+    if not all(_filled(item[name]) for name in ("target_customer", "architecture", "solution") if name in item):
+        return None
+    if item.get("kind") not in (None, "feature", "system"):
         return None
     for name in ("tags", "evidence", "mvp_scope"):
         rows = item.get(name, [])

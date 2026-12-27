@@ -8,7 +8,7 @@ import { alias } from "./fixtures/sql.mjs"
 const script = buildSync({ entryPoints: ["src/index.ts"], bundle: true, format: "esm", write: false,
   alias, external: ["cloudflare:workers"] }).outputFiles[0].text
 const origin = "https://core.example.org", path = "/api/v1/ai/route", service = { Authorization: "Bearer admin" }
-const idea = { title: "Recovery queue", problem: "Details go missing", tags: ["ops"], evidence: ["Hypothesis"],
+const idea = { title: "Recovery queue", kind: "feature", solution: "Shows what is missing", problem: "Details go missing", tags: ["ops"], evidence: ["Hypothesis"],
   mvp_scope: ["Import a sample"], score: { pain_severity: 80, frequency: 70, willingness_to_pay: 60, market_gap: 50, build_feasibility: 90 } }
 const research = { api_version: "1", task: "pulse.research", locale: "es", model: "auto",
   input: { industry: "Retail", persona: "Owner", workflow: "Returns", lenses: ["pain_mining"] },
@@ -43,7 +43,7 @@ async function start(t, reply, keys = { OPENAI_API_KEY: "openai-private", ANTHRO
 
 test("Pulse research uses the server's provider, model and key", async t => {
   const { request, calls } = await start(t, () => ({ opportunities: [
-    { ...idea, citations: [{ url: "https://invented.test" }], extra: 1 }, { title: "No problem" }] }))
+    { ...idea, citations: [{ url: "https://invented.test" }], extra: 1 }, { title: "No problem" }, { ...idea, kind: "app" }] }))
   const { body } = await request(path, { ...research, provider: "xai", url: "https://evil.test" })
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, "https://api.openai.com/v1/chat/completions")
