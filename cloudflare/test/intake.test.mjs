@@ -22,7 +22,7 @@ function server(overrides = {}) {
     if (query.startsWith("SELECT data FROM fleet")) return { toArray: () => parts }
     return { toArray: () => query.startsWith("SELECT data FROM credentials") && rows.has(id) ? [{ data: rows.get(id) }] : [] }
   } }
-  const env = { ...licenseEnv, CORE_API_TOKEN: "installation-test", BLASTO_CORE_SAFETY_REQUIRED: "false",
+  const env = { ...licenseEnv, CORE_API_TOKEN: "installation-test",
     BLASTO_CONNECTOR_KEY: "test-connector", STORAGE_BUCKET: {
       put: async (k, v) => blobs.set(k, v), delete: async ks => ks.forEach(k => blobs.delete(k)),
     }, ...overrides }
@@ -48,11 +48,10 @@ function server(overrides = {}) {
   return { api, blobs, rows, parts, state, send }
 }
 
-test("auth, licensing, attestation, deterministic dedup and tenant isolation", async () => {
+test("auth, licensing, deterministic dedup and tenant isolation", async () => {
   const { api } = server()
   await api("bugs", undefined, { token: "wrong", status: 401 })
   await server({ BLASTO_LICENSE_KEY: "" }).api("settings", undefined, { status: 402 })
-  await server({ BLASTO_CORE_SAFETY_REQUIRED: "true" }).api("bugs", {}, { status: 403 })
   assert.equal((await api("settings")).settings.mode, "pr_only")
   const err = { title: "Crash", route: "/api/tasks/submit", status_code: 500, user_id: "u" }
   const { item } = await api("bugs", err)

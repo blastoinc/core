@@ -6,10 +6,6 @@ Each Core owner workspace has one hub vault. Administrator bearers share that wo
 
 A GitHub account connected here also appears in `GET /api/connections` with `source: "connectors"`, and works for repository lists, repository creation and pull requests under `/api/github/`. Core renews an expiring GitHub sign-in before those requests. Workers never receive it.
 
-## Safety checks
-
-Every Blasto Core deployment routes connector requests through [core-safety](self-hosting.md#core-safety-front-door). Core verifies gateway attestations by default before dispatch. A `safety_blocked` request stops before dispatch. Keep OAuth exchange, scoped leases and send confirmation in Core. Never forward attestation headers to providers.
-
 ## Configure Core
 
 1. Set `BLASTO_PUBLIC_URL` to the externally visible HTTPS origin. Set a random, persistent `BLASTO_CONNECTOR_KEY` of at least 32 random bytes in the process secret manager or run `npx wrangler secret put BLASTO_CONNECTOR_KEY` from the Core Worker package. Keep the key separate from backups. Changing it without migrating data prevents access.

@@ -26,7 +26,6 @@ import { rolloutRoute, rolloutPolicy, rolloutLock, rolloutVersions, updateReport
 import { vcsRepository, vcsRoute, vcsReview, vcsMerge, vcsWorkflow, vcsMergeable, vcsEndpoint, githubRepoName, githubOrg, githubQuery, githubMatch, githubRoute, githubAppId, githubCreate, githubCreateStatus } from "./vcs.blasto";
 import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, workspaceArguments, workspaceRun, workspaceEnv } from "./workspaces.blasto";
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
-import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
 import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
@@ -327,16 +326,6 @@ test(codeVerifier("{\"/length\":\"i128\",\"/charset\":\"t\"}") === true);
 test(codeVerifier("{\"/length\":\"i129\",\"/charset\":\"t\"}") === false);
 test(codeVerifier("{\"/length\":\"i43\",\"/charset\":\"t\"}") === true);
 test(codeVerifier("{\"/length\":\"i43\",\"/charset\":\"f\"}") === false);
-test(bundleTime("2024-02-29T00:00:00Z") === true);
-test(bundleTime("2026-12-31T23:59:59.999Z") === true);
-test(bundleTime("2026-02-29T00:00:00Z") === false);
-test(bundleTime("2026-13-01T00:00:00Z") === false);
-test(bundleTime("2026-01-01T24:00:00Z") === false);
-test(bundleTime("2026-01-01 00:00:00Z") === false);
-test(bundleTime("2026-01-01T00:00:00") === false);
-test(bundleTime("") === false);
-test(bundleTime("2026-01-01T00:00:00Z") === true);
-test(bundleTime("2026-01-01T00:00:00.000Z") === true);
 test(workspaceEnv("{\"\":\"o2\",\"/names\":\"a2\",\"/names/0\":\"s4:PATH\",\"/names/1\":\"s5:TOKEN\",\"/allowed\":\"a0\"}") === "[\"PATH\"]");
 test(workspaceEnv("{\"\":\"o2\",\"/names\":\"a1\",\"/names/0\":\"s5:TOKEN\",\"/allowed\":\"a0\"}") === "[]");
 test(workspaceEnv("{\"\":\"o2\",\"/names\":\"a3\",\"/names/0\":\"s4:PATH\",\"/names/1\":\"s3:FOO\",\"/names/2\":\"s3:BAR\",\"/allowed\":\"a1\",\"/allowed/0\":\"s3:FOO\"}") === "[\"PATH\",\"FOO\"]");
@@ -1265,41 +1254,6 @@ test(remoteFill("{\"\":\"o3\",\"/provider\":\"s1:x\",\"/fields\":\"a1\",\"/field
 test(remoteFill("{\"\":\"o3\",\"/provider\":\"s9:1password\",\"/fields\":\"a2\",\"/fields/0\":\"s8:username\",\"/fields/1\":\"s8:password\"}") === true);
 test(remoteAdmission("{\"\":\"o3\",\"/source\":\"i5\",\"/controller\":\"s2:ai\",\"/queued\":\"i0\"}") === "conflict");
 test(remoteAdmission("{\"\":\"o3\",\"/source\":\"s2:ai\",\"/controller\":\"s2:ai\",\"/queued\":\"i0\"}") === "accepted");
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"s10:hash-index\",\"/version\":\"s1:1\",\"/issued_at\":\"s20:2026-01-01T00:00:00Z\",\"/provider\":\"s6:custom\",\"/entries\":\"i1\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === true);
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"s10:hash-index\",\"/version\":\"s1:1\",\"/issued_at\":\"z\",\"/provider\":\"s6:custom\",\"/entries\":\"i1\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === false);
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"z\",\"/version\":\"s1:1\",\"/issued_at\":\"s20:2026-01-01T00:00:00Z\",\"/provider\":\"s6:custom\",\"/entries\":\"i1\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === false);
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"s10:hash-index\",\"/version\":\"s1:1\",\"/issued_at\":\"s20:2026-01-01T00:00:00Z\",\"/provider\":\"z\",\"/entries\":\"i1\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === false);
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"s10:hash-index\",\"/version\":\"z\",\"/issued_at\":\"s20:2026-01-01T00:00:00Z\",\"/provider\":\"s6:custom\",\"/entries\":\"i1\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === false);
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"s10:hash-index\",\"/version\":\"s1:1\",\"/issued_at\":\"s20:2026-01-01T00:00:00Z\",\"/provider\":\"s6:custom\",\"/entries\":\"i0\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === false);
-test(bundleHeader("{\"\":\"o8\",\"/kind\":\"s10:hash-index\",\"/expected\":\"s8:rulepack\",\"/version\":\"s1:1\",\"/issued_at\":\"s20:2026-01-01T00:00:00Z\",\"/provider\":\"s6:custom\",\"/entries\":\"i1\",\"/fields\":\"a5\",\"/fields/0\":\"s4:kind\",\"/fields/1\":\"s7:version\",\"/fields/2\":\"s9:issued_at\",\"/fields/3\":\"s8:provider\",\"/fields/4\":\"s7:entries\"}") === false);
-test(bundleEntries("{\"\":\"a1\",\"/0\":\"o3\",\"/0/algorithm\":\"s3:pdq\",\"/0/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/0/match_id\":\"s1:m\"}") === true);
-test(bundleEntries("{\"\":\"a1\",\"/0\":\"o3\",\"/0/algorithm\":\"z\",\"/0/digest\":\"s64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"/0/match_id\":\"s1:m\"}") === false);
-test(bundleEntries("{\"\":\"a1\",\"/0\":\"o3\",\"/0/algorithm\":\"s3:pdq\",\"/0/digest\":\"s192:++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++\",\"/0/match_id\":\"s1:m\"}") === false);
-test(bundleEntries("{\"\":\"a1\",\"/0\":\"o4\",\"/0/algorithm\":\"s8:photodna\",\"/0/digest\":\"s288:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"/0/match_id\":\"s1:m\",\"/0/threshold\":\"i1151\"}") === true);
-test(bundleRules("{\"\":\"a0\"}") === true);
-test(bundleRules("{\"\":\"o1\",\"/a\":\"i1\"}") === false);
-test(bundleRules("{\"\":\"a1\",\"/0\":\"s1:a\"}") === false);
-test(bundleRules("{\"\":\"a1\",\"/0\":\"o2\",\"/0/category\":\"s2:S1\",\"/0/pattern\":\"s192:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}") === true);
-test(bundleHelplines("{\"\":\"o0\"}") === true);
-test(bundleHelplines("{\"\":\"o1\",\"/a\":\"i1\"}") === false);
-test(bundleHelplines("{\"\":\"o1\",\"/US\":\"z\"}") === false);
-test(bundleHelplines("{\"\":\"o1\",\"/\":\"s1:m\"}") === false);
-test(bundleHelplines("{\"\":\"a1\",\"/0\":\"s1:a\"}") === false);
-test(bundleHelplines("{\"\":\"o1\",\"/U\":\"s1:m\"}") === false);
-test(bundleHelplines("{\"\":\"o1\",\"/us\":\"s1:m\"}") === false);
-test(bundleInterval("") === 21600);
-test(bundleInterval("5") === 60);
-test(bundleInterval("61") === 61);
-test(bundleInterval("90") === 90);
-test(bundleInterval("9999999999") === 9999999999);
-test(bundleFeed("{\"\":\"o9\",\"/protocol\":\"s6:https:\",\"/hostname\":\"s1:a\",\"/port\":\"s0:\",\"/pathname\":\"s2:/b\",\"/origin\":\"s9:https://a\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === true);
-test(bundleFeed("{\"\":\"o9\",\"/protocol\":\"s5:http:\",\"/hostname\":\"s1:a\",\"/port\":\"s0:\",\"/pathname\":\"s2:/b\",\"/origin\":\"s8:http://a\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === false);
-test(bundleFeed("{\"\":\"o9\",\"/protocol\":\"s5:http:\",\"/hostname\":\"s9:localhost\",\"/port\":\"s1:5\",\"/pathname\":\"s2:/x\",\"/origin\":\"s18:http://localhost:5\",\"/credentials\":\"f\",\"/search\":\"f\",\"/hash\":\"f\",\"/bare\":\"f\"}") === true);
-test(attestation("{\"\":\"o5\",\"/header\":\"o3\",\"/header/alg\":\"s5:EdDSA\",\"/header/typ\":\"s3:JWT\",\"/header/kid\":\"z\",\"/kid\":\"s43:64S2Z-fUeq7Zug6PeFA81zwMhc4iKlo-mirHCk_zsLM\",\"/method\":\"s4:POST\",\"/path\":\"s6:/a?b=1\",\"/claims\":\"o10\",\"/claims/method\":\"s4:POST\",\"/claims/path\":\"s6:/a?b=1\",\"/claims/iat\":\"i1781999999\",\"/claims/exp\":\"i1782000059\",\"/claims/screened\":\"t\",\"/claims/path_type\":\"s8:screened\",\"/claims/decision\":\"s5:allow\",\"/claims/decision_id\":\"s1:d\",\"/claims/nonce\":\"s8:n1000986\",\"/claims/categories\":\"a0\"}") === false);
-test(attestation("{\"\":\"o5\",\"/header\":\"o3\",\"/header/alg\":\"s5:EdDSA\",\"/header/typ\":\"s3:JWT\",\"/header/kid\":\"s43:64S2Z-fUeq7Zug6PeFA81zwMhc4iKlo-mirHCk_zsLM\",\"/kid\":\"s43:64S2Z-fUeq7Zug6PeFA81zwMhc4iKlo-mirHCk_zsLM\",\"/method\":\"s4:POST\",\"/path\":\"s6:/a?b=1\",\"/claims\":\"o10\",\"/claims/method\":\"s4:POST\",\"/claims/path\":\"s6:/a?b=1\",\"/claims/iat\":\"i1781999999\",\"/claims/exp\":\"i1782000059\",\"/claims/screened\":\"f\",\"/claims/path_type\":\"s4:fast\",\"/claims/decision\":\"s5:allow\",\"/claims/decision_id\":\"s1:d\",\"/claims/nonce\":\"s8:n1000870\",\"/claims/categories\":\"a0\"}") === true);
-test(safetyExempt("0") === true);
-test(safetyExempt("1") === false);
-test(safetyExempt("False") === true);
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/password\":\"f\",\"/token\":\"t\"}") === "api");
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s5:gmail\",\"/password\":\"t\",\"/token\":\"f\"}") === "smtp");
 test(mailTransport("{\"\":\"o3\",\"/provider\":\"s9:microsoft\",\"/password\":\"f\",\"/token\":\"t\"}") === "graph");
@@ -2156,15 +2110,6 @@ function main(op: string, value: string): void {
     if (op === "remoteFill") { console.log(remoteFill(value)); }
     if (op === "passkeyChallenge") { console.log(passkeyChallenge(value)); }
     if (op === "passkeyAnswer") { console.log(passkeyAnswer(value)); }
-    if (op === "safetyExempt") { console.log(safetyExempt(value)); }
-    if (op === "attestation") { console.log(attestation(value)); }
-    if (op === "bundleTime") { console.log(bundleTime(value)); }
-    if (op === "bundleHeader") { console.log(bundleHeader(value)); }
-    if (op === "bundleEntries") { console.log(bundleEntries(value)); }
-    if (op === "bundleRules") { console.log(bundleRules(value)); }
-    if (op === "bundleHelplines") { console.log(bundleHelplines(value)); }
-    if (op === "bundleInterval") { console.log(bundleInterval(value)); }
-    if (op === "bundleFeed") { console.log(bundleFeed(value)); }
     if (op === "mailAddress") { console.log(mailAddress(value)); }
     if (op === "mailSelect") { console.log(mailSelect(value)); }
     if (op === "mailReady") { console.log(mailReady(value)); }

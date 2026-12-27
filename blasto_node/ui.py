@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from . import __version__, auth, core_safety, human, idp, intake, presets, reviews, safety_bundles, trust, turnstile, well_known
+from . import __version__, auth, human, idp, intake, presets, reviews, trust, turnstile, well_known
 from .redaction import scrub
 from .i18n import UI_KIT, format_date, format_time, normalize_language, render, resolve_language, t
 from .auto import model_catalog
@@ -154,7 +154,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     telemetry = intake.TelemetryWindow()
     license_request = license_routes(runner.state.root, runner.license)
     fleet = Fleet(runner.state.root, lease_ttl)
-    bundles = safety_bundles.Bundles(runner.state.root)
     sessions = BrowserSessions(runner.state.root, browser_driver)
     workspaces = WorkspaceManager(runner.state.root / "workspaces", workspace_dispatch)
 
@@ -173,32 +172,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass  # the live inspector polls frequently
-
-        def parse_request(self):
-            if not super().parse_request():
-                return False
-            self.verified_body = None
-            key = core_safety.required_key()
-            if key is None:
-                return True
-            tokens = self.headers.get_all("X-Core-Safety-Attestation", [])
-            lengths = self.headers.get_all("Content-Length", ["0"])
-            if (key and len(tokens) == 1 and "Transfer-Encoding" not in self.headers
-                    and len(lengths) == 1 and re.fullmatch(r"[0-9]{1,8}", lengths[0])):
-                size = int(lengths[0])
-                preview = self.command == "POST" and self.path.partition("?")[0] == BASE + "/import/preview"
-                if size <= (memory_import.MULTIPART_LIMIT if preview else 16000000):
-                    body = self.rfile.read(size)
-                    if len(body) == size and core_safety.verify(key, tokens[0], self.command, self.path, body):
-                        self.verified_body = body
-                        return True
-            self.close_connection = True
-            self.send(dict(ok=False, api_version="v1", code="safety_attestation_required",
-                           error=t("safety_attestation_required", self.language(unauthenticated=True))), code=403)
-            return False
-
-        def read_body(self, size):
-            return self.verified_body if self.verified_body is not None else self.rfile.read(size)
 
         def language(self, *, public=False, unauthenticated=False):
             cookie = re.search(r"(?:^|;\s*)blasto_language=([^;]+)", self.headers.get("Cookie", ""))
@@ -223,7 +196,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
         def send(self, body, mime="application/json", code=200, cookie="", headers=None):
             if (code >= 400 and code != 402
                     and self.path.startswith(("/api/storage/", "/api/health/", "/api/state/checkpoints", "/api/workers/"))
-                    and body.get("code") not in ("safety_attestation_required", "LICENSE_UNAVAILABLE")):
+                    and body.get("code") != "LICENSE_UNAVAILABLE"):
                 body = dict(metadata(), ok=False, error=body.get("error") or t("rejected", self.language()))
             if re.match(r"/api/(workers|capabilities|browser/[^?]*)(\?|$)", self.path):
                 body = versioned(body, code)
@@ -318,7 +291,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     return True
             cookies = self.headers.get("Cookie", "")
             if self.command != "GET" and cookies and not self.local_origin() and self.headers.get("Sec-Fetch-Site") == "cross-site":
-                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_forbidden", self.language()),
                                    code="forbidden"), code=403)
                 else:
@@ -429,30 +402,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     else:
                         self.stream(json.dumps(versioned(frame)) for frame in body)
                     return True
-                if path.startswith(safety_bundles.BASE):
-                    fleet.authorize(authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers), uid)
-                    if self.command != "GET":
-                        if not authorization.startswith("Bearer ") and origin != base:
-                            raise trust.Reject("forbidden")
-                        caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
-                        if (caller.kind == "token" and caller.user.get("token_surface")
-                                or trust.surface(self.headers.get("X-Blasto-Surface"), params.get("surface"),
-                                                 (data or {}).get("surface")) == "carplay"):
-                            raise trust.Reject("carplay_forbidden")
-                    action = path.removeprefix(safety_bundles.BASE)
-                    if self.command == "POST" and action == "import":
-                        try:
-                            bundles.install(data)
-                        except ValueError:
-                            self.send(dict(ok=False, api_version="v1", code="invalid_bundle",
-                                           error=t("safety_invalid_bundle", self.language())), code=400)
-                            return True
-                    elif self.command == "POST" and action == "sync":
-                        bundles.sync()
-                    elif self.command != "GET" or action != "status":
-                        raise trust.Reject("not_found")
-                    self.send(bundles.status())
-                    return True
                 if path == "/api/workspaces" or path.startswith("/api/workspaces/"):
                     current = fleet.authorize(
                         authorization, cookies, assertion, self.command, path, auth.mfa_header(self.headers), uid,
@@ -556,18 +505,15 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 code, body, _ = exc.response(self.language())
                 self.send(body, code=code)
             except Denied:
-                if path.startswith(safety_bundles.BASE):
-                    self.send(dict(ok=False, api_version="v1", code="unauthorized", error=t("rejected", self.language())), code=401)
-                else:
-                    self.send({}, code=401)
+                self.send({}, code=401)
             except Refused as exc:
-                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")):
                     exc.body.update(ok=False, api_version="v1", code="forbidden", error=t("trust_forbidden", self.language()))
                 self.send(exc.body, code=exc.code)
             except Conflict:
                 self.send({}, code=409)
             except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
+                if path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")):
                     self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                    code="invalid_request"), code=400)
                     return True
@@ -612,32 +558,32 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if (path in ("/auth/setup", "/api/auth/password") and 0 < size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
                     from urllib.parse import parse_qsl
-                    return self.route(dict(parse_qsl(self.read_body(size).decode(), keep_blank_values=True)))
+                    return self.route(dict(parse_qsl(self.rfile.read(size).decode(), keep_blank_values=True)))
                 if (self.command == "POST" and idp.handles(path) and 0 <= size <= 65536
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
-                    return self.route(idp.parse_form(self.read_body(size).decode()))
+                    return self.route(idp.parse_form(self.rfile.read(size).decode()))
                 if (self.path == "/api/auth/sso/backchannel-logout" and 0 < size <= 16384
                         and self.headers.get_content_type() == "application/x-www-form-urlencoded"):
-                    form = parse_qs(self.read_body(size).decode())
+                    form = parse_qs(self.rfile.read(size).decode())
                     return self.route({"logout_token": form["logout_token"][0] if form.get("logout_token") else ""})
                 if path.startswith("/api/files/") and self.command in ("PUT", "POST"):
                     if not 0 <= size <= 16000000:
                         raise ValueError("expected file body")
-                    return self.route(self.read_body(size))
+                    return self.route(self.rfile.read(size))
                 if (intake.canonical(path) == intake.BASE + "feature-requests" and self.command == "POST" and 0 < size <= 16000000
                         and self.headers.get_content_type() == "multipart/form-data"):
-                    return self.route(intake.multipart(self.headers["Content-Type"], self.read_body(size)))
+                    return self.route(intake.multipart(self.headers["Content-Type"], self.rfile.read(size)))
                 preview = path == BASE + "/import/preview" and self.command == "POST"
                 if preview:
                     if size > memory_import.MULTIPART_LIMIT:
                         return self.send(failure("import_too_large", t("context_import_too_large", self.language())), code=413)
                     if size > 0 and self.headers.get_content_type() == "multipart/form-data":
-                        return self.route(memory_import.multipart(self.headers["Content-Type"], self.read_body(size)))
+                        return self.route(memory_import.multipart(self.headers["Content-Type"], self.rfile.read(size)))
                 if not 0 <= size <= (memory_import.MULTIPART_LIMIT if preview else 16000000) or (
                     size and self.headers.get_content_type() != "application/json"
                 ):
                     raise ValueError("expected JSON")
-                data = json.loads(self.read_body(size) or b"{}")
+                data = json.loads(self.rfile.read(size) or b"{}")
                 if not isinstance(data, dict):
                     raise TypeError("expected an object")
                 if self.route(data):
@@ -661,7 +607,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
             except human.NotQueued as exc:
                 self.send({"error": str(exc)}, code=409)
             except (TypeError, ValueError) as exc:
-                if self.path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules", safety_bundles.BASE)):
+                if self.path.startswith(("/api/trust/", intake.BASE, intake.ALIAS, "/api/v1/schedules")):
                     return self.send(dict(ok=False, api_version="v1", error=t("trust_invalid_request", self.language()),
                                           code="invalid_request"), code=400)
                 if self.path.startswith("/api/updates/"):
@@ -693,17 +639,6 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                     logging.exception("Core scheduler tick failed")
                 stopped.wait(5)
 
-        def sync_bundles():
-            # Keep network waits off the task scheduler and fleet lock.
-            while not stopped.is_set():
-                try:
-                    bundles.sync(scheduled=True)
-                except Exception:
-                    logging.warning("Core safety bundle storage unavailable")
-                stopped.wait(5)
-
-        if bundles.feeds:
-            threading.Thread(target=sync_bundles, daemon=True).start()
         thread = threading.Thread(target=scheduler, daemon=True)
         thread.start()
         try:

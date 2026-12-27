@@ -438,7 +438,7 @@ class SecretStore:
         values += [i["oauth"]["refresh_token"] for i in items if (i.get("oauth") or {}).get("refresh_token")]
         values.extend(self.ai_defaults.values())
         values.extend(os.environ[k].strip() for k in ai_keys.ENV if k in os.environ)
-        values.extend(v for k, v in os.environ.items() if k in environment.CREDENTIAL_NAMES or k in (
+        values.extend(v for k, v in os.environ.items() if environment.is_credential(k) or k in (
             "BLASTO_CONNECTOR_KEY",
             "CLOUDFLARE_EMAIL_API_TOKEN", "CLOUDFLARE_API_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_SECRET",
             "GOOGLE_TOKEN", "GMAIL_TOKEN", "MICROSOFT_TOKEN", "APP_PASSWORD", "SMTP_PASSWORD"

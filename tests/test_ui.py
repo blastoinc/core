@@ -16,11 +16,8 @@ from blasto_node import JobRecord, connections, i18n
 from blasto_node.ui import HTML, LOGIN, server
 
 
-def serve(case, httpd, *, verify_safety=False):
-    settings = {"NO_PROXY": "*", "no_proxy": "*"}
-    if not verify_safety:
-        settings["BLASTO_CORE_SAFETY_REQUIRED"] = "false"
-    env = patch.dict(os.environ, settings)
+def serve(case, httpd):
+    env = patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"})
     env.start()
     case.addCleanup(env.stop)
     thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
