@@ -1,7 +1,6 @@
 import { invoke, isBlastoRuntimeError, logBlastoRuntimeError } from "./blasto-runtime"
 import { publicAsset } from "./assets"
 import { TelemetryEdge } from "./intake-bridge"
-import { safetyFailure, type SafetyEnv } from "./core_safety"
 import type { SignupEnv } from "./signup"
 import type { TurnstileEnv } from "./turnstile"
 import type { MailEnv } from "./email"
@@ -10,7 +9,7 @@ import { ForemanState } from "./core_do"
 import { metadata } from "./contract"
 export { ForemanState }
 
-export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
+export interface Env extends MailEnv, SignupEnv, TurnstileEnv {
   BLASTO_INTAKE_DEV?: string
   BLASTO_LICENSE_KEY?: string
   LICENSE_ED25519_PUBLIC_KEY?: string
@@ -34,7 +33,6 @@ export interface Env extends MailEnv, SignupEnv, SafetyEnv, TurnstileEnv {
   S3_SESSION_TOKEN?: string
   querySQL?: (binding: Hyperdrive, dialect: string, sql: string, params: string[]) => Promise<{ data: string }[]>
   BLASTO_MASTER_KEY?: string
-  [name: `CORE_SAFETY_${string}`]: string | undefined
   CORE_SECRET_KEY?: string
   FOREMAN_SECRET_KEY?: string
   BLASTO_WORKER_KEY?: string
@@ -87,8 +85,6 @@ const telemetry = new TelemetryEdge()
 
 const worker = {
   async fetch(request: Request, env: Env) {
-    const failure = await safetyFailure(request, env)
-    if (failure) return failure
     const url = new URL(request.url)
     const route = invoke("route", request.method + " " + url.pathname)
     if (route === "capabilities" &&

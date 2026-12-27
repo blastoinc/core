@@ -13,7 +13,7 @@ Equal failures become one event with a count. Each isolate sends one request at 
 | Optional manual poll | | `POLL_AUTH_TOKEN` |
 | Optional limits | `SLOW_WALL_MS`, `SLOW_CPU_MS`, `MAX_BATCH_SIZE`, `MAX_EVENTS_PER_FLUSH` | |
 
-Use the HTTPS Core safety gateway and a Core bearer authorized for intake and breaker signals. Use a separate Analytics read token. Keep the slow thresholds aligned with Core intake settings. See the [telemetry contract](../../spec/telemetry-tail.blastospec) for defaults and limits.
+Use the HTTPS Core address and a Core bearer authorized for intake and breaker signals. Use a separate Analytics read token. Keep the slow thresholds aligned with Core intake settings. See the [telemetry contract](../../spec/telemetry-tail.blastospec) for defaults and limits.
 
 ## Attach a producer
 

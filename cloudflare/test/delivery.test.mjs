@@ -79,13 +79,6 @@ test("pages name their files by content and stay out of every cache with the API
   assert.doesNotMatch((await get("/blasto-ui.css" + current, {}, "POST")).headers.get("Cache-Control") ?? "", /public/)
 })
 
-test("Core safety still checks public files", async t => {
-  const get = server(t, { verifySafety: true })
-  const response = await get("/blasto-ui.css?v=" + version(kit.css))
-  assert.equal(response.status, 403)
-  assert.equal(response.headers.get("Cache-Control"), "no-store")
-})
-
 test("the Python server follows the same caching rule", () => {
   const python = readFileSync("../blasto_node/ui.py", "utf8")
   assert.ok(python.includes(`return "${forever}" if current else "${brief}"`))

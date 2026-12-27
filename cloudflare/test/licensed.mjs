@@ -19,7 +19,7 @@ export function signed(overrides = {}) {
 const active = { ok: true, signed: signed() }
 
 export class Miniflare extends Runtime {
-  constructor({ verifySafety = false, license = active, ...options }) {
+  constructor({ license = active, ...options }) {
     const { script, ...config } = options
     super({ ...config, modules: [
       { type: "ESModule", path: "index.js", contents: 'import program from "./program.wasm"; globalThis.BLASTO_PROGRAM = program;\n' + script },
@@ -29,7 +29,6 @@ export class Miniflare extends Runtime {
         .filter(name => name !== "program.wasm")
         .map(name => ({ type: "CompiledWasm", path: name, contents: readFileSync("generated/blasto/program.wasm") })),
     ], bindings: {
-      ...(verifySafety ? {} : { BLASTO_CORE_SAFETY_REQUIRED: "false" }),
       LICENSE_ED25519_PUBLIC_KEY: spki,
       BLASTO_LICENSE_KEY: key, ADMIN_PUBLIC_URL: "https://license.test", ...options.bindings
     }, outboundService: req => req.url === "https://license.test/api/v1/licenses/checkin"

@@ -6,7 +6,7 @@
   "alias": "/v1/intake",
   "discovery": ["unified_intake", "dual_scored_queues"],
   "access": [
-    "Every request passes Core safety and active license checks, including reads. Use a Core API bearer or a same-origin session. Only an installation bearer can select a validated X-Blasto-User-Id.",
+    "Every request passes active license checks, including reads. Use a Core API bearer or a same-origin session. Only an installation bearer can select a validated X-Blasto-User-Id.",
     "Use settings:read or settings:write for settings. Queue operations require tasks and default project read or write permission. CarPlay cannot mutate intake. Job ownership and isolation derive from the authenticated identity. A job share never shares the queue or its credentials.",
     "POST /api/intake/simulate-error requires BLASTO_INTAKE_DEV=true on the development deployment and an owner or admin bearer. Ignore client error details. The generated 500 event follows normal admission and can create a real PR-only job.",
     "Every /api/intake route is also served at the same suffix under /v1/intake, including /v1/intake/bugs, /v1/intake/feature-requests, /v1/intake/alerts, /v1/intake/telemetry and /v1/intake/settings. POST /v1/intake/features and POST /api/intake/features alias POST /api/intake/feature-requests. Every other feature-requests method and suffix has the same features alias."

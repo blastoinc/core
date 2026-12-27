@@ -154,9 +154,6 @@
         "/api/review",
         "/api/state",
         "/api/tasks/submit",
-        "/api/v1/core-safety/bundles/import",
-        "/api/v1/core-safety/bundles/status",
-        "/api/v1/core-safety/bundles/sync",
         "/blasto-ui.css",
         "/blasto-ui.js"
       ]

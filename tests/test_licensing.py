@@ -178,7 +178,6 @@ class LicenseTests(unittest.TestCase):
 
     @patch("blasto_node.licensing._post")
     def test_registration_distinguishes_denial_from_outage(self, post):
-        os.environ["BLASTO_CORE_SAFETY_REQUIRED"] = "false"
         with patch("blasto_node.ui.ThreadingHTTPServer") as factory:
             server(SimpleNamespace(state=SimpleNamespace(root=self.root), license=self.manager))
             handler = factory.call_args.args[1]

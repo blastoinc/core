@@ -98,7 +98,7 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(auth.mfa_header({"X-Foreman-MFA": "old", "X-Blasto-MFA": "new"}), "new")
 
     def test_local_preflight_and_logout(self):
-        self.enterContext(patch.dict(os.environ, BLASTO_LOCAL_MODE="true", BLASTO_CORE_SAFETY_REQUIRED="false", clear=True))
+        self.enterContext(patch.dict(os.environ, BLASTO_LOCAL_MODE="true", clear=True))
         runner = Mock()
         runner.state.root = Path(self.enterContext(TemporaryDirectory()))
         with patch("blasto_node.ui.ThreadingHTTPServer") as http:

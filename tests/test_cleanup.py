@@ -72,8 +72,7 @@ class CleanupTests(unittest.TestCase):
         }))
         store = SecretStore(root)
         store.set_ai_key("intake:openai", "secret", "alice")
-        with patch.dict(os.environ, BLASTO_CORE_SAFETY_REQUIRED="false"):
-            fleet._clean_stored(root / "fleet.json")
+        fleet._clean_stored(root / "fleet.json")
         saved = json.loads((root / "fleet.json").read_text())
         self.assertEqual(saved["sso"]["matching"], "verified_email")
         self.assertNotIn("sso_only", saved["sso"])

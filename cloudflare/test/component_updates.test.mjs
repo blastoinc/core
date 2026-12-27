@@ -161,7 +161,7 @@ test("authenticated HTTP routes through the Worker and Durable Object", async ()
     return {toArray: () => rows.has(id) ? [{data:rows.get(id)}] : []}
   }}
   const state = new ForemanState({storage:licenseStorage({sql,transactionSync: fn => fn(),getAlarm:async()=>null,setAlarm:async()=>{}}),waitUntil(){}}, {CORE_API_TOKEN:"test", ...licenseEnv})
-  const env = {BLASTO_CORE_SAFETY_REQUIRED:"false", CORE_STATE:{idFromName:()=>0,get:()=>state}}
+  const env = {CORE_STATE:{idFromName:()=>0,get:()=>state}}
   const request = async (path, body, auth = true) => {
     const r = await worker.fetch(new Request("https://dashboard.test/api/" + path, {
       headers:auth ? {Authorization:"Bearer test"} : {}, method:body ? "POST" : "GET", body:JSON.stringify(body)
