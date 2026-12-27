@@ -331,7 +331,11 @@ function status(n: Data, now: number, ttl: number) {
 }
 
 // Reserve before a worker contacts the server. The heartbeat may already count these requests.
-function modelPool(s: Data, now: number, ttl: number) {
+function nodeAllowed(user: Data | undefined, node: string) {
+  return allows("nodeAccess", { grant: user?.node_access, active: user?.active, node })
+}
+
+function modelPool(s: Data, now: number, ttl: number, user?: Data) {
   const counts = new Map<string, number>()
   const sinceHeartbeat = new Map<string, number>()
   for (const [id, r] of Object.entries<Data>(s.reservations ?? {})) {
@@ -345,7 +349,7 @@ function modelPool(s: Data, now: number, ttl: number) {
   const active = (n: Data) => Math.max(n.active_requests + (sinceHeartbeat.get(n.node_id) ?? 0), counts.get(n.node_id) ?? 0)
   const load = (n: Data) => active(n) / n.max_concurrency
   const available = Object.values<Data>(s.nodes)
-    .filter(n => n.role === "model_server" && status(n, now, ttl) === "online" && load(n) < 1)
+    .filter(n => n.role === "model_server" && nodeAllowed(user, n.node_id) && status(n, now, ttl) === "online" && load(n) < 1)
     .sort((a, b) => load(a) - load(b) || (a.node_id < b.node_id ? -1 : 1))
   return { active, select: (model: string, exclude: string[] = []) =>
     available.find(n => n.models.includes(model) && !exclude.includes(n.node_id)) }
@@ -360,7 +364,7 @@ function liveClaim(s: Data, node: string, d: Data, now: number) {
   return jobs.length === 1 ? jobs[0] : undefined
 }
 
-function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string) {
+function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl: number, lang: Language, current: string, user?: Data) {
   const fail = reject(lang)
   const { nodes } = s
   const c = userConfig(s, current)
@@ -382,7 +386,7 @@ function serveModel(s: Data, node: Data, path: string, d: Data, now: number, ttl
     return json({ ok: true })
   }
   valid(strings(d.exclude ?? []))
-  const n = modelPool(s, now, ttl).select(d.model, d.exclude ?? [])
+  const n = modelPool(s, now, ttl, user).select(d.model, d.exclude ?? [])
   if (!n) return json({ server: null })
   const timeout = d.timeout ?? Math.max(...eligible.map(([, p]) => p.options?.timeout ?? 120))
   valid(Number.isFinite(timeout) && timeout > 0)
@@ -1343,11 +1347,12 @@ export class Fleet {
   }
 
   // Online workers, and the worker that last ran each workspace.
-  placement() {
+  placement(current = "owner") {
     const { s } = this.read()
     this.restore(s)
     const now = Date.now() / 1000
-    const nodes = Object.values<Data>(s.nodes).filter((n) => !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, this.ttl()) === "online")
+    const user = this.get("users")?.[current]
+    const nodes = Object.values<Data>(s.nodes).filter((n) => nodeAllowed(user, n.node_id) && !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, this.ttl()) === "online")
     return { nodes, workspaces: (s.workspaceHomes ?? {}) as Record<string, string> }
   }
 
@@ -1462,9 +1467,10 @@ export class Fleet {
   private servedProviders(s: Data, c: Data, current: string, pid: string, now: number, ttl: number) {
     const issuers = new Map(Object.values<Data>(s.tokens).filter(token => token.node_id)
       .map(token => [token.node_id, token.owner_user_id ?? "owner"]))
-    const live = Object.values<Data>(s.nodes).filter(n => !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, ttl) !== "offline" &&
+    const viewer = this.get("users")?.[current]
+    const live = Object.values<Data>(s.nodes).filter(n => nodeAllowed(viewer, n.node_id) && !["model_server", "file_server"].includes(n.role) && nodeStatus(n, now, ttl) !== "offline" &&
       ["owner", current].includes(issuers.get(n.node_id) ?? "owner"))
-    const models = modelPool(s, now, ttl), accounts = this.connections("", current).selected(pid) ?? []
+    const models = modelPool(s, now, ttl, viewer), accounts = this.connections("", current).selected(pid) ?? []
     return (name: string, model?: string) => {
       const p = c.providers[name], type = p.type ?? name
       if (type === "workers_ai" && !this.aiCredentials(current)) return false
@@ -1589,7 +1595,7 @@ export class Fleet {
         }
         d.owner_user_id = uid
         if (chat) return json({ ok: true })
-        return serveModel(s, node, path, d, now, ttl, lang, uid)
+        return serveModel(s, node, path, d, now, ttl, lang, uid, this.get("users")?.[uid])
       }
       if (fetchSecrets) {
         const node = nodes[entry.node_id]
@@ -1732,7 +1738,8 @@ export class Fleet {
       const models = modelPool(s, now, ttl)
       const sessions = sessionLoads(this.get("browser"), current)
       const pausedFlags = heldFlags(nodes)
-      const listing: Data[] = Object.values<Data>(nodes).map((n) => {
+      const viewer = this.get("users")?.[current]
+      const listing: Data[] = Object.values<Data>(nodes).filter(n => nodeAllowed(viewer, n.node_id)).map((n) => {
         const age = now - n.last_heartbeat
         for (const [p, m] of Object.entries<Data>(n.provider_metrics ?? {}))
           provider_metrics[n.node_id + "/" + p] = {
@@ -1763,7 +1770,7 @@ export class Fleet {
       }
       if (path === "/api/nodes") return visible({ nodes: listing })
       if (path === "/api/workers") {
-        const synced = legacy.workers.map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
+        const synced = legacy.workers.filter((w: Data) => nodeAllowed(viewer, w.worker_id)).map((w: Data) => ({ ...w, status: nodeStatus(w, now, ttl) }))
         return visible(versioned({ workers: [...listing.map((n) => ({ ...n, worker_id: n.node_id })), ...synced] }))
       }
       const counts: Record<string, number> = { waiting: 0, running: 0, review: 0, needs_human: 0, blocked: 0 }
@@ -2114,7 +2121,8 @@ export class Fleet {
       })
     }
     if (worker[2] === "claim") {
-      const models = modelPool(s, now, ttl)
+      const users = this.get("users") ?? {}
+      const models = new Map<string, ReturnType<typeof modelPool>>()
       if (updates.blocked(s, name)) return json({ task: null })
       const full = new Set(Object.values<Data>(projects).filter((p) => p.max_active_tasks &&
         running.filter((j) => (j.project ?? "default") === p.id).length >= p.max_active_tasks).map((p) => p.id))
@@ -2134,6 +2142,8 @@ export class Fleet {
             Math.max(loads.get(n.node_id) ?? 0, n.active_workspaces ?? 0) >= (n.workspace_slots ?? n.max_concurrency ?? 1))
           return false
         const user = j.owner_user_id ?? "owner"
+        const access = users[user]
+        if (!nodeAllowed(access, n.node_id)) return false
         if (!configs.has(user)) configs.set(user, userConfig(s, user))
         const c = configs.get(user)!
         const voice = voiceSettings(c)
@@ -2150,7 +2160,8 @@ export class Fleet {
           } else if (needsModel && !(j.provider === name && j.model)) return false
           if ((p.type ?? name) === "model_server") {
             const { model } = effective(name, p, j, auto, voice)
-            if (!model || !models.select(model)) return false
+            if (!models.has(user)) models.set(user, modelPool(s, now, ttl, access))
+            if (!model || !models.get(user)!.select(model)) return false
           }
           if (n.requires_env?.[name] || ["openai_compatible", "openrouter"].includes(p.type ?? name)) {
             accounts ??= this.connections("", user).selected(j.project ?? "default") ?? []
