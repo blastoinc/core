@@ -161,7 +161,7 @@ export function asksFactor(value: string): boolean {
 export function proofAge(value: string): string {
     const m = parsed(value);
     const left = whole(m, "/expires", 0) - whole(m, "/now", 0);
-    const age = yes(m, "/verified") && left > 0 ? left : 0;
+    const age = yes(m, "/found") && yes(m, "/owned") && yes(m, "/verified") && left > 0 ? left : 0;
     return "{\"age\":" + age.toString() + "}";
 }
 

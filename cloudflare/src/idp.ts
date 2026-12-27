@@ -299,14 +299,13 @@ const grantKind = (client: Client) =>
 
 /** The cookie of a new second-factor session copied from a live one, or "" without one. */
 async function copyProof(c: Context, userId: string, proof: string) {
-  const { fleet, access } = c, user = access.users()[userId]
-  const found = proof ? fleet.get("mfa_sessions")?.[proof] : null
-  if (!found || found.user !== userId) return ""
-  const token = random(), key = await hash(token)
-  // Read again after the await, so a proof removed meanwhile is not copied.
-  const all = fleet.get("mfa_sessions") ?? {}, current = all[proof]
-  const { age } = verdict<{ age: number }>("proofAge",
-    { now: Math.floor(seconds()), expires: Math.floor(current?.expires ?? 0), verified: access.status(user, proof).verified })
+  const { fleet, access } = c, user = access.users()[userId], token = random(), key = await hash(token)
+  // Read after the await, so a proof removed meanwhile is not copied.
+  const all = fleet.get("mfa_sessions") ?? {}, current = proof && Object.hasOwn(all, proof) ? all[proof] : null
+  const { age } = verdict<{ age: number }>("proofAge", {
+    now: Math.floor(seconds()), expires: Math.floor(current?.expires ?? 0), found: !!current,
+    owned: current?.user === userId, verified: access.status(user, proof).verified,
+  })
   if (!age) return ""
   fleet.put("mfa_sessions", { ...all, [key]: { ...current } })
   return setCookie(MFA_COOKIE, token, age)

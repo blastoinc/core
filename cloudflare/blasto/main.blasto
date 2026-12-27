@@ -1845,9 +1845,11 @@ test(asksFactor("{\"\":\"o3\",\"/permitted\":\"f\",\"/grant\":\"s7:session\",\"/
 test(asksFactor("{\"\":\"o3\",\"/permitted\":\"f\",\"/grant\":\"s6:tokens\",\"/resolved\":\"t\"}") === false);
 test(asksFactor("{\"\":\"o3\",\"/permitted\":\"f\",\"/grant\":\"s6:tokens\",\"/resolved\":\"f\"}") === true);
 test(asksFactor("{\"\":\"o3\",\"/permitted\":\"t\",\"/grant\":\"s7:session\",\"/resolved\":\"f\"}") === false);
-test(proofAge("{\"\":\"o3\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/verified\":\"t\"}") === "{\"age\":600}");
-test(proofAge("{\"\":\"o3\",\"/now\":\"i1000\",\"/expires\":\"i1000\",\"/verified\":\"t\"}") === "{\"age\":0}");
-test(proofAge("{\"\":\"o3\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/verified\":\"f\"}") === "{\"age\":0}");
+test(proofAge("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/found\":\"t\",\"/owned\":\"t\",\"/verified\":\"t\"}") === "{\"age\":600}");
+test(proofAge("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i1000\",\"/found\":\"t\",\"/owned\":\"t\",\"/verified\":\"t\"}") === "{\"age\":0}");
+test(proofAge("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/found\":\"t\",\"/owned\":\"t\",\"/verified\":\"f\"}") === "{\"age\":0}");
+test(proofAge("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/found\":\"f\",\"/owned\":\"t\",\"/verified\":\"t\"}") === "{\"age\":0}");
+test(proofAge("{\"\":\"o5\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/found\":\"t\",\"/owned\":\"f\",\"/verified\":\"t\"}") === "{\"age\":0}");
 test(sessionLife("{}") === "{\"expires\":86400,\"cookie_age\":0}");
 test(idpManages("/api/admin/sso/clients") === true);
 test(idpManages("/api/admin/sso/x") === false);
