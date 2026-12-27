@@ -17,9 +17,9 @@ const origin = "https://dashboard.test"
 const credentials = { username: "owner", password: randomUUID() }
 const cookie = res => res.headers.get("Set-Cookie").split(";")[0]
 
-function server(t) {
+function server(t, settings = {}) {
   const mf = new Miniflare({ script, modules: true, compatibilityDate: "2026-01-01",
-    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "setup-token" },
+    bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "setup-token", ...settings },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
   return async (path, data, headers = {}, status = 200, method = data ? "POST" : "GET") => {
@@ -118,7 +118,8 @@ test("an app's own token creates and approves QR sign-ins", async t => {
 })
 
 test("Forge's own token sends work to Core as its user and nothing else", async t => {
-  const request = server(t)
+  const request = server(t, { BLASTO_CONNECTOR_KEY: "test-encryption", BLASTO_OAUTH_GITHUB_CLIENT_ID: "github-app",
+    BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "test-confidential" })
   await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
   const bearer = token => ({ Authorization: "Bearer " + token })
   const link = async (who, clientId = "quick-desktop") => {
@@ -132,8 +133,13 @@ test("Forge's own token sends work to Core as its user and nothing else", async 
   assert.equal((await (await request("/api/jobs/" + id, undefined, mine)).json()).prompt, "Draw a clock")
   await request("/api/jobs/" + id + "/append", { text: "Make it blue" }, mine)
   assert.notEqual((await request("/api/github/repos", undefined, mine, 0)).status, 401)
+  const oauth = "/api/connectors/oauth/github/"
+  const started = await (await request(oauth + "start", {}, mine)).json()
+  assert.match(started.authorize_url, /^https:\/\/github\.com\/login\/oauth\/authorize\?.*client_id=github-app/)
+  await request(oauth + "callback?code=x&state=" + started.state, undefined, mine, 401)
   for (const [path, data] of [["/api/auth/me"], ["/api/users"], ["/api/state"], ["/api/config"], ["/api/config", {}], ["/api/ai/models", {}],
-    ["/api/jobs/" + id + "/delete", {}], ["/api/jobs/" + id + "/stop", {}], ["/api/connectors/oauth/github/start", {}],
+    ["/api/jobs/" + id + "/delete", {}], ["/api/jobs/" + id + "/stop", {}], [oauth + "start"], [oauth + "callback", {}],
+    [oauth + "revoke", {}], ["/api/connectors/oauth/gitlab/start", {}], ["/api/connectors/accounts"],
     ["/api/github/pulls/merge", {}]]) await request(path, data, mine, 401)
 
   const other = await link(credentials, "vibe-mobile")
@@ -156,6 +162,7 @@ test("Forge's own token sends work to Core as its user and nothing else", async 
   await request("/api/jobs/" + id + "/append", { text: "No" }, viewer, 403)
   await request("/api/tasks/submit", { prompt: "No" }, viewer, 403)
   await request("/api/github/repos", { name: "no" }, viewer, 403)
+  await request(oauth + "start", {}, viewer, 403)
 
   // A required second factor stops a session without one. A session that passed it needs no other code.
   const session = cookie(await request("/auth/login", sam)), path = "/api/users/sam/mfa"

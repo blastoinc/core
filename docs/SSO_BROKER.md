@@ -117,7 +117,7 @@ Every Core already has the public clients of the Blasto desktop and mobile apps.
 | `command-center-mobile` | `command_center` | `blasto-command-center://auth/callback` |
 | `quick-desktop` (Forge) | `core` | `http://127.0.0.1:*/auth/callback` |
 
-Forge can also use its access token to send work to Core as the person who signed in. It can list AI models, submit a task, read a job or add instructions to it, and list or create GitHub repositories. The person's Core role and permissions still apply. Core refuses that token everywhere else except when creating or approving a QR sign-in, and refuses the other apps' tokens on these requests.
+Forge can also use its access token to send work to Core as the person who signed in. It can list AI models, submit a task, read a job or add instructions to it, and list or create GitHub repositories. An owner can also start a GitHub connection, which Forge uses to find the GitHub app to sign in with. Finishing a connection in Core still needs a browser session. The person's Core role and permissions still apply. Core refuses that token everywhere else except when creating or approving a QR sign-in, and refuses the other apps' tokens on these requests.
 
 Mobile clients also return to their address after sign-out. These clients have no secret, need PKCE with S256 and cannot use the password grant. People still need a role in the app.
 
