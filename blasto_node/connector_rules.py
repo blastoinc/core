@@ -383,9 +383,11 @@ def device_step(e):
     return dict(step=step, reserve=e["interval"] + 15 if step == "ask" else 0)
 
 
-def returning(person, accounts):
-    """The saved sign-in that the same person of a service renews, or "". See connectorReturning."""
-    return next((a["id"] for a in accounts if person.strip() and a["oauth"] and a["person"] == person), "")
+def returning(person, is_default, accounts):
+    """The saved sign-in that the same person of a service renews, or "", and what it keeps. See connectorReturning."""
+    old = next((a for a in accounts if person.strip() and a["oauth"] and a["person"] == person), None)
+    return dict(id=old["id"] if old else "", options="saved" if old else "given",
+                is_default=is_default or bool(old and old["is_default"]))
 
 
 def device_poll(status, error, token, interval):

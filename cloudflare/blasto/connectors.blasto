@@ -688,16 +688,24 @@ export function connectorDeviceStep(value: string): string {
     return "{\"step\":" + quoted(step) + ",\"reserve\":" + (step === "ask" ? whole(m, "/interval", 5) + 15 : 0).toString() + "}";
 }
 
-/// The saved sign-in that the same person of a service renews, or nothing. Only a sign-in matches, never a pasted key,
-/// and only by the ID that the service gives the person. A label can be anything, and names change.
+/// How to save a sign-in: {"id":...,"options":...,"is_default":...}. The ID is the saved sign-in that the same person of
+/// a service renews, or empty to add one. Only a sign-in matches, never a pasted key, and only by the ID that the service
+/// gives the person. A label can be anything, and names change. A renewed sign-in keeps its "saved" label and projects,
+/// a new one takes the "given" ones, and signing in again never takes away the default.
 export function connectorReturning(value: string): string {
     const m = parsed(value);
-    if (!filled(m, "/person")) { return ""; }
+    let found = "";
+    let first = yes(m, "/is_default");
     for (let i: i64 = 0; i < units(m, "/accounts"); i++) {
         const key = item("/accounts", i);
-        if (yes(m, key + "/oauth") && text(m, key + "/person") === text(m, "/person")) { return text(m, key + "/id"); }
+        const match = found === "" && filled(m, "/person") && yes(m, key + "/oauth") && text(m, key + "/person") === text(m, "/person");
+        if (match) {
+            found = text(m, key + "/id");
+            if (yes(m, key + "/is_default")) { first = true; }
+        }
     }
-    return "";
+    return "{\"id\":" + quoted(found) + ",\"options\":" + quoted(found === "" ? "given" : "saved") +
+        ",\"is_default\":" + (first ? "true" : "false") + "}";
 }
 
 /// Where a sign-in with a code stands: "connected", "pending", "declined", "expired" or "unavailable", and the seconds to

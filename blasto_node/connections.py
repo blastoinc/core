@@ -469,13 +469,13 @@ class SecretStore:
         """Save a sign-in. person is the ID that the service gives the user. The same person signing in again renews
         the saved sign-in with its label and projects instead of adding a second one."""
         data = dict(provider=provider, auth_mode="oauth", env=env, oauth=oauth)
-        saved = connector_rules.returning(person, [
-            dict(id=i["id"], oauth=i["auth_mode"] == "oauth", person=i.get("person", ""))
+        plan = connector_rules.returning(person, bool(options["is_default"]), [
+            dict(id=i["id"], oauth=i["auth_mode"] == "oauth", person=i.get("person", ""), is_default=bool(i["is_default"]))
             for i in self._owned(owner_user_id) if i["provider"] == provider])
-        if not saved:
-            return self._upsert(data | options, None, owner_user_id, person)
-        old = self._find(saved, owner_user_id)
-        return self._upsert(data | dict(is_default=options["is_default"] or old["is_default"]), old, owner_user_id, person)
+        if plan["options"] == "given":
+            data = options | data
+        old = self._find(plan["id"], owner_user_id) if plan["id"] else None
+        return self._upsert(data | dict(is_default=plan["is_default"]), old, owner_user_id, person)
 
     def update(self, key, data, owner_user_id="owner"):
         return self._upsert(data, self._find(key, owner_user_id), owner_user_id)

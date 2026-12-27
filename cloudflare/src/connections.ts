@@ -152,12 +152,11 @@ export class Connections {
 
   /** Save a sign-in. The same person signing in again renews the saved one with its label and projects. */
   signIn(provider: string, person: string, chosen: ReturnType<typeof options>, grant: Grant) {
-    const saved = decide("connectorReturning", { person, accounts: this.accounts.filter(a => a.provider === provider)
-      .map(a => ({ id: a.id, oauth: a.auth_mode === "oauth", person: a.person ?? "" })) })
-    const old = this.accounts.find(a => a.id === saved)
-    const credentials = { env: { [definition(provider).oauth!.env_var]: grant.access_token }, oauth: grant }
-    return this.save(old ? { ...credentials, is_default: chosen.is_default || old.is_default } : { ...credentials, ...chosen, provider },
-      old?.id, true, person)
+    const plan = verdict<{ id: string; options: string; is_default: boolean }>("connectorReturning", { person,
+      is_default: !!chosen.is_default, accounts: this.accounts.filter(a => a.provider === provider)
+        .map(a => ({ id: a.id, oauth: a.auth_mode === "oauth", person: a.person ?? "", is_default: !!a.is_default })) })
+    return this.save({ ...(plan.options === "given" && chosen), provider, is_default: plan.is_default,
+      env: { [definition(provider).oauth!.env_var]: grant.access_token }, oauth: grant }, plan.id || undefined, true, person)
   }
 
   save(d: Data, id?: string, oauth = false, person = "") {
