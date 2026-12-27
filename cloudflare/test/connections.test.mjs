@@ -282,6 +282,7 @@ test("GitHub signs in with a code, without a secret or a callback", async t => {
   let reply = { error: "device_flow_disabled" }, login = "casey"
   const calls = []
   const request = worker(t, { BLASTO_OAUTH_GITHUB_DEVICE_CLIENT_ID: "public-id" }, async req => {
+    if (req.url === "https://api.github.com/user" && login === "slow") return new Promise(() => {})
     if (req.url === "https://api.github.com/user")
       return login ? Response.json({ login, id: 7 }) : new Response("", { status: 502 })
     calls.push([req.url, await req.json()])
@@ -346,6 +347,19 @@ test("GitHub signs in with a code, without a secret or a callback", async t => {
   reply = { access_token: "gho_third-token" }
   await wait(5.1)
   assert.equal((await api(poll, {})).account.account_label, "Team")
+  // A name that never comes does not hold up the sign-in, and nobody asks GitHub about the used code meanwhile.
+  reply = start
+  login = "slow"
+  await api(path, { account_label: "Slow" })
+  reply = { access_token: "gho_fourth-token" }
+  await wait(5.1)
+  const asked = calls.length, slow = api(poll, {})
+  await wait(1)
+  assert.deepEqual(await api(poll, {}), { status: "pending", interval: 5 })
+  const late = await slow
+  assert.equal(late.account.account_label, "Slow")
+  assert.deepEqual(await api(poll, {}), late)
+  assert.equal(calls.length, asked + 1)
 })
 
 test("a sign-in with a code needs an app, and refusals carry a code for apps", async t => {

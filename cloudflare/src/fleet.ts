@@ -407,12 +407,12 @@ function githubRefusal(action: "create" | "list", status: number, org = false, d
   return code ? { code } : {}
 }
 
-async function githubApi(path: string, token: string, body?: Data, method?: string) {
+async function githubApi(path: string, token: string, body?: Data, method?: string, signal?: AbortSignal) {
   const result = await fetch("https://api.github.com/" + path, {
     method: method ?? (body ? "PUT" : "GET"), redirect: "manual",
     headers: { Authorization: "Bearer " + token, Accept: "application/json",
       "User-Agent": "blasto-node", "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify(body) : undefined, signal,
   })
   if (!result.ok) throw new GithubError(result.status)
   return result.json<Data>()
@@ -797,7 +797,10 @@ export class Fleet {
       return reply({ status: answer.status })
     }
     // GitHub gives the token once. Keep it even when the name of the account cannot be read.
-    const user = await githubApi("user", answer.grant.access_token).catch(() => ({} as Data))
+    // Keep others waiting meanwhile, because the code is used up. The limit ends the question before that wait does.
+    if (same) this.put(flow, { ...saved, next: Date.now() + reserve * 1000 })
+    const user = await githubApi("user", answer.grant.access_token, undefined, undefined, AbortSignal.timeout(10000))
+      .catch(() => ({} as Data))
     const label = typeof user.login === "string" && allows("connectionLabel", { label: user.login }) ? user.login : ""
     const person = Number.isSafeInteger(user.id) ? String(user.id) : ""
     const vault = this.connections("", current)
@@ -858,11 +861,9 @@ export class Fleet {
       await this.saveConnections(vault)
       return redirect("/" + project + "#settings", setCookie(flow, "", 0))
     }
-    const device = path.match(/^\/api\/connections\/device\/github(\/poll)?$/)
-    if (device) {
-      if (method !== "POST") return fail(405)
-      return this.deviceSignIn(!!device[1], d, lang, current)
-    }
+    const device = ask("connectorDeviceRoute", method + " " + path)
+    if (device === "method") return fail(405)
+    if (device) return this.deviceSignIn(device === "poll", d, lang, current)
     if (method === "GET" && path === "/api/connections/catalog")
       return json({ catalog: publicCatalog(this.env, origin, this.githubApp()) })
     const vault = this.connections("", current)

@@ -362,6 +362,13 @@ def device_start(e):
     return dict(ok=False, expires_in=0, interval=0, reason="busy" if busy else "unavailable")
 
 
+def device_route(value):
+    """What a request does to a sign-in with a code. See connectorDeviceRoute."""
+    method, _, path = value.partition(" ")
+    action = {"/api/connections/device/github": "start", "/api/connections/device/github/poll": "poll"}.get(path, "")
+    return action if method == "POST" or not action else "method"
+
+
 def device_step(e):
     """What to do with a request of an app about a sign-in with a code. See connectorDeviceStep."""
     live = e["same_app"] and e["left"] > 0

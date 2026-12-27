@@ -664,6 +664,15 @@ export function connectorDeviceStart(value: string): string {
         ",\"reason\":" + quoted(good ? "" : busy ? "busy" : "unavailable") + "}";
 }
 
+/// What a request such as "POST /api/connections/device/github" does to a sign-in with a code: "start" or "poll".
+/// "method" means that the address is right and the method is not, and nothing that the address is another one.
+export function connectorDeviceRoute(value: string): string {
+    if (value === "POST /api/connections/device/github") { return "start"; }
+    if (value === "POST /api/connections/device/github/poll") { return "poll"; }
+    if (value.endsWith(" /api/connections/device/github") || value.endsWith(" /api/connections/device/github/poll")) { return "method"; }
+    return "";
+}
+
 /// What to do with a request of an app about a sign-in with a code, and how many seconds to keep others from asking GitHub.
 /// Starting answers "show" to continue with a code that still has two minutes, so a second window or a reload does not
 /// take away the code that the user is typing, else "new". Asking answers "expired", "result" to repeat how it ended,

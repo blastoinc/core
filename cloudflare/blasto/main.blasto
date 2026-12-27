@@ -28,7 +28,7 @@ import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, works
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
-import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorDeviceStart, connectorDeviceStep, connectorDevicePoll, connectorReturning, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
+import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorDeviceRoute, connectorDeviceStart, connectorDeviceStep, connectorDevicePoll, connectorReturning, connectorToolsReply, connectorSecret, connectorCredentials, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
 import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
@@ -1726,6 +1726,15 @@ test(connectorGrant("{\"\":\"o2\",\"/status\":\"i401\",\"/token\":\"t\"}") === "
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i400\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":400}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i503\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":503}");
 test(connectorGrant("{\"\":\"o2\",\"/status\":\"i0\",\"/token\":\"f\"}") === "{\"ok\":false,\"status\":0}");
+test(connectorDeviceRoute("POST /api/connections/device/github") === "start");
+test(connectorDeviceRoute("POST /api/connections/device/github/poll") === "poll");
+test(connectorDeviceRoute("GET /api/connections/device/github") === "method");
+test(connectorDeviceRoute("DELETE /api/connections/device/github/poll") === "method");
+test(connectorDeviceRoute("POST /api/connections/device/github/") === "");
+test(connectorDeviceRoute("POST /api/connections/device/gitlab") === "");
+test(connectorDeviceRoute("POST /api/connections/device/github/poll/x") === "");
+test(connectorDeviceRoute("POST /x/api/connections/device/github") === "");
+test(connectorDeviceRoute("") === "");
 test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i5\"}") === "{\"ok\":true,\"expires_in\":899,\"interval\":5,\"reason\":\"\"}");
 test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i86400\",\"/interval\":\"i1\"}") === "{\"ok\":true,\"expires_in\":900,\"interval\":5,\"reason\":\"\"}");
 test(connectorDeviceStart("{\"\":\"o7\",\"/status\":\"i200\",\"/device_code\":\"t\",\"/user_code\":\"s9:WDJB-MJHT\",\"/page\":\"s19:https://github.com/\",\"/verification_uri\":\"s31:https://github.com/login/device\",\"/expires_in\":\"i899\",\"/interval\":\"i600\"}") === "{\"ok\":true,\"expires_in\":899,\"interval\":60,\"reason\":\"\"}");
@@ -2247,6 +2256,7 @@ function main(op: string, value: string): void {
     if (op === "connectorHandshake") { console.log(connectorHandshake(value)); }
     if (op === "connectorStream") { console.log(connectorStream(value)); }
     if (op === "connectorGrant") { console.log(connectorGrant(value)); }
+    if (op === "connectorDeviceRoute") { console.log(connectorDeviceRoute(value)); }
     if (op === "connectorDeviceStart") { console.log(connectorDeviceStart(value)); }
     if (op === "connectorDeviceStep") { console.log(connectorDeviceStep(value)); }
     if (op === "connectorReturning") { console.log(connectorReturning(value)); }

@@ -1660,12 +1660,12 @@ class Fleet:
             return browser_auth.connection_oauth(
                 s, store, oauth[1], oauth[2], method, data, query, cookies, privileged, current
             )
-        if device := re.fullmatch(r"/api/connections/device/github(/poll)?", path):
+        if device := connector_rules.device_route(method + " " + path):
             if not privileged:
                 raise Denied()
-            if method != "POST":
+            if device == "method":
                 return 405, {}, ""
-            return browser_auth.connection_device(s, store, bool(device[1]), data, current, lang)
+            return browser_auth.connection_device(s, store, device == "poll", data, current, lang)
         if remote_desktop.accepts(path, method, data):
             if not caller:
                 raise Denied()

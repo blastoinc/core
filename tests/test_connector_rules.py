@@ -52,6 +52,7 @@ class ConnectorRuleTests(unittest.TestCase):
         self.replay("connectorHandshake", lambda e: rules.handshake(**e))
         self.replay("connectorStream", lambda e: rules.stream(**e))
         self.replay("connectorGrant", lambda e: rules.grant(**e))
+        self.replay("connectorDeviceRoute", rules.device_route)
         self.replay("connectorDeviceStart", rules.device_start)
         self.replay("connectorDeviceStep", rules.device_step)
         self.replay("connectorReturning", lambda e: rules.returning(**e))
