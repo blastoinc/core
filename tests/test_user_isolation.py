@@ -321,6 +321,19 @@ class IsolationCases:
         for uid in ("bob", "owner"):
             self.assertEqual(self.api(uid, "profile/theme"), {"theme_preference": "system"})
 
+    def test_chat_send_mode(self):
+        self.assertEqual(self.api("alice", "profile/chat"), {"chat_send_mode": "queue"})
+        self.api("alice", "profile/theme", {"theme_preference": "dark"}, "PUT")
+        self.assertEqual(self.api("alice", "profile/chat", {"chat_send_mode": "steer"}, "PUT"), {"chat_send_mode": "steer"})
+        for bad in ("Steer", "later", "", None, True, ["steer"]):
+            self.assertEqual(self.api("alice", "profile/chat", {"chat_send_mode": bad}, "PUT")[0], 400)
+        self.assertEqual(self.api("alice", "profile/chat", {}, "PUT")[0], 400)
+        self.assertEqual(self.api("alice", "profile/chat", {"chat_send_mode": "queue"}, "POST")[0], 405)
+        self.assertEqual(self.api("alice", "profile/chat"), {"chat_send_mode": "steer"})
+        self.assertEqual(self.api("alice", "profile/theme"), {"theme_preference": "dark"})
+        for uid in ("bob", "owner"):
+            self.assertEqual(self.api(uid, "profile/chat"), {"chat_send_mode": "queue"})
+
     def test_theme_cookie(self):
         common = "blasto_theme_preference=dark; Path=/; Max-Age=31536000; SameSite=Lax"
         for base, extra in (("https://core.blasto.dev", "; Domain=.blasto.dev; Secure"), ("https://blasto.dev", "; Domain=.blasto.dev; Secure"),

@@ -435,6 +435,22 @@ test("the theme preference is private, validated and shared as a cookie", async 
     assert.deepEqual(await api(user, path), { theme_preference: "system" })
 })
 
+test("the chat send mode is private, validated and queues by default", async t => {
+  const { api, request } = server(t)
+  const path = "profile/chat"
+  assert.deepEqual(await api("alice", path), { chat_send_mode: "queue" })
+  await api("alice", "profile/theme", { theme_preference: "dark" })
+  assert.deepEqual(await api("alice", path, { chat_send_mode: "steer" }, { method: "PUT" }), { chat_send_mode: "steer" })
+  for (const chat_send_mode of ["Steer", "later", "", null, true, ["steer"]])
+    await request("alice", path, { chat_send_mode }, { method: "PUT", status: 400 })
+  await request("alice", path, {}, { method: "PUT", status: 400 })
+  await request("alice", path, { chat_send_mode: "queue" }, { method: "POST", status: 405 })
+  assert.deepEqual(await api("alice", path), { chat_send_mode: "steer" })
+  assert.deepEqual(await api("alice", "profile/theme"), { theme_preference: "dark" })
+  for (const user of ["bob", "owner", "__proto__"])
+    assert.deepEqual(await api(user, path), { chat_send_mode: "queue" })
+})
+
 test("new users start from clean provider, voice, language and email defaults", async t => {
   const { api } = server(t)
   const put = { method: "PUT" }, mail = "notifications/email/preferences"

@@ -148,6 +148,7 @@
         "/api/jobs/{id}/resume",
         "/api/jobs/{id}/stop",
         "/api/preferences",
+        "/api/profile/chat",
         "/api/profile/theme",
         "/api/projects",
         "/api/projects/{id}",
