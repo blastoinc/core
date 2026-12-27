@@ -1,0 +1,10 @@
+{
+  "aws": {"AWS_ACCESS_KEY_ID":"access_key_id","AWS_SECRET_ACCESS_KEY":"secret_access_key","AWS_DEFAULT_REGION":"region","AWS_SESSION_TOKEN":"session_token"},
+  "cloudflare": {"CLOUDFLARE_API_TOKEN":"token"},
+  "azure": {"AZURE_TENANT_ID":"tenant_id","AZURE_CLIENT_ID":"client_id","AZURE_CLIENT_SECRET":"client_secret"},
+  "gcp": {"GOOGLE_APPLICATION_CREDENTIALS_JSON":"service_account_json"},
+  "jira": {"JIRA_BASE_URL":"site","JIRA_EMAIL":"email","JIRA_API_TOKEN":"token"},
+  "datadog": {"DD_API_KEY":"api_key","DD_APP_KEY":"application_key","DD_SITE":"site"},
+  "twilio": {"TWILIO_ACCOUNT_SID":"account_sid","TWILIO_AUTH_TOKEN":"auth_token"},
+  "apple": {"APP_PASSWORD":"app_password"}
+}

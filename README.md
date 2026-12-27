@@ -14,6 +14,14 @@ Use the Core dashboard to configure sign-in, users and access, connections and s
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/blastoinc/core/tree/main/cloudflare)
 
+## Give a teammate access to nodes
+
+In **Team & Permissions**, edit the person and choose **Node permissions**. **All nodes** includes future registrations and is the default for existing users. **Selected nodes** uses an explicit list of machine IDs. Include a model server as well as a worker if the job requires both. **No nodes** hides the list and prevents new worker assignments. Waiting jobs can run later if access is restored. Existing leases can finish. Browser placement and actions check the user's current permissions.
+
+Project roles, pairing ownership and worker capabilities still apply. Managing machines requires `fleet:manage`. In Vibe, map each account to its individual Core token in `VIBE_CORE_USER_TOKENS`. The Machines screen uses that token. A member using the same Core does not need a second pairing.
+
+[Share a specific connection action](docs/CONNECTORS.md#share-one-action) independently of machine access.
+
 ## Why Blasto Core?
 
 Modern coding agents like Codex CLI and Claude Code are strong enough to ship real features, fixes, and refactors on their own - but running them one interactive chat window at a time doesn't scale. You end up babysitting terminal tabs, manually juggling git worktrees, hitting rate limits unevenly across subscriptions, and losing track of which agent is blocked or ready for review.

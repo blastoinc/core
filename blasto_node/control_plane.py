@@ -124,7 +124,7 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
         return 404, {}
 
     def place(loads, home):
-        state, online = fleet.online()
+        state, online = fleet.online(sessions.owner_user_id)
         if wanted := data.get("worker_id"):
             online = {name: node for name, node in online.items() if name == wanted}
         home = home or state.get("workspaces", {}).get(data.get("workspace_id"))
@@ -145,7 +145,7 @@ def browser_api(fleet, sessions, method, url, data, auth, base, cookies="", asse
             case "POST", "control":
                 result = sessions.control(key, data)
             case "POST", "action":
-                if sessions.get(key)["worker_id"] not in fleet.online()[1]:
+                if sessions.get(key)["worker_id"] not in fleet.online(sessions.owner_user_id)[1]:
                     raise Refused(409, "worker_unavailable")
                 result = sessions.act(key, data)
             case "GET", "stream":
