@@ -209,3 +209,11 @@ export function cleanupRule(section: string): string {
     if (section === "context") { return `{"drop":["peers"]}`; }
     return "{}";
 }
+
+/// What a text sent with a task control does. Resume adds it before the task waits, so no worker can start the task without it.
+/// Every other control ignores it.
+export function controlText(value: string): string {
+    const m = parsed(value);
+    if (text(m, "/action") !== "resume" || !given(m, "/text")) { return "none"; }
+    return whole(m, "/text", 0) > 0 ? "add" : "invalid";
+}

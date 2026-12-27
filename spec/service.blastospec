@@ -1159,6 +1159,18 @@
               "type": "string",
               "required": false,
               "description": "Project id, as query or body field; defaults to \"default\"."
+            },
+            "text": {
+              "type": "string",
+              "required": false,
+              "description": "Added instructions. Core adds them in the same step, so no worker starts the job without them. Blank text is refused with 400."
+            }
+          },
+          "response_fields": {
+            "appended": {
+              "type": "boolean",
+              "required": false,
+              "description": "true when Core added text. Absent on an older Core and for jobs of a synced local worker, which ignore text. Send it to /append then."
             }
           },
           "notes": "Implemented. Unwrapped response. Returns a paused or stopped job to waiting. Used by Blasto Vibe. On a Blasto Free license, resume that would pass the concurrent cap returns HTTP 402 with code FREE_PREMIUM_LIMIT and leaves the job unchanged."

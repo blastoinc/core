@@ -141,6 +141,23 @@ test("a late result is refused once the job moved on or when another worker send
   assert.equal((await api("jobs/job")).lease_id, next.lease_id)
 })
 
+test("resume adds instructions before a worker can take the job", async t => {
+  const { api, token, finish } = await running(t)
+  await api("jobs/job/stop", {})
+  for (const text of [" ", "", 4]) await api("jobs/job/resume", { text }, { status: 400 })
+  assert.equal((await api("jobs/job")).status, "stopped")
+  assert.deepEqual(await api("jobs/job/resume", { text: " use blue " }), { ok: true, appended: true })
+  const next = await api("nodes/one/claim", {}, { token })
+  assert.deepEqual(next.task.additions.map(item => item.text), ["use blue"])
+  assert.deepEqual((await api("jobs/job")).additions.map(item => item.text), ["use blue"])
+  await finish(409)
+  // The same message cannot restart the job a second time, and other controls ignore text.
+  await api("jobs/job/resume", { text: "use blue" }, { status: 400 })
+  assert.deepEqual(await api("jobs/job/stop", { text: "ignored" }), { ok: true })
+  assert.deepEqual(await api("jobs/job/resume", {}), { ok: true })
+  assert.equal((await api("jobs/job")).additions.length, 1)
+})
+
 for (const [name, change] of [
   ["a stop and resume", async api => { await api("jobs/job/stop", {}); await api("jobs/job/resume", {}) }],
   ["new instructions", api => api("jobs/job/append", { text: "also this" })],

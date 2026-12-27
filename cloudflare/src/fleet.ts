@@ -1872,6 +1872,9 @@ export class Fleet {
       }
       valid(method === "POST" && match[2])
       if (match[2] !== "answer") {
+        const note = typeof d.text === "string" ? d.text.trim() : ""
+        const adds = decide("controlText", { action: match[2], ...((d.text ?? null) !== null && { text: note.length }) })
+        valid(adds !== "invalid")
         const status = transition(match[2], j.status)
         if (status === "deleted") {
           this.bury(s, pid, j, match[1])
@@ -1885,7 +1888,9 @@ export class Fleet {
         }
         release(j) // the worker sees its lease is gone and kills the agent
         Object.assign(j, { status, error: null })
-        return json({ ok: true })
+        if (adds !== "add") return json({ ok: true })
+        j.additions = [...(j.additions ?? []), { text: note, added_at: new Date().toISOString() }]
+        return json({ ok: true, appended: true })
       }
       valid(j.status === "needs_human" && d.answer.trim())
       const blocked = this.freeLimit(s, 1, lang, true)

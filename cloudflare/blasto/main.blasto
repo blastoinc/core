@@ -1,6 +1,6 @@
 import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
-import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
+import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, controlText, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
 import { fillOwnerApps, withdrawOwnerApps, ownerRole } from "./rbac.blasto";
 import { assetCache, assetSeen, authorize, accessHandles, chatSetting, theme, themeCookie } from "./access.blasto";
@@ -1911,6 +1911,10 @@ test(tombstoneLive("{\"\":\"o2\",\"/expires\":\"i601000\",\"/now\":\"i600999\"}"
 test(tombstoneLive("{\"\":\"o2\",\"/expires\":\"i601000\",\"/now\":\"i601000\"}") === false);
 test(tombstoneLive("{\"\":\"o1\",\"/now\":\"i1\"}") === false);
 test(tombstoneLive("{\"\":\"o2\",\"/expires\":\"s6:601000\",\"/now\":\"i1\"}") === false);
+test(controlText("{\"\":\"o2\",\"/action\":\"s6:resume\",\"/text\":\"i4\"}") === "add");
+test(controlText("{\"\":\"o2\",\"/action\":\"s6:resume\",\"/text\":\"i0\"}") === "invalid");
+test(controlText("{\"\":\"o1\",\"/action\":\"s6:resume\"}") === "none");
+test(controlText("{\"\":\"o2\",\"/action\":\"s4:stop\",\"/text\":\"i4\"}") === "none");
 test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n100.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === true);
 test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n86449.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === true);
 test(lateCompletion("{\"\":\"o5\",\"/status\":\"s7:waiting\",\"/lease_id\":\"s1:a\",\"/node_id\":\"s1:n\",\"/now\":\"n86450.5\",\"/lost\":\"o3\",\"/lost/lease_id\":\"s1:a\",\"/lost/node_id\":\"s1:n\",\"/lost/at\":\"n50.5\"}") === false);
@@ -2017,6 +2021,7 @@ function main(op: string, value: string): void {
     if (op === "authorize") { console.log(authorize(value)); }
     if (op === "accessHandles") { console.log(accessHandles(value)); }
     if (op === "theme") { console.log(theme(value)); }
+    if (op === "controlText") { console.log(controlText(value)); }
     if (op === "chatSetting") { console.log(chatSetting(value)); }
     if (op === "assetCache") { console.log(assetCache(value)); }
     if (op === "assetSeen") { console.log(assetSeen(value)); }
