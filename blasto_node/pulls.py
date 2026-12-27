@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from . import host
 from .models import check_repo
 from .providers.base import execution_env
-from .runner import GIT, GitError, _git
+from .runner import GitError, _git
 
 API = "https://api.github.com"
 ORIGIN = "https://github.com"
@@ -48,6 +48,8 @@ esac
            if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
                GIT_ASKPASS=str(askpass), LC_ALL="C")
+    if host.WINDOWS:
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.longpaths", GIT_CONFIG_VALUE_0="true")
     return env
 
 
@@ -63,7 +65,7 @@ def sync_clone(path, repo, token):
 
         def git(*args):
             try:
-                result = subprocess.run([*GIT, *args], cwd=path, env=env, stdin=subprocess.DEVNULL,
+                result = subprocess.run(["git", *args], cwd=path, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise GitError(f"git {args[0]} failed: {type(exc).__name__}") from None
@@ -90,7 +92,7 @@ def publish(checkout, repo, sha, patch, task_id, title, token, root):
     tree = root / "tree"
 
     def git(*args, data=None):
-        result = subprocess.run([*GIT, *args], cwd=root if args[0] == "clone" else tree,
+        result = subprocess.run(["git", *args], cwd=root if args[0] == "clone" else tree,
                                 env=env, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=90)
         if result.returncode:

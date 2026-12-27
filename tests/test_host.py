@@ -41,10 +41,10 @@ IF EXIST "%dp0%\\node.exe" (\r
 \r
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" --no-warnings "%dp0%\\node_modules\\agent\\cli.js" %*\r
 """
-AGENT = """const NAMES = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'SYSTEMDRIVE', 'AWS_SECRET_ACCESS_KEY']
+AGENT = """const NAMES = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'SYSTEMDRIVE']
 let text = ''
 process.stdin.on('data', part => text += part).on('end', () =>
-  console.log(JSON.stringify({args: process.argv.slice(2), text, env: Object.fromEntries(NAMES.map(name => [name, process.env[name]]))})))
+  console.log(JSON.stringify({args: process.argv.slice(2), text, aws: 'AWS_SECRET_ACCESS_KEY' in process.env, env: Object.fromEntries(NAMES.map(name => [name, process.env[name]]))})))
 """
 
 
@@ -255,14 +255,14 @@ class WindowsTests(unittest.TestCase):
         homes = self.root / "homes"
         homes.mkdir()
         with patch("blasto_node.job_home.job_homes_root", return_value=homes):
-            env = self.run_agent("codex", "hi", secrets)["env"]
+            seen = self.run_agent("codex", "hi", secrets)
             self.assertEqual(os.listdir(homes), [])
             with isolated_job_home(provider="codex", allow_host_login=True) as home:
                 self.assertEqual((home / ".codex" / "auth.json").read_text(), "login")
         for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME"):
-            self.assertTrue(env[name].startswith(str(homes)), name)
-        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
-        self.assertIn("SYSTEMDRIVE", env)
+            self.assertTrue(seen["env"][name].startswith(str(homes)), name)
+        self.assertFalse(seen["aws"])
+        self.assertIn("SYSTEMDRIVE", seen["env"])
 
     def test_programs_in_the_repository_do_not_start(self):
         shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32" / "whoami.exe", self.work / "blastofake.exe")

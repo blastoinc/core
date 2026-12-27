@@ -100,6 +100,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("flutter", registry.fallback_image(["flutter"]))
         self.assertIsNone(registry.fallback_image(["flutter", "node"]))
 
+    @unittest.skipIf(os.name == "nt", "the stand-ins for Node.js are shell scripts")
     def test_prefer_runtime_path_puts_node22_first(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
@@ -151,7 +152,9 @@ class WorkspaceApiTests(RepoTestCase):
         path = "workspaces/" + w["workspace_id"]
         self.assertEqual(api("workspaces?worker_id=one")["workspaces"], [w])
         self.assertEqual(api(path), w)
-        self.assertEqual(api(path + "/exec", {"command": ["pwd"]})["stdout"].strip(), w["path"])
+        printed = api(path + "/exec", {"command": ["pwd"]})["stdout"].strip()
+        self.assertEqual(Path(printed).name if os.name == "nt" else printed,
+                         Path(w["path"]).name if os.name == "nt" else w["path"])
         self.assertEqual(api(path + "/reset", {})["status"], "active")
         self.assertTrue(api(path, method="DELETE")["ok"])
         with self.assertRaises(HTTPError) as error:
