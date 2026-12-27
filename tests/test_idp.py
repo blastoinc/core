@@ -28,6 +28,7 @@ NATIVE = {  # client ID: app and redirect URIs
     "pulse-mobile": ("pulse", ["blasto-pulse://auth/callback"]),
     "command-center-desktop": ("command_center", [LOOPBACK]),
     "command-center-mobile": ("command_center", ["blasto-command-center://auth/callback"]),
+    "quick-desktop": ("core", [LOOPBACK]),
 }
 EVENT = "http://schemas.openid.net/event/backchannel-logout"
 
