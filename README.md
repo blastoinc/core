@@ -45,7 +45,9 @@ Every Blasto Core deployment runs behind [core-safety](https://github.com/blasto
 ## 60-Second Setup
 
 1. Install Blasto with the [Blasto stack installer](https://github.com/blastoinc/stack-installer). If you deploy by hand, protect first setup with a strong `CORE_API_TOKEN` Worker secret or restrict access until you create the owner at the deployment URL.
-2. In Blasto Vibe, open **Coding → Machines → Add Machine** and copy the generated line. On a machine with Python 3.11+, Git, the Blasto Core CLI from the compiled Blasto packages and a signed-in agent CLI (`codex login` or `claude auth login`), run it **inside the repository you want to change**. It looks like this:
+2. In Blasto Vibe, open **Settings → Machines → Add machine** and download Blasto Node for your Mac or Linux computer. In the app, sign in to the Core address that Vibe shows and select **Run jobs on this computer**. The app starts the `blasto-node` command from the compiled Blasto packages, which needs Python 3.11+, Git and a signed-in agent CLI (`codex login` or `claude auth login`) on that computer.
+
+   On a computer without a desktop, create a token with `POST /api/nodes/tokens`. Run the returned `join_command` **inside the repository you want to change**. It looks like this:
 
    ```sh
    blasto-node worker --control-plane https://blasto.example.org --token <node-token> --execute
