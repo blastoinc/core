@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto"
+import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { buildSync } from "esbuild"
@@ -26,6 +26,14 @@ const native = { // client ID: app, name and redirect URIs
   "command-center-mobile": ["command_center", "Command Center Mobile", ["blasto-command-center://auth/callback"]],
   "quick-desktop": ["core", "Blasto Forge Desktop", [loopback]],
   "node-desktop": ["core", "Blasto Node", ["blasto-node://auth/callback"]],
+}
+// A TOTP code for now, as an authenticator app computes it.
+function totp(secret) {
+  const bits = [...secret.replace(/=+$/, "")].map(c => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("")
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)))
+  const mac = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)))).update(counter).digest()
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0")
 }
 const challenge = verifier => createHash("sha256").update(verifier).digest("base64url")
 const decode = part => JSON.parse(Buffer.from(part, "base64url"))
@@ -515,6 +523,31 @@ test("Blasto Node exchanges its code for a Core session of its own", async t => 
   const { body: me } = await request("/api/auth/me", { headers: { Cookie: cookie } })
   assert.deepEqual([me.authenticated, me.login], [true, owner.username])
   await request("/token", { form, status: 400 }) // single use
+})
+
+test("Blasto Node gets a second factor session of its own", async t => {
+  const { request, api, authorize, login, owner } = await start(t), browser = await login(owner)
+  const asSam = cookie => ({ headers: { Cookie: cookie } })
+  const { body: setup } = await request("/api/users/owner/mfa/challenge",
+    { data: { purpose: "enroll", type: "totp" }, ...asSam(browser) })
+  const enrolled = await request("/api/users/owner/mfa",
+    { data: { challenge_id: setup.challenge_id, code: totp(setup.secret) }, ...asSam(browser) })
+  const proof = "blasto_core_mfa=" + enrolled.body.mfa_token
+  await api("mfa/policy", { mode: "required" }, "PUT")
+  const verifier = randomBytes(32).toString("base64url"), redirect_uri = "blasto-node://auth/callback"
+  const extra = { client_id: "node-desktop", redirect_uri }
+  const { location } = await authorize("vibe", { cookie: browser + "; " + proof, verifier, extra })
+  const { response } = await request("/token", { form: { grant_type: "authorization_code", client_id: "node-desktop",
+    redirect_uri, code_verifier: verifier, code: new URL(location).searchParams.get("code") } })
+  const [session, second] = response.headers.getSetCookie()
+  const app = session.split(";")[0], copy = second.split(";")[0]
+  assert.match(copy, /^blasto_core_mfa=/)
+  assert.notEqual(copy, proof)
+  assert.ok(Number(second.split("Max-Age=")[1]) <= 43200)
+  await request("/api/nodes/tokens", { data: { role: "worker" }, ...asSam(app + "; " + copy) })
+  await request("/api/nodes/tokens", { data: { role: "worker" }, ...asSam(app), status: 403 })
+  // The browser session passed a factor, but without a live proof Blasto Node asks again.
+  await authorize("vibe", { cookie: browser, extra, status: 403 })
 })
 
 test("Configured and saved clients replace a built-in one with the same ID", async t => {
