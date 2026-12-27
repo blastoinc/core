@@ -150,6 +150,21 @@ export function codeGrant(value: string): string {
     return yes(m, "/builtin") && text(m, "/client") === "node-desktop" ? "session" : "tokens";
 }
 
+/// Whether /authorize asks for a second factor. A sign-in that passed one earlier is enough for an app's tokens,
+/// but Blasto Node's Core session needs a live proof to copy.
+export function asksFactor(value: string): boolean {
+    const m = parsed(value);
+    return !yes(m, "/permitted") && (text(m, "/grant") === "session" || !yes(m, "/resolved"));
+}
+
+/// The seconds Blasto Node's copy of a second-factor session lasts, 0 for no copy. It ends with the original.
+export function proofAge(value: string): string {
+    const m = parsed(value);
+    const left = whole(m, "/expires", 0) - whole(m, "/now", 0);
+    const age = yes(m, "/verified") && left > 0 ? left : 0;
+    return "{\"age\":" + age.toString() + "}";
+}
+
 /// A PKCE verifier of 43 to 128 unreserved characters.
 /// The host keeps the verifier and reports its UTF-16 length and whether every character is unreserved.
 export function codeVerifier(value: string): boolean {

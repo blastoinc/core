@@ -29,7 +29,7 @@ import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRout
 import { safetyExempt, attestation, bundleTime, bundleHeader, bundleEntries, bundleRules, bundleHelplines, bundleInterval, bundleFeed } from "./safety.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute } from "./mail.blasto";
 import { publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, grantDue, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName } from "./connectors.blasto";
-import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, codeVerifier } from "./identity.blasto";
+import { idpRoute, idpManages, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
 
@@ -1841,6 +1841,13 @@ test(sessionLife("{\"\":\"o6\",\"/now\":\"i1000\",\"/expires\":\"i0\",\"/app\":\
 test(codeGrant("{\"\":\"o2\",\"/builtin\":\"t\",\"/client\":\"s12:node-desktop\"}") === "session");
 test(codeGrant("{\"\":\"o2\",\"/builtin\":\"f\",\"/client\":\"s12:node-desktop\"}") === "tokens");
 test(codeGrant("{\"\":\"o2\",\"/builtin\":\"t\",\"/client\":\"s13:quick-desktop\"}") === "tokens");
+test(asksFactor("{\"\":\"o3\",\"/permitted\":\"f\",\"/grant\":\"s7:session\",\"/resolved\":\"t\"}") === true);
+test(asksFactor("{\"\":\"o3\",\"/permitted\":\"f\",\"/grant\":\"s6:tokens\",\"/resolved\":\"t\"}") === false);
+test(asksFactor("{\"\":\"o3\",\"/permitted\":\"f\",\"/grant\":\"s6:tokens\",\"/resolved\":\"f\"}") === true);
+test(asksFactor("{\"\":\"o3\",\"/permitted\":\"t\",\"/grant\":\"s7:session\",\"/resolved\":\"f\"}") === false);
+test(proofAge("{\"\":\"o3\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/verified\":\"t\"}") === "{\"age\":600}");
+test(proofAge("{\"\":\"o3\",\"/now\":\"i1000\",\"/expires\":\"i1000\",\"/verified\":\"t\"}") === "{\"age\":0}");
+test(proofAge("{\"\":\"o3\",\"/now\":\"i1000\",\"/expires\":\"i1600\",\"/verified\":\"f\"}") === "{\"age\":0}");
 test(sessionLife("{}") === "{\"expires\":86400,\"cookie_age\":0}");
 test(idpManages("/api/admin/sso/clients") === true);
 test(idpManages("/api/admin/sso/x") === false);
@@ -2204,6 +2211,8 @@ function main(op: string, value: string): void {
     if (op === "authorizeRequest") { console.log(authorizeRequest(value)); }
     if (op === "sessionLife") { console.log(sessionLife(value)); }
     if (op === "codeGrant") { console.log(codeGrant(value)); }
+    if (op === "asksFactor") { console.log(asksFactor(value)); }
+    if (op === "proofAge") { console.log(proofAge(value)); }
     if (op === "codeVerifier") { console.log(codeVerifier(value)); }
     if (op === "ssoClaims") { console.log(ssoClaims(value)); }
     if (op === "ssoConfig") { console.log(ssoConfig(value)); }

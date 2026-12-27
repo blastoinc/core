@@ -10,7 +10,7 @@ import type { Fleet } from "./fleet"
 import { t } from "./i18n"
 import type { Env } from "./index"
 import type { Language } from "./languages"
-import { allows, ask, decide, holds, urlFacts } from "./blasto-policy"
+import { allows, ask, decide, holds, urlFacts, verdict } from "./blasto-policy"
 import { OWNER_ID, Refused, appAccess, check, type User } from "./rbac"
 import { clientIp, guard, idpCsp, mode, widget, type TurnstileEnv } from "./turnstile"
 import { decode, digest, jwt, random } from "../sso-broker/src/keys"
@@ -294,13 +294,34 @@ async function issue(c: Context, client: Client, grant: Grant, extra: Data = {})
 
 /** Sign Blasto Node in with a Core session of its own, as an approved QR code does. Node registers nodes, which Core
  * refuses to an app's tokens, so it gets the session cookie instead. Null if the person may not use Core any more. */
-async function nodeSession(c: Context, sid: string) {
+const grantKind = (client: Client) =>
+  decide("codeGrant", { builtin: client === BUILTIN[client.client_id], client: client.client_id })
+
+/** The cookie of a new second-factor session copied from a live one, or "" without one. */
+async function copyProof(c: Context, userId: string, proof: string) {
+  const { fleet, access } = c, user = access.users()[userId]
+  const found = proof ? fleet.get("mfa_sessions")?.[proof] : null
+  if (!found || found.user !== userId) return ""
+  const token = random(), key = await hash(token)
+  // Read again after the await, so a proof removed meanwhile is not copied.
+  const all = fleet.get("mfa_sessions") ?? {}, current = all[proof]
+  const { age } = verdict<{ age: number }>("proofAge",
+    { now: Math.floor(seconds()), expires: Math.floor(current?.expires ?? 0), verified: access.status(user, proof).verified })
+  if (!age) return ""
+  fleet.put("mfa_sessions", { ...all, [key]: { ...current } })
+  return setCookie(MFA_COOKIE, token, age)
+}
+
+async function nodeSession(c: Context, sid: string, proof: string) {
   const found = resolve(c, sid, "core")
   if (!found) return null
   const { user_id, amr, sso } = found.session
   const { session, cookie } = await startSession(c.fleet, user_id, amr, null, sso, true)
-  return json({ token_type: "session", expires_in: Math.max(0, Math.floor(session.expires - seconds())) }, 200,
+  const second = await copyProof(c, user_id, proof)
+  const response = json({ token_type: "session", expires_in: Math.max(0, Math.floor(session.expires - seconds())) }, 200,
     { "Set-Cookie": cookie })
+  if (second) response.headers.append("Set-Cookie", second)
+  return response
 }
 
 /** Check a TOTP code. Attempts count toward the same limit as in the dashboard. */
@@ -414,6 +435,7 @@ async function authorize(c: Context, request: Request, data: Data) {
 `<p><a href="/">${text("idp_back")}</a></p><form method="post" action="/logout">
 ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_out")}</button></form>`, 403, cookies, c.env)
 
+  const grant = grantKind(client), node = grant === "session"
   let status = access.status(user, verified), wrong = false
   if (!status.permitted && post && data.mfa_code) {
     const factor = await secondFactor(c, user, data.mfa_code)
@@ -427,7 +449,7 @@ ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_ou
   if (status.verified && status.permitted && !session.amr.includes("mfa")) {
     const all = sessions(fleet), current = all[session.sid]
     if (current) fleet.put("idp_sessions", { ...all, [session.sid]: { ...current, amr: [...current.amr, "mfa"] } })
-  } else if (!status.permitted && !resolve(c, session.sid, client.app)) {
+  } else if (allows("asksFactor", { permitted: status.permitted, grant, resolved: !!resolve(c, session.sid, client.app) })) {
     if (silent) return answer({ error: "interaction_required" })
     const totp = status.enrolled && user.mfa.some((method) => method.type === "totp" && status.accepted_methods.includes("totp"))
     return page(lang, "idp_mfa", (wrong ? banner(text("idp_mfa_wrong")) : "") + (totp
@@ -439,7 +461,7 @@ ${hidden({ post_logout_redirect_uri: c.origin + again })}<button>${text("sign_ou
   if (!resolve(c, session.sid, client.app)) return silent ? answer({ error: "login_required" }) : signIn()
   fleet.put("idp_codes", { ...live(fleet, "idp_codes"), [key]: {
     sid: session.sid, client_id: client.client_id, redirect_uri: uri, code_challenge: data.code_challenge, nonce: data.nonce,
-    surface: data.surface || "web", expires: seconds() + CODE_S,
+    surface: data.surface || "web", expires: seconds() + CODE_S, proof: node && status.verified ? verified : "",
   } })
   // The app keeps this session for seven days, so the browser does too. This replaces a cookie from signing in just now.
   const renewed = await extendSession(fleet, session.sid, true)
@@ -465,8 +487,8 @@ async function token(c: Context, request: Request, data: Data) {
     fleet.put("idp_codes", codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
         !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
-    const answer = decide("codeGrant", { builtin: client === BUILTIN[client.client_id], client: client.client_id })
-    if (answer === "session") return await nodeSession(c, String(grant.sid)) ?? fail("invalid_grant")
+    if (grantKind(client) === "session")
+      return await nodeSession(c, String(grant.sid), String(grant.proof ?? "")) ?? fail("invalid_grant")
     return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type === "refresh_token") {

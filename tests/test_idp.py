@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from test_runner import RepoTestCase, agent
 from test_ui import serve
 
-from blasto_node import auth, idp, rbac, sso
+from blasto_node import access, auth, idp, mfa, rbac, sso
 from blasto_node.fleet import Denied, Fleet
 from blasto_node.ui import server
 
@@ -263,7 +263,7 @@ class IdentityProviderTests(unittest.TestCase):
         s = {"owner": {"key": "00" * 32}, "sso_sessions": {"parent": {"expires": time.time() + 60}}}
         browser = auth.start_session(s, "owner", ["fed"], None, "parent")[0]
         code, _, cookie = idp._node_session(SimpleNamespace(s=s), browser["sid"])
-        app = cookie.split(";")[0]
+        app = cookie[0].split(";")[0]
         self.assertEqual((code, auth.cookie_session(s, app)["user_id"]), (200, "owner"))
         s["sso_sessions"].clear()
         self.assertIsNone(auth.cookie_session(s, app))
@@ -495,11 +495,31 @@ class IdentityProviderTests(unittest.TestCase):
                 "code": parse_qs(urlsplit(url).query)["code"][0], "code_verifier": self.verifier}
         code, body, cookie = self.call("/token", form)
         self.assertEqual((code, sorted(body), body["token_type"]), (200, ["expires_in", "token_type"], "session"))
-        app = cookie.split(";")[0]
+        app = cookie[0].split(";")[0]
         self.assertNotEqual(app.split(".")[0], browser.split(".")[0])
         me = self.call("/api/auth/me", cookie=app)
         self.assertEqual((me["authenticated"], me["login"]), (True, "sam"))
         self.assertEqual(self.call("/token", form)[0], 400)  # single use
+
+    def test_node_desktop_gets_a_second_factor_session_of_its_own(self):
+        browser, back = self.login(self.owner), "blasto-node://auth/callback"
+        setup = self.call("/api/users/owner/mfa/challenge", {"purpose": "enroll", "type": "totp"}, cookie=browser)
+        code = mfa.totp_code(setup["secret"], int(time.time() // 30))
+        proof = self.call("/api/users/owner/mfa", {"challenge_id": setup["challenge_id"], "code": code},
+                          cookie=browser)[2].split(";")[0]
+        self.api("mfa/policy", {"mode": "required"}, "PUT")
+        url = self.authorize("node-desktop", f"{browser}; {proof}", redirect_uri=back)[1]
+        issued = self.call("/token", {"client_id": "node-desktop", "grant_type": "authorization_code", "redirect_uri": back,
+                                      "code": parse_qs(urlsplit(url).query)["code"][0], "code_verifier": self.verifier})[2]
+        session, second = [line.split(";")[0] for line in issued]
+        self.assertTrue(second.startswith("blasto_core_mfa="))
+        self.assertNotEqual(second, proof)
+        self.assertLessEqual(int(issued[1].rsplit("Max-Age=", 1)[1]), access.SESSION_S)
+        self.assertIn("token", self.call("/api/nodes/tokens", {"role": "worker"}, cookie=f"{session}; {second}"))
+        with self.assertRaises(rbac.Refused):
+            self.call("/api/nodes/tokens", {"role": "worker"}, cookie=session)
+        # The browser session passed a factor, but without a live proof Blasto Node asks again.
+        self.assertEqual(self.authorize("node-desktop", browser, redirect_uri=back)[0], 403)
 
     def test_native_clients_can_be_replaced(self):
         def found():
