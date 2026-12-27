@@ -659,7 +659,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.3.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
 main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
@@ -767,7 +767,7 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
 </main>
-<script src="/blasto-ui.js?v=2.3.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -1119,7 +1119,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.3.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.4.1">
 <style>
 body{margin:0}
 strong{font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
@@ -1629,7 +1629,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
-<script src="/blasto-ui.js?v=2.3.0"></script>
+<script src="/blasto-ui.js?v=2.4.1"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
