@@ -29,6 +29,7 @@ NATIVE = {  # client ID: app and redirect URIs
     "command-center-desktop": ("command_center", [LOOPBACK]),
     "command-center-mobile": ("command_center", ["blasto-command-center://auth/callback"]),
     "quick-desktop": ("core", [LOOPBACK]),
+    "node-desktop": ("core", ["blasto-node://auth/callback"]),
 }
 EVENT = "http://schemas.openid.net/event/backchannel-logout"
 
@@ -464,7 +465,9 @@ class IdentityProviderTests(unittest.TestCase):
                     self.assertEqual((code, url.split("?")[0]), (302, uri))
                     form = {"client_id": key, "grant_type": "authorization_code", "redirect_uri": uri,
                             "code": parse_qs(urlsplit(url).query)["code"][0], "code_verifier": self.verifier}
-                    self.assertEqual(claims(self.call("/token", form)["access_token"])["app"], app)
+                    issued = self.call("/token", form)
+                    if key != "node-desktop":
+                        self.assertEqual(claims(issued["access_token"])["app"], app)
             with self.subTest(client=key):
                 self.assertEqual(self.authorize(key, cookie, redirect_uri="https://evil.example.org/auth/callback")[0], 400)
                 self.assertEqual(self.error(self.authorize(key, cookie, redirect_uri=uri, code_challenge_method="plain")),
@@ -474,6 +477,19 @@ class IdentityProviderTests(unittest.TestCase):
                 with self.assertRaises(rbac.Refused) as raised:
                     self.api("admin/sso/clients/" + key, method="DELETE")
                 self.assertEqual(raised.exception.code, 409)
+
+    def test_node_desktop_gets_a_session_of_its_own(self):
+        browser, back = self.login(self.sam), "blasto-node://auth/callback"
+        url = self.authorize("node-desktop", browser, redirect_uri=back)[1]
+        form = {"client_id": "node-desktop", "grant_type": "authorization_code", "redirect_uri": back,
+                "code": parse_qs(urlsplit(url).query)["code"][0], "code_verifier": self.verifier}
+        code, body, cookie = self.call("/token", form)
+        self.assertEqual((code, sorted(body), body["token_type"]), (200, ["expires_in", "token_type"], "session"))
+        app = cookie.split(";")[0]
+        self.assertNotEqual(app.split(".")[0], browser.split(".")[0])
+        me = self.call("/api/auth/me", cookie=app)
+        self.assertEqual((me["authenticated"], me["login"]), (True, "sam"))
+        self.assertEqual(self.call("/token", form)[0], 400)  # single use
 
     def test_native_clients_can_be_replaced(self):
         def found():
