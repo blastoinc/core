@@ -72,6 +72,71 @@ class UserApiTests(RepoTestCase):
         self.api("users", {"id": name, "username": name, **fields})
         return self.api(f"users/{name}/token", {})["token"]
 
+    def test_node_selection_and_claim(self):
+        sam = self.user("sam", projects={"demo": "contributor"}, node_access=["two"])
+        one, two = self.node("one"), self.node("two")
+        self.assertEqual([n["node_id"] for n in self.api("nodes", token=sam)["nodes"]], ["two"])
+        self.api("tasks/submit?project=demo", {"id": "T", "spec": "x"}, sam)
+        self.assertFalse(self.api("nodes/one/claim", {}, one).get("task"))
+        self.api("users/sam", {"node_access": "none"}, method="PATCH")
+        self.assertEqual(self.api("state?project=demo", token=sam)["nodes"], [])
+        self.assertFalse(self.api("nodes/two/claim", {}, two).get("task"))
+        self.api("users/sam", {"node_access": "all"}, method="PATCH")
+        self.assertTrue(self.api("nodes/two/claim", {}, two).get("task"))
+        self.rejected(400, "users/sam", {"node_access": []}, method="PATCH")
+
+    def test_shared_connection(self):
+        sam, pat = self.user("sam"), self.user("pat")
+        key = self.api("connectors/accounts", dict(provider="github", credentials={"token": "private-sample"}))["account"]["id"]
+        grant = dict(account_id=key, user_id="sam", action="read", scope="test/example")
+        self.rejected(403, "connectors/shares", grant, sam)
+        self.rejected(403, "connectors/shares", grant | {"action": "merge"})
+        self.rejected(403, "connectors/shares", grant | {"scope": "test/.."})
+        saved = self.api("connectors/shares", grant)["grant"]
+        shared = "connectors/shared"
+        self.assertEqual(self.api(shared, token=pat)["grants"], [])
+        self.assertEqual(self.api(shared, token=sam)["grants"], [saved])
+        body = dict(id=saved["id"], action="pull", scope="evil/example", input={"path": "README.md"})
+        self.rejected(403, shared, body, pat)
+        with patch("blasto_node.connectors.request", return_value={"name": "README.md", "download_url": "hidden"}) as send:
+            self.assertEqual(self.api(shared, body, sam)["result"], {"name": "README.md"})
+            self.assertEqual(send.call_args.args[:2], ("GET", "https://api.github.com/repos/test/example/contents/README.md"))
+            self.api("connectors/shares", {"revoke": saved["id"]})
+            self.rejected(403, shared, body, sam)
+            send.assert_called_once()
+        log = self.api("connectors/shares")["history"]
+        self.assertEqual([e["event"] for e in log], ["grant", "request", "completed", "revoke"])
+        self.assertNotIn("private-sample", str(log))
+
+    def test_custom_grant_uses_owner_operation_and_expires_on_edit(self):
+        sam = self.user("sam")
+        custom = self.api("connectors/custom", dict(type="rest", url="https://example.org",
+            credentials={"token": "private-sample"}, actions={"list": dict(method="GET", path="/items")}))
+        key = custom["connector"]["id"]
+        grant = self.api("connectors/shares", dict(account_id=key, user_id="sam", action="request", scope="list"))["grant"]
+        request = dict(id=grant["id"], input={"action": "other"})
+        with patch("blasto_node.connectors.request", return_value={"name": "ok", "token": "private-sample"}) as send:
+            result = self.api("connectors/shared", request, sam)
+            self.assertNotIn("private-sample", str(result))
+            self.assertEqual(send.call_args.args[:2], ("GET", "https://example.org/items"))
+            self.api("connectors/custom/" + key, {"url": "https://example.net"}, method="PATCH")
+            self.assertEqual(self.api("connectors/shared", token=sam)["grants"], [])
+            self.rejected(403, "connectors/shared", request, sam)
+            send.assert_called_once()
+
+    def test_github_branch_and_pull_are_independent(self):
+        sam = self.user("sam")
+        key = self.api("connections", dict(provider="github", account_label="Work", token="private-sample"))["id"]
+        grant = dict(account_id="saved-" + key, user_id="sam", scope="org/project")
+        with patch("blasto_node.connectors.request", return_value={"number": 7}) as send:
+            for op, route in (("branch", "git/refs"), ("pull", "pulls")):
+                saved = self.api("connectors/shares", grant | {"action": op})["grant"]
+                self.api("connectors/shared", dict(id=saved["id"], input=dict(
+                    branch="topic", sha="a" * 40, title="Proposed changes", base="main")), sam)
+                self.assertEqual(send.call_args.args[:2], ("POST", "https://api.github.com/repos/org/project/" + route))
+            self.assertNotIn("private-sample", str(self.api("connectors/shared", token=sam)))
+            self.assertEqual(self.api("connectors/accounts")["accounts"], [])
+
     def test_crud(self):
         [owner] = self.api("users")["users"]
         self.assertEqual((owner["id"], owner["core_role"], owner["active"]), ("owner", "owner", True))

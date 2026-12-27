@@ -731,3 +731,57 @@ export function callbackCompany(value: string): boolean {
     const company = text(m, "/realm_id");
     return text(m, "/provider") === "quickbooks" && numeric(company) && company.chars() <= 32;
 }
+
+// The caller supplies a grant ID. Only the saved grant selects the service and scope.
+export function sharePolicy(value: string): string {
+    const m = parsed(value);
+    const op = text(m, "/op");
+    if (op === "open") {
+        if (!yes(m, "/active") || !yes(m, "/ownerActive") || text(m, "/role") !== "owner" ||
+            !choice(m, "/method", "GET POST") || yes(m, "/scoped")) { return ""; }
+        if (yes(m, "/manage") && yes(m, "/delegated")) { return ""; }
+        return "ok";
+    }
+    if (op === "saved") {
+        return yes(m, "/global") && (yes(m, "/single") || yes(m, "/mapped") || text(m, "/provider") === "github") ? "ok" : "";
+    }
+    if (op === "live") {
+        return yes(m, "/same") && yes(m, "/active") && yes(m, "/joined") &&
+            yes(m, "/version") && yes(m, "/provider") ? "ok" : "";
+    }
+    if (op === "grant") {
+        if (!yes(m, "/active") || yes(m, "/self") || !yes(m, "/supported") || !yes(m, "/space") ||
+            !isText(m, "/scope") || units(m, "/scope") > 200) { return ""; }
+        const scope = text(m, "/scope");
+        if (text(m, "/provider") === "github") {
+            const pair: string[] = scope.split("/");
+            const repo = pair.at(1) ?? "";
+            return pair.length === 2 && alnum(pair.at(0) ?? "", "-") && repo !== "." && repo !== ".." &&
+                alnum(repo, "_.-") ? "ok" : "";
+        }
+        if (choice(m, "/provider", "mcp rest")) { return alnum(scope, "_.-") ? "ok" : ""; }
+        return scope === "" ? "ok" : "";
+    }
+    if (op === "github") {
+        if (text(m, "/action") === "read") {
+            const path = text(m, "/path");
+            if (!isText(m, "/path") || units(m, "/path") > 500) { return ""; }
+            if (path !== "") {
+                const pieces: string[] = path.split("/");
+                for (const piece of pieces) {
+                    if (!alnum(piece, "_.-") || piece === "." || piece === "..") { return ""; }
+                }
+            }
+            return "/contents/" + path;
+        }
+        if (!alnum(text(m, "/branch"), "_-") || units(m, "/branch") > 100) { return ""; }
+        if (text(m, "/action") === "branch" && units(m, "/sha") === 40 &&
+            madeOf(text(m, "/sha"), "0123456789abcdefABCDEF")) { return "/git/refs"; }
+        if (text(m, "/action") === "pull" && alnum(text(m, "/base"), "_-") && units(m, "/base") <= 100 &&
+            isText(m, "/title") && units(m, "/title") > 0 && units(m, "/title") <= 256) { return "/pulls"; }
+    }
+    if (op === "invoke" && isRecord(m, "/input") && (text(m, "/route") !== "mail/send" || yes(m, "/confirm"))) {
+        return "ok";
+    }
+    return "";
+}

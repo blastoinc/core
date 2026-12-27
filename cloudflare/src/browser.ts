@@ -211,7 +211,7 @@ export class BrowserSessions {
     valid(allows("browserOpen", { bot_id, workspace_id, worker_id, address: url, url: urlFacts(url), width, height }))
     return this.exclusive(async () => {
       const doc = this.read()
-      const { nodes, workspaces } = this.fleet.placement()
+      const { nodes, workspaces } = this.fleet.placement(current)
       const home = Object.values(doc.sessions).reverse()
         .find((s) => (s.owner_user_id ?? "owner") === current && s.status === "active" && workspace_id && s.workspace_id === workspace_id)?.worker_id
       const worker = selectWorker(nodes.filter((n) => !worker_id || n.node_id === worker_id),
@@ -262,7 +262,7 @@ export class BrowserSessions {
     const actor = d.actor === "human" ? "human" : "ai"
     const params = actionParams(action, d)
     return this.edit(id, async (session) => {
-      if (!this.fleet.placement().nodes.some((n) => n.node_id === session.worker_id))
+      if (!this.fleet.placement(session.owner_user_id).nodes.some((n) => n.node_id === session.worker_id))
         throw new Refused(409, "worker_unavailable")
       this.checkTurn(session, actor)
       const result = await this.driver.perform(session, action, params)

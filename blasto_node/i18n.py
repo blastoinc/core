@@ -15,6 +15,7 @@ CATALOGS = {
     for lang in SUPPORTED_LANGUAGES
 }
 
+LOGOS = Path(__file__).with_name("provider_logos.json").read_text(encoding="utf8")
 UI_KIT = json.loads(Path(__file__).with_name("blasto_ui.json").read_text(encoding="utf8"))
 
 
@@ -54,6 +55,7 @@ def render(template, lang=DEFAULT_LANGUAGE):
     page = template.replace("__LANG__", lang).replace("__LOCALE__", locale_for(lang))
     page = re.sub(r"\[\[(\w+)\]\]", lambda m: html.escape(t(m[1], lang)), page)
     page = page.replace("__THEME_HEAD__", UI_KIT["head"])
+    page = page.replace("/*__LOGOS__*/{}", LOGOS)
     return page.replace("__MESSAGES__", json.dumps(CATALOGS[lang]).replace("<", r"\u003c"))
 
 
