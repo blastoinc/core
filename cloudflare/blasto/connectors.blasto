@@ -717,6 +717,14 @@ export function connectorCredentials(value: string): string {
     return "[" + steps + "]";
 }
 
+/// Where a browser goes after a provider sends it back, or "" to answer with JSON. Evidence is the method, the path and
+/// the status of the answer, such as "GET oauth/github/callback 200". Only a browser follows a provider with GET.
+export function connectorReturn(answer: string): string {
+    if (!answer.startsWith("GET oauth/")) { return ""; }
+    if (answer.endsWith("/callback 200")) { return "/?oauth=connected#settings"; }
+    return answer.endsWith("/callback 400") ? "/?oauth=connect#settings" : "";
+}
+
 /// A company ID that came back from a QuickBooks sign-in. Other providers have none.
 export function callbackCompany(value: string): boolean {
     const m = parsed(value);

@@ -29,7 +29,7 @@ const BlastoUI = () => ({
 })
 
 // Run the dashboard with just enough DOM for startup and hold each POST until the test resolves it.
-function dashboard(source = script) {
+function dashboard(source = script, prepare = () => {}) {
   const elements = {}
   for (const [, id] of html.matchAll(/ id="(\w+)"/g)) {
     elements[id] = { value: "", children: [], dataset: {}, append() {}, replaceChildren() {}, focus() {}, querySelector: () => ({ textContent: "" }), querySelectorAll: () => [], setAttribute(k, v) { this[k] = String(v) } }
@@ -49,6 +49,7 @@ function dashboard(source = script) {
       else reads.push(new URL(url, context.location).pathname)
     }),
   }
+  prepare(context)
   runInNewContext(source, context)
   return { ...elements, posts, reads, context }
 }
@@ -78,6 +79,22 @@ test("OAuth starts with account scope only, even when a token is already entered
 const python = readFileSync(new URL("../../blasto_node/ui.py", import.meta.url), "utf8")
   .split("DASHBOARD_TEMPLATE = ")[1].split("<script>")[1].split("</script>")[0]
   .replace("__MESSAGES__", () => JSON.stringify(en)).replace("__LOCALE__", "en-US").replace("__PRESETS__", "[]")
+
+for (const [runtime, source] of [["Worker", script], ["Python", python]])
+  test(runtime + " dashboard opens Connections and says so once after a provider sign-in", () => {
+    for (const [query, expected] of [["?oauth=connected", ["connections", en.connection_saved, "/#settings"]], ["", []]]) {
+      const seen = []
+      dashboard(source, context => {
+        context.location = new URL("https://dashboard.test/" + query + "#settings")
+        context.history = { replaceState: (state, title, url) => seen.push(url) }
+        context.BlastoUI.toast = message => seen.push(message)
+        const get = context.document.getElementById
+        context.document.getElementById = id => id === "nav"
+          ? { ...get(id), querySelector: selector => ({ click: () => seen.push(selector.slice(11, -1)) }) } : get(id)
+      })
+      assert.deepEqual(seen, expected)
+    }
+  })
 
 // Exercise the dashboard's actual event handlers and request payloads without a browser.
 const submit = { preventDefault() {} }

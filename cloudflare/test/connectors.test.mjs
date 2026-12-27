@@ -62,6 +62,21 @@ for (const mode of ["broker", "direct"])
     })
     assert.equal(cancelled.status, 302)
     assert.equal(cancelled.headers.get("location"), "/?oauth=connect#settings")
+    // A browser goes back to the dashboard, whether the sign-in worked or its state was already used.
+    const returned = await api("oauth/google/start", {})
+    for (const [location, count] of [["/?oauth=connected#settings", 2], ["/?oauth=connect#settings", 2]]) {
+      const browser = await mf.dispatchFetch("https://core.blasto.dev/api/connectors/oauth/google/callback?code=code&state=" + returned.state, {
+        redirect: "manual",
+        headers: { Authorization: "Bearer admin" },
+      })
+      assert.equal(browser.status, 302)
+      assert.equal(browser.headers.get("location"), location)
+      assert.equal(browser.headers.get("referrer-policy"), "no-referrer")
+      assert.equal(await browser.text(), "")
+      assert.equal((await api("accounts")).accounts.length, count)
+    }
+    const second = (await api("accounts")).accounts.find((a) => a.id !== account.id)
+    await api("accounts/" + second.id, undefined, 200, "DELETE")
     const account_id = account.id
     await api("accounts/" + account_id + "/test", {})
     await api("oauth/google/refresh", { account_id })

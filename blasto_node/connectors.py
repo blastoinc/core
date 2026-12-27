@@ -861,6 +861,12 @@ class Hub:
         )
 
     def handle(self, method, path, data, lang="en"):
+        reply = self.answer(method, path, data, lang)
+        code = reply[0] if isinstance(reply, tuple) else 200
+        location = rules.callback_return(f"{method} {path} {code}")
+        return (302, location, "") if location else reply
+
+    def answer(self, method, path, data, lang):
         if path == "providers" and method == "GET":
             return META | providers(self.app)
         if path == "mail/send" and data.get("confirm_send") is not True:

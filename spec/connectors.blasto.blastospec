@@ -105,7 +105,7 @@
     "POST /custom/{id}/test": "ok, health, note?",
     "POST /custom/{id}/invoke": "action, payload -> result",
     "GET|POST /oauth/{provider}/start": "302 or authorize_url, state, oauth_mode",
-    "GET|POST /oauth/{provider}/callback": "code, state, realmId? (quickbooks company, digits only) -> account or connector. A browser GET cancel or provider error redirects to /?oauth=connect#settings.",
+    "GET|POST /oauth/{provider}/callback": "code, state, realmId? (quickbooks company, digits only) -> account or connector for POST. A browser GET redirects to /?oauth=connected#settings once connected, and to /?oauth=connect#settings after a cancel, a provider error or any other failure.",
     "POST /oauth/{provider}/refresh": "account_id -> account or connector",
     "POST /oauth/{provider}/revoke": "account_id -> local disconnect and optional remote revocation"
   },
