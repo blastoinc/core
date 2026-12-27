@@ -44,7 +44,7 @@ export function aiReply(task: string, content: string): Data | null {
   if (!isRecord(reply)) return null
   if (task === "pulse.research") {
     const found = (Array.isArray(reply.opportunities) ? reply.opportunities : []).filter(isRecord)
-      .map(item => pick(item, ["title", "problem", "target_customer", "tags", "evidence", "mvp_scope", "architecture", "score"]))
+      .map(item => pick(item, ["title", "kind", "solution", "problem", "target_customer", "tags", "evidence", "mvp_scope", "architecture", "score"]))
       .filter(item => allows("aiOpportunity", item)).slice(0, 5)
     return found.length ? { opportunities: found } : null
   }
