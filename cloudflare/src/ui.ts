@@ -4,7 +4,7 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.2.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.3.0">
 <style>
 body{margin:0}
 strong{font-size:19px;margin-right:auto}a{color:var(--blasto-accent-text)}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}
@@ -514,7 +514,7 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="mfaError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="mfaErrorText"></strong></div>
 <div class="row"><button class="btn btn-secondary" type="button" id="mfaCancel"></button><button class="btn btn-secondary" type="button" id="mfaKey">[[use_security_key_or_passkey]]</button>
 <button class="btn btn-primary" id="mfaSubmit"></button></div></form></dialog>
-<script src="/blasto-ui.js?v=2.2.0"></script>
+<script src="/blasto-ui.js?v=2.3.0"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -2964,19 +2964,21 @@ __THEME_HEAD__
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>[[blasto_core]]</title>
 <link rel="icon" type="image/svg+xml" href="/repo-icons/core.svg">
-<link rel="stylesheet" href="/blasto-ui.css?v=2.2.0">
+<link rel="stylesheet" href="/blasto-ui.css?v=2.3.0">
 <style>
 body{margin:0}
-main{max-width:480px;margin:clamp(16px,6vh,64px) auto;padding:0 max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:var(--blasto-text-md)}
-h1{margin:.25em 0}small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
-label,output,main code{display:block;margin:.8em 0}
+main{font-size:var(--blasto-text-md)}
+small,summary{color:var(--muted)}summary{cursor:pointer;min-height:44px;align-content:center}a{color:var(--blasto-accent-text)}code,output{overflow-wrap:anywhere}
+label,output,main code{display:block}
 input:not([type=checkbox]),textarea,#account select,#security select{display:block;width:100%;margin-top:6px}
 input:not([type=checkbox]),select,textarea{min-height:44px;padding:8px 12px;background:var(--card);color:inherit;border:1px solid var(--blasto-line-strong);font-family:inherit;font-size:16px}
 input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}fieldset{min-width:0;border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
-main .btn{width:100%;margin:8px 0}
-#forgotToggle,#verifyToggle,#haveResetCode,#resendReset,#resetRequestBack,#resetConfirmBack,#verifyBack{width:auto;padding-inline:0;color:var(--blasto-accent-text)}
-#authLinks{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
-section{margin:1.5em 0;border-top:1px solid var(--line)}
+.blasto-signin-card :is(form,section,#options,#github,#access,#security,#qrBox){display:grid;gap:16px;min-width:0}
+.blasto-signin-card .btn{width:100%}
+.blasto-signin-card :is(p,h2),.blasto-signin-card>.login-error{margin:0}
+.blasto-signin-card .blasto-signin-links .btn{width:auto;padding-inline:0}
+:is(#options,#security) section{padding-top:16px;border-top:1px solid var(--line)}
+p[role=status]:empty{position:absolute}
 #message:not(:empty){position:sticky;top:calc(var(--blasto-topbar-h) + 8px);z-index:1;padding:10px 14px;background:var(--blasto-surface-raised);border:1px solid var(--line);border-radius:var(--blasto-radius-md)}
 .login-error{display:flex;align-items:flex-start;gap:.75em;margin:1em 0;padding:1em 1.1em;background:var(--blasto-danger-bg);color:var(--blasto-danger-text);border:2px solid var(--blasto-danger-text);border-radius:var(--blasto-radius-md);font-size:1.1rem;font-weight:700;line-height:1.4}
 .login-error-icon{flex:0 0 1.7em;width:1.7em;height:1.7em;border-radius:50%;background:var(--blasto-danger-solid);color:var(--blasto-on-danger);display:inline-flex;align-items:center;justify-content:center;font-weight:800}
@@ -2994,12 +2996,11 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <div id="navSheet" class="blasto-nav-sheet" aria-label="[[menu]]" hidden>
 <div class="sheetHead"><strong>[[menu]]</strong><button type="button" data-blasto-nav-close class="icon-btn" aria-label="[[close]]">✕</button></div>
 <div data-blasto-app-list></div></div>
-<main>
+<main class="blasto-signin"><section class="blasto-signin-card" aria-labelledby="title">
 <h1 id="title"></h1>
 <div id="loginError" class="login-error" role="alert" aria-live="assertive" hidden><span class="login-error-icon" aria-hidden="true">!</span><strong id="loginErrorText"></strong></div>
 <p role="status" id="message"></p>
 <a hidden href="/#settings" id="back">[[dashboard_settings]]</a>
-<a hidden id="ssoSign">[[sso_sign]]</a>
 <form id="account" method="post" action="/auth/login">
 <label>[[username]]<input id="username" name="username" autocomplete="username" required pattern=".*\S.*"></label>
 <label hidden id="signupAddress">[[recovery_email_optional]]<input type="email" autocomplete="email" id="ownerEmail"></label>
@@ -3019,44 +3020,42 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 </div>
 <div class="cf-turnstile" data-action="login"></div>
 <button class="btn btn-primary" id="submit" type="submit"></button></form>
+<a hidden class="btn btn-secondary" id="ssoSign">[[sso_sign]]</a>
+<a hidden class="btn btn-secondary" id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
 <div id="qrBox" hidden>
 <p id="qrHint"></p>
 <div id="qrImage"></div>
 <p id="qrCountdown" role="status"></p>
 <button type="button" class="btn btn-secondary" id="qrRefresh">[[qr_refresh]]</button>
 </div>
-<p id="qrActions"><button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
-<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button></p>
-<p hidden id="needInvite"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></p>
-<p id="authLinks"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
-<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></p>
+<button type="button" class="btn btn-secondary" hidden id="qrSignIn">[[qr_sign_in]]</button>
+<button type="button" class="btn btn-secondary" hidden id="qrLink">[[qr_link_device]]</button>
+<div hidden id="needInvite" class="blasto-signin-links"><a href="https://blasto.dev/#waitlist">[[signup_link]]</a></div>
+<div id="authLinks" class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="forgotToggle">[[forgot_password]]</button>
+<button type="button" class="btn btn-ghost" id="verifyToggle">[[verify_email]]</button></div>
 <section id="resetRequest" hidden>
-<h2>[[reset_password]]</h2>
 <label>[[email]]<input id="recoveryEmail" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
-<button type="button" class="btn btn-secondary" id="forgot">[[send_reset_code]]</button>
-<p><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button></p>
-<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button>
-<p role="status" id="resetRequestStatus"></p></section>
+<button type="button" class="btn btn-primary" id="forgot">[[send_reset_code]]</button>
+<p role="status" id="resetRequestStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="haveResetCode">[[already_have_a_code]]</button>
+<button type="button" class="btn btn-ghost" id="resetRequestBack">[[back_to_sign_in]]</button></div></section>
 <section id="resetConfirm" hidden>
-<h2>[[reset_password]]</h2>
 <p id="resetSentNote"></p>
 <label>[[one_time_code]]<input id="code" autocomplete="one-time-code"></label>
 <label>[[new_password_for_reset]]<input id="replacement" type="password" autocomplete="new-password"></label>
-<button type="button" class="btn btn-secondary" id="resetPassword">[[reset_password]]</button>
-<p><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button></p>
-<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button>
-<p role="status" id="resetConfirmStatus"></p></section>
+<button type="button" class="btn btn-primary" id="resetPassword">[[reset_password]]</button>
+<p role="status" id="resetConfirmStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="resendReset">[[resend_code]]</button>
+<button type="button" class="btn btn-ghost" id="resetConfirmBack">[[back_to_sign_in]]</button></div></section>
 <section id="verifyEmail" hidden>
-<h2>[[verify_email]]</h2>
 <label>[[email]]<input id="verifyEmailAddress" type="email" autocomplete="email"></label>
 <div class="cf-turnstile" data-action="recovery"></div>
 <button type="button" class="btn btn-secondary" id="verifyRequest">[[send_verification_code]]</button>
 <label>[[one_time_code]]<input id="verifyCode" autocomplete="one-time-code"></label>
-<button type="button" class="btn btn-secondary" id="confirmEmail">[[verify_email]]</button>
-<button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button>
-<p role="status" id="verifyStatus"></p></section>
-<a hidden id="signin" href="/auth/github/login">[[sign_in_with_github]]</a>
+<button type="button" class="btn btn-primary" id="confirmEmail">[[verify_email]]</button>
+<p role="status" id="verifyStatus"></p>
+<div class="blasto-signin-links"><button type="button" class="btn btn-ghost" id="verifyBack">[[back_to_sign_in]]</button></div></section>
 <div id="security" hidden>
 <section><h2>[[sso_title]]</h2>
 <button class="btn btn-secondary" hidden id="linkSso">[[sso_link]]</button> <button class="btn btn-secondary" hidden id="logoutSso">[[sso_logout]]</button>
@@ -3071,8 +3070,8 @@ section{margin:1.5em 0;border-top:1px solid var(--line)}
 <label>[[sso_domains]]<input id="domains"></label>
 <button class="btn btn-secondary">[[sso_save]]</button></form></section><form id="providers" method="post"><button class="btn btn-secondary">[[save_sign_in_options]]</button></form>
 </div>
-</main>
-<script src="/blasto-ui.js?v=2.2.0"></script>
+</section></main>
+<script src="/blasto-ui.js?v=2.3.0"></script>
 <script>
 const messages=__MESSAGES__, locale='__LOCALE__'
 function t(key,vars={}){
@@ -3303,6 +3302,8 @@ function showAuthView(view,quiet){
   $('verifyEmail').hidden=view!=='verify'
   $('ssoSign').hidden=!ssoReady||!signin
   $('signin').hidden=mode!=='github'||!signin
+  $('qrSignIn').hidden=!signin
+  if(!signin){qrStop();$('qrBox').hidden=true}
   $('title').textContent=signin?t('sign_in'):view==='verify'?t('verify_email'):t('reset_password')
   if(!quiet){
     clearLoginError()
