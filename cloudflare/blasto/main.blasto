@@ -1,4 +1,4 @@
-import { aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
+import { aiCaller, aiRoute, aiFailure, aiOpportunity, aiTurn } from "./ai_route.blasto";
 import { intakePermission, intakePath, intakeRoute, decodeIntake, applyIntake, limitText, numberOf, safeUrl, telemetryAdmission, telemetryEdge } from "./intake.blasto";
 import { cleanupRule, nodeRoute, nodeAction, heldFlags, claimableIds, mayClaimNode, nodePausedFlag, keepPausedFlag, claimableNode, leaseExpiredFlag, leaseAlarmDeadline, jobTombstone, tombstoneLive, lateCompletion, lostLease, recoveryMode, ramHealth, recoverLease, held, nodePaused, keepPaused, claimable, mayClaim } from "./fleet.blasto";
 import { switcherBuild, switcherOrigin, switcherSibling, switcherMenu } from "./switcher.blasto";
@@ -130,6 +130,11 @@ test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_cente
 test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i0\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
 test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i4097\", \"/input\": \"f\", \"/prompt\": \"t\", \"/size\": \"i900\"}") === "{\"status\":400}");
 test(aiRoute("{\"\": \"o10\", \"/service\": \"f\", \"/app\": \"s14:command_center\", \"/task\": \"s19:command_center.turn\", \"/api_version\": \"s1:1\", \"/locale\": \"s2:es\", \"/model_id\": \"s15:astra-6.3-ultra\", \"/max_output_tokens\": \"i640\", \"/input\": \"f\", \"/prompt\": \"f\", \"/size\": \"i900\"}") === "{\"status\":400}");
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s14:command_center\", \"/session\": \"t\"}") === true);
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"f\", \"/app\": \"s14:command_center\", \"/session\": \"t\"}") === false);
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s14:command_center\", \"/session\": \"f\"}") === false);
+test(aiCaller("{\"\": \"o3\", \"/proven\": \"t\", \"/app\": \"s0:\", \"/session\": \"t\"}") === false);
+test(aiCaller("{\"\": \"o2\", \"/proven\": \"t\", \"/session\": \"t\"}") === false);
 test(aiFailure("") === "503");
 test(aiFailure("429") === "429");
 test(aiFailure("401") === "502");
@@ -2269,6 +2274,7 @@ function main(op: string, value: string): void {
     if (op === "voiceChoice") { console.log(voiceChoice(value)); }
     if (op === "jobLanguage") { console.log(jobLanguage(value)); }
     if (op === "cleanupRule") { console.log(cleanupRule(value)); }
+    if (op === "aiCaller") { console.log(aiCaller(value)); }
     if (op === "aiRoute") { console.log(aiRoute(value)); }
     if (op === "aiFailure") { console.log(aiFailure(value)); }
     if (op === "aiOpportunity") { console.log(aiOpportunity(value)); }

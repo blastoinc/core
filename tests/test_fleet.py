@@ -14,7 +14,7 @@ from test_ui import serve
 
 from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, merge_config
-from blasto_node.i18n import UI_KIT, render
+from blasto_node.i18n import UI_KIT, render, t
 from blasto_node.ui import ASSETS, DASHBOARD_TEMPLATE, LOGIN_TEMPLATE, HTML, LOGIN, VERSIONS, server
 
 
@@ -308,7 +308,19 @@ class FleetTests(RepoTestCase):
                 self.assertNotRegex(get(path + "?v=" + VERSIONS["/blasto-ui.css"], **headers)[1].get("Cache-Control", ""),
                                     "public|immutable|max-age")
 
+    def ai_route_error(self, language):
+        """Return the error text of an invalid AI request with this Accept-Language."""
+        request = Request(self.url + "/api/v1/ai/route", b"{}", {
+            "Authorization": "Bearer offline-test", "Content-Type": "application/json", "Accept-Language": language})
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(request, timeout=5)
+        with caught.exception as error:
+            self.assertEqual(error.code, 400)
+            return json.loads(error.read())["error"]
+
     def test_workspace_language(self):
+        self.assertEqual(self.ai_route_error("es"), t("invalid_request", "es"))
+        self.assertEqual(self.ai_route_error("en"), t("invalid_request", "en"))
         self.assertEqual(self.api("preferences"), {"preferred_language": "en", "theme_preference": "system"})
         request = Request(self.url + "/", headers={"Accept-Language": "fr,en;q=.3,es-MX;q=.9"})
         with urlopen(request, timeout=5) as response:
@@ -317,6 +329,7 @@ class FleetTests(RepoTestCase):
         self.assertEqual(self.api("preferences", {"locale": "es-419"}),
                          {"preferred_language": "es", "theme_preference": "system"})
         self.assertEqual(self.api("state")["preferred_language"], "es")
+        self.assertEqual(self.ai_route_error("en"), t("invalid_request", "es"))
         with self.assertRaises(HTTPError) as caught:
             self.api("preferences", {"preferred_language": "fr"})
         with caught.exception as error:

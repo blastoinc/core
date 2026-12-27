@@ -67,6 +67,15 @@ class AIRouteTests(unittest.TestCase):
         self.assertEqual((result[0], result[1]["code"]), (503, "AI_NOT_CONFIGURED"))
         self.assertIn("Agregue una clave", result[1]["error"])
 
+    def test_each_attempt_reserves_its_own_usage(self):
+        os.environ["BLASTO_AI_MAX_TOKENS"] = "50"
+        self.fleet.handle("PUT", "/api/trust/caps", {"scope": "user", "daily": {"tokens": 80}},
+                          "Bearer offline-test", BASE, origin=BASE)
+        self.answer = "Not JSON"
+        result = self.call(ai_route.PATH, RESEARCH, lang="es")
+        self.assertEqual((result[0], result[1]["code"], len(self.calls)), (429, "cap_exceeded", 1))
+        self.assertIn("límite", result[1]["error"])
+
     def test_command_center_acts_as_the_signed_in_person(self):
         sam = {"username": "sam", "password": secrets.token_hex()}
         self.call("/auth/setup", {"username": "boss", "password": secrets.token_hex(), "invite_code": "TEST",
