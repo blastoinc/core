@@ -18,6 +18,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from . import host
 from .free_premium import license_claim, machine_hash_ok
 
 
@@ -139,7 +140,7 @@ class LicenseManager:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with os.fdopen(os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
                     json.dump(record, f)
-                temp.replace(self.path)
+                host.replace(temp, self.path)
             except OSError:
                 # Read-only state directories can still use the process cache.
                 try:

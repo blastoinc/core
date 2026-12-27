@@ -30,7 +30,7 @@ Blasto Bots can coordinate bot activity and shared spaces. Blasto Vibe can colle
 
 ## 1. Prepare the Blasto Node CLI
 
-Install Git and Python 3.11 or later on Linux or macOS. Use the Blasto Node CLI from the compiled Blasto packages. You do not clone a repository or build anything. The command and environment variable names below are stable compatibility interfaces.
+Install Git and Python 3.11 or later on Linux or macOS. On Windows, use the Blasto Node app, which runs coding jobs without a separate Python. Use the Blasto Node CLI from the compiled Blasto packages. You do not clone a repository or build anything. The command and environment variable names below are stable compatibility interfaces.
 
 ### Option A · Local dashboard
 

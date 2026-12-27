@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import host
 from .coordinator import Coordinator
 from .licensing import LicenseManager
 from .models import JobRecord, Task, parse_tasks_json
@@ -280,14 +281,13 @@ class Daemon:
     def _run_hook(self, command: str | list[str]) -> int | str:
         """Return the exit code, or a description if the hook did not exit by itself."""
         try:
-            proc = subprocess.Popen(
+            proc = host.start(
                 command,
                 shell=isinstance(command, str),
                 cwd=self.runner.repo,
                 env=execution_env(os.environ, (self.config.control_plane or {}).get("token_env")),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                start_new_session=True,
             )
         except OSError as exc:
             return f"could not start: {exc}"
@@ -299,10 +299,7 @@ class Daemon:
             except subprocess.TimeoutExpired:
                 stopping = self._stopping()
                 if stopping or time.monotonic() >= deadline:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    host.kill(proc)
                     proc.wait()
                     return "interrupted" if stopping else "timed out"
 

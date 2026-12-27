@@ -7,9 +7,10 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
+from . import host
 from .models import check_repo
 from .providers.base import execution_env
-from .runner import GitError, _git
+from .runner import GIT, GitError, _git
 
 API = "https://api.github.com"
 ORIGIN = "https://github.com"
@@ -40,7 +41,7 @@ case "$1" in
   Password*) printf '%s\\n' "${CORE_GIT_TOKEN:-$FOREMAN_GIT_TOKEN}" ;;
   *) exit 1 ;;
 esac
-""")
+""", newline="\n")
     askpass.chmod(0o700)
     # Ignore URL rewrites, credential helpers, hooks and tracing from the host.
     env = {k: v for k, v in execution_env(os.environ).items()
@@ -62,7 +63,7 @@ def sync_clone(path, repo, token):
 
         def git(*args):
             try:
-                result = subprocess.run(["git", *args], cwd=path, env=env, stdin=subprocess.DEVNULL,
+                result = subprocess.run([*GIT, *args], cwd=path, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise GitError(f"git {args[0]} failed: {type(exc).__name__}") from None
@@ -71,6 +72,9 @@ def sync_clone(path, repo, token):
             return result.stdout.decode()
 
         git("init", "--quiet")
+        if host.WINDOWS:  # for the git commands of agents in worktrees of this clone
+            git("config", "core.longpaths", "true")
+            git("config", "core.autocrlf", "false")
         git("config", "remote.origin.url", f"{ORIGIN}/{repo}.git")
         # Local branches too, so that a ref such as main is as fresh as origin/main.
         git("fetch", "--quiet", "--prune", "--update-head-ok", "origin",
@@ -86,7 +90,7 @@ def publish(checkout, repo, sha, patch, task_id, title, token, root):
     tree = root / "tree"
 
     def git(*args, data=None):
-        result = subprocess.run(["git", *args], cwd=root if args[0] == "clone" else tree,
+        result = subprocess.run([*GIT, *args], cwd=root if args[0] == "clone" else tree,
                                 env=env, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=90)
         if result.returncode:
