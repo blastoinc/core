@@ -119,7 +119,7 @@ def _protect(caller, target):
 @dataclass
 class Caller:
     user: dict
-    kind: str  # service (installation bearer), session (browser or SSO) or token (personal bearer)
+    kind: str  # service (installation bearer), session (browser or SSO), token (personal bearer) or app (app access token)
 
 
 def identify(s, auth, service, session):
@@ -219,7 +219,8 @@ def authorize(s, caller, method, path, pid, token, now):
     does not require a second factor, including when the user has not enrolled.
     """
     status = mfa_status(s, caller.user, token, now)
-    if caller.kind != "service" and not status["permitted"] and not _open(caller, status, method, path):
+    # idp.app_caller has checked the second factor of an app's session.
+    if caller.kind not in ("service", "app") and not status["permitted"] and not _open(caller, status, method, path):
         raise Refused("MFA required", mfa=status)
     if path == "/api/users" or path.startswith("/api/users/"):
         return  # handle() decides per user

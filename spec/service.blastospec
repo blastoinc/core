@@ -358,7 +358,12 @@
     {
       "id": "qr-app-token",
       "severity": "must",
-      "rule": "In both runtimes a built-in Blasto app may use the access token Core gave it to create a QR challenge or approve one. The token must be unexpired, its session must be live, and its user must be active, still allowed in that app and past any required MFA. Core refuses ID tokens, refresh tokens and tokens of other registered clients there, and accepts an app access token on no other Core API route that needs a signed-in user. The QR session keeps the authentication methods of the app session."
+      "rule": "In both runtimes a built-in Blasto app may use the access token Core gave it to create a QR challenge or approve one. The token must be unexpired, its session must be live, and its user must be active, still allowed in that app and past any required MFA. Core refuses ID tokens, refresh tokens and tokens of other registered clients there, and accepts an app access token on no other Core API route that needs a signed-in user, except the Forge work requests in forge-app-token. The QR session keeps the authentication methods of the app session."
+    },
+    {
+      "id": "forge-app-token",
+      "severity": "must",
+      "rule": "In both runtimes Core accepts the access token it gave Blasto Forge Desktop (quick-desktop) on GET /api/ai/models, POST /api/tasks/submit, GET /api/jobs/{id}, POST /api/jobs/{id}/append, GET /api/github/repos and POST /api/github/repos, and acts as that user. The token must be unexpired, its session must be live, and its user must be active, still allowed in Core and past any required MFA. The user's Core permissions, projects, license and safety policy apply as they do in a browser session. Tokens of every other app, ID tokens and refresh tokens are refused there with 401. Every other job action, connector, setting and user route refuses Forge's token too."
     },
     {
       "id": "app-sign-out",

@@ -565,18 +565,44 @@ def _userinfo(c, authorization):
     return _claims(c, resolved, token.get("surface") or "web")
 
 
-def app_session(s, base, authorization):
-    """Return the user and session behind a Blasto app's own access token, or None. Only QR sign-in accepts one.
+def app_session(s, base, authorization, clients=None):
+    """Return the user and session behind a Blasto app's own access token, or None.
+
+    QR sign-in accepts one from any built-in app. app_caller accepts Forge's for its work requests.
 
     Keep in sync with qrAppToken in cloudflare/blasto/auth.blasto.
     """
     if not authorization.startswith("Bearer "):
         return None
     token = _verify(s, authorization[7:], "access")
-    if not token or token["azp"] not in BUILTIN:
+    if not token or token["azp"] not in (clients or BUILTIN):
         return None
     found = _resolve(Context(s, base.rstrip("/"), "en", False, None, None, "", ""), token["sid"], token["app"])
     return (found[1], found[0]) if found and found[1]["id"] == token["sub"] else None
+
+
+# The work requests Forge sends to Core. Keep in sync with forgeRoute in cloudflare/blasto/auth.blasto.
+def _forge_route(method, path):
+    match (method, *path.split("/")):
+        case ("GET", "", "api", "ai", "models") | ("POST", "", "api", "tasks", "submit"):
+            return True
+        case ("GET" | "POST", "", "api", "github", "repos"):
+            return True
+        case ("GET", "", "api", "jobs", job) | ("POST", "", "api", "jobs", job, "append"):
+            return bool(job)
+    return False
+
+
+def app_caller(s, method, path, authorization):
+    """Return the caller behind Forge's own access token on one of its work requests, or None.
+
+    The user's permissions still apply. _resolve has already applied the MFA policy to the app's session.
+    Keep in sync with forgeToken in cloudflare/blasto/auth.blasto.
+    """
+    if not _forge_route(method, path):
+        return None
+    found = app_session(s, "", authorization, ("quick-desktop",))
+    return access.Caller(found[0], "app") if found else None
 
 
 def _introspect(c, authorization, data):

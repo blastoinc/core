@@ -10,6 +10,9 @@ globalThis.BLASTO_PROGRAM = new WebAssembly.Module(readFileSync("generated/blast
 
 const script = buildSync({ entryPoints: [import.meta.dirname + "/../src/index.ts"], bundle: true, alias, external: ["cloudflare:workers"],
   format: "esm", write: false }).outputFiles[0].text
+const { totpCode } = await import("data:text/javascript;base64," + Buffer.from(buildSync({
+  entryPoints: [import.meta.dirname + "/../src/mfa.ts"], bundle: true, alias, external: ["cloudflare:workers"], format: "esm", write: false,
+}).outputFiles[0].text).toString("base64"))
 const origin = "https://dashboard.test"
 const credentials = { username: "owner", password: randomUUID() }
 const cookie = res => res.headers.get("Set-Cookie").split(";")[0]
@@ -19,8 +22,8 @@ function server(t) {
     bindings: { BLASTO_INVITE_CODES: "TEST", CORE_API_TOKEN: "setup-token" },
     durableObjects: { CORE_STATE: { className: "ForemanState", useSQLite: true } } })
   t.after(() => mf.dispose())
-  return async (path, data, headers = {}, status = 200) => {
-    const response = await mf.dispatchFetch(origin + path, { redirect: "manual", method: data ? "POST" : "GET",
+  return async (path, data, headers = {}, status = 200, method = data ? "POST" : "GET") => {
+    const response = await mf.dispatchFetch(origin + path, { redirect: "manual", method,
       headers: { Origin: origin, "Content-Type": "application/json", ...headers }, body: data ? JSON.stringify(data) : undefined })
     if (status) assert.equal(response.status, status, path + " returned " + response.status)
     return response
@@ -112,6 +115,64 @@ test("an app's own token creates and approves QR sign-ins", async t => {
   // Ending the app's session also ends what its token may do.
   await request("/revoke", { token: renewed.access_token })
   await approve(renewed.access_token, 401)
+})
+
+test("Forge's own token sends work to Core as its user and nothing else", async t => {
+  const request = server(t)
+  await request("/auth/setup", { invite_code: "TEST", ...credentials, setup_token: "setup-token" })
+  const bearer = token => ({ Authorization: "Bearer " + token })
+  const link = async (who, clientId = "quick-desktop") => {
+    const { qrUri } = await (await request("/api/auth/qr/create", { mode: "link" }, { Cookie: cookie(await request("/auth/login", who)) })).json()
+    const code = new URL(qrUri.replace("blasto://", "https://")).searchParams.get("code")
+    return (await (await request("/api/auth/qr/redeem", { code, clientId })).json()).tokens
+  }
+  const forge = await link(credentials), mine = bearer(forge.accessToken)
+  assert.ok((await (await request("/api/ai/models", undefined, mine)).json()).providers)
+  const { task_ids: [id] } = await (await request("/api/tasks/submit", { prompt: "Draw a clock", kind: "code" }, mine)).json()
+  assert.equal((await (await request("/api/jobs/" + id, undefined, mine)).json()).prompt, "Draw a clock")
+  await request("/api/jobs/" + id + "/append", { text: "Make it blue" }, mine)
+  assert.notEqual((await request("/api/github/repos", undefined, mine, 0)).status, 401)
+  for (const [path, data] of [["/api/auth/me"], ["/api/users"], ["/api/state"], ["/api/config"], ["/api/config", {}], ["/api/ai/models", {}],
+    ["/api/jobs/" + id + "/delete", {}], ["/api/jobs/" + id + "/stop", {}], ["/api/connectors/oauth/github/start", {}],
+    ["/api/github/pulls/merge", {}]]) await request(path, data, mine, 401)
+
+  const other = await link(credentials, "vibe-mobile")
+  const renewed = await (await request("/token", { client_id: "quick-desktop", grant_type: "refresh_token",
+    refresh_token: forge.refreshToken })).json()
+  for (const token of [other.accessToken, renewed.id_token, renewed.refresh_token, renewed.access_token + "x", "a.b.c"]) {
+    assert.ok(token)
+    await request("/api/ai/models", undefined, bearer(token), 401)
+    await request("/api/tasks/submit", { prompt: "No" }, bearer(token), 401)
+  }
+
+  // The user's own permissions still apply. Sam may read the default project, not change it, and has no role in another one.
+  const sam = { username: "sam", password: randomUUID() }
+  await request("/api/users", { id: "sam", email: "sam@example.org", core_role: "member", projects: { default: "viewer" }, ...sam },
+    bearer("setup-token"), 0)
+  const viewer = bearer((await link(sam)).accessToken)
+  await request("/api/ai/models", undefined, viewer)
+  await request("/api/jobs/" + id, undefined, viewer)
+  await request("/api/jobs/" + id + "?project=other", undefined, viewer, 403)
+  await request("/api/jobs/" + id + "/append", { text: "No" }, viewer, 403)
+  await request("/api/tasks/submit", { prompt: "No" }, viewer, 403)
+  await request("/api/github/repos", { name: "no" }, viewer, 403)
+
+  // A required second factor stops a session without one. A session that passed it needs no other code.
+  const session = cookie(await request("/auth/login", sam)), path = "/api/users/sam/mfa"
+  const { challenge_id, secret } = await (await request(path + "/challenge", { purpose: "enroll", type: "totp" }, { Cookie: session })).json()
+  const enrolled = await request(path, { challenge_id, code: await totpCode(secret, Math.floor(Date.now() / 30000)) }, { Cookie: session })
+  await request("/api/mfa/policy", { mode: "required" }, bearer("setup-token"), 200, "PUT")
+  await request("/api/ai/models", undefined, viewer, 401)
+  const { qrUri } = await (await request("/api/auth/qr/create", { mode: "link" }, { Cookie: session + "; " + cookie(enrolled) })).json()
+  const code = new URL(qrUri.replace("blasto://", "https://")).searchParams.get("code")
+  const { tokens } = await (await request("/api/auth/qr/redeem", { code, clientId: "quick-desktop" })).json()
+  await request("/api/ai/models", undefined, bearer(tokens.accessToken))
+  await request("/api/mfa/policy", { mode: "optional" }, bearer("setup-token"), 200, "PUT")
+
+  // Ending the session ends the token.
+  await request("/revoke", { token: renewed.access_token })
+  await request("/api/ai/models", undefined, bearer(renewed.access_token), 401)
+  await request("/api/ai/models", undefined, mine, 401)
 })
 
 test("a code used while another one is created stays used", async () => {

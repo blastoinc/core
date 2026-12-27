@@ -340,7 +340,7 @@ def server(runner, host="127.0.0.1", port=8765, lease_ttl=120, browser_driver=No
                 if not path.startswith("/api/help/") and (
                         authorization.startswith("Bearer ") or auth.session_cookie(cookies).startswith("sso.")
                         or auth.session_cookie(cookies).count(".") == 2):
-                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion)
+                    caller = fleet.identify(fleet.peek(), authorization, cookies, assertion, self.command, path)
                     self.current = current_user(caller, uid)
                 # These dispatchers live outside Fleet.handle. Apply identical RBAC, origin and policy gates.
                 from urllib.parse import parse_qsl
