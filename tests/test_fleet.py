@@ -348,7 +348,7 @@ class FleetTests(RepoTestCase):
         # Core opens on system configuration. Projects and coding screens belong to Blasto Vibe.
         sections = re.findall(r'<section data-page="(\w+)"( hidden)?', HTML)
         self.assertEqual(sections, [("general", ""), ("access", " hidden"), ("connections", " hidden"),
-                                    ("system", " hidden"), ("schedules", " hidden")])
+                                    ("machines", " hidden"), ("system", " hidden"), ("schedules", " hidden")])
         for path in ("tasks/submit", "api('state", "api('jobs", "api('review'", "nodes/tokens", "nodes/container"):
             self.assertNotIn(path, HTML)
         ts = Path(__file__).parents[1] / "cloudflare/src/ui.ts"

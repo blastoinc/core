@@ -1264,10 +1264,10 @@ dialog form>.row:last-child{justify-content:flex-end}
 <div id="error" role="alert"></div>
 <div class="layout"><div id="sidebar"><nav id="nav" aria-label="[[settings]]">
 <button class="nav-item" aria-current="page" data-open="general">[[settings]]</button><button class="nav-item" data-open="access">[[team_permissions]]</button>
-<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button></nav></div>
+<button class="nav-item" data-open="connections">[[connections_secrets]]</button><button class="nav-item" data-open="machines">[[machines]]</button><button class="nav-item" data-open="system">[[system]]</button><button class="nav-item" data-open="schedules">[[schedules]]</button></nav></div>
 <div><section data-page="general">
 <p>[[coding_in_vibe]] <a hidden id="vibeLink">[[open_vibe]]</a></p>
-<p><a class="btn btn-secondary" href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[get_blasto_node]]</a></p>
+<p><a class="btn btn-secondary" id="machinesLink" href="#machines">[[get_blasto_node]]</a></p>
 <article hidden id="guide"><h2>[[setup_walkthrough]]</h2>
 <p>[[check_each_step_as_you_review]]</p>
 <ol id="guideSteps"></ol>
@@ -1534,6 +1534,23 @@ dialog form>.row:last-child{justify-content:flex-end}
 <form id="remoteType" class="row"><input name="text" required aria-label="[[type_on_remote_computer]]" placeholder="[[type_on_remote_computer]]"><button class="btn btn-secondary">[[send_text]]</button></form>
 <select hidden id="remoteLogin" aria-label="[[saved_login]]"></select>
 </div></article></details></section>
+<section data-page="machines" hidden>
+<article><h2>[[machines]]</h2><small>[[machines_help]]</small>
+<p id="machinesReadOnly" hidden><small>[[machines_read_only]]</small></p>
+<div id="machineList" class="rows" aria-live="polite"></div></article>
+<article id="addMachine"><h2>[[machine_add]]</h2>
+<p>[[machine_download]]</p>
+<div class="row">
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-mac-arm64.dmg">[[machine_mac_arm]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-mac-x64.dmg">[[machine_mac_intel]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-windows-x64.exe">[[machine_windows]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-linux-x64.AppImage">[[machine_linux_appimage]]</a>
+<a class="btn btn-secondary" download href="https://downloads.blasto.dev/node-desktop/latest/Blasto-Node-linux-x64.deb">[[machine_linux_deb]]</a>
+</div>
+<p>[[machine_connect]]</p>
+<div class="row"><code id="coreAddress"></code><button class="btn btn-secondary" id="copyAddress">[[machine_copy_address]]</button></div>
+<p>[[machine_run]]</p>
+<a href="https://blasto.dev/node/#add-machine" target="_blank" rel="noopener noreferrer">[[machine_guide]]</a></article></section>
 <section data-page="system" hidden>
 <article id="stackCard" hidden><h2>[[stack_title]] <span hidden class="badge" id="stackBadge">[[update_available]]</span></h2>
 <p id="stackInfo"></p><p id="stackStatus" role="status"></p>
@@ -1985,7 +2002,7 @@ function appSwitcher(){
     switcher.update({apps:described(apps)})
     const vibe=switcher.apps.find(app=>app.id==='vibe'),link=$('vibeLink')
     link.hidden=!vibe
-    if(vibe)link.href=new URL('/vibe/settings.html#machines',vibe.web_url).href
+    if(vibe)link.href=new URL('/vibe/',vibe.web_url).href
   }
   const clear=()=>show([])
   function suspend(){
@@ -2305,8 +2322,62 @@ async function storagePanel(){
 }
 // Set while something on the open page is changing. The page then reads again sooner.
 let quick=false
+let machineRows='', machineManager
+const machineStatus={online:'machine_online',offline:'machine_offline',stale:'machine_stale'}
+const machineKinds={online:'success',offline:'neutral',stale:'warning'}
+async function machineAction(id,verb){
+  await api('nodes/'+encodeURIComponent(id)+'/'+verb,{})
+  await loadMachines()
+}
+async function loadMachines(){
+  const [{nodes},manager]=await Promise.all([api('nodes'),machineManager??api('auth/me').then(({user})=>user.permissions.includes('fleet:manage'))])
+  machineManager=manager
+  $('machinesReadOnly').hidden=manager
+  $('addMachine').hidden=!manager
+  const number=value=>new Intl.NumberFormat(locale,{maximumFractionDigits:1}).format(value)
+  const join=(...parts)=>parts.flat().filter(Boolean).join(' · ')
+  const machines=nodes.map(n=>{
+    const server=n.role==='model_server', {disk_free_pct,disk_free_bytes,disk_total_bytes}=n.telemetry||{}
+    return {id:n.node_id,status:n.status,paused:n.paused===true,revoked:!!n.revoked,details:[
+      server?join(t('machine_model_server'),n.backend,n.endpoint_url,n.models)
+        :join(n.managed?'Cloudflare Container':n.hostname,n.version,n.repo,n.labels,n.providers),
+      n.max_concurrency&&t('machine_active_of',{active:number(server?n.active_requests??0:n.active_leases.length),max:number(n.max_concurrency)}),
+      disk_free_pct!=null&&disk_free_bytes!=null&&disk_total_bytes!=null&&disk_free_pct<10&&t('machine_low_disk',{free:number(disk_free_bytes/2**30),total:number(disk_total_bytes/2**30)}),
+    ].filter(Boolean)}
+  })
+  // Redraw only on a change, so that a poll never replaces a button that is working or showing an error.
+  const rows=JSON.stringify([manager,machines])
+  if(rows===machineRows&&$('machineList').childElementCount)return
+  machineRows=rows
+  $('machineList').replaceChildren()
+  if(!machines.length)add($('machineList'),'p',t('machine_none'))
+  for(const {id,status,paused,revoked,details} of machines){
+    const row=add($('machineList'),'div','')
+    row.className='row'
+    const identity=add(row,'div','')
+    identity.className='identity'
+    add(identity,'strong',id)
+    for(const text of details)add(identity,'small',text)
+    add(row,'span',machineStatus[status]?t(machineStatus[status]):status).className='pill pill-'+(machineKinds[status]||'neutral')
+    if(paused)add(row,'span',t('paused')).className='badge'
+    if(revoked)add(row,'span',t('revoked')).className='badge'
+    if(!manager)continue
+    const actions=add(row,'div','')
+    actions.className='action-group'
+    const button=(label,verb,question)=>rowAction(actions,t(label),()=>machineAction(id,verb),question?'btn-danger':undefined,
+      question?{ask:()=>confirmDanger(t(question,{id}),t(label))}:{})
+    if(revoked){button('machine_delete','delete','machine_confirm_delete');continue}
+    if(paused)button('machine_resume','resume')
+    else button('pause','pause')
+    button('machine_revoke','revoke','machine_confirm_revoke')
+  }
+}
+$('coreAddress').textContent=location.origin
+onAction($('copyAddress'),()=>navigator.clipboard.writeText(location.origin),{toast:t('machine_address_copied')})
+$('machinesLink').onclick=e=>{e.preventDefault();openPage('machines')}
 async function refresh(){
   quick=false
+  if(page==='machines')return firstLoad(['machineList'],loadMachines)
   if(page==='schedules')return firstLoad(['scheduleList'],loadSchedules)
   if(page!=='system')return
   // The computer that updates the stack can come back at any time.
@@ -3991,6 +4062,10 @@ if(new URLSearchParams(location.search).get('oauth')==='connected'){
   // A reload must not say it again.
   history.replaceState(null,'','/#settings')
 }
+// Blasto Vibe and Blasto Bots link here with #machines.
+function openHash(){if(location.hash==='#machines')openPage('machines')}
+window.addEventListener('hashchange',openHash)
+openHash()
 // Read every 5 seconds while something is changing and every 15 seconds otherwise, one read at a time.
 // Pause while hidden, and leave rows alone while one of their buttons reports its state.
 let waited=0, polling=false

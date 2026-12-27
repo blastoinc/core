@@ -3,7 +3,7 @@
   "kind": "service",
   "service": "core",
   "repo": "blastoinc/core",
-  "revision": 47,
+  "revision": 48,
   "purpose": "Blasto Core: overall system configuration for users (sign-in, access, connections, secrets, storage, email, licensing, updates, schedules and guardrails) plus the job engine, worker protocol, scheduler and APIs that other Blasto services use. Served by a Python runtime and a Cloudflare Worker.",
   "runtime": [
     "python",
@@ -24,7 +24,7 @@
       "Cloudflare Worker business rules live in Blasto modules compiled to program.wasm, with SHA-256 checksums checked in CI: cloudflare/blasto for Core, and the blasto directories of cloudflare/sso-broker, cloudflare/oauth-broker and cloudflare/telemetry-tail. They must not move back to TypeScript or JavaScript.",
       "cloudflare/blasto decides routes, access and RBAC, MFA, sign-in, the identity provider and SSO, licensing, tenants, trust, schedules, connections and connectors, invites, updates and rollouts, VCS, workspaces, remote desktop, email, storage, the app switcher and node claims. TypeScript hosts the WASI module and handles Cloudflare bindings, persistence, network I/O, cryptography and page rendering. A policy that cannot run never allows a request.",
       "Core owns job queues, routing, review, workers and access; web and mobile apps use only its HTTP API.",
-      "For users, Core's dashboard is overall system configuration. Blasto Vibe owns the project and coding screens, including coding machines.",
+      "For users, Core's dashboard is overall system configuration. It includes the Machines page, which serves both Blasto Vibe and Blasto Bots. Blasto Vibe owns the project and coding screens.",
       "Core keeps the job engine, worker protocol, scheduler and every existing API for Vibe, Bots, workers, the CLI and un-updated clients.",
       "Python runtime and Cloudflare Worker expose the same behavior for shared routes.",
       "Workers reach the control plane with scoped tokens and never access its durable storage directly."
@@ -131,8 +131,13 @@
       "severity": "must"
     },
     {
+      "id": "dashboard-machines",
+      "rule": "Core owns the machines of the whole stack and the only page that manages them. In both runtimes /#machines opens it, also after a password sign-in, and Blasto Vibe and Blasto Bots link to that address. Keep it stable. The page lists GET /api/nodes, so it shows only the nodes the user may see, with status, capacity and low disk space. With fleet:manage it offers the Blasto Node downloads, the address to sign in to, and Pause, Resume, Revoke and, for a revoked machine, Delete. Revoke and Delete ask first. Without fleet:manage the page is read-only. The server checks every action again. The node routes and their response shapes are unchanged for un-updated clients.",
+      "severity": "must"
+    },
+    {
       "id": "dashboard-loading",
-      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Workers or Schedules page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
+      "rule": "Both runtimes load the independent parts of the dashboard side by side. A part that is refused does not stop the others. The user list waits for the projects, because saving a user sends the project roles, and the voice models wait for the settings. Empty lists show a localized loading line until their first answer. The open Machines, Workers or Schedules page reads again every 5 seconds while a rollout or a worker update runs or a schedule is due within a minute, and every 15 seconds otherwise. Reads by the timer never overlap. A hidden tab does not poll and reads at once when it is shown again.",
       "severity": "should"
     },
     {
