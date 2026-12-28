@@ -246,6 +246,30 @@ for (const [backend, skip] of backends) test("request-scoped state on " + backen
     assert.deepEqual(await rows("SELECT revision FROM core_locks WHERE name=?", ["claims"]).then(found => Number(found[0].revision)), 3)
   })
 
+  await t.test("an expired redemption cannot commit its replacement grant", async () => {
+    const sections = ["cred:idp_codes", "cred:idp_refresh"]
+    const grant = { sid: "expiry-session", client_id: "core", surface: "web", expires: Math.floor(Date.now() / 1000) + 60 }
+    const expired = { ...grant, expires: 1 }
+    const read = () => rows("SELECT kind, token_hash FROM core_oidc_grants ORDER BY kind, token_hash")
+    for (const [kind, credential] of [["code", "idp_codes"], ["refresh", "idp_refresh"]]) {
+      const save = value => write({ sections, put: { idp_codes: {}, idp_refresh: {}, [credential]: value } })
+      const grants = { original: grant, expired }
+      const redeem = { sections, calls: [
+        ["spendOidcGrant", kind, "original", { original: grant }],
+        ["put", "idp_refresh", { replacement: grant }],
+      ] }
+      await save(grants)
+      // The expiry is discovered at commit. Neither pruning nor replacement may survive the conflict.
+      const rejected = await call("fleet", { ...redeem, between: { sections, calls: [["put", credential, { original: expired, expired }]] } })
+      assert.deepEqual([rejected.status, rejected.error, rejected.fault], [409, "conflict", "revision"])
+      assert.deepEqual(await read(), [{ kind, token_hash: "expired" }, { kind, token_hash: "original" }])
+      await save(grants)
+      await ok("fleet", redeem)
+      assert.deepEqual(await read(), [{ kind: "refresh", token_hash: "replacement" }])
+    }
+    await write({ sections, put: { idp_refresh: {} } })
+  })
+
   await t.test("state that was not loaded is refused, not read as empty", async () => {
     const use = async input => {
       const answer = await call("unitUse", input)

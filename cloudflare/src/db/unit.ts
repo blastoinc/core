@@ -1,4 +1,5 @@
 import { ask } from "../blasto-policy"
+import type { OidcGrantKind } from "../fleet_state"
 import { CHUNKS, EVENT_KEY, homeOf, KEYS, legacyRows, LISTS, sha256, SPLIT, type Row } from "./legacy"
 import { Conflict, lockGuard, retrying, type SqlValue, type Statement, type Store } from "./store"
 
@@ -233,6 +234,7 @@ export class Unit {
   private sealed = new Map<string, unknown>()
   private locks = new Map<string, number>()
   private counted = new Set<string>()
+  private spentGrants: string[] = []
   private changed = false
   private done = false
   private extra: Statement[] = []
@@ -374,6 +376,10 @@ export class Unit {
     this.counted.add(project)
   }
 
+  guardOidcGrant(kind: OidcGrantKind, digest: string) {
+    this.spentGrants.push(keyOf("core_oidc_grants", { kind, token_hash: digest }))
+  }
+
   /**
    * Statements for rows outside the state, written in the same atomic write as the state: all of
    * it is kept, or none. Without a change to the state they are written on their own.
@@ -385,13 +391,14 @@ export class Unit {
   /** Make changes that are kept together or not at all. If `change` throws, the state is as it was before. */
   atomic<T>(change: () => T): T {
     const doc = this.current, changed = this.changed, credentials = new Map(this.credentials), synced = new Map(this.synced)
-    const extra = this.extra.length
+    const extra = this.extra.length, spent = this.spentGrants.length
     try {
       return change()
     } catch (error) {
       this.current = doc
       this.changed = changed
       this.extra.length = extra
+      this.spentGrants.length = spent
       this.credentials = credentials
       this.synced = synced
       throw error
@@ -518,10 +525,10 @@ export class Unit {
       for (const [id, saved] of before) {
         const table = id.slice(0, id.indexOf("\0"))
         if (LISTS[table] || after.has(id)) continue
-        const key = where(table, saved), revised = "revision" in saved
+        const key = where(table, saved), revised = "revision" in saved, spent = this.spentGrants.includes(id)
         deletes.push({
-          sql: "DELETE FROM " + table + " WHERE " + key.sql + (revised ? " AND revision=?" : ""),
-          params: [...key.params, ...(revised ? [Number(saved.revision)] : [])],
+          sql: "DELETE FROM " + table + " WHERE " + key.sql + (revised ? " AND revision=?" : "") + (spent ? " AND expires_at>?" : ""),
+          params: [...key.params, ...(revised ? [Number(saved.revision)] : []), ...(spent ? [now] : [])],
           requireChanges: revised || once(table) ? 1 : undefined,
         })
       }

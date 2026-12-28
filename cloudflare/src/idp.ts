@@ -525,8 +525,7 @@ async function token(c: Context, request: Request, data: Data) {
     const codes = live(fleet, "idp_codes"), grant = codes[key]
     if (!grant) return fail("invalid_grant")
     // Any attempt spends the code. No await between reading and removing it.
-    delete codes[key]
-    fleet.put("idp_codes", codes)
+    fleet.spendOidcGrant("code", key, codes)
     if (grant.client_id !== client.client_id || grant.redirect_uri !== data.redirect_uri ||
         !allows("codeVerifier", verifierShape(data.code_verifier)) || !equal(challenge, grant.code_challenge)) return fail("invalid_grant")
     if (grantKind(client) === "session")
@@ -536,8 +535,7 @@ async function token(c: Context, request: Request, data: Data) {
   if (data.grant_type === "refresh_token") {
     const key = await digest(String(data.refresh_token)), grants = live(fleet, "idp_refresh"), grant = grants[key]
     if (!grant || grant.client_id !== client.client_id) return fail("invalid_grant")
-    delete grants[key]
-    fleet.put("idp_refresh", grants)
+    fleet.spendOidcGrant("refresh", key, grants)
     return await issue(c, client, grant as Grant & Data) ?? fail("invalid_grant")
   }
   if (data.grant_type !== "password") return fail("unsupported_grant_type")
