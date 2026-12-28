@@ -139,6 +139,18 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
   const old = made.body.token
   assert.equal((await object("/api/nodes/register", { method: "POST", token: old, body: { node_id: "d-old", providers: ["codex"] } })).status, 200)
   let taken, waiting, leaseEnds
+  const copyAll = async () => {
+    for (let from = 0; ;) {
+      const result = await call("POST", "copy", { from })
+      assert.equal(result.status, 200, "copy at " + from + " returned " + JSON.stringify(result.body))
+      const { next, total, done } = result.body
+      assert.ok(Number.isSafeInteger(total) && Number.isSafeInteger(next) && next >= from && next <= total)
+      assert.equal(done, next === total)
+      if (done) return total
+      assert.ok(next > from, "copy cursor did not advance")
+      from = next
+    }
+  }
 
   await t.test("a database that was not checked is not served", async () => {
     for (const [path, request] of [["/api/jobs/d-1", {}], ["/api/tasks/submit", { method: "POST", body: { id: "early", prompt: "x" } }], ["/", {}]])
@@ -163,7 +175,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.ok(claimed.body?.task, JSON.stringify(claimed.body))
     taken = claimed.body.task.task_id
     waiting = taken === "d-1" ? "d-run" : "d-1"
-    for (let from = 0, done = false; !done;) ({ next: from, done } = (await call("POST", "copy", { from })).body)
+    await copyAll()
     assert.deepEqual(await mark(), [])
     assert.deepEqual(await database("/api/jobs/d-1"), { status: 503, retry: "5", body: unavailable })
   })
@@ -173,8 +185,7 @@ for (const [backend, skip] of backends) test("the Worker answers from the databa
     assert.equal((await run("--verify")).code, 1)
     assert.deepEqual(await mark(), [])
     // Nor does a check that starts in the middle, after the copy has repaired the row.
-    let total = 0
-    for (let from = 0, done = false; !done;) ({ next: from, total, done } = (await call("POST", "copy", { from })).body)
+    const total = await copyAll()
     const tail = (await call("POST", "verify", { from: total })).body
     assert.deepEqual([tail.done, tail.marked], [true, false])
     assert.deepEqual(await mark(), [])
@@ -461,6 +472,17 @@ for (const [backend, skip] of backends) test("sign-in and account state stay con
     assert.equal(profile.sub, account.id)
     await second("/userinfo", { headers: bearer(issued.id_token), status: 401 })
     await first("/introspect", { method: "POST", form: { token: issued.access_token }, status: 401 })
+    const ownerBearer = randomUUID(), userBearer = randomUUID()
+    const storedToken = token => createHash("sha256").update(token).digest("hex")
+    await sql("INSERT INTO core_api_tokens (token_hash,user_id,data) VALUES (?,?,'{}'),(?,?,'{}')",
+      [storedToken(ownerBearer), "owner", storedToken(userBearer), account.id])
+    const tokenOnly = { token: issued.access_token }
+    const introspectAs = (token, status) => second("/introspect", {
+      method: "POST", form: tokenOnly, headers: bearer(token), status,
+    })
+    assert.equal((await introspectAs("admin-token", 200)).data.active, true)
+    assert.equal((await introspectAs(ownerBearer, 200)).data.active, true)
+    await introspectAs(userBearer, 401)
 
     const renewed = await once("concurrent refresh", send => redeem(send, refresh(issued.refresh_token)))
     assert.equal((await inspect(second, renewed.access_token)).sid, live.sid)

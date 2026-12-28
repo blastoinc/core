@@ -29,7 +29,7 @@ import { workspaceCreate, workspaceSandbox, workspaceRoute, workspacePath, works
 import { remoteSettings, remoteInput, remoteControl, remoteAdmission, remoteRoute, remoteFill, passkeyChallenge, passkeyAnswer } from "./remote.blasto";
 import { mailAddress, mailSelect, mailReady, mailTransport, mailHost, mailPort, mailProvider, mailRoute, mailStep } from "./mail.blasto";
 import { sharePolicy, publicUrl, connectorHeaders, connectorRoute, connectorKind, connectorAuth, connectorFields, connectorMessage, connectorVerb, connectorReply, cloudflareAccount, accountIdFields, accountIdChoice, cloudflareVerifies, cloudflareChecks, cloudflareCheck, githubLink, githubAccount, taskGithub, connectorDetails, connectorSettings, connectorPlan, connectorOutcome, connectorRefresh, connectorRenewed, connectorExpiry, connectorProbe, connectorHandshake, connectorStream, connectorGrant, connectorToolsReply, connectorSecret, connectorCredentials, connectorReturn, callbackCompany, connectionProjects, connectionLabel, connectionName, clientField, databasePlan, databaseSignIn, databaseStep, databaseOutcome } from "./connectors.blasto";
-import { idpRoute, idpManages, indexedIntrospectionUser, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
+import { idpRoute, idpManages, indexedIntrospectionUser, indexedIntrospectionService, redirectRegistered, clientUris, clientRecord, appSurface, authorizeRequest, sessionLife, codeGrant, asksFactor, proofAge, codeVerifier } from "./identity.blasto";
 import { ssoClaims, ssoConfig, ssoAdmission, ssoLink, ssoStatus, ssoHandoff, clientPolicy, tokenHeader, tokenTimes } from "./federation.blasto";
 import { trustName, trustContext, trustSurface, trustTier, trustMetrics, trustCaps, carplayAllows, trustRoute, trustStop, breakerRule, signalCount, leaseTerm, auditLimit } from "./trust.blasto";
 
@@ -2620,6 +2620,12 @@ test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexe
 test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"i1\",\"/saved_active\":\"f\",\"/core_role\":\"s5:owner\"}") === "");
 test(indexedIntrospectionUser("{\"\":\"o4\",\"/canonical_owner\":\"f\",\"/indexed_active\":\"s1:1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "");
 test(indexedIntrospectionUser("{\"\":\"o3\",\"/indexed_active\":\"i1\",\"/saved_active\":\"t\",\"/core_role\":\"s5:owner\"}") === "");
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"t\",\"/bearer\":\"t\",\"/canonical_owner\":\"f\"}") === true);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"t\",\"/canonical_owner\":\"t\"}") === true);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"t\",\"/canonical_owner\":\"f\"}") === false);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"f\",\"/canonical_owner\":\"t\"}") === false);
+test(indexedIntrospectionService("{\"\":\"o3\",\"/installation_match\":\"f\",\"/bearer\":\"s4:true\",\"/canonical_owner\":\"t\"}") === false);
+test(indexedIntrospectionService("{\"\":\"o0\"}") === false);
 test(redirectRegistered("{\"\":\"o2\",\"/uris\":\"a1\",\"/uris/0\":\"s15:https://a.co/cb\",\"/uri\":\"s15:https://a.co/cb\"}") === true);
 test(redirectRegistered("{\"\":\"o2\",\"/uris\":\"a1\",\"/uris/0\":\"s15:https://a.co/cb\",\"/uri\":\"s0:\"}") === false);
 test(redirectRegistered("{\"\":\"o2\",\"/uris\":\"a1\",\"/uris/0\":\"s32:http://127.0.0.1:*/auth/callback\",\"/uri\":\"s15:https://a.co/cb\"}") === false);
@@ -3051,6 +3057,7 @@ function main(op: string, value: string): void {
     if (op === "idpRoute") { console.log(idpRoute(value)); }
     if (op === "idpManages") { console.log(idpManages(value)); }
     if (op === "indexedIntrospectionUser") { console.log(indexedIntrospectionUser(value)); }
+    if (op === "indexedIntrospectionService") { console.log(indexedIntrospectionService(value)); }
     if (op === "redirectRegistered") { console.log(redirectRegistered(value)); }
     if (op === "clientUris") { console.log(clientUris(value)); }
     if (op === "clientRecord") { console.log(clientRecord(value)); }

@@ -1,5 +1,5 @@
 import { equal, hash, type Owner, type Session } from "../auth"
-import { decide } from "../blasto-policy"
+import { allows, decide } from "../blasto-policy"
 import { introspectIndexed, type Client, type IntrospectionReads, type VerificationKey } from "../idp"
 import type { Env } from "../index"
 import { CORE_ROLES, OWNER_ID, fillOwnerApps, ownerUser, type User } from "../rbac"
@@ -97,11 +97,12 @@ function identityReads(store: Store): IntrospectionReads {
 export async function introspectFromStore(request: Request, env: Env, store: Store) {
   const authorization = request.headers.get("Authorization") ?? ""
   const installation = env.CORE_API_TOKEN || env.FOREMAN_API_TOKEN
-  let service = !!installation && equal(authorization, "Bearer " + installation)
-  if (!service && authorization.startsWith("Bearer ")) {
-    const token = authorization.slice(7)
-    const [stored] = await store.query("SELECT user_id FROM core_api_tokens WHERE token_hash=?", [await hash(token)])
-    service = stored?.user_id === OWNER_ID
-  }
+  const bearer = authorization.startsWith("Bearer ")
+  const installationMatch = !!installation && equal(authorization, "Bearer " + installation)
+  const [stored] = bearer && !installationMatch
+    ? await store.query("SELECT user_id FROM core_api_tokens WHERE token_hash=?", [await hash(authorization.slice(7))]) : []
+  const service = allows("indexedIntrospectionService", {
+    bearer, installation_match: installationMatch, canonical_owner: stored?.user_id === OWNER_ID,
+  })
   return introspectIndexed(env, service, identityReads(store), request)
 }
