@@ -267,13 +267,18 @@ for (const [backend, skip] of backends) test("database 1Password writes and fill
   const connector = "/api/connectors/1password", workspace = "password-a", worker = "desktop-agent"
   const connect = "https://connect.fixture.test", adapter = "https://adapter.fixture.test"
   const connectToken = "fixture-connect-token", serviceToken = "fixture-service-token", password = "fixture-password"
-  let vaultChecks = 0, resolves = 0, change
+  let vaultChecks = 0, resolves = 0, change, redirect = false, redirected = 0
   const outbound = async request => {
     const url = new URL(request.url)
+    if (url.origin === "https://redirect.fixture.test") {
+      redirected++
+      return Response.json([])
+    }
     if (![connect, adapter].includes(url.origin)) return
     assert.equal(request.headers.get("Authorization"), "Bearer " + (url.origin === connect ? connectToken : serviceToken))
     if (url.pathname === "/v1/vaults") {
       vaultChecks++
+      if (redirect) return new Response(null, { status: 302, headers: { Location: "https://redirect.fixture.test/" } })
       return Response.json([{ id: "v", name: "Fixture" }])
     }
     assert.equal(url.pathname, "/v1/vaults/v/items/i")
@@ -344,6 +349,10 @@ for (const [backend, skip] of backends) test("database 1Password writes and fill
   assert.equal(resolves, 3)
   assert.equal((await fill()).status, 400)
   assert.equal(resolves, 3)
+  redirect = true
+  assert.equal((await configure(connectConfig)).status, 400)
+  assert.equal(vaultChecks, 3)
+  assert.equal(redirected, 0)
   const secrets = await sql("SELECT value FROM core_secrets WHERE kind='remote'")
   const exposed = JSON.stringify([confirmed.body, fetched.body, service.body, command, secrets])
   for (const secret of [connectToken, serviceToken, password]) assert.equal(exposed.includes(secret), false)
