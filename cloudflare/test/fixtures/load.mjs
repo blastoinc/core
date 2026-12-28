@@ -127,7 +127,9 @@ export async function exerciseDirectLoad({ send, object, database, run, sql, ori
   const jobs = Array.from({ length: 72 }, (_, index) => ({ id: "load-active-" + index,
     prompt: "Record the synthetic load test run. ".repeat(2350) + index }))
   assert.ok(Buffer.byteLength(JSON.stringify(jobs)) >= 5.44 * 1024 * 1024)
-  for (const job of jobs) assert.equal((await object("/api/tasks/submit", { method: "POST", body: job })).status, 200)
+  // Legacy writes replace the whole fleet document. Use bounded batches to construct the same fixture.
+  for (let start = 0; start < jobs.length; start += 8)
+    assert.equal((await object("/api/tasks/submit", { method: "POST", body: { tasks: jobs.slice(start, start + 8) } })).status, 200)
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
 
