@@ -78,7 +78,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts && npm run check && npm test -- --test-concurrency=2
+      - run: npm ci --ignore-scripts && npm run check
+        working-directory: ${{ matrix.directory }}
+      - name: Run the Core Worker tests
+        if: matrix.directory == 'cloudflare'
+        # The database job runs the full connector settings suite in its own process on each engine.
+        run: npm test -- --test-concurrency=2 --test-skip-pattern '^connector settings use the selected database on '
+        working-directory: cloudflare
+      - if: matrix.directory != 'cloudflare'
+        run: npm test -- --test-concurrency=2
         working-directory: ${{ matrix.directory }}
       - if: matrix.directory == 'cloudflare'
         run: npm run check:i18n
