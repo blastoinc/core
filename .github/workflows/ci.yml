@@ -166,16 +166,16 @@ jobs:
       # The local Hyperdrive proxy can keep Node open after these suites finish their cleanup hooks.
       - name: Run the Worker on the database, on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-force-exit test/direct_service.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/direct_service.test.mjs
       - name: Verify OAuth callbacks and provider access on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-force-exit test/connector_oauth_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/connector_oauth_direct.test.mjs
       - name: Verify connector settings in a separate Worker process on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-force-exit test/connector_settings_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/connector_settings_direct.test.mjs
       - name: Verify GitHub repository and pull request operations on D1 and MySQL
         working-directory: cloudflare
-        run: node --test --test-force-exit test/github_service_direct.test.mjs
+        run: node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit test/github_service_direct.test.mjs
       - name: Verify GitHub repository caching on D1 and MySQL
         working-directory: cloudflare
         run: node --test test/github_cache.test.mjs
