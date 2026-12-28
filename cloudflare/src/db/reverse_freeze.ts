@@ -1,5 +1,4 @@
-import { REVERSE_FREEZE } from "./reverse"
-import { MOVED } from "./serve"
+import { MOVED, REVERSE_FREEZE } from "./serve"
 import { Conflict, retrying, StorageUnavailable, type Statement, type Store } from "./store"
 
 export const REVERSE_ACTIVITY = "reverse_activity"

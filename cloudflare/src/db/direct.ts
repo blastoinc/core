@@ -10,6 +10,7 @@ import type { Env } from "../index"
 import { Licensing } from "../licensing"
 import { drain, queued, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
+import { withDirectActivity } from "./reverse_freeze"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, upsert, type Statement, type Store } from "./store"
 import { NotLoaded } from "./unit"
 
@@ -178,11 +179,19 @@ export async function direct(request: Request, env: Env, exec: ExecutionContext,
   if (down) return storageFailure(down)
   if (kind === "later" || kind === "move") return storageFailure(new StorageUnavailable(request.method + " " + url.pathname + " is not answered from the database yet"))
   try {
-    return await respond(request, env, exec, kind)
+    return await withDirectActivity(() => openStore(env), "request", exec, (tracked, uncertain) =>
+      respond(request, env, tracked, kind).catch(error => {
+        if (error instanceof StorageUnavailable && error.cause !== undefined) uncertain()
+        return directFailure(error)
+      }))
   } catch (error) {
-    if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
-    // State the request could not be given: the rule that widens what is loaded said stop.
-    if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))
-    throw error
+    return directFailure(error)
   }
+}
+
+function directFailure(error: unknown) {
+  if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
+  // State the request could not be given: the rule that widens what is loaded said stop.
+  if (error instanceof NotLoaded) return storageFailure(new StorageUnavailable(error.message, error))
+  throw error
 }

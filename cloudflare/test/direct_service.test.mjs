@@ -30,7 +30,7 @@ const renamed = `
     scheduled: (event, env, ctx) => worker.scheduled(event, named(env), ctx),
   }`
 
-async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
+async function pair(t, backend, { ttl = "1", admin, mail, holdMail } = {}) {
   const mysql = backend === "mysql"
   const shared = name => ({
     name, modules: [...(mysql ? [{ type: "ESModule", path: "entry.js", contents: renamed }] : []), ...modules(bundle())],
@@ -38,8 +38,11 @@ async function pair(t, backend, { ttl = "1", admin, mail } = {}) {
     d1Databases: { DB: "core" }, r2Buckets: { STORAGE_BUCKET: "core" }, ...(mysql ? { hyperdrives: { ["HYPERDRIVE_" + name]: url } } : {}),
     outboundService: async request => {
       // The mail provider keeps what it was asked to send.
-      if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send")
-        return (mail.push(await request.json()), Response.json({ success: true }))
+      if (mail && request.url === "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/send") {
+        mail.push(await request.json())
+        await holdMail?.()
+        return Response.json({ success: true })
+      }
       // Blasto Admin is down when a test says so, and counts who asked.
       if (admin?.down && request.url === "https://license.test/api/v1/licenses/checkin") return (admin.calls++, new Response("down", { status: 503 }))
       return checkin(request) ?? Response.error()
@@ -355,4 +358,68 @@ for (const [backend, skip] of backends) test("what a request keeps beside the st
     assert.equal(other.status, 401)
     assert.deepEqual((await sql("SELECT machine_hash FROM core_licenses")).map(row => row.machine_hash), [machine])
   })
+})
+
+for (const [backend, skip] of backends) test("reverse draining stops new direct requests and cron on " + backend, { skip }, async t => {
+  const mail = [], entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const { object, database, late, call, run, sql, tick } = await pair(t, backend, {
+    ttl: "120", mail, holdMail: async () => { entered.resolve(); await release.promise },
+  })
+  for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
+  const post = (body, token) => ({ method: "POST", body, token })
+  const gate = async () => (await sql("SELECT v,revision FROM core_meta WHERE k='reverse_frozen'"))[0]
+  const active = async () => (await sql("SELECT data FROM core_auth_flows WHERE kind='reverse_activity' ORDER BY id"))
+    .map(row => JSON.parse(row.data).kind)
+  const submit = (id, send = object) => send("/api/tasks/submit", post({ id, prompt: "Check the reverse gate" }))
+  const expectedUnavailable = { status: 503, retry: "5", body: unavailable }
+
+  assert.equal((await submit("guarded-task")).status, 200)
+  assert.deepEqual(await database("/api/jobs/guarded-task"), expectedUnavailable)
+  await tick("object")
+  assert.equal(await gate(), undefined)
+  const { token } = (await object("/api/nodes/tokens", post({}))).body
+  assert.equal((await object("/api/nodes/register", post({ node_id: "guarded-worker", providers: ["codex"] }, token))).status, 200)
+  const held = await object("/api/nodes/guarded-worker/claim", post({}, token))
+  assert.equal(held.body.task.task_id, "guarded-task")
+  const moved = await run("--skip-backup")
+  assert.equal(moved.code, 0, moved.lines.join("\n"))
+
+  const read = await database("/api/jobs/guarded-task")
+  assert.equal(read.status, 200)
+  assert.deepEqual(await active(), [])
+  const first = await gate(), scope = JSON.parse(first.v)
+  assert.equal(scope.state, "open")
+  const orphan = () => sql("INSERT INTO core_job_live (project_id, task_id, lease_id, partial, updated_at) " +
+    "VALUES ('default', 'guarded-task', 'orphan', 'Old live text', 1)")
+  await orphan()
+  await tick()
+  assert.equal(Number((await gate()).revision), Number(first.revision) + 1)
+  assert.deepEqual(await sql("SELECT task_id FROM core_job_live"), [])
+  assert.deepEqual(await active(), [])
+
+  await sql("INSERT INTO core_owner (id,data) VALUES (1,?)", [JSON.stringify({ email: "owner@example.test" })])
+  const completing = database("/api/nodes/guarded-worker/complete", post({ lease_id: held.body.lease_id, status: "completed" }, token))
+  try {
+    const completed = await completing
+    assert.equal(completed.status, 200, JSON.stringify(completed.body))
+    await entered.promise
+    assert.deepEqual(await active(), ["request"])
+    const draining = { ...scope, state: "draining", id: "local-fixture", started_at: Date.now() }
+    await sql("UPDATE core_meta SET v=?,revision=revision+1 WHERE k='reverse_frozen'", [JSON.stringify(draining)])
+    await orphan()
+    const closingRevision = (await gate()).revision
+    assert.deepEqual(await late("/api/jobs/guarded-task"), expectedUnavailable)
+    assert.deepEqual(await submit("refused-task", late), expectedUnavailable)
+    await tick("late")
+    assert.equal((await gate()).revision, closingRevision)
+    assert.deepEqual(await sql("SELECT task_id FROM core_job_live"), [{ task_id: "guarded-task" }])
+    assert.equal((await call("GET", "status", undefined, late)).body.frozen, true)
+    assert.equal((await late("/api/migration/status")).status, 403)
+    assert.deepEqual(await active(), ["request"])
+  } finally { release.resolve() }
+
+  for (let i = 0; i < 50 && (await active()).length; i++) await sleep(20)
+  assert.deepEqual(await active(), [])
+  assert.deepEqual(mail.map(message => message.to), [["owner@example.test"]])
+  assert.deepEqual(await sql("SELECT task_id FROM core_jobs WHERE task_id='refused-task'"), [])
 })

@@ -1,11 +1,10 @@
 import { allows, holds } from "../blasto-policy"
 import { CHUNKS, KEYS, legacyRows, limits, LISTS, sha256, type Legacy, type Row } from "./legacy"
-import { MOVED } from "./serve"
+import { MOVED, REVERSE_FREEZE } from "./serve"
 import { marks, StorageUnavailable, type SqlValue, type Store } from "./store"
 import { Unit, type Tools } from "./unit"
 
-/** Written by a future direct freeze coordinator only after requests, alarms and consumers drain. */
-export const REVERSE_FREEZE = "reverse_frozen"
+export { REVERSE_FREEZE } from "./serve"
 export type ReverseFreeze = { id: string; object_id: string; frozen_at: number }
 type Data = Record<string, any>
 type TableCheck = { table: string; count: number; sha256: string }
