@@ -1,3 +1,4 @@
+import { durableState, type FleetState } from "./fleet_state"
 import { intakePlan, intakeReply, writeUploads } from "./intake-bridge"
 import * as schedules from "./schedules"
 import { hasPermission, Refused, type User } from "./rbac"
@@ -267,14 +268,6 @@ const resolved = (c: Data, j: Data) => {
     return null
   }
 }
-/** The parts of a long text for one row each. Both halves of a character stay together. */
-function* chunks(text: string) {
-  for (let at = 0, end; at < text.length; at = end) {
-    end = at + 200000
-    if (text.codePointAt(end - 1)! > 0xffff) end++
-    yield text.slice(at, end)
-  }
-}
 function release(j: Data) {
   delete j.lease_id
   delete j.lease_expires_at
@@ -445,12 +438,14 @@ async function githubCreateRepo(token: string, payload: Data, lang: Language) {
 }
 
 export class Fleet {
+  /** `state` is where everything is kept. Left out, it is the Durable Object's SQLite. */
   constructor(
     private sql: SqlStorage,
     private env: Env,
-    private ctx: DurableObjectState,
+    ctx: DurableObjectState,
+    private state: FleetState = durableState(sql, () => ctx),
   ) {
-    this.ready = !!sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credentials'").toArray().length
+    this.ready = state.exists()
     this.aiKeys = new AIKeys(env)
   }
 
@@ -481,24 +476,22 @@ export class Fleet {
 
   async loadConnections() {
     if (this.ready) {
-      for (const row of this.sql.exec("SELECT data FROM credentials WHERE id GLOB 'connectors:*' OR id='connectors'").toArray())
+      for (const row of this.state.list("connectors", true))
         try {
-          const { accounts } = await unseal(JSON.parse(String(row.data)), this.env.BLASTO_CONNECTOR_KEY)
+          const { accounts } = await unseal(JSON.parse(row.data), this.env.BLASTO_CONNECTOR_KEY)
           this.rememberGithub(Object.values(accounts))
         } catch { /* Tasks cannot receive accounts that this key does not open. */ }
       this.aiKeys.saved.clear()
-      for (const row of this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'ai_key:*'").toArray()) {
-        const id = String(row.id)
+      for (const { id, data } of this.state.list("ai_key")) {
         if (id.startsWith("ai_key:intake:")) {
           this.clearKey(id)
           continue
         }
-        this.aiKeys.saved.set(id, await this.decrypt(JSON.parse(String(row.data))))
+        this.aiKeys.saved.set(id, await this.decrypt(JSON.parse(data)))
       }
-      const rows = this.sql.exec("SELECT id,data FROM credentials WHERE id GLOB 'workers_ai:*' OR id='workers_ai'")
-      for (const row of rows.toArray()) {
-        const ai = JSON.parse(String(row.data))
-        if (ai) this.aiTokens.set(String(row.id), ai.sealed ? await this.decrypt(ai.sealed) : ai.token)
+      for (const { id, data } of this.state.list("workers_ai", true)) {
+        const ai = JSON.parse(data)
+        if (ai) this.aiTokens.set(id, ai.sealed ? await this.decrypt(ai.sealed) : ai.token)
       }
     }
     const saved = this.get("connections")
@@ -514,12 +507,10 @@ export class Fleet {
   // Cold GETs (including signIn RPC) must work without creating schema.
   initialize() {
     if (!this.ready) {
-      this.sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
-      this.sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+      this.state.create()
       this.ready = true
     }
-    for (const row of this.sql.exec("SELECT id FROM credentials WHERE id GLOB 'ai_key:intake:*'").toArray())
-      this.clearKey(String(row.id))
+    for (const { id } of this.state.list("ai_key:intake")) this.clearKey(id)
   }
 
   // Volatile node liveness and live job output stay in memory; SQLite is updated at most once a minute.
@@ -557,7 +548,7 @@ export class Fleet {
     if (after !== before) this.write(after)
     this.flushedOk()
     const credentials = Object.fromEntries(this.sql.exec("SELECT id, data FROM credentials").toArray()
-      .map(row => [String(row.id), JSON.parse(String(row.data))]))
+      .map(row => [String(row.id), JSON.parse(String(row.data))])) // the move reads the Durable Object itself
     return {
       doc: s, credentials, partials: Object.fromEntries(this.partials),
       seal: (value: unknown) => this.encrypt(value), open: (saved: any) => this.decrypt(saved),
@@ -565,25 +556,20 @@ export class Fleet {
   }
   get(id: string) {
     if (!this.ready) return null
-    return JSON.parse(
-      String(this.sql.exec("SELECT data FROM credentials WHERE id=?", id).toArray()[0]?.data ?? "null"),
-    )
+    return this.state.get(id)
   }
   put(id: string, value: unknown) {
-    this.sql.exec("INSERT OR REPLACE INTO credentials VALUES (?,?)", id, JSON.stringify(value))
+    this.state.put(id, value)
   }
 
   get contextSecret() { return this.env.BLASTO_CONNECTOR_KEY }
 
   expireContextPreviews() {
-    const previews = "id GLOB 'memory_import_preview:*'"
-    this.sql.exec("DELETE FROM credentials WHERE " + previews + " AND json_extract(data, '$.expires_at') <= ?", new Date().toISOString())
-    const next = this.sql.exec("SELECT min(json_extract(data, '$.expires_at')) AS expiry FROM credentials WHERE " + previews).toArray()[0]
-    return Date.parse(String(next?.expiry))
+    return this.state.expire("memory_import_preview", new Date().toISOString())
   }
 
   commitContext(writes: Map<string, Data>, actor: string, action: string, ids: string[], consume?: string) {
-    this.ctx.storage.transactionSync(() => {
+    this.state.atomic(() => {
       for (const [key, value] of writes) this.put(key, value)
       if (consume) this.clearKey(consume)
       if (action) this.trust(actor, "api", policy =>
@@ -592,7 +578,7 @@ export class Fleet {
   }
 
   private clearKey(id: string) {
-    this.sql.exec("DELETE FROM credentials WHERE id=?", id)
+    this.state.remove([id])
     this.aiKeys.saved.delete(id)
   }
 
@@ -614,7 +600,7 @@ export class Fleet {
       const value = typeof body.api_key === "string" ? body.api_key.trim() : ""
       valid(value && value.length <= 16384 && Array.from(value).length <= 8192 &&
         !/[\p{C}\p{Z}]/u.test(body.api_key.replaceAll(" ", "")))
-      await this.ctx.blockConcurrencyWhile(async () => {
+      await this.state.alone(async () => {
         this.put(id, await this.encrypt(value))
         this.aiKeys.saved.set(id, value)
       })
@@ -785,14 +771,14 @@ export class Fleet {
   }
 
   private async saveConnections(vault: Connections) {
-    await this.ctx.blockConcurrencyWhile(async () => {
+    await this.state.alone(async () => {
       const accounts = this.cached.filter(a => (a.owner_user_id ?? "owner") !== vault.current).concat(vault.accounts)
       const sealed = await this.encrypt(accounts)
       const first = this.get("connections") === null
       this.put("connections", sealed)
       this.cached = accounts
       // Retire obsolete single-account data on the first successful vault mutation.
-      if (first) this.sql.exec("DELETE FROM credentials WHERE id IN ('github','openrouter','oauth','or_flow')")
+      if (first) this.state.remove(["github", "openrouter", "oauth", "or_flow"])
     })
   }
 
@@ -1142,11 +1128,7 @@ export class Fleet {
   }
 
   private read() {
-    const before = !this.ready ? "" : this.sql
-      .exec("SELECT data FROM fleet ORDER BY part")
-      .toArray()
-      .map((x) => x.data)
-      .join("")
+    const before = !this.ready ? "" : this.state.document()
     const s: Data = before
       ? JSON.parse(before)
       : { nodes: {}, jobs: {}, tokens: {}, config: structuredClone(defaults), config_version: 1, paused: false }
@@ -1210,7 +1192,7 @@ export class Fleet {
       }
       return result
     }
-    const value = readOnly ? execute() : this.ctx.storage.transactionSync(execute)
+    const value = readOnly ? execute() : this.state.atomic(execute)
     if (value instanceof Reject) throw value
     return value
   }
@@ -1244,7 +1226,7 @@ export class Fleet {
       const cleanup = await writeUploads(plan, this.env.STORAGE_BUCKET ?? this.env.R2_BUCKET)
       if (!cleanup) return intakeReply({ status: 503, code: "storage_unavailable" }, lang)
       try {
-        this.ctx.storage.transactionSync(() => {
+        this.state.atomic(() => {
           for (const { body, meta, command, prepared } of commands) {
             new Trust(s, uid, Date.now() / 1000, "api", v => scrub(vault.redact(v, true))).gate(command, prepared)
             const res = this.dispatch(s, endpoint, "POST", body, true, "", "", {}, () => true, lang, uid, "")
@@ -1265,7 +1247,7 @@ export class Fleet {
     // Hold the DO input gate across WebCrypto and R2 awaits. Propagate failures
     // outside the gate so client validation errors cannot reset the object.
     if (method === "GET") return execute()
-    const result = await this.ctx.blockConcurrencyWhile(() => execute().catch(error => ({ error })))
+    const result = await this.state.alone(() => execute().catch(error => ({ error })))
     if ("error" in result) throw result.error
     return result
   }
@@ -1324,7 +1306,7 @@ export class Fleet {
       if (method !== "GET") this.write(JSON.stringify(s))
       return response
     }
-    return method === "GET" ? execute() : this.ctx.storage.transactionSync(execute)
+    return method === "GET" ? execute() : this.state.atomic(execute)
   }
 
   tenantEmail(current: string) {
@@ -1429,7 +1411,7 @@ export class Fleet {
       const after = JSON.stringify(s)
       if (after !== before) this.write(after)
     }
-    this.ctx.storage.transactionSync(execute)
+    this.state.atomic(execute)
   }
 
   // Online workers, and the worker that last ran each workspace.
@@ -1529,10 +1511,7 @@ export class Fleet {
   }
 
   private write(after: string) {
-    this.sql.exec("DELETE FROM fleet")
-    let part = 0
-    for (const chunk of chunks(after))
-      this.sql.exec("INSERT INTO fleet VALUES (?,?)", part++, chunk)
+    this.state.replace(after)
     this.onJobs()
   }
 
@@ -1559,7 +1538,7 @@ export class Fleet {
   }
 
   saveFileNodes(nodes: Record<string, Data>) {
-    this.ctx.storage.transactionSync(() => {
+    this.state.atomic(() => {
       const { s } = this.read()
       for (const [id, node] of Object.entries(nodes))
         if (s.nodes?.[id]) s.nodes[id].retry_at = node.retry_at ?? 0
