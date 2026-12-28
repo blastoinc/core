@@ -153,6 +153,25 @@ jobs:
         run: |
           npm ci
           node --test test/database.test.mjs
+      - name: Trace the connector mail request in a disposable checkout
+        if: ${{ inputs.trace_mysql_oauth }}
+        env:
+          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          MYSQL_TEST_URL: mysql://blasto:ci-placeholder@127.0.0.1:3306/core_connectors_probe
+          CORE_MYSQL_TRACE_ALL: "1"
+        run: |
+          docker exec -i --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root <<'SQL'
+          CREATE DATABASE core_connectors_probe;
+          GRANT ALL PRIVILEGES ON core_connectors_probe.* TO 'blasto'@'%';
+          SQL
+          probe_dir=$(mktemp -d)
+          trap 'rm -rf -- "$probe_dir"' EXIT
+          git archive HEAD | tar -x -C "$probe_dir"
+          ln -s "$GITHUB_WORKSPACE/cloudflare/node_modules" "$probe_dir/cloudflare/node_modules"
+          cd "$probe_dir"
+          git apply --unidiff-zero cloudflare/test/fixtures/mysql_route_trace.patch
+          cd cloudflare
+          node --import ./test/fixtures/miniflare_hyperdrive.mjs --test --test-force-exit --test-name-pattern '^Hub dispatch commits approval and serializes refresh on mysql$' test/connector_oauth_direct.test.mjs
       - name: Verify recovery of a managed workspace on MySQL
         working-directory: cloudflare
         run: node --test test/managed.test.mjs
