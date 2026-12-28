@@ -646,9 +646,8 @@ export class Hub {
     let changed = false
     for (const { id, before, credentials } of renewed) {
       const account = Object.values<Account>(this.db.accounts).find(a => a.id === id)
-      // The user signed in again or removed the account in the meantime.
-      if (!account || account.credentials.refresh_token !== before) continue
-      account.credentials = credentials
+      if (decide("connectorRenewed", { saved: !!account, same: account?.credentials.refresh_token === before }) !== "replace") continue
+      account!.credentials = credentials
       changed = true
     }
     if (changed) await this.save()

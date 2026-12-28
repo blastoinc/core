@@ -746,6 +746,13 @@ export function connectorRefresh(value: string): string {
     return left <= 0.0 ? "reconnect" : "none";
 }
 
+/// Whether a renewed sign-in replaces the saved one. `/saved` says the account is still there and `/same` that it still
+/// holds the refresh token the renewal used. If not, the user signed in again or removed it meanwhile, and that stays.
+export function connectorRenewed(value: string): string {
+    const m = parsed(value);
+    return yes(m, "/saved") && yes(m, "/same") ? "replace" : "keep";
+}
+
 /// When a new grant ends: {"expires_at":...} in seconds, or null when the sign-in server does not say. The end of the
 /// grant it replaces plays no part, because keeping it would renew the new grant on every request.
 export function connectorExpiry(value: string): string {
