@@ -48,6 +48,26 @@ const script = buildSync({
           await this.alarm().catch(() => {})
           return Response.json({ status: this.fleet.read().s.queues.default[id].status })
         }
+        if (path === "/finished") {
+          const { id, count } = await request.json()
+          const { s } = this.fleet.read(), jobs = s.queues.default
+          for (let i = 0; i < count; i++) jobs["done-" + i] = { ...jobs[id], task_id: "done-" + i, status: "merged", lease_id: undefined, lease_expires_at: undefined }
+          this.fleet.write(JSON.stringify(s))
+          return Response.json({ jobs: Object.keys(jobs).length })
+        }
+        if (path === "/rules") {
+          // How many rules one request asks.
+          const { path, method, token } = await request.json(), { Instance } = WebAssembly
+          let asked = 0
+          WebAssembly.Instance = function (...args) { asked++; return new Instance(...args) }
+          try {
+            const response = await super.fetch(new Request("https://core.blasto.dev/api/" + path, { method, body: method === "POST" ? "{}" : undefined,
+              headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }))
+            await response.text()
+            return Response.json({ asked, status: response.status })
+          } finally { WebAssembly.Instance = Instance }
+        }
+        if (path === "/deadline") return Response.json({ deadline: this.fleet.nextLeaseExpiry() })
         if (path === "/alarm-expire") {
           await this.alarm()
           const { s } = this.fleet.read()
@@ -259,4 +279,26 @@ test("a synced job stays deleted while its worker still reports it", async t => 
   await report([{ ...job, task_id: "gone", status: "review" }])
   await report([])
   assert.equal((await api("jobs/gone")).previous_status, "review")
+})
+
+test("finished jobs add no rule calls to a request and never hide a running lease", async t => {
+  const { api, fixture, token, lease } = await running(t)
+  await api("tasks/submit", { id: "open", prompt: "work", project: "default" })
+  const requests = [["jobs/job", "GET", "admin"], ["state", "GET", "admin"], ["nodes/one/heartbeat", "POST", token], ["nodes/one/claim", "POST", token]]
+  const ask = async () => {
+    const asked = []
+    for (const [path, method, token] of requests) {
+      const answer = await fixture("/rules", { path, method, token })
+      assert.ok([200, 204].includes(answer.status), path)
+      asked.push(answer.asked)
+    }
+    return asked
+  }
+  await ask() // the first round also checks the license
+  const few = await ask(), { deadline } = await fixture("/deadline")
+  assert.ok(few.every(Boolean) && deadline > Date.now() / 1000)
+  assert.equal((await fixture("/finished", { id: "job", count: 300 })).jobs, 302)
+  assert.deepEqual(await ask(), few)
+  assert.ok((await fixture("/deadline")).deadline >= deadline)
+  assert.equal((await api("jobs/job")).lease_id, lease.lease_id)
 })

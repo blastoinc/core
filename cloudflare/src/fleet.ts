@@ -320,8 +320,9 @@ const mayClaim = (s: Data, n: Data) => flag("mayClaimNode", JSON.stringify({
 const claimableIds = (nodes: Data) => new Set(JSON.parse(ask("claimableIds", JSON.stringify({
   fleet_paused: false, nodes: Object.values<Data>(nodes).map(nodeView),
 }))) as string[])
+// Every request asks this for every job. Most are finished and hold no lease, so there is nothing to ask.
 const leaseExpired = (expires: unknown, now: number) =>
-  allows("leaseExpiredFlag", { expires, now })
+  expires != null && allows("leaseExpiredFlag", { expires, now })
 
 function status(n: Data, now: number, ttl: number) {
   if (n.revoked || n.retry_at > now || (n.role === "model_server" && !n.models.length)) return "offline"
@@ -1377,6 +1378,7 @@ export class Fleet {
     const { s } = this.read()
     this.restore(s)
     const jobs = Object.values<Data>(s.queues ?? {}).flatMap(queue => Object.values<Data>(queue))
+      .filter(j => j.lease_expires_at != null) // a rule sees at most 256 entries, and finished jobs would fill them
       .map(j => ({ status: j.status, expires: j.lease_expires_at }))
     const raw = decide("leaseAlarmDeadline", { jobs })
     const deadline = raw === "" ? Infinity : Number(raw)
