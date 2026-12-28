@@ -45,12 +45,14 @@ export class Cutover {
   private checking?: { next: number, wrong: number }
   /** Whether this instance froze Core itself. One that started frozen has lost what was in memory, and uses the saved copy. */
   private awake = false
+  /** Forward migration steps drain before internal reverse staging can begin. */
+  private forwardInFlight = 0
   /** Internal only. No migration step can stage or apply a reverse import until both ends are wired. */
   readonly reverseImport: ReverseImportTarget
 
   constructor(private ctx: DurableObjectState, private env: Env, private fleet: Fleet, private hooks: Hooks) {
     this.reverseImport = new ReverseImportTarget(ctx.storage, () => ({
-      ...this.moved(), object_id: ctx.id.toString(), in_flight: this.inFlight,
+      ...this.moved(), object_id: ctx.id.toString(), in_flight: this.inFlight + this.forwardInFlight,
     }))
   }
 
@@ -80,6 +82,10 @@ export class Cutover {
     if (step === "off") return reply({ error: "not_found" }, 404)
     if (step === "denied") return reply({ error: "forbidden" }, 403)
     if (step === "thaw") return reply({ error: "not_frozen" }, 409)
+    const changes = step !== "status"
+    if (changes && this.reverseImport.blocksForward(this.moved().frozen_at))
+      return reply({ error: "reverse_import_pending" }, 409)
+    if (changes) this.forwardInFlight++
     try {
       this.hooks.initialize()
       const body = request.method === "POST" ? await request.json().catch(() => ({})) as { from?: unknown } : {}
@@ -106,6 +112,8 @@ export class Cutover {
       if (error instanceof RangeError) return reply({ error: "refused", message: error.message }, 409)
       if (error instanceof Conflict || error instanceof StorageUnavailable) return storageFailure(error)
       throw error
+    } finally {
+      if (changes) this.forwardInFlight--
     }
   }
 

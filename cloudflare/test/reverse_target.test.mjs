@@ -78,4 +78,47 @@ test("the original Durable Object stages encrypted rollback pages across restart
   for (let index = 0; index < duplicate.pages.length; index++) assert.equal((await stage(duplicate, index, {}, "duplicate")).status, 200)
   await refused(call("verify", {}, "duplicate"))
   assert.equal((await ok("inspect", {}, "duplicate")).saved.verified, 0)
+
+  const apply = "apply"
+  await ok("state", {}, apply)
+  const replacement = await ok("make", {}, apply)
+  for (let index = 0; index < replacement.pages.length; index++) {
+    reply = await stage(replacement, index, {}, apply)
+    assert.equal(reply.status, 200)
+    if (index === 0) assert.deepEqual(await call("thaw", {}, apply), { status: 409, data: { error: "reverse_import_pending" } })
+  }
+  const receipt = reply.data
+  await refused(call("apply", { receipt: { ...receipt, next_page: 1 } }, apply))
+  await refused(call("apply", { receipt, secret: "wrong-key".padEnd(40, "x") }, apply))
+  const before = await ok("inspect", {}, apply)
+  await ok("interrupt", { enabled: true, apply: true }, apply)
+  await refused(call("apply", { receipt }, apply))
+  assert.deepEqual(await ok("inspect", {}, apply), before)
+  await ok("interrupt", { apply: true }, apply)
+
+  assert.deepEqual(await ok("apply", { receipt }, apply), { action: "applied", receipt })
+  const after = await ok("inspect", {}, apply)
+  assert.equal(after.saved.applied, 1)
+  assert.equal(after.saved.verified, 1)
+  assert.equal(after.fleet.large, 640_000)
+  assert.equal(after.fleet.proof, "private-fixture-text")
+  assert.deepEqual(after.jobs, [{ id: "restored", worker: "worker", data: "{}" }])
+  assert.deepEqual(after.kv, { "blasto-license": { token: "private-fixture-text" }, "fixture-internal": "unchanged",
+    "object:restored:000000": "file" })
+  assert.deepEqual(JSON.parse(after.live), { partials: { worker: { lease: "partial" } }, synced: {} })
+  assert.deepEqual(after.commands, Array.from({ length: after.commands.length }, (_, i) => "command-" + i))
+  assert.deepEqual(await call("thaw", {}, apply), { status: 409, data: { error: "reverse_import_pending" } })
+  await mf.restart()
+  await ok("interrupt", { enabled: true, apply: true }, apply)
+  assert.deepEqual(await ok("apply", { receipt }, apply), { action: "duplicate", receipt })
+  assert.deepEqual(await ok("inspect", {}, apply), after)
+
+  const changed = "changed"
+  await ok("state", {}, changed)
+  const corrupt = await ok("make", {}, changed)
+  for (let index = 0; index < corrupt.pages.length; index++) reply = await stage(corrupt, index, {}, changed)
+  await ok("verify", {}, changed)
+  await ok("damage", { page: 0 }, changed)
+  await refused(call("apply", { receipt: reply.data }, changed))
+  assert.deepEqual((await ok("inspect", {}, changed)).jobs, before.jobs)
 })

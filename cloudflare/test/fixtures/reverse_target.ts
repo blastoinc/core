@@ -22,7 +22,10 @@ export class ReverseTargetFixture extends DurableObject<Env> {
       const plan = await sealReverseSnapshot({
         forwardFrozenAt: input.forward ?? 100, checks: [], source: { tenant: "owner", object_id, doc: {
           nodes: {}, queues: {}, proof: "private-fixture-text", large: "😀".repeat(320_000),
-        }, credentials: { owner: { token: "private-fixture-text" } }, pending: commands, kv: { token: "private-fixture-text" } },
+        }, credentials: { owner: { token: "private-fixture-text" }, cutover: { frozen: true, frozen_at: input.forward ?? 100 } },
+        jobs: [{ id: "restored", worker: "worker", data: "{}" }], pending: commands,
+        live: { at: 200, partials: { worker: { lease: "partial" } } },
+        kv: { "blasto-license": { token: "private-fixture-text" }, "object:restored:000000": "file" } },
         sidecar: { legacyCheckpoints: [{ id: "record", data: "verbatim old text" }],
           unownedCheckpoints: [{ id: "old", owner_user_id: "", scope_id: "", created_at: 0, object_key: null, data: "record" }],
           unownedCheckpointParts: [], auxiliary: new Map(), auxiliaryParts: [] },
@@ -35,8 +38,19 @@ export class ReverseTargetFixture extends DurableObject<Env> {
       sql.exec("CREATE TABLE IF NOT EXISTS fixture_target (frozen INTEGER, frozen_at INTEGER, in_flight INTEGER)")
       sql.exec("DELETE FROM fixture_target")
       sql.exec("INSERT INTO fixture_target VALUES (?,?,?)", input.held === false ? 0 : 1, input.forward ?? 100, input.active ?? 0)
+      sql.exec("CREATE TABLE IF NOT EXISTS fleet (part INTEGER PRIMARY KEY, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, seen TEXT, data TEXT)")
       sql.exec("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, worker TEXT, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job TEXT, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, worker TEXT, kind TEXT, data TEXT)")
+      sql.exec("CREATE TABLE IF NOT EXISTS cutover_live (part INTEGER PRIMARY KEY, data TEXT)")
+      sql.exec("INSERT OR IGNORE INTO fleet VALUES (0,'{\"old\":true}')")
+      sql.exec("INSERT OR REPLACE INTO credentials VALUES ('cutover',?)", JSON.stringify({ frozen: input.held !== false, frozen_at: input.forward ?? 100 }))
       sql.exec("INSERT OR IGNORE INTO jobs VALUES ('legacy',NULL,'untouched')")
+      this.ctx.storage.kv.put("blasto-license", { old: true })
+      this.ctx.storage.kv.put("object:legacy:000000", "old file")
+      this.ctx.storage.kv.put("fixture-internal", "unchanged")
       return Response.json({})
     }
     if (input.op === "damage") {
@@ -45,24 +59,36 @@ export class ReverseTargetFixture extends DurableObject<Env> {
       return Response.json({})
     }
     if (input.op === "interrupt") {
-      sql.exec(input.enabled ? "CREATE TRIGGER fixture_abort_page BEFORE INSERT ON reverse_import_pages WHEN NEW.page=1 " +
-        "BEGIN SELECT RAISE(ABORT,'fixture failure'); END" : "DROP TRIGGER fixture_abort_page")
+      const target = input.apply ? "BEFORE UPDATE OF applied ON reverse_import_state WHEN NEW.applied=1" :
+        "BEFORE INSERT ON reverse_import_pages WHEN NEW.page=1"
+      sql.exec(input.enabled ? "CREATE TRIGGER fixture_abort_write " + target +
+        " BEGIN SELECT RAISE(ABORT,'fixture failure'); END" : "DROP TRIGGER fixture_abort_write")
       return Response.json({})
     }
     if (input.op === "inspect") {
       const started = sql.exec("SELECT 1 FROM sqlite_schema WHERE name='reverse_import_state'").toArray().length > 0
-      return Response.json({ started, saved: started ? sql.exec("SELECT plan_id,next_page,last_sha256,verified FROM reverse_import_state").one() : null,
+      const fleet = JSON.parse(sql.exec("SELECT data FROM fleet ORDER BY part").toArray().map(row => row.data).join(""))
+      return Response.json({ started, saved: started ? sql.exec("SELECT plan_id,next_page,last_sha256,verified,applied FROM reverse_import_state").one() : null,
         parts: started ? sql.exec("SELECT count(*) AS count,max(part) AS highest,max(length(data)) AS bytes," +
           "sum(instr(data,'private-fixture-text')) AS leaked FROM reverse_import_parts").one() : null,
-        jobs: sql.exec("SELECT * FROM jobs").toArray() })
+        jobs: sql.exec("SELECT * FROM jobs").toArray(), fleet: { ...fleet, large: fleet.large?.length },
+        kv: Object.fromEntries(this.ctx.storage.kv.list()),
+        live: sql.exec("SELECT data FROM cutover_live ORDER BY part").toArray().map(row => row.data).join(""),
+        commands: sql.exec("SELECT id FROM pending ORDER BY rowid").toArray().map(row => row.id) })
     }
     const target = sql.exec<{ frozen: number; frozen_at: number; in_flight: number }>("SELECT * FROM fixture_target").one()
     // Exercise the component owned by ForemanState. Only this local fixture exposes the internal calls.
-    const cutover = new Cutover(this.ctx, {}, { get: () => ({ frozen: !!target.frozen, frozen_at: target.frozen_at }) } as never,
+    const cutover = new Cutover(this.ctx, { CORE_MIGRATION_SECRET: secret }, {
+      get: () => JSON.parse(String(sql.exec("SELECT data FROM credentials WHERE id='cutover'").one().data)),
+    } as never,
       { initialize() {}, synced: () => ({}), table: () => [], wake: async () => {} })
     cutover.inFlight = target.in_flight
     try {
       if (input.op === "verify") return Response.json(await cutover.reverseImport.verify(expected, input.secret ?? secret))
+      if (input.op === "apply") return Response.json(await cutover.reverseImport.apply(expected, input.secret ?? secret, input.receipt))
+      if (input.op === "thaw") return (await cutover.answer(new Request("https://core.test/api/migration/unfreeze", {
+        method: "POST", headers: { "X-Blasto-Migration-Secret": secret },
+      })))!
       const { envelope, index, page } = input
       return Response.json(await cutover.reverseImport.stage(expected, input.secret ?? secret,
         { id: envelope.id, salt: binary(envelope.salt), manifest: binary(envelope.manifest) }, index, binary(page)))

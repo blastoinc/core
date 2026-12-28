@@ -104,6 +104,8 @@ export async function planFrozenReverse(store: Store, freeze: ReverseFreeze, too
 
 /** Serialize the already-verified snapshot using the same plan for each encryption attempt. */
 export async function sealReverseSnapshot(snapshot: ReverseSnapshot, freeze: ReverseFreeze, secret: string) {
+  const forward = snapshot.source.credentials.cutover
+  if (forward?.frozen !== true || forward.frozen_at !== snapshot.forwardFrozenAt) throw invalid()
   const salt = crypto.getRandomValues(new Uint8Array(16)), key = await keyFor(secret, salt)
   const pages: Page[] = []
   for (const { span, bytes } of plaintext(snapshot)) pages.push({ ...span, sha256: await sha256(bytes) })
@@ -175,7 +177,7 @@ export async function openReverseImport(envelope: ReverseEnvelope, secret: strin
         throw invalid()
       if (index < next) return { action: "duplicate" as const,
         receipt: { plan_id: id, next_page: next, last_sha256: receipt!.last_sha256 } }
-      return { action: "apply" as const, target: { kind: page.kind, table: page.table }, from: page.from, rows: rows as ImportRow[],
+      return { action: "apply" as const, target: page, from: page.from, rows: rows as ImportRow[],
         receipt: { plan_id: id, next_page: index + 1, last_sha256: page.sha256 } }
     },
   }

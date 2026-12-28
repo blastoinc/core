@@ -19,9 +19,10 @@ for (const [backend, skip] of backends) test("verified frozen reverse projection
   saved.doc.queues.default = { t1, ...history, t2 }
   saved.pending.push(...Array.from({ length: 41 }, (_, i) => ({ id: `extra-${i}`, worker: "w-a", kind: "task", data: "{}" })))
   saved.live = { at: 1_700_000_000_000, synced: { "w-a": { last_heartbeat: 1_700_000_000 } }, partials: { n1: { l1: "working" } } }
+  const movedAt = saved.live.at - 1
+  saved.credentials.cutover = { frozen: true, frozen_at: movedAt }
   await ok("legacyWrite", { source: saved })
   const freeze = { id: unique("test-freeze"), object_id: saved.object_id, frozen_at: saved.live.at + 1 }
-  const movedAt = saved.live.at - 1
   const mark = { ...freeze, state: "frozen", in_flight: 0, dialect: backend, forward_frozen_at: movedAt }
   await run("INSERT INTO core_meta (k,v) VALUES (?,?)", ["moved",
     JSON.stringify({ state: "verified", object_id: saved.object_id, frozen_at: movedAt })])
