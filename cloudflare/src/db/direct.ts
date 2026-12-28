@@ -1,7 +1,7 @@
 // Core's request handler on the database: one request, its own state, one write at the end.
 import { Access } from "../access"
-import { decide, verdict } from "../blasto-policy"
-import { hash } from "../auth"
+import { decide, holds, verdict } from "../blasto-policy"
+import { cookie, hash, type Session } from "../auth"
 import { Hub } from "../connectors"
 import { CoreService, syncedJobResponse, type Heartbeat, type Host, type Job } from "../core_service"
 import { failure } from "../contract"
@@ -9,14 +9,18 @@ import { notifier, type MailState, type Notify } from "../email"
 import { jobTombstone, type Fleet } from "../fleet"
 import type { Env } from "../index"
 import { Licensing } from "../licensing"
-import type { Language } from "../languages"
+import { resolveLanguage, type Language } from "../languages"
+import { authEffects } from "./auth_effects"
 import { dashboard } from "./dashboard"
 import { changeMarkers, projectEvents } from "./dashboard_events"
 import { projectExists } from "./dashboard_rows"
+import { databaseGithubBrowser } from "./github_browser"
+import { introspectFromStore } from "./identity"
 import { readJobDetail } from "./job_detail"
 import { DirectJobWaits } from "./job_waits"
-import { drain, queued, renewFirst, type Effect } from "./outbox"
+import { drain, outboxFor, renewFirst, type Effect } from "./outbox"
 import { workOn } from "./request"
+import { databaseSso } from "./sso"
 import { Conflict, insertIfAbsent, openStore, StorageUnavailable, storageFailure, type Statement, type Store } from "./store"
 import { syncHeartbeat } from "./sync_service"
 import { NotLoaded } from "./unit"
@@ -106,6 +110,9 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
   const body = request.body ? await request.arrayBuffer() : undefined
   if (kind === "secrets") await renewSecrets(request, env, body)
   const store = await openStore(env)
+  const auth = authEffects(store)
+  const broker = kind === "sso" || kind === "github-browser" ? databaseSso(store) : undefined
+  const githubBrowser = kind === "github-browser" && broker ? databaseGithubBrowser(store, broker.effects) : undefined
   try {
     const refusal: Refusal = {}
     const later = (what: string): never => {
@@ -115,21 +122,30 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
     const storage = only<DurableObjectStorage>({ get: (key: string) => keys.get(key), put: (key: string, value: unknown) => keys.put(key, value) }, later, "storage")
     // One for the whole request, and one verdict: a second run does not ask Blasto Admin again.
     const licensing = new Licensing(env, storage, true)
+    if (kind === "introspect") {
+      const lang = resolveLanguage(cookie(request, "blasto_language"), request.headers.get("Accept-Language"))
+      return await licensing.gate(lang) ?? await introspectFromStore(new Request(request.url, {
+        method: request.method, headers: request.headers, body,
+      }), env, store)
+    }
+    const outbox = outboxFor(env, store)
     let last: Fleet | undefined, queue: string[] = [], subscription: string | undefined
     const ticket = crypto.randomUUID()
-    const response = await workOn(store, env, "route:" + kind, async (fleet, unit) => {
+    const signIn = holds("storeAuthRuntime", kind)
+    const run = () => workOn(store, env, "route:" + kind, async (fleet, unit) => {
       refusal.error = undefined
-      const projects = new Set<string>(), staged = new Map<string, unknown>(), waiting: string[] = []
+      const projects = new Set<string>(), staged = new Map<string, unknown>()
+      const effects: { effect: Effect, key: string }[] = [], waiting: string[] = []
       let subscribed: string | undefined
       // Work for the outbox. Its row is written with what this run changes, and a run that is thrown away queues nothing.
       const afterwards = (effect: Effect, key: string) => {
-        const { id, statement } = queued(store.dialect, effect, key)
-        unit.beside([statement])
-        waiting.push(id)
+        effects.push({ effect, key })
       }
       const host = only<Host>({
         env, fleet, licensing, access: new Access(fleet), databaseChecked: true, claimingOwner: false, ready: true,
-        propagateStorageErrors: true,
+        guard: signIn ? auth.guard : undefined, verifyAccess: auth.verifyAccess,
+        redeemInvite: auth.redeem, propagateStorageErrors: true,
+        ssoEffects: kind === "sso" ? broker?.effects : undefined, githubBrowser,
         ctx: only<DurableObjectState>({
           waitUntil: (promise: Promise<unknown>) => exec.waitUntil(promise),
           // What the handler saves here is written with the state it changed, or not at all.
@@ -162,7 +178,11 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
           return fleet.indexedJob(project, current, detail.job as Job, detail.node)
         },
         notify: notifier(env, () => {}, undefined, async (to, kind, message) =>
-          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + waiting.length), true)),
+          (afterwards({ topic: "email", payload: { to, kind, message } }, "email:" + ticket + ":" + effects.length), true)),
+        notifyLogout: (origin: string, ended: Session[]) => {
+          const sessions = ended.map(({ sid, user_id }) => ({ sid, user_id }))
+          afterwards({ topic: "logout", payload: { origin, sessions } }, "logout:" + ticket)
+        },
         // The accounts as they are saved. What was due has been renewed before this request reads them.
         ...(kind === "secrets" ? { hub: only<Hub>({ github: (user: string) => new Hub(fleet, env).github(user) }, later, "hub") } : {}),
         // One renewal waits for a user at a time.
@@ -171,12 +191,21 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       const answer = await new CoreService(host).respond(new Request(request.url, { method: request.method, headers: request.headers, body: body?.slice(0) }), reader)
       // The handler turned the refusal into an answer. What it changed before that is not kept.
       if (refusal.error) throw refusal.error
+      if (unit.missing.length) return answer
+      auth.finish(unit, answer)
+      broker?.finish(unit, answer)
+      for (const { effect, key } of effects) {
+        const { id, statement } = await outbox.queue(effect, key)
+        unit.beside([statement])
+        waiting.push(id)
+      }
       unit.beside(changeMarkers(store.dialect, projects))
       queue = waiting
       subscription = subscribed
       last = fleet
       return answer
-    })
+    }, signIn ? ["sso"] : [], !signIn)
+    const response = await auth.respond(() => broker ? broker.respond(run) : run())
     // Start on the queued work now. What does not get done here is found by the clock.
     if (queue.length) exec.waitUntil(drain(env, queue).catch(error => console.error("outbox", String(error))))
     // A heartbeat that is lost costs one update of the text, not the lease it renewed.
@@ -185,6 +214,8 @@ async function respond(request: Request, env: Env, exec: ExecutionContext, kind:
       verdict<{ pollMs: number; closeMs: number }>("dashboardTiming", { route: "events" }), request.signal)
     return response
   } finally {
+    await auth.release().catch(() => console.error("cannot release owner setup claim"))
+    await broker?.release().catch(() => console.error("cannot release broker policy claim"))
     await store.close()
   }
 }

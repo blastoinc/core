@@ -5,7 +5,7 @@ import { unitState } from "../fleet_state"
 import type { Env } from "../index"
 import { seal, unseal } from "../vault"
 import { decide, holds } from "../blasto-policy"
-import { Conflict, openStore, retrying, type Store } from "./store"
+import { Conflict, insertIfAbsent, openStore, retrying, type Store } from "./store"
 import { NotLoaded, Unit, type Tools } from "./unit"
 
 /**
@@ -14,17 +14,17 @@ import { NotLoaded, Unit, type Tools } from "./unit"
  * with the credentials. That key is read once for a request, and made the first time something
  * is encrypted.
  */
-export function serviceTools(env: Env, store: Store): Tools {
+export function serviceTools(env: Env, store: Store, secret = env.BLASTO_CONNECTOR_KEY): Tools {
   const tools: Tools = {
     tenant: env.LICENSE_TENANT_ID?.trim() || "owner",
     // What a field of the fleet document holds before anything was stored in it.
     initial: fresh(),
     async seal(value) {
-      const local = !env.BLASTO_CONNECTOR_KEY
-      return { ...await seal(value, local ? await key(true) : env.BLASTO_CONNECTOR_KEY), local }
+      const local = !secret
+      return { ...await seal(value, local ? await key(true) : secret), local }
     },
     async open(saved) {
-      return unseal(saved, saved.local ? await key(false) : env.BLASTO_CONNECTOR_KEY)
+      return unseal(saved, saved.local ? await key(false) : secret)
     },
   }
   let known: string | undefined
@@ -72,15 +72,24 @@ export async function withFleet<T>(env: Env, sections: string[], work: (fleet: F
 }
 
 /** withFleet on a store the caller holds open, for work of a named kind. */
-export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
-  const names = new Set([...ACCOUNTS, ...seen.get(kind) ?? []])
-  const value = await onStore(store, env, serviceTools(env, store), names, work)
+export async function workOn<T>(store: Store, env: Env, kind: string, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
+    locks: string[] = [], loadConnections = true): Promise<T> {
+  const names = new Set([...(loadConnections ? ACCOUNTS : []), ...seen.get(kind) ?? []])
+  const tools = serviceTools(env, store)
+  if (locks.length) {
+    tools.locks = [...new Set(locks)].sort()
+    // Initialise guard rows before reading them so competing first requests conflict on revisions.
+    await retrying(() => store.atomic(tools.locks!.map(name =>
+      insertIfAbsent(store.dialect, "core_locks", ["name"], { name, revision: 0 }))))
+  }
+  const value = await onStore(store, env, tools, names, work, loadConnections)
   learn(kind, names)
   return value
 }
 
 /** withFleet on a store that is already open. `names` grows by what the work reached for. */
-function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>): Promise<T> {
+function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, work: (fleet: Fleet, unit: Unit) => T | Promise<T>,
+    loadConnections = true): Promise<T> {
   return retrying(async () => {
     for (let round = 1; ; round++) {
       const unit = await Unit.open(store, names, tools)
@@ -89,7 +98,7 @@ function onStore<T>(store: Store, env: Env, tools: Tools, names: Set<string>, wo
         // The Durable Object reads the saved accounts and keys once, when it starts. Here each piece of work has
         // a fleet of its own, which reads them from its own state before the work runs.
         const fleet = Fleet.on(env, unitState(unit))
-        await fleet.loadConnections()
+        if (loadConnections) await fleet.loadConnections()
         value = await work(fleet, unit)
       } catch (error) {
         failed = { error }

@@ -3,6 +3,10 @@ import {
     parsed, text, yes, given, isText, isRecord, isNull, isWhole, whole, amount, isNumber, units, listHas, alnum, madeOf,
     lowerNumeric, isAlnum, numeric, quoted, trimmed, onlyFields, nonEmpty, isFlag
 } from "./facts.blasto";
+import { accessHandles } from "./access.blasto";
+import { qrRoute } from "./auth.blasto";
+import { idpManages, idpRoute } from "./identity.blasto";
+import { mailRoute } from "./mail.blasto";
 
 export function ephemeral(): string { return "git_checkout sdk_cache build_cache browser_runtime scratch_tmp"; }
 export function durable(): string { return "bot_attachment bot_icon conversation_snapshot context_checkpoint build_artifact audit_log workspace_backup"; }
@@ -217,7 +221,8 @@ export function storeServes(value: string): string {
 /// that has not moved is refused with 503, never sent to the Durable Object. The first group is
 /// the life of a job, and the answer names the route: "token" for a new worker token, "register",
 /// "heartbeat", "claim", "secrets" and "complete" for a worker, "submit" for a new task and "job" for reading a job.
-/// `/waits` says the caller asked to wait for the job to change. The steps
+/// `/waits` says the caller asked to wait for the job to change. Sign-in and
+/// account routes use their own handlers, and introspection reads individual identity records. The steps
 /// of the move itself stay with the Durable Object and answer "move". Everything else, and
 /// missing facts, answer "later".
 export function storeRoute(value: string): string {
@@ -229,6 +234,22 @@ export function storeRoute(value: string): string {
     if (method === "GET" && (path === "/api/state" || path === "/api/workers")) { return "dashboard"; }
     if (method === "GET" && path === "/api/projects") { return "projects"; }
     if (method === "POST" && path === "/api/sync/heartbeat") { return "sync-heartbeat"; }
+    const call = method + " " + path;
+    const identity = idpRoute(call);
+    if (identity === "introspect") { return "introspect"; }
+    if (identity !== "") { return "identity"; }
+    if (idpManages(path)) { return "identity-admin"; }
+    if (qrRoute(call) !== "") { return "qr"; }
+    if (accessHandles(path)) { return "access"; }
+    if (["forgot", "reset", "verify-request", "verify-confirm"].includes(mailRoute(call))) { return "recovery"; }
+    if (["GET /", "GET /security", "GET /api/auth/settings", "POST /auth/setup", "POST /auth/login", "POST /auth/logout",
+         "POST /api/auth/password", "POST /api/auth/providers", "POST /api/auth/token"].includes(call)) { return "account"; }
+    if (["GET /auth/github/login", "GET /auth/github/callback", "POST /auth/github/callback"].includes(call)) { return "github-browser"; }
+    if (["GET /api/auth/sso/providers", "GET /api/auth/sso/start", "GET /api/auth/sso/callback", "POST /api/auth/sso/link/confirm",
+         "POST /api/auth/sso/handoff", "POST /api/auth/sso/logout", "POST /api/auth/sso/backchannel-logout",
+         "GET /api/admin/sso/config", "PUT /api/admin/sso/config"].includes(call)) { return "sso"; }
+    if (call === "GET /api/app-switcher" || call === "GET /api/preferences" || call === "POST /api/preferences" ||
+        path === "/api/profile/theme" || path === "/api/profile/chat") { return "profile"; }
     const parts: string[] = path.slice(0, 1000).split("/");
     if ((parts[0] ?? "x") !== "" || (parts[1] ?? "") !== "api") { return "later"; }
     const group = parts[2] ?? "";
@@ -295,6 +316,11 @@ export function dashboardNext(value: string): string {
     return whole(m, "/rows", 0) > 0 ? "1:" : "";
 }
 
+/// Routes in the authentication unit use the shared auth lock and do not load connection secrets.
+export function storeAuthRuntime(route: string): boolean {
+    return ["account", "identity", "identity-admin", "sso", "github-browser", "qr", "access", "recovery", "profile"].includes(route);
+}
+
 /// What happens to a row of the outbox: work that follows a change and reaches outside Core, such
 /// as an email. `/status` is the row's status, `/attempts` how often it was tried, `/due` whether
 /// its time has come and `/leased` whether someone who took it may still be at work. A row that
@@ -325,9 +351,9 @@ export function outboxWait(value: string): string {
 }
 
 /// How long, in seconds, whoever took a row of the outbox has before another may take it. The
-/// topics Core knows are "email" and "oauth". An unknown topic has no time, so it is never taken.
+/// topics Core knows are "email", "oauth" and "logout". An unknown topic has no time, so it is never taken.
 export function outboxLease(topic: string): string {
-    return topic === "email" || topic === "oauth" ? "60" : "";
+    return topic === "email" || topic === "oauth" || topic === "logout" ? "60" : "";
 }
 
 /// Whether a finished check of the move lets the database be marked as holding Core's data. Every

@@ -73,7 +73,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts && npm run check && npm test
+      - run: npm ci --ignore-scripts && npm run check && npm test -- --test-concurrency=2
         working-directory: ${{ matrix.directory }}
       - if: matrix.directory == 'cloudflare'
         run: npm run check:i18n
@@ -107,7 +107,7 @@ jobs:
       mysql:
         image: mysql:8.4
         env:
-          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_ROOT_PASSWORD: ci-root-placeholder
           MYSQL_DATABASE: core
           MYSQL_USER: blasto
           MYSQL_PASSWORD: ci-placeholder
@@ -124,6 +124,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Use READ COMMITTED for database tests
+        env:
+          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec --env MYSQL_PWD=ci-root-placeholder "$CI_MYSQL_CONTAINER" mysql --user=root \
+            --execute='SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED'
       # This step runs first so MySQL caches the login that the Worker driver then reuses without TLS.
       - name: Connect the Python runtime to MySQL
         run: |
