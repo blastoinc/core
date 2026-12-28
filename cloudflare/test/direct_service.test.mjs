@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
 import { backends } from "./fixtures/direct.mjs"
 import { TABLES } from "./fixtures/legacy_source.mjs"
-import { directWorker, fixtureSql, origin, pair, unavailable } from "./fixtures/service.mjs"
+import { directWorker, fixtureSql, origin, pair, providerGate, unavailable } from "./fixtures/service.mjs"
 import { checkin, licenseEnv, signed } from "./licensed.mjs"
 
 const machine = "ab".repeat(32)
@@ -751,16 +751,15 @@ for (const [backend, skip] of backends) test("Hub dispatch commits approval and 
   assert.deepEqual((await expect(late, "/api/connectors/accounts")).accounts, [])
 })
 
-for (const [backend, skip] of backends) test("shared connector grants recheck the recipient and saved action on " + backend, { skip }, async t => {
+for (const [backend, skip] of backends) test("shared connector grants recheck the recipient and saved action on " + backend, { skip, timeout: 120_000 }, async t => {
   const shares = "/api/connectors/shares", shared = "/api/connectors/shared", sent = []
-  const credential = "fixture-shared-credential"
-  let historyBeforeDispatch, inspect, revoke
+  const credential = "fixture-shared-credential", provider = providerGate(t)
   const { object, database, late, run, sql } = await pair(t, backend, {
+    httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "fixture-share-encryption" },
     github: async request => {
       sent.push([request.method, new URL(request.url).pathname, request.headers.get("Authorization")])
-      historyBeforeDispatch = (await inspect()).history.map(entry => entry.event)
-      await revoke?.()
+      await provider.arrive()
       return Response.json({ name: "src", path: "src", content: credential })
     },
   })
@@ -768,7 +767,7 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   const post = (body = {}, token) => ({ method: "POST", body, token })
   async function expect(send, path, request, status = 200) {
     const answer = await send(path, request)
-    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: sent.length, historyBeforeDispatch }))
+    assert.equal(answer.status, status, JSON.stringify({ path, body: answer.body, providerCalls: sent.length }))
     return answer.body
   }
   const recipient = "connector-recipient"
@@ -780,23 +779,25 @@ for (const [backend, skip] of backends) test("shared connector grants recheck th
   const moved = await run("--skip-backup")
   assert.equal(moved.code, 0, moved.lines.join("\n"))
 
-  inspect = () => expect(database, shares)
+  const history = async () => (await expect(database, shares)).history.map(entry => entry.event)
   assert.deepEqual((await expect(late, shared, { token })).grants, [grant])
   await expect(late, shares, post(request, token), 403)
   const read = post({ id: grant.id, action: "pull", input: { path: "src" } }, token)
-  const answer = await expect(late, shared, read)
+  const answer = await provider.during(() => expect(late, shared, read), async () => {
+    assert.deepEqual(await history(), ["grant", "request"])
+  })
   assert.equal(answer.result.path, "src")
   assert.doesNotMatch(JSON.stringify(answer), new RegExp(credential))
-  assert.deepEqual(historyBeforeDispatch, ["grant", "request"])
-  assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed"])
+  assert.deepEqual(await history(), ["grant", "request", "completed"])
 
-  revoke = () => expect(database, shares, post({ revoke: grant.id }))
-  await expect(late, shared, read, 403)
-  assert.deepEqual(historyBeforeDispatch, ["grant", "request", "completed", "request"])
+  await provider.during(() => expect(late, shared, read, 403), async () => {
+    assert.deepEqual(await history(), ["grant", "request", "completed", "request"])
+    await expect(database, shares, post({ revoke: grant.id }))
+  })
   assert.deepEqual((await expect(late, shared, { token })).grants, [])
   await expect(late, shared, read, 403)
   assert.deepEqual(sent, Array.from({ length: 2 }, () => ["GET", "/repos/example/core/contents/src", "Bearer " + credential]))
-  assert.deepEqual((await inspect()).history.map(entry => entry.event), ["grant", "request", "completed", "request", "revoke"])
+  assert.deepEqual(await history(), ["grant", "request", "completed", "request", "revoke"])
 })
 
 for (const [backend, skip] of backends) test("1Password reads use the migrated private workspace on " + backend, { skip }, async t => {

@@ -51,8 +51,10 @@ export interface HubProviderWrites {
   remove(): Promise<void>
 }
 
-export type HubProviderCheck = (hub: Hub, account: Account) => boolean
-type HubProviderScope = { kind: HubProviderTarget["kind"], valid: HubProviderCheck }
+export type HubProviderCheck = (hub: Hub, account: Account) => {
+  recipient_allowed: boolean, grant_live: boolean, grant_unchanged: boolean
+}
+type HubProviderScope = { kind: HubProviderTarget["kind"], check: HubProviderCheck }
 
 export interface HubProviderEffects {
   run<T>(target: HubProviderTarget, evidence: string, work: (writes: HubProviderWrites) => Promise<T>, check?: HubProviderCheck): Promise<T>
@@ -701,10 +703,11 @@ export class Hub {
   }
 
   /** Recheck the actual saved account after obtaining its database lease. */
-  async providerVersion({ kind, id }: Pick<HubProviderTarget, "kind" | "id">, valid?: HubProviderCheck) {
+  async providerDispatchFacts({ kind, id, version }: HubProviderTarget, check?: HubProviderCheck) {
     await this.load()
     const account = kind === "saved" ? this.savedShareAccounts().get(id) : this.db[kind][id]
-    return account && (!valid || valid(this, account)) ? hash(JSON.stringify(account)) : undefined
+    return { kind, present: !!account, same_version: !!account && await hash(JSON.stringify(account)) === version,
+      shared: !!check, ...(account && check?.(this, account)) }
   }
 
   async keepProviderAccount(target: HubProviderTarget, credentials?: Data) {
@@ -733,7 +736,7 @@ export class Hub {
 
   private async dispatchProvider<T>(a: Account, evidence: unknown, work: (writes: HubProviderWrites) => Promise<T>,
       scope?: HubProviderScope) {
-    return this.providerEffects!.run(await this.providerTarget(a, scope?.kind), await hash(JSON.stringify(evidence)), work, scope?.valid)
+    return this.providerEffects!.run(await this.providerTarget(a, scope?.kind), await hash(JSON.stringify(evidence)), work, scope?.check)
   }
 
   private savedShareAccounts() {
@@ -827,9 +830,10 @@ export class Hub {
         return hub.adapter(a, a.type === "mail_dav" ? g.action : route, a.type === "mail_dav" ? "GET" : verb, args)
       }, [actor, g, input], {
         kind: saved.has(a.id) ? "saved" : a.type ? "custom" : "accounts",
-        valid: (fresh, account) => {
+        check: (fresh, account) => {
           const people = usersOf(fresh.fleet), grant = fresh.db.shares?.[g.id]
-          return open(people) && !!grant && live(grant, people, account) && JSON.stringify(grant) === JSON.stringify(g)
+          return { recipient_allowed: open(people), grant_live: !!grant && live(grant, people, account),
+            grant_unchanged: JSON.stringify(grant) === JSON.stringify(g) }
         },
       })
       await audit("completed", g)

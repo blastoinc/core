@@ -1,3 +1,4 @@
+import { request as httpRequest } from "node:http"
 import { createInterface } from "node:readline"
 import { setTimeout as sleep } from "node:timers/promises"
 import { Miniflare, Response } from "miniflare"
@@ -7,6 +8,38 @@ import { checkin, licenseEnv, modules } from "../licensed.mjs"
 
 export const origin = "https://core.test"
 export const unavailable = { error: "storage_unavailable" }
+
+// Inspect or change Core while its outbound fixture holds the provider reply.
+export function providerGate(t) {
+  let next
+  return {
+    async arrive(call) {
+      const checkpoint = next
+      next = undefined
+      if (!checkpoint) return
+      checkpoint.arrived.resolve(call)
+      await checkpoint.reply.promise
+    },
+    async during(start, check) {
+      const arrived = Promise.withResolvers(), reply = Promise.withResolvers()
+      t.signal.addEventListener("abort", reply.resolve, { once: true })
+      next = { arrived, reply }
+      const response = Promise.resolve().then(start)
+      try {
+        const call = await Promise.race([arrived.promise, response.then(() => {
+          throw new Error("Core responded before reaching the provider fixture")
+        })])
+        await check(call)
+      } finally {
+        next = undefined
+        reply.resolve()
+        t.signal.removeEventListener("abort", reply.resolve)
+        await response.catch(() => {})
+      }
+      return response
+    },
+  }
+}
 
 // Miniflare keeps one Hyperdrive proxy for each binding name, whichever Worker has it, and closes only the last
 // one made. So on MySQL each Worker here gets a name of its own, and this entry hands it to Core as HYPERDRIVE.
@@ -77,6 +110,25 @@ async function withinFixtureDeadline(work, milliseconds, message) {
   finally { timer.abort() }
 }
 
+// Keep each integration request on its own loopback socket until the response body has arrived.
+function loopback(endpoint, { method, body, headers, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(endpoint, { method, agent: false, signal,
+      headers: { ...(body != null && { "Content-Length": Buffer.byteLength(body) }), ...headers } }, response => {
+      const chunks = []
+      response.on("data", chunk => chunks.push(chunk))
+      response.once("error", reject)
+      response.once("end", () => {
+        const headers = new Headers()
+        for (let i = 0; i < response.rawHeaders.length; i += 2) headers.append(response.rawHeaders[i], response.rawHeaders[i + 1])
+        resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, { status: response.statusCode, headers }))
+      })
+    })
+    request.once("error", reject)
+    request.end(body)
+  })
+}
+
 export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBindings, outbound, httpDispatch = false, telemetryStream = false } = {}) {
   const trace = backend === "d1" && httpDispatch && process.env.CI === "true"
   const traces = new Map()
@@ -138,7 +190,7 @@ export async function pair(t, backend, { ttl = "5", admin, mail, github, extraBi
   const request = async name => {
     if (httpDispatch && ["object", "database", "late"].includes(name)) {
       const endpoint = await mf.ready
-      return (path, init) => fetch(new URL("/" + name + path, endpoint), { redirect: "manual", ...init })
+      return (path, init) => loopback(new URL("/" + name + path, endpoint), init)
     }
     const worker = await mf.getWorker(name)
     return (path, init) => worker.fetch(origin + path, init)

@@ -8,7 +8,10 @@ import { pair, unavailable } from "./fixtures/service.mjs"
 
 for (const [backend, skip] of backends) test("connector settings use the selected database on " + backend, { skip, timeout: 120_000 }, async t => {
   const upstream = [], github = { access_token: "github-settings-token", refresh_token: "github-settings-refresh", expires_in: 30 }
-  const { object, database, late, run, sql } = await pair(t, backend, {
+  const note = message => { if (process.env.CI === "true") console.log(backend + " connector settings " + message) }
+  t.after(() => note("fixture cleanup started"))
+  note("fixture setup started")
+  const { object, database, late, run, sql: fixtureSql } = await pair(t, backend, {
     httpDispatch: true,
     extraBindings: { BLASTO_CONNECTOR_KEY: "settings-fixture-key", BLASTO_OAUTH_GITHUB_CLIENT_ID: "settings-client",
       BLASTO_OAUTH_GITHUB_CLIENT_SECRET: "github-settings-secret" },
@@ -18,9 +21,21 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
       return request.url === "https://github.com/login/oauth/access_token" ? Response.json(github) : Response.error()
     },
   })
+  note("fixture setup complete")
+  t.after(() => note("fixture cleanup complete"))
+  const sql = async (text, params) => {
+    const operation = text.split(" ")[0]
+    note("start " + operation + " fixture query")
+    const result = await fixtureSql(text, params)
+    note("finish " + operation + " fixture query")
+    return result
+  }
   for (const table of [...TABLES, "core_node_live", "core_job_live", "core_changes", "core_outbox"]) await sql("DELETE FROM " + table)
   async function ok(send, path, request, status = 200) {
+    const operation = (request?.method ?? "GET") + " " + path.split("?")[0].replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/g, "[id]")
+    note("start " + operation)
     const answer = await send(path, request)
+    note("finish " + operation + " " + answer.status)
     assert.equal(answer.status, status, JSON.stringify([path, answer.body]))
     return answer.body
   }
@@ -125,4 +140,5 @@ for (const [backend, skip] of backends) test("connector settings use the selecte
     assert.deepEqual(upstream, [])
     assert.deepEqual(await sql("SELECT id FROM core_outbox WHERE topic='oauth'"), [])
   })
+  note("test body complete")
 })
