@@ -2,7 +2,9 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import threading
+import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -13,7 +15,8 @@ from test_ui import serve
 from blasto_node import JobRecord
 from blasto_node.cli import build_parser
 from blasto_node.fleet import Worker, request_json
-from blasto_node.pulls import check_pr_url
+from blasto_node.providers.base import TaskSecrets
+from blasto_node.pulls import check_pr_url, pr_body
 from blasto_node.ui import server
 
 PR = "https://github.com/team/demo/pull/7"
@@ -115,6 +118,13 @@ class AutoPRTests(RepoTestCase):
         self.assertIn("Fix tests\n\nBlasto-Task: fix", self.git("log", "-1", "--format=%B", "blasto/fix", cwd=self.remote))
         self.assertIs(self.github.requests[0]["draft"], False)
         self.assertEqual("blasto/fix", self.github.requests[0]["head"])
+        self.assertEqual("Fix tests", self.github.requests[0]["title"])
+        body = self.github.requests[0]["body"]
+        self.assertIn("## Request\n\n> Fix tests  \n> More details", body)
+        self.assertIn("## Changed files (3)", body)
+        for line in ("- `tracked.txt` (+1 -1)", "- `blob.bin` (binary)", "- `sub/new file.txt` (+"):
+            self.assertIn(line, body)
+        self.assertIn("Blasto task `fix` · Agent: grok", body)
         headers = self.github.headers_seen[0]
         self.assertEqual("Bearer " + self.secret, headers["Authorization"])
         self.assertEqual("blasto-node/0.2.5", headers["User-Agent"])
@@ -123,6 +133,24 @@ class AutoPRTests(RepoTestCase):
         self.assertEqual(PR, retry.get("pr_url"), retry)
         self.assertEqual(1, len(self.github.requests))
         self.assert_repo_untouched()
+
+    def test_agent_summary(self):
+        self.connect()
+        self.api("config", {"providers": {"claude": {}}}, method="PUT")
+        say = EDIT.replace("sys.argv[1]", "'new'") + """
+import json
+for text in ("Looking around", "Fixed the tests with " + %r):
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}))
+print(json.dumps({"type": "result", "result": "Fixed the tests with " + %r}))
+""" % (self.secret, self.secret)
+        config = self.tmp / "local.json"
+        worker = self.worker()
+        config.write_text(json.dumps(self.config({"claude": {
+            "command": [sys.executable, "-c", say], "options": {"stream_json": True}}})))
+        worker.reload()
+        self.submit(worker)
+        body = self.github.requests[0]["body"]
+        self.assertTrue(body.startswith("## Summary\n\nFixed the tests with [REDACTED]\n\n## Request"), body)
 
     def test_flag_env_and_collision(self):
         os.environ["GH_TOKEN"] = self.secret
@@ -201,3 +229,70 @@ class AutoPRTests(RepoTestCase):
         for url in ("javascript:alert(1)", PR.replace("https:", "http:"), PR.replace(".com", ".com.example")):
             with self.assertRaises(ValueError):
                 check_pr_url(url)
+
+
+class PRBodyTests(unittest.TestCase):
+    NUMSTAT = b"2\t1\tapp.py\0-\t-\tlogo.png\0"
+
+    def body(self, prompt="Add a footer", said=("Added the footer.",), numstat=NUMSTAT, secrets=None, language=None, **job):
+        record = JobRecord("t1", "default", prompt, provider="claude", model="opus")
+        credentials = TaskSecrets(secrets or {})
+        credentials.language = language
+        events = [dict(type="message", provider="claude", summary=text, data={"type": "text"}) for text in said]
+        # Another agent's words and the runner's own closing event are not the summary.
+        events.insert(0, dict(type="message", provider="codex", summary="Ran out of quota", data={"type": "text"}))
+        events.append(dict(type="result", provider="claude", summary="review", data={}))
+        return pr_body({"id": "t1", "prompt": prompt, **job}, record, events, numstat, credentials)
+
+    def test_sections_in_both_languages(self):
+        self.assertEqual(self.body(said=("Looking", "Added the footer.")), """## Summary
+
+Added the footer.
+
+## Request
+
+> Add a footer
+
+## Changed files (2)
+
+- `app.py` (+2 -1)
+- `logo.png` (binary)
+
+---
+
+Blasto task `t1` · Agent: claude, opus""")
+        spanish = self.body(language="es")
+        for text in ("## Resumen", "## Solicitud", "## Archivos modificados (2)", "(binario)", "Tarea de Blasto `t1` · Agente: claude, opus"):
+            self.assertIn(text, spanish)
+
+    def test_missing_parts_are_left_out(self):
+        body = self.body(said=())
+        self.assertNotIn("Summary", body)
+        self.assertTrue(body.startswith("## Request"))
+        self.assertNotIn("Request", self.body(prompt="Create a pull request\n{customer report}", intake_id="i1"))
+
+    def test_private_additions_stay_private(self):
+        for added in ("\n\n[Attached files: 0b0c]\n\n[Contents of the attached files]\nPRIVATE",
+                      "\n\n[Contents of the attached files]\nPRIVATE",
+                      "\n\n[More repositories of this session: team/PRIVATE] The current checkout is team/web.",
+                      "\n\nThis continues an earlier session. Answer the message above. The rest is background."
+                      "\n\nEarlier messages from the user:\nPRIVATE"):
+            body = self.body(prompt="Add a footer\n\nMake it blue" + added)
+            self.assertIn("> Add a footer\n> \n> Make it blue\n\n## Changed", body)
+            self.assertNotIn("PRIVATE", body)
+
+    def test_secrets_are_masked_before_text_is_shortened(self):
+        secret = secrets.token_hex(20)
+        body = self.body(prompt="x" * 2990 + secret, said=("y" * 5990 + secret,), secrets={"API_KEY": secret})
+        self.assertNotIn(secret[:8], body)
+
+    def test_text_is_safe_on_github(self):
+        body = self.body(prompt="Ask @octocat about me@example.org", said=("```\n" + "z" * 7000,))
+        self.assertNotIn("@octocat", body)
+        self.assertIn("me@example.org", body)
+        self.assertIn("…\n```\n\n## Request", body)
+        many = self.body(numstat=b"".join(b"1\t0\tf%d\0" % n for n in range(60)))
+        self.assertIn("## Changed files (60)", many)
+        self.assertIn("- `f49` (+1 -0)\n- And 10 more", many)
+        self.assertNotIn("`f50`", many)
+        self.body(numstat=b"1\t0\tcaf\xe9.txt\0").encode()  # a name in another encoding still makes valid text
